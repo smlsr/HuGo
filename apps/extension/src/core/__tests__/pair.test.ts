@@ -9,6 +9,7 @@ import {
   OriginPermissionDeniedError,
   readPairedDevice,
   readPendingPairing,
+  writePairedDevice,
   type PairingCrypto,
 } from '../index.ts';
 
@@ -388,6 +389,68 @@ describe('EXT-SHELL one-time code pairing through /link', () => {
     expect(popupOutcome.kind).toBe('linked');
     expect((await readPairedDevice(storage))?.device_id).toBe('dev_race_winner');
     expect(await readPendingPairing(sessionStorage)).toBeUndefined();
+  });
+
+  it('recognizes already-linked pairedDevice immediately when linked_at >= startedAt even before pendingPairing finishes clearing', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    let nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+    let pollCalls = 0;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_early_paired',
+            user_code: 'FAST-7777',
+            verification_url: 'https://hugo.localtest.me/link?code=FAST-7777',
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      pollCalls += 1;
+      return new Response(JSON.stringify({ code: 'invalid_credentials' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const client = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      crypto: createDeterministicCrypto(),
+      now: () => nowMs,
+    });
+
+    const session = await client.startPairing({
+      cloudBaseUrl: 'https://hugo.localtest.me',
+    });
+
+    // Simulate winner writing pairedDevice at T >= startedAt while pendingPairing
+    // for the same device_code has not finished clearing yet.
+    nowMs += 500;
+    await writePairedDevice(storage, {
+      device_id: 'dev_written_first',
+      account_id: 'acc_acme',
+      credential: 'fresh_jwt',
+      token_type: 'Bearer',
+      expires_at: '2099-01-01T00:00:00Z',
+      cloud_base_url: 'https://hugo.localtest.me',
+      linked_at: new Date(nowMs).toISOString(),
+    });
+    expect(await readPendingPairing(sessionStorage, nowMs)).toBeDefined();
+
+    const outcome = await client.pollPairing(session);
+    expect(outcome.kind).toBe('linked');
+    if (outcome.kind === 'linked') {
+      expect(outcome.device.device_id).toBe('dev_written_first');
+    }
+    expect(pollCalls).toBe(0);
   });
 
   it('never wipes a newer replacement pendingPairing when a stale in-flight poll completes or fails', async () => {

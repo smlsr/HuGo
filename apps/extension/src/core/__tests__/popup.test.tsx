@@ -609,6 +609,134 @@ describe('EXT-SHELL ExtensionPopup UI', () => {
     expect(pollRequestsFromPopup).toBe(0);
   });
 
+  it('delegates manual ext-pair-poll click to background messaging and surfaces background expired/refused/offline outcomes via storage.onChanged', async () => {
+    const user = userEvent.setup();
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const permissions = new MemoryOriginPermissionManager();
+    const storageListeners = new Set<StorageChangedListener>();
+    const emitStorageChange = (changes: StorageChangeMap, areaName: string) => {
+      for (const listener of storageListeners) {
+        listener(changes, areaName);
+      }
+    };
+    let directPopupPollCount = 0;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_bg_outcome',
+            user_code: 'OUTC-4444',
+            verification_url: 'https://hugo.localtest.me/link?code=OUTC-4444',
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        directPopupPollCount += 1;
+        return new Response(JSON.stringify({ status: 'pending' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const sendMessageSpy = vi.fn(async () => ({
+      ok: true,
+      result: {
+        kind: 'outcome' as const,
+        deviceCode: 'dlink_bg_outcome',
+        outcome: {
+          kind: 'offline' as const,
+          message: 'HuGo Cloud is unreachable. Check your connection and retry.',
+        },
+      },
+    }));
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      permissions,
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      permissions,
+      fetchFn: fetchSpy,
+    });
+
+    render(
+      <ExtensionPopup
+        connection={connection}
+        pairing={pairing}
+        permissions={permissions}
+        autoPoll={false}
+        storageEvents={{
+          addListener: (fn) => storageListeners.add(fn),
+          removeListener: (fn) => storageListeners.delete(fn),
+        }}
+        runtimeMessaging={{ sendMessage: sendMessageSpy }}
+      />,
+    );
+
+    await screen.findByTestId('ext-pairing-flow');
+    await user.click(screen.getByTestId('ext-pair-start'));
+    expect(await screen.findByTestId('ext-pair-code')).toHaveTextContent(
+      'OUTC-4444',
+    );
+
+    // Manual "Check status" click must delegate via runtime messaging (zero direct popup HTTP polls)
+    // and surface the returned offline outcome cleanly.
+    await user.click(screen.getByTestId('ext-pair-poll'));
+    expect(sendMessageSpy).toHaveBeenCalledWith({ type: 'hugo.ext.pair_poll' });
+    expect(directPopupPollCount).toBe(0);
+    expect(
+      await screen.findByText(
+        'HuGo Cloud is unreachable. Check your connection and retry.',
+      ),
+    ).toBeInTheDocument();
+
+    // Background later sees 410 expired, clears pendingPairing, and writes lastPairingOutcome:
+    // popup must clear the active code card and display the expired message instead of staying stuck.
+    emitStorageChange(
+      {
+        [STORAGE_KEYS.pendingPairing]: {
+          oldValue: { start: { device_code: 'dlink_bg_outcome' } },
+          newValue: undefined,
+        },
+      },
+      'session',
+    );
+    emitStorageChange(
+      {
+        [STORAGE_KEYS.lastPairingOutcome]: {
+          newValue: {
+            device_code: 'dlink_bg_outcome',
+            status: 'expired',
+            message: 'Pairing code expired. Request a new code to continue.',
+            at: new Date().toISOString(),
+          },
+        },
+      },
+      'session',
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('ext-pair-code')).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByText('Pairing code expired. Request a new code to continue.'),
+    ).toBeInTheDocument();
+    expect(directPopupPollCount).toBe(0);
+  });
+
   it('handles requestOriginPermission rejection cleanly in UI error state without unhandled rejection', async () => {
     const user = userEvent.setup();
     const storage = new InMemoryExtensionStorage();

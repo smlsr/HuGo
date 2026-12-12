@@ -410,6 +410,51 @@ func TestEXTSHELL_WindowsRegistryRegistrationAndUninstall(t *testing.T) {
 	}
 }
 
+func TestWindowsRegistryKeyParsingAndErrnoMapping(t *testing.T) {
+	root, subKey, err := parseWindowsRegistryKeyPath(`HKCU\Software\Google\Chrome\NativeMessagingHosts\` + NativeHostName)
+	if err != nil {
+		t.Fatalf("parseWindowsRegistryKeyPath(HKCU): %v", err)
+	}
+	if root != "HKCU" || subKey != `Software\Google\Chrome\NativeMessagingHosts\`+NativeHostName {
+		t.Fatalf("parsed (%q, %q), unexpected", root, subKey)
+	}
+
+	rootFull, subKeyFull, err := parseWindowsRegistryKeyPath(`HKEY_CURRENT_USER\Software\Chromium\NativeMessagingHosts\` + NativeHostName)
+	if err != nil || rootFull != "HKCU" || subKeyFull != `Software\Chromium\NativeMessagingHosts\`+NativeHostName {
+		t.Fatalf("parseWindowsRegistryKeyPath(HKEY_CURRENT_USER) = (%q, %q, %v)", rootFull, subKeyFull, err)
+	}
+
+	if _, _, err := parseWindowsRegistryKeyPath(`HKLM\Software\Invalid`); err == nil {
+		t.Fatal("expected error for unsupported HKLM root")
+	}
+	if _, _, err := parseWindowsRegistryKeyPath(`HKCU\`); err == nil {
+		t.Fatal("expected error for empty subkey")
+	}
+
+	key := `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\` + NativeHostName
+	if err := mapWindowsRegistryDeleteErrno(win32ErrorSuccess, key, nil); err != nil {
+		t.Fatalf("ERROR_SUCCESS mapped to unexpected err: %v", err)
+	}
+	if err := mapWindowsRegistryDeleteErrno(win32ErrorFileNotFound, key, errors.New("file not found")); !errors.Is(err, ErrRegistryKeyNotFound) {
+		t.Fatalf("ERROR_FILE_NOT_FOUND mapped to %v, want ErrRegistryKeyNotFound", err)
+	}
+	if err := mapWindowsRegistryDeleteErrno(win32ErrorPathNotFound, key, errors.New("path not found")); !errors.Is(err, ErrRegistryKeyNotFound) {
+		t.Fatalf("ERROR_PATH_NOT_FOUND mapped to %v, want ErrRegistryKeyNotFound", err)
+	}
+	// ERROR_ACCESS_DENIED (5) must return a real error regardless of localized text, never ErrRegistryKeyNotFound.
+	localizedAccessDenied := errors.New("Zugriff verweigert")
+	accessErr := mapWindowsRegistryDeleteErrno(5, key, localizedAccessDenied)
+	if accessErr == nil {
+		t.Fatal("ERROR_ACCESS_DENIED must return non-nil error")
+	}
+	if errors.Is(accessErr, ErrRegistryKeyNotFound) {
+		t.Fatalf("ERROR_ACCESS_DENIED must never map to ErrRegistryKeyNotFound: %v", accessErr)
+	}
+	if !errors.Is(accessErr, localizedAccessDenied) {
+		t.Fatalf("ERROR_ACCESS_DENIED err %v did not wrap cause", accessErr)
+	}
+}
+
 func TestEXTSHELL_NativeHostRefusesNonLoopbackHTTPFallback(t *testing.T) {
 	badTargets := []string{
 		"0.0.0.0:7717",

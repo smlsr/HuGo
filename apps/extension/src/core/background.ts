@@ -1,6 +1,6 @@
 import type { ExtensionConnection } from './connection.ts';
-import type { ExtensionPairingClient } from './pair.ts';
-import { STORAGE_KEYS } from './storage.ts';
+import type { ExtensionPairingClient, PairingPollOutcome } from './pair.ts';
+import { STORAGE_KEYS, type LastPairingOutcomeRecord } from './storage.ts';
 
 export interface BadgeActionApi {
   setBadgeText(details: { text: string }): void | Promise<void>;
@@ -71,9 +71,35 @@ export async function syncActionBadge(
   return text;
 }
 
+export type PollPairingResult =
+  | { readonly kind: 'idle' }
+  | {
+      readonly kind: 'outcome';
+      readonly deviceCode: string;
+      readonly outcome: PairingPollOutcome;
+    };
+
 export interface BackgroundRuntimeHandle {
   readonly stop: () => void;
-  readonly pollPendingNow: () => Promise<void>;
+  readonly pollPendingNow: () => Promise<PollPairingResult>;
+}
+
+function formatPairingOutcomeMessage(outcome: PairingPollOutcome): string {
+  switch (outcome.kind) {
+    case 'pending':
+      return 'Waiting for approval on /link...';
+    case 'linked':
+      return 'Paired with HuGo Cloud.';
+    case 'expired':
+    case 'refused':
+    case 'offline':
+    case 'error':
+      return outcome.message;
+    default: {
+      const exhaustive: never = outcome;
+      return `Unexpected pairing outcome: ${String(exhaustive)}`;
+    }
+  }
 }
 
 export function registerBackgroundRuntime(options: {
@@ -89,8 +115,10 @@ export function registerBackgroundRuntime(options: {
 
   let disposed = false;
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let pollInFlight = false;
+  let inFlightPromise: Promise<PollPairingResult> | null = null;
+  let inFlightDeviceCode: string | null = null;
   let rescheduleNeeded = false;
+  let pendingReplacementDeviceCode: string | null = null;
 
   const clearPollTimer = (): void => {
     if (pollTimer !== undefined) {
@@ -99,69 +127,109 @@ export function registerBackgroundRuntime(options: {
     }
   };
 
-  const pollPendingNow = async (): Promise<void> => {
+  const pollPendingNow = (
+    expectedDeviceCode?: string,
+  ): Promise<PollPairingResult> => {
     if (disposed) {
-      return;
+      return Promise.resolve({ kind: 'idle' });
     }
-    if (pollInFlight) {
-      rescheduleNeeded = true;
-      return;
+    if (inFlightPromise) {
+      return inFlightPromise;
     }
-    pollInFlight = true;
-    rescheduleNeeded = false;
+    inFlightDeviceCode = expectedDeviceCode ?? null;
     clearPollTimer();
-    try {
-      const session = await pairing.resumePairing();
-      if (!session || disposed) {
-        return;
-      }
-      const outcome = await pairing.pollPairing(session);
-      switch (outcome.kind) {
-        case 'pending': {
-          if (!disposed && !rescheduleNeeded) {
-            const delayMs = Math.max(
-              minPollIntervalMs,
-              (outcome.intervalSeconds || 5) * 1000,
-            );
-            pollTimer = globalThis.setTimeout(() => {
-              void pollPendingNow();
-            }, delayMs);
+
+    const runPoll = async (): Promise<PollPairingResult> => {
+      try {
+        const session = await pairing.resumePairing();
+        if (!session || disposed) {
+          return { kind: 'idle' };
+        }
+        inFlightDeviceCode = session.start.device_code;
+        if (
+          rescheduleNeeded &&
+          pendingReplacementDeviceCode === session.start.device_code
+        ) {
+          rescheduleNeeded = false;
+          pendingReplacementDeviceCode = null;
+        }
+        const outcome = await pairing.pollPairing(session);
+        const replacedByNewer =
+          rescheduleNeeded &&
+          pendingReplacementDeviceCode !== null &&
+          pendingReplacementDeviceCode !== session.start.device_code;
+
+        if (!disposed && !replacedByNewer) {
+          const outcomeRecord: LastPairingOutcomeRecord = {
+            device_code: session.start.device_code,
+            status: outcome.kind,
+            message: formatPairingOutcomeMessage(outcome),
+            at: new Date().toISOString(),
+            ...(outcome.kind === 'pending'
+              ? { interval_seconds: outcome.intervalSeconds }
+              : {}),
+          };
+          await pairing.writeLastPairingOutcome(outcomeRecord);
+        }
+
+        switch (outcome.kind) {
+          case 'pending': {
+            if (!disposed && !rescheduleNeeded) {
+              const delayMs = Math.max(
+                minPollIntervalMs,
+                (outcome.intervalSeconds || 5) * 1000,
+              );
+              pollTimer = globalThis.setTimeout(() => {
+                void pollPendingNow(session.start.device_code);
+              }, delayMs);
+            }
+            break;
           }
-          break;
-        }
-        case 'linked': {
-          await syncActionBadge(connection, chromeApi?.action);
-          break;
-        }
-        case 'offline': {
-          if (!disposed && !rescheduleNeeded) {
-            const delayMs = Math.max(
-              minPollIntervalMs,
-              (session.start.interval_seconds || 5) * 1000,
-            );
-            pollTimer = globalThis.setTimeout(() => {
-              void pollPendingNow();
-            }, delayMs);
+          case 'linked': {
+            await syncActionBadge(connection, chromeApi?.action);
+            break;
           }
-          break;
+          case 'offline': {
+            if (!disposed && !rescheduleNeeded) {
+              const delayMs = Math.max(
+                minPollIntervalMs,
+                (session.start.interval_seconds || 5) * 1000,
+              );
+              pollTimer = globalThis.setTimeout(() => {
+                void pollPendingNow(session.start.device_code);
+              }, delayMs);
+            }
+            break;
+          }
+          case 'expired':
+          case 'refused':
+          case 'error':
+            break;
+          default: {
+            const exhaustive: never = outcome;
+            throw new Error(`Unhandled pairing outcome: ${String(exhaustive)}`);
+          }
         }
-        case 'expired':
-        case 'refused':
-        case 'error':
-          break;
-        default: {
-          const exhaustive: never = outcome;
-          throw new Error(`Unhandled pairing outcome: ${String(exhaustive)}`);
+        return {
+          kind: 'outcome',
+          deviceCode: session.start.device_code,
+          outcome,
+        };
+      } finally {
+        inFlightPromise = null;
+        inFlightDeviceCode = null;
+        if (!disposed && rescheduleNeeded) {
+          const nextDeviceCode = pendingReplacementDeviceCode ?? undefined;
+          rescheduleNeeded = false;
+          pendingReplacementDeviceCode = null;
+          clearPollTimer();
+          void pollPendingNow(nextDeviceCode);
         }
       }
-    } finally {
-      pollInFlight = false;
-      if (!disposed && rescheduleNeeded) {
-        rescheduleNeeded = false;
-        clearPollTimer();
-        void pollPendingNow();
-      }
-    }
+    };
+
+    inFlightPromise = runPoll();
+    return inFlightPromise;
   };
 
   void syncActionBadge(connection, chromeApi?.action);
@@ -189,10 +257,22 @@ export function registerBackgroundRuntime(options: {
       STORAGE_KEYS.pendingPairing in changes
     ) {
       const change = changes[STORAGE_KEYS.pendingPairing];
-      if (change?.newValue) {
-        void pollPendingNow();
+      const newRecord = change?.newValue as
+        | { start?: { device_code?: string } }
+        | undefined;
+      const newDeviceCode = newRecord?.start?.device_code;
+      if (newDeviceCode) {
+        if (inFlightPromise) {
+          if (newDeviceCode !== inFlightDeviceCode) {
+            rescheduleNeeded = true;
+            pendingReplacementDeviceCode = newDeviceCode;
+          }
+        } else {
+          void pollPendingNow(newDeviceCode);
+        }
       } else {
         rescheduleNeeded = false;
+        pendingReplacementDeviceCode = null;
         clearPollTimer();
       }
     }
@@ -235,7 +315,7 @@ export function registerBackgroundRuntime(options: {
     }
     if (req.type === 'hugo.ext.pair_poll') {
       void pollPendingNow()
-        .then(() => sendResponse({ ok: true }))
+        .then((result) => sendResponse({ ok: true, result }))
         .catch((err: unknown) =>
           sendResponse({
             ok: false,
@@ -250,9 +330,11 @@ export function registerBackgroundRuntime(options: {
   chromeApi?.runtime?.onMessage?.addListener(onMessage);
 
   return {
-    pollPendingNow,
+    pollPendingNow: () => pollPendingNow(),
     stop: () => {
       disposed = true;
+      rescheduleNeeded = false;
+      pendingReplacementDeviceCode = null;
       clearPollTimer();
       chromeApi?.runtime?.onStartup?.removeListener?.(onLifecycle);
       chromeApi?.runtime?.onInstalled?.removeListener?.(onLifecycle);

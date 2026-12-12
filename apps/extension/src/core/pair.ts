@@ -11,17 +11,21 @@ import {
   type OriginPermissionManager,
 } from './permissions.ts';
 import {
+  clearLastPairingOutcome,
   clearPairedDevice,
   clearPendingPairing,
   clearPendingPairingIfMatches,
   isTimestampExpired,
   normalizeCloudBaseUrl,
+  readLastPairingOutcome,
   readPairedDevice,
   readPendingPairing,
   writeCloudBaseUrl,
+  writeLastPairingOutcome,
   writePairedDevice,
   writePendingPairing,
   type ExtensionStorage,
+  type LastPairingOutcomeRecord,
   type PairedDeviceRecord,
 } from './storage.ts';
 
@@ -200,6 +204,24 @@ export class ExtensionPairingClient {
     return this.permissions;
   }
 
+  getSessionStorage(): ExtensionStorage {
+    return this.sessionStorage;
+  }
+
+  async readLastPairingOutcome(): Promise<LastPairingOutcomeRecord | undefined> {
+    return readLastPairingOutcome(this.sessionStorage);
+  }
+
+  async writeLastPairingOutcome(
+    record: LastPairingOutcomeRecord,
+  ): Promise<void> {
+    await writeLastPairingOutcome(this.sessionStorage, record);
+  }
+
+  async clearLastPairingOutcome(): Promise<void> {
+    await clearLastPairingOutcome(this.sessionStorage);
+  }
+
   async startPairing(params: {
     readonly cloudBaseUrl: string;
     readonly deviceName?: string;
@@ -270,6 +292,7 @@ export class ExtensionPairingClient {
     const verificationUrl = buildLinkVerificationUrl(cloudBaseUrl, data);
     const privateKeyPkcs8Base64 = await keyPair.exportPrivateKey();
     const startedAt = new Date(this.now()).toISOString();
+    await clearLastPairingOutcome(this.sessionStorage);
     await writePendingPairing(this.sessionStorage, {
       cloud_base_url: cloudBaseUrl,
       device_name: deviceName,
@@ -347,21 +370,22 @@ export class ExtensionPairingClient {
       return undefined;
     }
     const pending = await readPendingPairing(this.sessionStorage, this.now());
-    if (pending) {
+    // If a different, newer replacement session is currently pending, do not
+    // treat this stale session as linked.
+    if (pending && pending.start.device_code !== session.start.device_code) {
       return undefined;
     }
     if (session.startedAt) {
       const linkedAtMs = Date.parse(paired.linked_at);
       const startedAtMs = Date.parse(session.startedAt);
-      if (
-        Number.isFinite(linkedAtMs) &&
-        Number.isFinite(startedAtMs) &&
-        linkedAtMs < startedAtMs
-      ) {
+      if (Number.isFinite(linkedAtMs) && Number.isFinite(startedAtMs)) {
+        if (linkedAtMs >= startedAtMs) {
+          return paired;
+        }
         return undefined;
       }
     }
-    return paired;
+    return pending ? undefined : paired;
   }
 
   async pollPairing(
@@ -624,6 +648,7 @@ export class ExtensionPairingClient {
 
   async cancelPairing(): Promise<void> {
     await clearPendingPairing(this.sessionStorage);
+    await clearLastPairingOutcome(this.sessionStorage);
     this.logger.emit(
       createShellLogEvent(
         {
@@ -639,6 +664,7 @@ export class ExtensionPairingClient {
   async unpair(): Promise<void> {
     await clearPairedDevice(this.storage);
     await clearPendingPairing(this.sessionStorage);
+    await clearLastPairingOutcome(this.sessionStorage);
     this.logger.emit(
       createShellLogEvent(
         {

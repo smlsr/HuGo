@@ -245,37 +245,43 @@ func writeWindowsNativeHostRegistryKey(keyPath, manifestPath string) error {
 	return nil
 }
 
-func isWindowsRegistryKeyAbsentOutput(out string) bool {
-	lower := strings.ToLower(out)
-	return strings.Contains(lower, "unable to find the specified registry key") ||
-		strings.Contains(lower, "cannot find the file specified") ||
-		strings.Contains(lower, "cannot find the path specified")
+const (
+	win32ErrorSuccess      uint32 = 0
+	win32ErrorFileNotFound uint32 = 2
+	win32ErrorPathNotFound uint32 = 3
+)
+
+func parseWindowsRegistryKeyPath(keyPath string) (string, string, error) {
+	trimmed := strings.TrimSpace(keyPath)
+	idx := strings.IndexByte(trimmed, '\\')
+	if idx <= 0 || idx == len(trimmed)-1 {
+		return "", "", fmt.Errorf("nativehost: invalid windows registry key path %q", keyPath)
+	}
+	root := strings.ToUpper(trimmed[:idx])
+	subKey := strings.TrimPrefix(trimmed[idx+1:], `\`)
+	if subKey == "" {
+		return "", "", fmt.Errorf("nativehost: empty windows registry subkey in %q", keyPath)
+	}
+	switch root {
+	case "HKCU", "HKEY_CURRENT_USER":
+		return "HKCU", subKey, nil
+	default:
+		return "", "", fmt.Errorf("nativehost: unsupported windows registry root %q", root)
+	}
 }
 
-func deleteWindowsNativeHostRegistryKey(keyPath string) error {
-	if runtime.GOOS != "windows" {
-		return errors.New("nativehost: windows registry removal requires running on Windows")
-	}
-	queryCmd := exec.Command("reg.exe", "query", keyPath)
-	if qOut, qErr := queryCmd.CombinedOutput(); qErr != nil {
-		outStr := strings.TrimSpace(string(qOut))
-		var exitErr *exec.ExitError
-		if errors.As(qErr, &exitErr) && exitErr.ExitCode() == 1 {
-			if isWindowsRegistryKeyAbsentOutput(outStr) || !strings.Contains(strings.ToLower(outStr), "access is denied") {
-				return ErrRegistryKeyNotFound
-			}
+func mapWindowsRegistryDeleteErrno(code uint32, keyPath string, cause error) error {
+	switch code {
+	case win32ErrorSuccess:
+		return nil
+	case win32ErrorFileNotFound, win32ErrorPathNotFound:
+		return ErrRegistryKeyNotFound
+	default:
+		if cause != nil {
+			return fmt.Errorf("nativehost: windows registry delete %s failed (win32 error %d): %w", keyPath, code, cause)
 		}
-		return fmt.Errorf("nativehost: reg.exe query %s failed: %w (%s)", keyPath, qErr, outStr)
+		return fmt.Errorf("nativehost: windows registry delete %s failed (win32 error %d)", keyPath, code)
 	}
-	cmd := exec.Command("reg.exe", "delete", keyPath, "/f")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		outStr := strings.TrimSpace(string(out))
-		if isWindowsRegistryKeyAbsentOutput(outStr) {
-			return ErrRegistryKeyNotFound
-		}
-		return fmt.Errorf("nativehost: reg.exe delete %s failed: %w (%s)", keyPath, err, outStr)
-	}
-	return nil
 }
 
 // UninstallNativeHostRegistry removes HKCU NativeMessagingHosts registry keys on Windows.

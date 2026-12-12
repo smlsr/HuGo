@@ -6,6 +6,7 @@ export const STORAGE_KEYS = {
   pairedDevice: 'hugo.ext.paired_device.v1',
   cloudBaseUrl: 'hugo.ext.cloud_base_url.v1',
   pendingPairing: 'hugo.ext.pending_pairing.v1',
+  lastPairingOutcome: 'hugo.ext.last_pairing_outcome.v1',
 } as const;
 
 export interface PairedDeviceRecord {
@@ -27,6 +28,22 @@ export interface PendingPairingRecord {
   readonly public_key_base64: string;
   readonly private_key_pkcs8_base64: string;
   readonly started_at?: string;
+}
+
+export type PairingOutcomeStatus =
+  | 'pending'
+  | 'linked'
+  | 'expired'
+  | 'refused'
+  | 'offline'
+  | 'error';
+
+export interface LastPairingOutcomeRecord {
+  readonly device_code: string;
+  readonly status: PairingOutcomeStatus;
+  readonly message: string;
+  readonly at: string;
+  readonly interval_seconds?: number;
 }
 
 export interface ExtensionStorage {
@@ -253,6 +270,31 @@ export async function clearPendingPairingIfMatches(
   }
   await sessionStorage.remove(STORAGE_KEYS.pendingPairing);
   return true;
+}
+
+export async function readLastPairingOutcome(
+  sessionStorage: ExtensionStorage,
+): Promise<LastPairingOutcomeRecord | undefined> {
+  const record = await sessionStorage.get<LastPairingOutcomeRecord>(
+    STORAGE_KEYS.lastPairingOutcome,
+  );
+  if (!record || !record.device_code || !record.status) {
+    return undefined;
+  }
+  return record;
+}
+
+export async function writeLastPairingOutcome(
+  sessionStorage: ExtensionStorage,
+  record: LastPairingOutcomeRecord,
+): Promise<void> {
+  await sessionStorage.set(STORAGE_KEYS.lastPairingOutcome, record);
+}
+
+export async function clearLastPairingOutcome(
+  sessionStorage: ExtensionStorage,
+): Promise<void> {
+  await sessionStorage.remove(STORAGE_KEYS.lastPairingOutcome);
 }
 
 export async function readCloudBaseUrl(storage: ExtensionStorage): Promise<string> {

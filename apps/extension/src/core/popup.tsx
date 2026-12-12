@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type BackgroundEventTarget,
+  type PollPairingResult,
   type StorageChangedListener,
 } from './background.ts';
 import { EXTENSION_BUILD_INFO, type ExtensionBuildInfo } from './buildinfo.ts';
@@ -12,9 +13,14 @@ import {
 import {
   type ActivePairingSession,
   type ExtensionPairingClient,
+  type PairingPollOutcome,
 } from './pair.ts';
 import { type OriginPermissionManager } from './permissions.ts';
-import { DEFAULT_CLOUD_BASE_URL, STORAGE_KEYS } from './storage.ts';
+import {
+  DEFAULT_CLOUD_BASE_URL,
+  STORAGE_KEYS,
+  type LastPairingOutcomeRecord,
+} from './storage.ts';
 
 type PopupViewState =
   | { readonly kind: 'loading' }
@@ -56,6 +62,36 @@ export interface ExtensionPopupProps {
   readonly autoPoll?: boolean;
   readonly storageEvents?: BackgroundEventTarget<StorageChangedListener>;
   readonly runtimeMessaging?: ExtensionRuntimeMessaging;
+}
+
+interface BackgroundPairPollResponse {
+  readonly ok?: boolean;
+  readonly result?: PollPairingResult;
+  readonly error?: string;
+}
+
+const VALID_PAIRING_OUTCOME_STATUSES = new Set<string>([
+  'pending',
+  'linked',
+  'expired',
+  'refused',
+  'offline',
+  'error',
+]);
+
+function isLastPairingOutcomeRecord(
+  value: unknown,
+): value is LastPairingOutcomeRecord {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Partial<LastPairingOutcomeRecord>;
+  return (
+    typeof candidate.device_code === 'string' &&
+    typeof candidate.status === 'string' &&
+    VALID_PAIRING_OUTCOME_STATUSES.has(candidate.status) &&
+    typeof candidate.message === 'string'
+  );
 }
 
 const DEFAULT_CHROME_RUNTIME_MESSAGING: ExtensionRuntimeMessaging = {
@@ -172,8 +208,93 @@ export function ExtensionPopup({
   const [pairingSession, setPairingSession] = useState<ActivePairingSession | null>(
     null,
   );
+  const pairingSessionRef = useRef<ActivePairingSession | null>(null);
+  pairingSessionRef.current = pairingSession;
   const [pairingStatusText, setPairingStatusText] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
+
+  const handlePollOutcome = useCallback(
+    async (
+      outcome: PairingPollOutcome,
+      onLinked: () => Promise<void>,
+    ): Promise<void> => {
+      switch (outcome.kind) {
+        case 'pending':
+          setPairingStatusText('Waiting for approval on /link...');
+          break;
+        case 'linked':
+          setPairingSession(null);
+          setPairingStatusText('Paired with HuGo Cloud.');
+          await onLinked();
+          break;
+        case 'expired':
+          setPairingSession(null);
+          setPairingStatusText(outcome.message);
+          break;
+        case 'refused':
+          setPairingSession(null);
+          setPairingStatusText(outcome.message);
+          break;
+        case 'offline':
+          setPairingStatusText(outcome.message);
+          break;
+        case 'error':
+          setPairingStatusText(outcome.message);
+          break;
+        default: {
+          const exhaustive: never = outcome;
+          setPairingStatusText(`Unexpected poll result: ${String(exhaustive)}`);
+        }
+      }
+    },
+    [],
+  );
+
+  const applyStoredPairingOutcome = useCallback(
+    (
+      record: LastPairingOutcomeRecord,
+      onLinked: () => Promise<void>,
+    ): void => {
+      const current = pairingSessionRef.current;
+      if (current && current.start.device_code !== record.device_code) {
+        return;
+      }
+      switch (record.status) {
+        case 'pending':
+          setPairingStatusText(
+            record.message || 'Waiting for approval on /link...',
+          );
+          break;
+        case 'linked': {
+          const hadActiveSession = pairingSessionRef.current !== null;
+          setPairingSession(null);
+          setPairingStatusText(record.message || 'Paired with HuGo Cloud.');
+          if (hadActiveSession) {
+            void onLinked();
+          }
+          break;
+        }
+        case 'expired':
+        case 'refused':
+          setPairingSession((prev) =>
+            !prev || prev.start.device_code === record.device_code
+              ? null
+              : prev,
+          );
+          setPairingStatusText(record.message);
+          break;
+        case 'offline':
+        case 'error':
+          setPairingStatusText(record.message);
+          break;
+        default: {
+          const exhaustive: never = record.status;
+          setPairingStatusText(`Unexpected poll result: ${String(exhaustive)}`);
+        }
+      }
+    },
+    [],
+  );
 
   const applyPollOutcome = useCallback(
     async (
@@ -183,39 +304,56 @@ export function ExtensionPopup({
       setPairingBusy(true);
       try {
         const outcome = await pairing.pollPairing(session);
-        switch (outcome.kind) {
-          case 'pending':
-            setPairingStatusText('Waiting for approval on /link...');
-            break;
-          case 'linked':
-            setPairingSession(null);
-            setPairingStatusText('Paired with HuGo Cloud.');
-            await onLinked();
-            break;
-          case 'expired':
-            setPairingSession(null);
-            setPairingStatusText(outcome.message);
-            break;
-          case 'refused':
-            setPairingSession(null);
-            setPairingStatusText(outcome.message);
-            break;
-          case 'offline':
-            setPairingStatusText(outcome.message);
-            break;
-          case 'error':
-            setPairingStatusText(outcome.message);
-            break;
-          default: {
-            const exhaustive: never = outcome;
-            setPairingStatusText(`Unexpected poll result: ${String(exhaustive)}`);
-          }
-        }
+        await handlePollOutcome(outcome, onLinked);
       } finally {
         setPairingBusy(false);
       }
     },
-    [pairing],
+    [handlePollOutcome, pairing],
+  );
+
+  const requestBackgroundPoll = useCallback(
+    async (
+      session: ActivePairingSession,
+      onLinked: () => Promise<void>,
+    ): Promise<void> => {
+      if (!resolvedRuntimeMessaging) {
+        return;
+      }
+      const raw = (await Promise.resolve(
+        resolvedRuntimeMessaging.sendMessage({ type: 'hugo.ext.pair_poll' }),
+      )) as BackgroundPairPollResponse | undefined;
+      if (!raw) {
+        return;
+      }
+      if (raw.ok === false) {
+        if (raw.error) {
+          setPairingStatusText(raw.error);
+        }
+        return;
+      }
+      if (raw.result?.kind === 'outcome') {
+        if (raw.result.deviceCode === session.start.device_code) {
+          await handlePollOutcome(raw.result.outcome, onLinked);
+        }
+        return;
+      }
+      if (raw.result?.kind === 'idle') {
+        const lastOutcome = await pairing.readLastPairingOutcome();
+        if (
+          lastOutcome &&
+          lastOutcome.device_code === session.start.device_code
+        ) {
+          applyStoredPairingOutcome(lastOutcome, onLinked);
+        }
+      }
+    },
+    [
+      applyStoredPairingOutcome,
+      handlePollOutcome,
+      pairing,
+      resolvedRuntimeMessaging,
+    ],
   );
 
   const loadBots = useCallback(async () => {
@@ -247,20 +385,29 @@ export function ExtensionPopup({
               setPairingStatusText(
                 'Resumed active pairing session. Waiting for approval on /link...',
               );
-              try {
-                void Promise.resolve(
-                  resolvedRuntimeMessaging.sendMessage({
-                    type: 'hugo.ext.pair_poll',
-                  }),
-                ).catch(() => undefined);
-              } catch {
-                // Background worker polls automatically on startup and storage changes.
+              if (!autoPoll) {
+                try {
+                  await requestBackgroundPoll(resumed, loadBots);
+                } catch {
+                  // Background worker polls automatically on startup and storage changes.
+                }
               }
             } else {
               setPairingStatusText(
                 'Resumed active pairing session. Checking approval status...',
               );
               await applyPollOutcome(resumed, loadBots);
+            }
+          } else {
+            const lastOutcome = await pairing.readLastPairingOutcome();
+            if (
+              lastOutcome &&
+              (lastOutcome.status === 'expired' ||
+                lastOutcome.status === 'refused' ||
+                lastOutcome.status === 'offline' ||
+                lastOutcome.status === 'error')
+            ) {
+              setPairingStatusText(lastOutcome.message);
             }
           }
           break;
@@ -295,7 +442,14 @@ export function ExtensionPopup({
           err instanceof Error ? err.message : 'Unable to reach HuGo bots.',
       });
     }
-  }, [applyPollOutcome, connection, pairing, resolvedRuntimeMessaging]);
+  }, [
+    applyPollOutcome,
+    autoPoll,
+    connection,
+    pairing,
+    requestBackgroundPoll,
+    resolvedRuntimeMessaging,
+  ]);
 
   useEffect(() => {
     void loadBots();
@@ -340,12 +494,21 @@ export function ExtensionPopup({
           });
         }
       }
+      if (
+        (areaName === 'session' || areaName === 'local') &&
+        STORAGE_KEYS.lastPairingOutcome in changes
+      ) {
+        const change = changes[STORAGE_KEYS.lastPairingOutcome];
+        if (isLastPairingOutcomeRecord(change?.newValue)) {
+          applyStoredPairingOutcome(change.newValue, loadBots);
+        }
+      }
     };
     resolvedStorageEvents.addListener(listener);
     return () => {
       resolvedStorageEvents.removeListener?.(listener);
     };
-  }, [loadBots, resolvedStorageEvents]);
+  }, [applyStoredPairingOutcome, loadBots, resolvedStorageEvents]);
 
   const handleStartPairing = useCallback(async () => {
     setPairingBusy(true);
@@ -372,8 +535,29 @@ export function ExtensionPopup({
     if (!pairingSession) {
       return;
     }
+    if (resolvedRuntimeMessaging) {
+      setPairingBusy(true);
+      try {
+        await requestBackgroundPoll(pairingSession, loadBots);
+      } catch (err) {
+        setPairingStatusText(
+          err instanceof Error
+            ? err.message
+            : 'Unable to check pairing status.',
+        );
+      } finally {
+        setPairingBusy(false);
+      }
+      return;
+    }
     await applyPollOutcome(pairingSession, loadBots);
-  }, [applyPollOutcome, loadBots, pairingSession]);
+  }, [
+    applyPollOutcome,
+    loadBots,
+    pairingSession,
+    requestBackgroundPoll,
+    resolvedRuntimeMessaging,
+  ]);
 
   const handleCancelPairing = useCallback(async () => {
     await pairing.cancelPairing();
@@ -389,13 +573,9 @@ export function ExtensionPopup({
     // extension runtime messaging channel is present so popup and background do
     // not race on the single-use device_code.
     if (resolvedRuntimeMessaging) {
-      try {
-        void Promise.resolve(
-          resolvedRuntimeMessaging.sendMessage({ type: 'hugo.ext.pair_poll' }),
-        ).catch(() => undefined);
-      } catch {
-        // Ignore transient wake errors; storage.onChanged reflects completion.
-      }
+      void requestBackgroundPoll(pairingSession, loadBots).catch(
+        () => undefined,
+      );
       return undefined;
     }
     const intervalMs = Math.max(
@@ -408,7 +588,14 @@ export function ExtensionPopup({
     return () => {
       globalThis.clearInterval(timer);
     };
-  }, [autoPoll, handlePollPairing, pairingSession, resolvedRuntimeMessaging]);
+  }, [
+    autoPoll,
+    handlePollPairing,
+    loadBots,
+    pairingSession,
+    requestBackgroundPoll,
+    resolvedRuntimeMessaging,
+  ]);
 
   const handleUnpair = useCallback(async () => {
     await pairing.unpair();
