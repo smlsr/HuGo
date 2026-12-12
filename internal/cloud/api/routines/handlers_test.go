@@ -28,6 +28,7 @@ import (
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	cloudlease "github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	cloudsched "github.com/hugo-ai/hugo/internal/routines/cloud"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
@@ -3004,4 +3005,418 @@ func TestBugbot7_DeleteRoutineCascadesAllChildTablesAtomically(t *testing.T) {
 	}
 	assertAllDeleted(rid2)
 	_ = ownerTok
+}
+
+// --- Round 2 Bugbot regression tests ---
+
+type externalSQLCommandsWrapper struct {
+	repo  *storedevices.CommandRepo
+	calls int
+}
+
+func (w *externalSQLCommandsWrapper) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	w.calls++
+	row, err := w.repo.Enqueue(ctx, deviceID, cmdType, storedevices.JSONB(payload))
+	if err != nil {
+		return ports.Command{}, err
+	}
+	return row.ToPortCommand(), nil
+}
+
+// TestBugbotR2_1_ExternalSQLCommandsBindToSingleConnTx verifies Round 2 defect #1:
+// Both WireApp (with non-nil a.Commands such as *lease.CommandRepoAdapter or another
+// external SQL ports.Commands) and direct NewHandler with *lease.CommandRepoAdapter
+// rebind tr.commands to txDevicesCommandAdapter on the active GORM transaction,
+// preventing single-connection SQLite deadlocks (SetMaxOpenConns(1)), preserving
+// transactional atomicity, and enforcing the revoked_at guard inside tx.
+func TestBugbotR2_1_ExternalSQLCommandsBindToSingleConnTx(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: false})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	sqlDB, err := fx.coreStore.DB().DB()
+	if err != nil {
+		t.Fatalf("coreStore.DB().DB(): %v", err)
+	}
+	if err := storedevices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("storedevices.MigrateSQLiteCloudTables: %v", err)
+	}
+
+	dStore, err := storedevices.NewStore(fx.coreStore.DB(), storedevices.DialectSQLite, storedevices.WithLogger(fx.logger), storedevices.WithClock(fx.clock))
+	if err != nil {
+		t.Fatalf("storedevices.NewStore: %v", err)
+	}
+
+	// Seed an active online device + bot lease, plus a revoked device for revocation rollback checks.
+	liveDevID := "01JDEVLIVE0000000000000001"
+	if err := dStore.Devices.Put(acmeCtx, storedevices.Device{
+		ID:        liveDevID,
+		AccountID: acmeAccountID,
+		Name:      "Single-Conn Desktop",
+		Kind:      storedevices.DeviceKindDesktop,
+		PublicKey: []byte("pk-live"),
+	}); err != nil {
+		t.Fatalf("seed live device: %v", err)
+	}
+	if err := dStore.BotLeases.Put(acmeCtx, storedevices.BotLease{
+		BotID:     atlasBotID,
+		AccountID: acmeAccountID,
+		DeviceID:  liveDevID,
+		Fence:     1,
+		ExpiresAt: fx.clock.Now().Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("seed live lease: %v", err)
+	}
+
+	revokedAt := fx.clock.Now().Add(-time.Minute)
+	revokedDevID := "01JDEVREVOKED0000000000009"
+	if err := dStore.Devices.Put(acmeCtx, storedevices.Device{
+		ID:        revokedDevID,
+		AccountID: acmeAccountID,
+		Name:      "Revoked Device",
+		Kind:      storedevices.DeviceKindDesktop,
+		PublicKey: []byte("pk-rev"),
+		RevokedAt: &revokedAt,
+	}); err != nil {
+		t.Fatalf("seed revoked device: %v", err)
+	}
+
+	// Clamp SQLite pool to ONE single open connection so any out-of-tx root-pool
+	// query inside txCoordinator.run deadlocks immediately until ctx timeout.
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+
+	ownerPrin := authzenforcer.Principal{Subject: authzenforcer.SubjectForUser(acmeOwnerID), AccountID: acmeAccountID}
+	runCRUDCycle := func(t *testing.T, h *routinesapi.Handler, prefix string, startCSeq int64) {
+		t.Helper()
+		opCtx, cancel := context.WithTimeout(ports.WithAccount(authzenforcer.WithPrincipal(ctx, ownerPrin), acmeAccountID), 5*time.Second)
+		defer cancel()
+
+		// CreateRoutine
+		cReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+			strings.NewReader(fmt.Sprintf(`{"name":%q,"instruction":"single conn check"}`, prefix+" Routine")))
+		cReq = cReq.WithContext(opCtx)
+		cRec := httptest.NewRecorder()
+		h.CreateRoutine(cRec, cReq, atlasBotID, gen.CreateRoutineParams{})
+		if cRec.Code != http.StatusOK {
+			t.Fatalf("%s create: expected 200, got %d (%s)", prefix, cRec.Code, cRec.Body.String())
+		}
+		cDTO := mustDecodeJSON[gen.Routine](t, cRec)
+		if cDTO.CommandSeq == nil || *cDTO.CommandSeq != startCSeq {
+			t.Fatalf("%s create command_seq = %v, want %d", prefix, cDTO.CommandSeq, startCSeq)
+		}
+		rid := *cDTO.Id
+
+		// UpdateRoutine
+		uReq := httptest.NewRequest(http.MethodPatch, "/api/v1/routines/"+rid,
+			strings.NewReader(fmt.Sprintf(`{"name":%q}`, prefix+" Routine v2")))
+		uReq = uReq.WithContext(opCtx)
+		uRec := httptest.NewRecorder()
+		h.UpdateRoutine(uRec, uReq, rid, gen.UpdateRoutineParams{})
+		if uRec.Code != http.StatusOK {
+			t.Fatalf("%s update: expected 200, got %d (%s)", prefix, uRec.Code, uRec.Body.String())
+		}
+		uDTO := mustDecodeJSON[gen.Routine](t, uRec)
+		if uDTO.CommandSeq == nil || *uDTO.CommandSeq != startCSeq+1 {
+			t.Fatalf("%s update command_seq = %v, want %d", prefix, uDTO.CommandSeq, startCSeq+1)
+		}
+
+		// RunRoutineNow
+		rReq := httptest.NewRequest(http.MethodPost, "/api/v1/routines/"+rid+"/run", strings.NewReader(`{}`))
+		rReq = rReq.WithContext(opCtx)
+		rRec := httptest.NewRecorder()
+		h.RunRoutineNow(rRec, rReq, rid, gen.RunRoutineNowParams{})
+		if rRec.Code != http.StatusOK {
+			t.Fatalf("%s run: expected 200, got %d (%s)", prefix, rRec.Code, rRec.Body.String())
+		}
+		rDTO := mustDecodeJSON[gen.Routine](t, rRec)
+		if rDTO.CommandSeq == nil || *rDTO.CommandSeq != startCSeq+2 {
+			t.Fatalf("%s run command_seq = %v, want %d", prefix, rDTO.CommandSeq, startCSeq+2)
+		}
+
+		// DeleteRoutine
+		dReq := httptest.NewRequest(http.MethodDelete, "/api/v1/routines/"+rid, nil)
+		dReq = dReq.WithContext(opCtx)
+		dRec := httptest.NewRecorder()
+		h.DeleteRoutine(dRec, dReq, rid, gen.DeleteRoutineParams{})
+		if dRec.Code != http.StatusNoContent {
+			t.Fatalf("%s delete: expected 204, got %d (%s)", prefix, dRec.Code, dRec.Body.String())
+		}
+	}
+
+	// Subtest A: WireApp with non-nil a.Commands = *lease.CommandRepoAdapter on SetMaxOpenConns(1).
+	t.Run("WireApp_with_lease_CommandRepoAdapter", func(t *testing.T) {
+		a := &app.App{
+			Config:   app.Config{Role: app.RoleAPI},
+			Repos:    app.NewRepos(),
+			Enforcer: fx.enforcer,
+			Commands: cloudlease.NewCommandAdapter(dStore.Commands),
+			Clock:    fx.clock,
+			Logger:   fx.logger,
+		}
+		a.Repos.Register("core.store", fx.coreStore)
+		routinesapi.WireApp(a)
+		rawH, ok := a.Repos.Lookup("routines.handler")
+		if !ok {
+			t.Fatalf("WireApp did not register routines.handler")
+		}
+		runCRUDCycle(t, rawH.(*routinesapi.Handler), "WireLeaseAdapter", 1)
+	})
+
+	// Subtest B: WireApp with an arbitrary external SQL ports.Commands wrapper on SetMaxOpenConns(1).
+	t.Run("WireApp_with_custom_external_SQL_wrapper", func(t *testing.T) {
+		wrapper := &externalSQLCommandsWrapper{repo: dStore.Commands}
+		a := &app.App{
+			Config:   app.Config{Role: app.RoleAPI},
+			Repos:    app.NewRepos(),
+			Enforcer: fx.enforcer,
+			Commands: wrapper,
+			Clock:    fx.clock,
+			Logger:   fx.logger,
+		}
+		a.Repos.Register("core.store", fx.coreStore)
+		routinesapi.WireApp(a)
+		rawH, ok := a.Repos.Lookup("routines.handler")
+		if !ok {
+			t.Fatalf("WireApp did not register routines.handler")
+		}
+		runCRUDCycle(t, rawH.(*routinesapi.Handler), "WireCustomSQL", 5)
+		if wrapper.calls != 0 {
+			t.Fatalf("expected WireApp tx to rebind onto txDevicesCommandAdapter without calling outer root-pool wrapper, got %d calls", wrapper.calls)
+		}
+	})
+
+	// Subtest C: Direct NewHandler with *lease.CommandRepoAdapter (no WireApp, SQLCommands unset)
+	//            verifying both single-conn tx execution AND revoked_at rollback guard.
+	t.Run("NewHandler_with_lease_CommandRepoAdapter_and_revoked_guard", func(t *testing.T) {
+		directH, err := routinesapi.NewHandler(routinesapi.Config{
+			Routines:  fx.routinesStore.Routines(),
+			Triggers:  fx.routinesStore.Triggers(),
+			Runs:      fx.routinesStore.Runs(),
+			Bots:      fx.botsStore.Bots(),
+			Workflows: fx.prodcapStore.RoutineWorkflows(),
+			Steps:     fx.prodcapStore.RoutineSteps(),
+			StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+			Tx:        fx.routinesStore,
+			Commands:  cloudlease.NewCommandAdapter(dStore.Commands),
+			Leases: routinesapi.NewDevicesLeaseResolver(routinesapi.DevicesLeaseConfig{
+				Leases:  dStore.BotLeases,
+				Devices: dStore.Devices,
+				Bots:    fx.botsStore.Bots(),
+				Clock:   fx.clock,
+			}),
+			Enforcer: fx.enforcer,
+			Clock:    fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		runCRUDCycle(t, directH, "DirectLeaseAdapter", 9)
+
+		// Verify txDevicesCommandAdapter enforces revoked_at guard and rolls back routine creation.
+		revokedH, err := routinesapi.NewHandler(routinesapi.Config{
+			Routines:  fx.routinesStore.Routines(),
+			Triggers:  fx.routinesStore.Triggers(),
+			Runs:      fx.routinesStore.Runs(),
+			Bots:      fx.botsStore.Bots(),
+			Workflows: fx.prodcapStore.RoutineWorkflows(),
+			Steps:     fx.prodcapStore.RoutineSteps(),
+			StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+			Tx:        fx.routinesStore,
+			Commands:  cloudlease.NewCommandAdapter(dStore.Commands),
+			Leases: routinesapi.LeaseResolverFunc(func(_ context.Context, _ string) (routinesapi.DeviceLease, error) {
+				return routinesapi.DeviceLease{DeviceID: revokedDevID, Fence: 1, Online: true}, nil
+			}),
+			Enforcer: fx.enforcer,
+			Clock:    fx.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler revoked: %v", err)
+		}
+		opCtx, cancel := context.WithTimeout(ports.WithAccount(authzenforcer.WithPrincipal(ctx, ownerPrin), acmeAccountID), 5*time.Second)
+		defer cancel()
+		beforePage, err := fx.routinesStore.Routines().List(opCtx, ports.ListOpts{Filter: map[string]string{"bot_id": atlasBotID}})
+		if err != nil {
+			t.Fatalf("list before revoked check: %v", err)
+		}
+		revReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+			strings.NewReader(`{"name":"Must Rollback On Revoked","instruction":"nope"}`))
+		revReq = revReq.WithContext(opCtx)
+		revRec := httptest.NewRecorder()
+		revokedH.CreateRoutine(revRec, revReq, atlasBotID, gen.CreateRoutineParams{})
+		if revRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("concurrently revoked device create: expected 503 bot_offline, got %d (%s)", revRec.Code, revRec.Body.String())
+		}
+		if p := mustDecodeJSON[httpx.Problem](t, revRec); p.Code != httpx.CodeBotOffline {
+			t.Fatalf("revoked device code = %q, want %q", p.Code, httpx.CodeBotOffline)
+		}
+		afterPage, err := fx.routinesStore.Routines().List(opCtx, ports.ListOpts{Filter: map[string]string{"bot_id": atlasBotID}})
+		if err != nil {
+			t.Fatalf("list after revoked check: %v", err)
+		}
+		if len(afterPage.Items) != len(beforePage.Items) {
+			t.Fatalf("routine was not rolled back on revoked device guard: before=%d after=%d", len(beforePage.Items), len(afterPage.Items))
+		}
+	})
+}
+
+// TestBugbotR2_2_LazyWebhookWiringWithoutStartupHasTable verifies Round 2 defect #2:
+//   - WireApp and NewHandler perform ZERO startup HasTable queries (safe for lazy DBs / pending migrations).
+//   - Deleting before webhook_endpoints exists succeeds and NEVER permanently caches false.
+//   - Creating webhook_endpoints AFTER NewHandler/WireApp construction (with FK -> routines(id))
+//     allows the SAME pre-constructed handlers to delete routines and cascade webhook_endpoints cleanly.
+func TestBugbotR2_2_LazyWebhookWiringWithoutStartupHasTable(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: false, withCommands: false})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	ownerPrin := authzenforcer.Principal{Subject: authzenforcer.SubjectForUser(acmeOwnerID), AccountID: acmeAccountID}
+	authCtx := ports.WithAccount(authzenforcer.WithPrincipal(ctx, ownerPrin), acmeAccountID)
+
+	// Ensure cloud devices tables exist for WireApp's lease resolver, while
+	// webhook_endpoints does NOT exist at handler construction time.
+	sqlDB, err := fx.coreStore.DB().DB()
+	if err != nil {
+		t.Fatalf("coreStore.DB().DB(): %v", err)
+	}
+	if err := storedevices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("storedevices.MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := fx.coreStore.DB().Exec("DROP TABLE IF EXISTS webhook_endpoints").Error; err != nil {
+		t.Fatalf("drop webhook_endpoints: %v", err)
+	}
+
+	// Construct BOTH a WireApp handler and a direct NewHandler BEFORE webhook_endpoints exists!
+	a := &app.App{
+		Config:   app.Config{Role: app.RoleAPI},
+		Repos:    app.NewRepos(),
+		Enforcer: fx.enforcer,
+		Clock:    fx.clock,
+		Logger:   fx.logger,
+	}
+	a.Repos.Register("core.store", fx.coreStore)
+	routinesapi.WireApp(a)
+	rawWired, ok := a.Repos.Lookup("routines.handler")
+	if !ok {
+		t.Fatalf("WireApp did not register routines.handler")
+	}
+	wiredH := rawWired.(*routinesapi.Handler)
+
+	directH, err := routinesapi.NewHandler(routinesapi.Config{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Bots:      fx.botsStore.Bots(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Enforcer:  fx.enforcer,
+		Clock:     fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	createOne := func(h *routinesapi.Handler, name string) string {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+			strings.NewReader(fmt.Sprintf(`{"name":%q,"instruction":"lazy webhook test"}`, name)))
+		req = req.WithContext(authCtx)
+		rec := httptest.NewRecorder()
+		h.CreateRoutine(rec, req, atlasBotID, gen.CreateRoutineParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create %s: expected 200, got %d (%s)", name, rec.Code, rec.Body.String())
+		}
+		return *mustDecodeJSON[gen.Routine](t, rec).Id
+	}
+	deleteOne := func(h *routinesapi.Handler, rid, label string) {
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/routines/"+rid, nil)
+		req = req.WithContext(authCtx)
+		rec := httptest.NewRecorder()
+		h.DeleteRoutine(rec, req, rid, gen.DeleteRoutineParams{})
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("delete %s (%s): expected 204, got %d (%s)", label, rid, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1. Delete via BOTH handlers while webhook_endpoints is STILL absent — must succeed
+	//    and MUST NOT cache false permanently!
+	preWiredID := createOne(wiredH, "Pre-Migration Wired")
+	deleteOne(wiredH, preWiredID, "pre-migration wired")
+	preDirectID := createOne(directH, "Pre-Migration Direct")
+	deleteOne(directH, preDirectID, "pre-migration direct")
+
+	// 2. Now run the migration creating webhook_endpoints with FK -> routines(id) AFTER construction!
+	if err := fx.coreStore.DB().Exec(`
+		CREATE TABLE webhook_endpoints (
+			id char(26) PRIMARY KEY,
+			account_id char(26) NOT NULL,
+			routine_id char(26) NOT NULL REFERENCES routines(id),
+			secret_hash text NOT NULL,
+			created_at timestamp NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create webhook_endpoints after construction: %v", err)
+	}
+	if err := fx.coreStore.DB().Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		t.Fatalf("enable PRAGMA foreign_keys: %v", err)
+	}
+
+	// 3. Create routines + webhook_endpoints rows and delete using the SAME pre-constructed handlers!
+	for _, tc := range []struct {
+		name string
+		h    *routinesapi.Handler
+	}{
+		{name: "Post-Migration Wired", h: wiredH},
+		{name: "Post-Migration Direct", h: directH},
+	} {
+		rid := createOne(tc.h, tc.name)
+		if err := fx.routinesStore.Webhooks().Put(acmeCtx, storeroutines.WebhookEndpoint{
+			ID:         storeroutines.NewULID(),
+			AccountID:  acmeAccountID,
+			RoutineID:  rid,
+			SecretHash: "sha256:post-migration-secret",
+			CreatedAt:  fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed webhook for %s: %v", tc.name, err)
+		}
+		deleteOne(tc.h, rid, tc.name)
+
+		var whCnt, rCnt int64
+		if err := fx.coreStore.DB().Table("webhook_endpoints").Where("routine_id = ?", rid).Count(&whCnt).Error; err != nil {
+			t.Fatalf("count webhooks %s: %v", tc.name, err)
+		}
+		if err := fx.coreStore.DB().Table("routines").Where("id = ?", rid).Count(&rCnt).Error; err != nil {
+			t.Fatalf("count routines %s: %v", tc.name, err)
+		}
+		if whCnt != 0 || rCnt != 0 {
+			t.Fatalf("%s left rows behind: webhooks=%d routines=%d", tc.name, whCnt, rCnt)
+		}
+	}
+
+	// 4. Verify WireApp and NewHandler issue ZERO SQL queries at construction time
+	//    (closing the underlying *sql.DB beforehand proves construction succeeds without touching DB).
+	lazyPath := filepath.Join(t.TempDir(), "lazy_startup_test.db")
+	lazyCore, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: lazyPath})
+	if err != nil {
+		t.Fatalf("open lazy corestore: %v", err)
+	}
+	lazySQL, err := lazyCore.DB().DB()
+	if err != nil {
+		t.Fatalf("lazy corestore DB(): %v", err)
+	}
+	if err := lazySQL.Close(); err != nil {
+		t.Fatalf("close lazy sql.DB before WireApp: %v", err)
+	}
+	lazyApp := &app.App{
+		Config:   app.Config{Role: app.RoleAPI},
+		Repos:    app.NewRepos(),
+		Enforcer: fx.enforcer,
+		Clock:    fx.clock,
+		Logger:   fx.logger,
+	}
+	lazyApp.Repos.Register("core.store", lazyCore)
+	routinesapi.WireApp(lazyApp)
+	if _, ok := lazyApp.Repos.Lookup("routines.handler"); !ok {
+		t.Fatalf("WireApp failed when DB was unreachable/closed at construction time (must perform zero startup DB I/O)")
+	}
 }

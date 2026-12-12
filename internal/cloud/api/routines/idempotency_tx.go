@@ -15,11 +15,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	cloudlease "github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
 	storebots "github.com/hugo-ai/hugo/internal/store/bots"
@@ -401,35 +403,40 @@ func isCacheableIdempotencyStatus(status int) bool {
 // --- Unified single-transaction coordinator across routines, prodcap, and devices ---
 
 type txRepos struct {
-	routines  ports.RoutineRepo[storeroutines.Routine]
-	triggers  ports.Repo[storeroutines.RoutineTrigger]
-	runs      RunRepo
-	items     ports.Repo[storeroutines.RoutineItem]
-	webhooks  ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
-	workflows WorkflowRepo
-	steps     ports.Repo[prodcapstore.RoutineStep]
-	stepRuns  ports.Repo[prodcapstore.RoutineStepRun]
-	commands  ports.Commands
+	routines          ports.RoutineRepo[storeroutines.Routine]
+	triggers          ports.Repo[storeroutines.RoutineTrigger]
+	runs              RunRepo
+	items             ports.Repo[storeroutines.RoutineItem]
+	webhooks          ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
+	webhooksAvailable func(context.Context) (bool, error)
+	workflows         WorkflowRepo
+	steps             ports.Repo[prodcapstore.RoutineStep]
+	stepRuns          ports.Repo[prodcapstore.RoutineStepRun]
+	commands          ports.Commands
 }
 
 type txCoordinator struct {
-	tx      ports.Tx
-	txDB    *gorm.DB
-	dialect storeroutines.Dialect
-	clock   ports.Clock
-	logger  *slog.Logger
-	base    txRepos
+	tx                 ports.Tx
+	txDB               *gorm.DB
+	dialect            storeroutines.Dialect
+	clock              ports.Clock
+	logger             *slog.Logger
+	base               txRepos
+	sqlCommands        bool
+	webhooksTableKnown *atomic.Bool
 }
 
-func newTxCoordinator(tx ports.Tx, clk ports.Clock, logger *slog.Logger, base txRepos) txCoordinator {
+func newTxCoordinator(tx ports.Tx, clk ports.Clock, logger *slog.Logger, base txRepos, sqlCommands bool) txCoordinator {
 	if clk == nil {
 		clk = ports.RealClock{}
 	}
 	tc := txCoordinator{
-		tx:     tx,
-		clock:  clk,
-		logger: logger,
-		base:   base,
+		tx:                 tx,
+		clock:              clk,
+		logger:             logger,
+		base:               base,
+		sqlCommands:        sqlCommands,
+		webhooksTableKnown: new(atomic.Bool),
 	}
 	if rStore, ok := tx.(*storeroutines.Store); ok && rStore != nil && rStore.DB() != nil {
 		tc.txDB = rStore.DB()
@@ -437,11 +444,69 @@ func newTxCoordinator(tx ports.Tx, clk ports.Clock, logger *slog.Logger, base tx
 		if tc.base.items == nil {
 			tc.base.items = rStore.Items()
 		}
-		if tc.base.webhooks == nil && rStore.DB().Migrator().HasTable(&storeroutines.WebhookEndpoint{}) {
+		// Wire webhooks lazily without issuing any startup HasTable query;
+		// existence is probed lazily inside the request transaction on delete
+		// and only true results are cached.
+		if tc.base.webhooks == nil {
 			tc.base.webhooks = rStore.Webhooks()
 		}
 	}
 	return tc
+}
+
+func shouldRebindSQLCommands(cmds ports.Commands, forceSQL bool) (bool, ports.Clock) {
+	if cmds == nil {
+		return false, nil
+	}
+	switch v := cmds.(type) {
+	case devicesCommandAdapter:
+		return true, v.clock
+	case *devicesCommandAdapter:
+		if v != nil {
+			return true, v.clock
+		}
+	case *cloudlease.CommandRepoAdapter:
+		if v != nil {
+			return true, nil
+		}
+	}
+	if sqlAware, ok := cmds.(interface{ SQLCommands() bool }); ok && sqlAware.SQLCommands() {
+		return true, nil
+	}
+	if forceSQL {
+		return true, nil
+	}
+	return false, nil
+}
+
+func (c txCoordinator) hasWebhooksTable(ctx context.Context, tx *gorm.DB) (bool, error) {
+	if c.webhooksTableKnown != nil && c.webhooksTableKnown.Load() {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var exists bool
+	switch c.dialect {
+	case storeroutines.DialectSQLite:
+		var count int64
+		if err := tx.WithContext(ctx).
+			Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", "webhook_endpoints").
+			Scan(&count).Error; err != nil {
+			return false, err
+		}
+		exists = count > 0
+	default:
+		if err := tx.WithContext(ctx).
+			Raw("SELECT to_regclass(?) IS NOT NULL", "webhook_endpoints").
+			Scan(&exists).Error; err != nil {
+			return false, err
+		}
+	}
+	if exists && c.webhooksTableKnown != nil {
+		c.webhooksTableKnown.Store(true)
+	}
+	return exists, nil
 }
 
 func (c txCoordinator) run(ctx context.Context, fn func(txCtx context.Context, r txRepos) error) error {
@@ -483,6 +548,9 @@ func (c txCoordinator) bindToGormTx(tx *gorm.DB) (txRepos, error) {
 	}
 	if _, ok := c.base.webhooks.(*storeroutines.WebhookEndpointRepo); ok {
 		bound.webhooks = rStore.Webhooks()
+		bound.webhooksAvailable = func(callCtx context.Context) (bool, error) {
+			return c.hasWebhooksTable(callCtx, tx)
+		}
 	}
 
 	_, wfIsProdcap := c.base.workflows.(*prodcapstore.RoutineWorkflowRepo)
@@ -511,19 +579,18 @@ func (c txCoordinator) bindToGormTx(tx *gorm.DB) (txRepos, error) {
 		}
 	}
 
-	if dca, ok := c.base.commands.(devicesCommandAdapter); ok {
+	if rebind, cmdClk := shouldRebindSQLCommands(c.base.commands, c.sqlCommands); rebind {
 		dDialect := storedevices.DialectPostgres
 		if c.dialect == storeroutines.DialectSQLite {
 			dDialect = storedevices.DialectSQLite
 		}
-		clk := dca.clock
-		if clk == nil {
-			clk = c.clock
+		if cmdClk == nil {
+			cmdClk = c.clock
 		}
 		bound.commands = txDevicesCommandAdapter{
 			tx:      tx,
 			dialect: dDialect,
-			clock:   clk,
+			clock:   cmdClk,
 		}
 	}
 
@@ -844,25 +911,35 @@ func deleteRoutineGraphTx(ctx context.Context, r txRepos, routineID string) erro
 
 	// 3. webhook_endpoints (FK -> routines.id; cloud Postgres)
 	if r.webhooks != nil {
-		cursor := ""
-		for {
-			page, err := r.webhooks.List(ctx, ports.ListOpts{
-				Cursor: cursor,
-				Limit:  ports.MaxPageLimit,
-				Filter: map[string]string{"routine_id": routineID},
-			})
+		hasTable := true
+		if r.webhooksAvailable != nil {
+			var err error
+			hasTable, err = r.webhooksAvailable(ctx)
 			if err != nil {
 				return err
 			}
-			for _, wh := range page.Items {
-				if err := r.webhooks.Delete(ctx, wh.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
+		}
+		if hasTable {
+			cursor := ""
+			for {
+				page, err := r.webhooks.List(ctx, ports.ListOpts{
+					Cursor: cursor,
+					Limit:  ports.MaxPageLimit,
+					Filter: map[string]string{"routine_id": routineID},
+				})
+				if err != nil {
 					return err
 				}
+				for _, wh := range page.Items {
+					if err := r.webhooks.Delete(ctx, wh.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
+						return err
+					}
+				}
+				if page.NextCursor == "" {
+					break
+				}
+				cursor = page.NextCursor
 			}
-			if page.NextCursor == "" {
-				break
-			}
-			cursor = page.NextCursor
 		}
 	}
 

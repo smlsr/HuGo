@@ -171,7 +171,7 @@ func newAppliers(cfg ApplierConfig) (*appliers, error) {
 		workflows: cfg.Workflows,
 		steps:     cfg.Steps,
 		stepRuns:  cfg.StepRuns,
-	})
+	}, false)
 	return &appliers{
 		routines:   cfg.Routines,
 		triggers:   cfg.Triggers,

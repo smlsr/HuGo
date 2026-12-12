@@ -150,6 +150,7 @@ type Config struct {
 	StepRuns              ports.Repo[prodcapstore.RoutineStepRun]
 	Tx                    ports.Tx
 	Commands              ports.Commands
+	SQLCommands           bool
 	Forwarder             ports.Forwarder
 	Leases                LeaseResolver
 	Bus                   ports.Bus
@@ -222,7 +223,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		stepRuns:  cfg.StepRuns,
 		commands:  cfg.Commands,
 	}
-	tc := newTxCoordinator(cfg.Tx, clk, logger, baseRepos)
+	tc := newTxCoordinator(cfg.Tx, clk, logger, baseRepos, cfg.SQLCommands)
 	return &Handler{
 		routines:         cfg.Routines,
 		triggers:         cfg.Triggers,
@@ -3002,11 +3003,16 @@ func WireApp(a *app.App) {
 	}
 
 	cmds := a.Commands
+	sqlCommands := false
 	var leases LeaseResolver
 	if dStore, dErr := storedevices.NewStore(core.DB(), dDialect, storedevices.WithLogger(a.Logger), storedevices.WithClock(a.Clock)); dErr == nil {
 		if cmds == nil {
 			cmds = devicesCommandAdapter{repo: dStore.Commands, clock: a.Clock}
 		}
+		// WireApp is always backed by core.DB(), so bind commands onto the
+		// active GORM transaction (even when a.Commands was pre-populated with
+		// *lease.CommandRepoAdapter or another SQL ports.Commands adapter).
+		sqlCommands = cmds != nil
 		var compReader ports.ComputerRepo[storecomputers.Computer]
 		if cStore != nil {
 			compReader = cStore.Computers()
@@ -3042,23 +3048,22 @@ func WireApp(a *app.App) {
 		auditor = authzenforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
-	var webhooksRepo ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
-	if core.DB().Migrator().HasTable(&storeroutines.WebhookEndpoint{}) {
-		webhooksRepo = rStore.Webhooks()
-	}
-
+	// Always wire rStore.Webhooks() lazily without issuing startup DB I/O;
+	// txCoordinator checks webhook_endpoints existence inside the request
+	// transaction on delete and caches only positive results.
 	handler, err := NewHandler(Config{
 		Routines:         rStore.Routines(),
 		Triggers:         rStore.Triggers(),
 		Runs:             rStore.Runs(),
 		Items:            rStore.Items(),
-		Webhooks:         webhooksRepo,
+		Webhooks:         rStore.Webhooks(),
 		Bots:             bStore.Bots(),
 		Workflows:        wfRepo,
 		Steps:            stepRepo,
 		StepRuns:         stepRunRepo,
 		Tx:               rStore,
 		Commands:         cmds,
+		SQLCommands:      sqlCommands,
 		Forwarder:        a.Forwarder,
 		Leases:           leases,
 		Bus:              a.Bus,
