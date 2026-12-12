@@ -94,12 +94,18 @@ jobs:
         with:
           version: 10
 
+      - name: Ensure pnpm store directory exists
+        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'
+        run: |
+          set -euo pipefail
+          mkdir -p "$(pnpm store path --silent)"
+
       - name: Set up Node.js 22
         if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.kind == 'infra' || inputs.segment == 'go-core'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ${{ (inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core') && 'pnpm' || '' }}
+          cache: ${{ inputs.kind == 'node' && 'pnpm' || '' }}
 
       - name: Set up Flutter and Dart SDK
         if: inputs.kind == 'flutter' || inputs.kind == 'contract' || inputs.segment == 'go-core'

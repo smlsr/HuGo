@@ -570,12 +570,23 @@ assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_g
     f"fast.yml cancel-in-progress mismatch: got {fast_conc.get('cancel-in-progress')!r}"
 )
 
-node_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up Node.js 22")
-pnpm_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up pnpm")
+steps = seg_wf["jobs"]["run"]["steps"]
+node_idx, node_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up Node.js 22")
+pnpm_idx, pnpm_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up pnpm")
+store_idx, store_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Ensure pnpm store directory exists")
 expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'"
-expected_node_cache = "${{ (" + expected_pnpm_cond + ") && 'pnpm' || '' }}"
+expected_node_cache = "${{ inputs.kind == 'node' && 'pnpm' || '' }}"
 assert pnpm_step.get("if") == expected_pnpm_cond, (
     f"Set up pnpm condition mismatch: got {pnpm_step.get('if')!r}, expected {expected_pnpm_cond!r}"
+)
+assert pnpm_idx < store_idx < node_idx, (
+    f"Ensure pnpm store directory exists must run between Set up pnpm ({pnpm_idx}) and Set up Node.js 22 ({node_idx}), got {store_idx}"
+)
+assert store_step.get("if") == expected_pnpm_cond, (
+    f"Ensure pnpm store directory exists condition mismatch: got {store_step.get('if')!r}, expected {expected_pnpm_cond!r}"
+)
+assert 'mkdir -p "$(pnpm store path --silent)"' in str(store_step.get("run", "")), (
+    f"Ensure pnpm store directory exists missing mkdir guard: {store_step.get('run')!r}"
 )
 assert node_step["with"].get("cache") == expected_node_cache, (
     f"setup-node cache mismatch: got {node_step['with'].get('cache')!r}, expected {expected_node_cache!r}"
@@ -593,20 +604,20 @@ pnpm_if_expr = str(pnpm_step.get("if", ""))
 node_cache_expr = str(node_step["with"].get("cache", ""))
 assert node_cache_expr.startswith("${{") and node_cache_expr.endswith("}}")
 node_cache_inner = node_cache_expr[3:-2].strip()
-for seg_name, seg_kind, want_pnpm in (
-    ("web", "node", True),
-    ("extension", "node", True),
-    ("openapi", "contract", True),
-    ("go-core", "go", True),
-    ("infra", "infra", False),
-    ("go-bot", "go", False),
-    ("flutter", "flutter", False),
-    ("spec", "spec", False),
+for seg_name, seg_kind, want_pnpm, want_cache in (
+    ("web", "node", True, True),
+    ("extension", "node", True, True),
+    ("openapi", "contract", True, False),
+    ("go-core", "go", True, False),
+    ("infra", "infra", False, False),
+    ("go-bot", "go", False, False),
+    ("flutter", "flutter", False, False),
+    ("spec", "spec", False, False),
 ):
     got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, seg_kind, seg_name))
     got_cache = _eval_gh_cond(node_cache_inner, seg_kind, seg_name)
     assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {seg_name} ({seg_kind}): got {got_pnpm}"
-    assert got_cache == ("pnpm" if want_pnpm else ""), (
+    assert got_cache == ("pnpm" if want_cache else ""), (
         f"setup-node cache eval mismatch for {seg_name} ({seg_kind}): got {got_cache!r}"
     )
 
