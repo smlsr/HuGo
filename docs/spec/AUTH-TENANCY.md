@@ -160,3 +160,25 @@ Fake IdP in `hugo-fakes` (`/fake/idp`, `cmd/hugo-fakes/idp/idp.go`) with one sub
 ## 7. Open item
 
 `ssokit` was not attached to this pack and is not reachable from the build workspace. `HUGO/reference/ssokit/` holds a placeholder note. Before AUTH-SSOKIT-DEP starts: copy the kit unchanged into `HUGO/reference/ssokit/`, run `go test ./...` there, and confirm the eight `link.Directory` and four `provider.Store` method names match this page (GAP G-001).
+
+## 8. Planned CR-009 Casbin policy rows & public operations (`D-051..D-058`)
+
+Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and enforced on the corresponding Wave 11..13 OpenAPI operations:
+
+| Object (`obj`) | Action (`act`) | owner | admin | member | approver | viewer | platform_operator | Planned operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `research` | `read` | allow | allow | allow | allow | allow | deny | listResearchBundles, getResearchBundle, exportResearchArtifact |
+| `research` | `write` | allow | allow | allow | deny | deny | deny | createResearchBundle, cancelResearchBundle |
+| `storage` | `read` | allow | allow | allow | allow | allow | deny | getStorageSummary, listStorageObjects |
+| `storage` | `write` | allow | allow | allow | deny | deny | deny | pinStorageObject, unpinStorageObject, clearLocalCache |
+| `storage` | `admin` | allow | allow | deny | deny | deny | deny | putStoragePolicy |
+| `integration_policy` | `read` | allow | allow | allow | allow | allow | deny | listTop20Integrations, listKnownDirectory, listDomainPolicies |
+| `integration_policy` | `write` | allow | allow | deny | deny | deny | deny | discoverDomainIntegrations, decideDiscoveredIntegration (owner/admin only, matching MCP server install governance) |
+| `integration_policy` | `admin` | allow | allow | deny | deny | deny | deny | putDomainRoutingPolicy (including `force_browser` / `denied_connectors`) |
+| `mfa_policy` | `read` | allow | allow | allow | allow | deny | deny | listMFASitePolicies |
+| `mfa_policy` | `admin` | allow | allow | deny | deny | deny | deny | putMFASitePolicy |
+| `signin` | `write` | allow | allow | allow | allow | deny | deny | submitSignInMFACode (`POST /api/v1/sign-in-requests/{requestId}/mfa-code`) |
+| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putClientVersionPolicy, putKnownDirectoryEntry |
+
+Planned public operation (`security: []`):
+- `getClientVersionPolicy` (`GET /api/v1/client/version-policy`) — `x-public-reason`: clients must inspect minimum supported version and force-update links before authentication or when an outdated client receives `426`.

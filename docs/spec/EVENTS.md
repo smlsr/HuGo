@@ -63,3 +63,14 @@ These event types will be added to `api/asyncapi/events.v1.yaml` and promoted in
 - `browser.backend.failover` (publisher: bot/router; min data: `bot_id`, `from_backend`, `to_backend`, `reason`) — emitted when an ordered `backend_order[]` fails over (e.g., `browserbase-mcp` → `kernel-mcp` on 429/unavailable) or queues because a `local_only` host is offline.
 - `browser.backend.health` (publisher: cloud/bot; min data: `backend_id`, `backend_kind`, `health`) — emitted when a backend health probe transitions state.
 - `signin.requested` (additive fields in `BRW-SIGNIN`: `handoff_mode`, `backend_kind`, `live_view_available`) — extends the existing sign-in handoff event so `S07 Live computer` knows whether to open `box_screencast`, `provider_live_view`, or `local_host_window` (never putting the signed `live_view_url` token in the broadcast event payload; clients fetch it over authenticated `takeOverSignIn`).
+
+## Planned product-capability events (`CR-009`, `D-051..D-058`)
+
+Added to `api/asyncapi/events.v1.yaml` and regenerated via `make gen` by their owning `CAP-*` tickets in Wave 11..13 (never carrying secrets, OTP/TOTP digits, passwords, or raw tokens):
+
+- `client.update.required` (`CAP-UPDATE-GATE`): publisher `cloud`; emitted when HTTP `426` or WS close `4426` triggers a mandatory client update; min data `platform`, `current_version`, `min_supported_version`.
+- `research.bundle.created`, `research.bundle.progress`, `research.bundle.completed`, `research.bundle.failed` (`CAP-RESEARCH-GATHERER`): publisher `bot` or `cloud`; emitted across the Research Mode Gatherer lifecycle; min data `bundle_id`, `status`, `sources_count`, `sub_questions_done`, `artifact_format`.
+- `routine.dag.started`, `routine.step.state_changed`, `routine.dag.briefing_compiled` (`CAP-RTN-ORCHESTRATOR`): publisher `bot` or `cloud`; emitted across multi-step Routine DAG waves and final briefing synthesis; min data `routine_id`, `fire_id`, `step_key`, `status`, `attempt`.
+- `mfa.challenge.detected`, `mfa.totp.injected`, `mfa.otp.matched`, `mfa.hitl.requested`, `mfa.hitl.submitted`, `mfa.attempt_cap_reached` (`CAP-MFA-BROKER`): publisher `bot` or `cloud`; emitted across the 4-layer MFA/2FA/Passkey broker lifecycle (strictly metadata; zero OTP/TOTP digits or secret values).
+- `storage.cache.evicted`, `storage.cache.cleared`, `storage.policy.updated` (`CAP-STORAGE-CORE`): publisher `bot` or `cloud`; emitted when local cache eviction, safe clear, or storage tier policy updates occur; min data `device_id`, `category`, `freed_bytes`, `remaining_bytes`, `protected_auth_profiles_untouched`.
+- `integration.discovered`, `integration.consent.decided`, `integration.policy.updated`, `integration.route.forced_browser` (`CAP-MCP-DISCOVERY`): publisher `bot` or `cloud`; emitted on multi-protocol discovery, admin consent decision, domain policy change, or explicit `force_browser` routing; min data `domain`, `protocol`, `connector_id`, `routing_mode`, `decision`.
