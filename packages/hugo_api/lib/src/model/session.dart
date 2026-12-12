@@ -1,0 +1,229 @@
+//
+// AUTO-GENERATED FILE, DO NOT MODIFY!
+//
+
+// ignore_for_file: unused_element
+import 'package:copy_with_extension/copy_with_extension.dart';
+import 'package:json_annotation/json_annotation.dart';
+
+part 'session.g.dart';
+
+
+@CopyWith()
+@JsonSerializable(
+  checked: true,
+  createToJson: true,
+  disallowUnrecognizedKeys: false,
+  explicitToJson: true,
+)
+class Session {
+  /// Returns a new [Session] instance.
+  Session({
+
+     this.sessionId,
+
+     this.accessToken,
+
+     this.refreshToken,
+
+     this.tokenType,
+
+     this.expiresIn,
+
+     this.expiresAt,
+
+     this.accountId,
+
+     this.accountSlug,
+
+     this.userId,
+
+     this.email,
+
+     this.displayName,
+  });
+
+      /// Canonical session ULID (`sid` claim in the access JWT).
+  @JsonKey(
+    
+    name: r'session_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? sessionId;
+
+
+
+      /// Signed 15-minute EdDSA access JWT (`Bearer` credential).
+  @JsonKey(
+    
+    name: r'access_token',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? accessToken;
+
+
+
+      /// Rotating opaque refresh token stored SHA-256 hashed in `sessions`.
+  @JsonKey(
+    
+    name: r'refresh_token',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? refreshToken;
+
+
+
+      /// HTTP Authorization scheme (`Bearer`).
+  @JsonKey(
+    
+    name: r'token_type',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? tokenType;
+
+
+
+      /// Access token lifetime in seconds (`900`).
+  @JsonKey(
+    
+    name: r'expires_in',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? expiresIn;
+
+
+
+      /// UTC RFC 3339 timestamp when `access_token` expires.
+  @JsonKey(
+    
+    name: r'expires_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? expiresAt;
+
+
+
+      /// Canonical active tenant account ULID (`acct` claim in the access JWT).
+  @JsonKey(
+    
+    name: r'account_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? accountId;
+
+
+
+      /// Active tenant account slug (e.g. `acme`).
+  @JsonKey(
+    
+    name: r'account_slug',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? accountSlug;
+
+
+
+      /// Canonical user ULID.
+  @JsonKey(
+    
+    name: r'user_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? userId;
+
+
+
+      /// Authenticated user e-mail address.
+  @JsonKey(
+    
+    name: r'email',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? email;
+
+
+
+      /// Optional human-readable display name.
+  @JsonKey(
+    
+    name: r'display_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? displayName;
+
+
+
+
+
+    @override
+    bool operator ==(Object other) => identical(this, other) || other is Session &&
+      other.sessionId == sessionId &&
+      other.accessToken == accessToken &&
+      other.refreshToken == refreshToken &&
+      other.tokenType == tokenType &&
+      other.expiresIn == expiresIn &&
+      other.expiresAt == expiresAt &&
+      other.accountId == accountId &&
+      other.accountSlug == accountSlug &&
+      other.userId == userId &&
+      other.email == email &&
+      other.displayName == displayName;
+
+    @override
+    int get hashCode =>
+        sessionId.hashCode +
+        accessToken.hashCode +
+        refreshToken.hashCode +
+        tokenType.hashCode +
+        expiresIn.hashCode +
+        expiresAt.hashCode +
+        accountId.hashCode +
+        accountSlug.hashCode +
+        userId.hashCode +
+        email.hashCode +
+        displayName.hashCode;
+
+  factory Session.fromJson(Map<String, dynamic> json) => _$SessionFromJson(json);
+
+  Map<String, dynamic> toJson() => _$SessionToJson(this);
+
+  @override
+  String toString() {
+    return toJson().toString();
+  }
+
+}
+

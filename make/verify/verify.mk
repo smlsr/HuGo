@@ -10,6 +10,7 @@ VERIFY_ALLOW_PLANNED ?= 0
 VERIFY_DATA_JSON ?=
 VERIFY_SKIP_PLAYWRIGHT ?= 0
 VERIFY_SKIP_API ?= 0
+VERIFY_SKIP_CLEAN_LOGS ?= 0
 
 .PHONY: verify verify-smoke
 
@@ -78,8 +79,13 @@ verify-smoke: check-go ## Run smoke verification (all 11 seeded persona logins +
 	fi; \
 	verify_rc=0; \
 	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	clean_logs_rc=0; \
+	if [ "$(VERIFY_SKIP_CLEAN_LOGS)" != "1" ] && [ -z "$(AREA)" ] && [ -z "$(SHARD)" ]; then \
+		ENV="$$env_name" HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" python3 scripts/stack/clean_logs_check.py --env="$$env_name" --verify-report="$$out_dir/report.json" || clean_logs_rc=$$?; \
+	fi; \
 	rm -rf "$$pw_json" "$$pw_artifacts"; \
-	exit "$$verify_rc"
+	if [ "$$verify_rc" -ne 0 ]; then exit "$$verify_rc"; fi; \
+	exit "$$clean_logs_rc"
 
 verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutter|<tag>] [SHARD=i/n] -> verification/report.{json,html}
 	@set -euo pipefail; \
@@ -170,5 +176,10 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 	fi; \
 	verify_rc=0; \
 	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	clean_logs_rc=0; \
+	if [ "$(VERIFY_SKIP_CLEAN_LOGS)" != "1" ] && [ -z "$(AREA)" ] && [ -z "$(SHARD)" ]; then \
+		ENV="$$env_name" HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" python3 scripts/stack/clean_logs_check.py --env="$$env_name" --verify-report="$$out_dir/report.json" || clean_logs_rc=$$?; \
+	fi; \
 	rm -rf "$$pw_json" "$$pw_artifacts"; \
-	exit "$$verify_rc"
+	if [ "$$verify_rc" -ne 0 ]; then exit "$$verify_rc"; fi; \
+	exit "$$clean_logs_rc"

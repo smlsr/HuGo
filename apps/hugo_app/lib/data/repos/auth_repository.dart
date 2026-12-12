@@ -33,6 +33,10 @@ class AuthRepository {
   final void Function(String accountId)? onAccountChanged;
   final DateTime Function() _clock;
 
+  Map<String, Object?> _sessionToMap(Session? session) => session == null
+      ? const <String, Object?>{}
+      : Map<String, Object?>.from(session.toJson());
+
   Future<Map<String, Object?>> login(
     Map<String, Object?> requestBody, {
     String? idempotencyKey,
@@ -42,7 +46,7 @@ class AuthRepository {
         requestBody: requestBody,
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
-      final data = resp.data ?? const <String, Object?>{};
+      final data = _sessionToMap(resp.data);
       await _storeTokensIfPresent(data);
       return data;
     } on DioException catch (err) {
@@ -59,7 +63,7 @@ class AuthRepository {
         requestBody: requestBody,
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
-      final data = resp.data ?? const <String, Object?>{};
+      final data = _sessionToMap(resp.data);
       await _storeTokensIfPresent(data);
       return data;
     } on DioException catch (err) {
@@ -81,10 +85,10 @@ class AuthRepository {
     }
     try {
       final resp = await _authApi.refreshSession(
-        requestBody: <String, Object?>{'refresh_token': tokenToUse},
+        refreshSessionRequest: RefreshSessionRequest(refreshToken: tokenToUse),
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
-      final data = resp.data ?? const <String, Object?>{};
+      final data = _sessionToMap(resp.data);
       await _storeTokensIfPresent(data, previous: current);
       return data;
     } on DioException catch (err) {
@@ -159,7 +163,7 @@ class AuthRepository {
   Future<Map<String, Object?>> ssoStart() async {
     try {
       final resp = await _authApi.ssoStart();
-      return resp.data ?? const <String, Object?>{};
+      return _sessionToMap(resp.data);
     } on DioException catch (err) {
       throw HugoApiException.fromDio(err);
     }
@@ -168,7 +172,7 @@ class AuthRepository {
   Future<Map<String, Object?>> ssoCallback() async {
     try {
       final resp = await _authApi.ssoCallback();
-      final data = resp.data ?? const <String, Object?>{};
+      final data = _sessionToMap(resp.data);
       await _storeTokensIfPresent(data);
       return data;
     } on DioException catch (err) {

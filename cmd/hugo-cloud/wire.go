@@ -6,18 +6,25 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
+	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
+	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
+	conversationsapi "github.com/hugo-ai/hugo/internal/cloud/api/conversations"
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
@@ -71,6 +78,8 @@ func init() {
 	register(modelprofiles.WireCloud)
 	register(corestore.WireApp)
 	register(authproviders.WireApp)
+	register(provideradmin.WireApp)
+	register(authweb.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
 	register(vault.WireCloud)
@@ -92,4 +101,9 @@ func init() {
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
+	register(conversationsapi.WireApp)
+	register(apisignin.WireApp)
+	register(cloudchannels.WireApp)
+	register(assignments.WireApp)
+	register(computerctl.WireApp)
 }

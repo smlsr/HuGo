@@ -760,9 +760,8 @@ cases:
 - operationId: openComputerScreen
   method: GET
   path: /api/v1/computers/{computerId}/screen
-  allow: *id006
+  allow: *id003
   deny:
-  - viewer
   - approver
   cross_tenant: '404'
 - operationId: openComputerTerminal
@@ -841,6 +840,37 @@ cases:
   path: /api/v1/sign-in-requests/{requestId}/cancel
   allow: *id005
   deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: submitSignInMFACode
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/mfa-code
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: '404'
+- operationId: listMFASitePolicies
+  method: GET
+  path: /api/v1/mfa/site-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: n/a
+- operationId: putMFASitePolicy
+  method: PUT
+  path: /api/v1/mfa/site-policies
+  allow: *id002
+  deny:
+  - member
   - viewer
   - approver
   cross_tenant: '404'
@@ -1300,6 +1330,292 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getPlatformMaintenance
+  method: GET
+  path: /api/v1/platform/maintenance
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformMaintenance
+  method: PUT
+  path: /api/v1/platform/maintenance
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformAdmins
+  method: GET
+  path: /api/v1/platform/admins
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformAdmin
+  method: POST
+  path: /api/v1/platform/admins
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: updatePlatformAdmin
+  method: PATCH
+  path: /api/v1/platform/admins/{adminId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: removePlatformAdmin
+  method: DELETE
+  path: /api/v1/platform/admins/{adminId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformSecrets
+  method: GET
+  path: /api/v1/platform/secrets
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createPlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: rotatePlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets/{secretId}/rotate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: revokePlatformSecret
+  method: POST
+  path: /api/v1/platform/secrets/{secretId}/revoke
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformOtelStatus
+  method: GET
+  path: /api/v1/platform/otel/status
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformOtelConfig
+  method: GET
+  path: /api/v1/platform/otel/config
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformOtelConfig
+  method: PUT
+  path: /api/v1/platform/otel/config
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: validatePlatformOtelConfig
+  method: POST
+  path: /api/v1/platform/otel/validate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: reloadPlatformOtelConfig
+  method: POST
+  path: /api/v1/platform/otel/reload
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: restartPlatformOtel
+  method: POST
+  path: /api/v1/platform/otel/restart
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformBifrostStatus
+  method: GET
+  path: /api/v1/platform/bifrost/status
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getPlatformBifrostConfig
+  method: GET
+  path: /api/v1/platform/bifrost/config
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformBifrostConfig
+  method: PUT
+  path: /api/v1/platform/bifrost/config
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: validatePlatformBifrostConfig
+  method: POST
+  path: /api/v1/platform/bifrost/validate
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: reloadPlatformBifrostConfig
+  method: POST
+  path: /api/v1/platform/bifrost/reload
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: restartPlatformBifrost
+  method: POST
+  path: /api/v1/platform/bifrost/restart
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlatformBifrostProviders
+  method: GET
+  path: /api/v1/platform/bifrost/providers
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlatformBifrostProviderSecret
+  method: PUT
+  path: /api/v1/platform/bifrost/providers/{providerId}/secret
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: revokePlatformBifrostProviderSecret
+  method: POST
+  path: /api/v1/platform/bifrost/providers/{providerId}/revoke
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: testPlatformBifrostProvider
+  method: POST
+  path: /api/v1/platform/bifrost/providers/{providerId}/test
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
 - operationId: openTunnel
   method: GET
   path: /api/v1/tunnel
@@ -1453,6 +1769,50 @@ cases:
   method: PUT
   path: /api/v1/credentials/{credentialId}/grants
   allow: *id014
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listAssignments
+  method: GET
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createAssignment
+  method: POST
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getAssignment
+  method: GET
+  path: /api/v1/assignments/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: cancelAssignment
+  method: POST
+  path: /api/v1/assignments/{id}/cancel
+  allow:
+  - owner
+  - admin
+  - member
   deny:
   - viewer
   - approver

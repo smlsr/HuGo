@@ -4,8 +4,9 @@
     tags:
     - signin
     summary: List sign in requests
+    description: Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SIGNIN
     security:
     - session: []
@@ -16,6 +17,29 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: bot_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: computer_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: status
+      in: query
+      schema:
+        type: string
+        enum:
+        - pending
+        - taken_over
+        - finished
+        - cancelled
+    - name: site
+      in: query
+      schema:
+        type: string
     responses:
       '200':
         description: OK
@@ -38,7 +62,17 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000010
+                bot_id: 01J00000000000000000000002
+                computer_id: 01J00000000000000000000003
+                site: accounts.example.test
+                reason: Login verification required
+                status: pending
+                handoff_mode: provider_live_view
+                backend_kind: browserbase-mcp
+                live_view_expires_at: '2026-12-12T15:30:00Z'
+                created_at: '2026-12-12T15:15:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +97,9 @@
     tags:
     - signin
     summary: Take over sign in
+    description: Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SIGNIN
     security:
     - session: []
@@ -84,9 +119,9 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SignInTakeOverInput'
+          example:
+            handoff_mode: provider_live_view
     responses:
       '200':
         description: OK
@@ -99,7 +134,19 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/SignInRequest'
-            example: {}
+            example:
+              id: 01J00000000000000000000010
+              bot_id: 01J00000000000000000000002
+              computer_id: 01J00000000000000000000003
+              site: accounts.example.test
+              reason: Login verification required
+              status: taken_over
+              handoff_mode: provider_live_view
+              backend_kind: browserbase-mcp
+              live_view_url: https://live.browserbase.example.test/sessions/sess_123?sig=shortlived
+              live_view_expires_at: '2026-12-12T15:30:00Z'
+              takeover_holder: user:01J00000000000000000000001
+              created_at: '2026-12-12T15:15:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -124,8 +171,9 @@
     tags:
     - signin
     summary: Finish sign in
+    description: Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SIGNIN
     security:
     - session: []
@@ -145,9 +193,9 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SignInFinishInput'
+          example:
+            note: Signed in and verified session
     responses:
       '200':
         description: OK
@@ -160,7 +208,35 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/SignInRequest'
-            example: {}
+            example:
+              id: 01J00000000000000000000010
+              bot_id: 01J00000000000000000000002
+              computer_id: 01J00000000000000000000003
+              site: accounts.example.test
+              status: finished
+              handoff_mode: provider_live_view
+              backend_kind: browserbase-mcp
+              created_at: '2026-12-12T15:15:00Z'
+      '202':
+        description: Accepted (bot offline; `signin.finish` command durably queued)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SignInRequest'
+            example:
+              id: 01J00000000000000000000010
+              bot_id: 01J00000000000000000000002
+              computer_id: 01J00000000000000000000003
+              site: accounts.example.test
+              status: finished
+              queued: true
+              command_cseq: 42
+              created_at: '2026-12-12T15:15:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -185,8 +261,9 @@
     tags:
     - signin
     summary: Cancel sign in
+    description: Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SIGNIN
     security:
     - session: []
@@ -206,9 +283,9 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SignInCancelInput'
+          example:
+            reason: Cancelled by user
     responses:
       '200':
         description: OK
@@ -221,7 +298,259 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/SignInRequest'
-            example: {}
+            example:
+              id: 01J00000000000000000000010
+              bot_id: 01J00000000000000000000002
+              computer_id: 01J00000000000000000000003
+              site: accounts.example.test
+              status: cancelled
+              created_at: '2026-12-12T15:15:00Z'
+      '202':
+        description: Accepted (bot offline; `signin.cancel` command durably queued)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SignInRequest'
+            example:
+              id: 01J00000000000000000000010
+              bot_id: 01J00000000000000000000002
+              computer_id: 01J00000000000000000000003
+              site: accounts.example.test
+              status: cancelled
+              queued: true
+              command_cseq: 43
+              created_at: '2026-12-12T15:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/sign-in-requests/{requestId}/mfa-code:
+  post:
+    operationId: submitSignInMFACode
+    tags:
+    - signin
+    summary: Submit ephemeral MFA code for sign-in request
+    description: Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SIGNIN
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: signin
+      act: write
+    parameters:
+    - name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SignInMFACodeInput'
+          example:
+            code: '000000'
+            challenge_id: 01J00000000000000000000010
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SignInMFACodeResult'
+            example:
+              request_id: 01J00000000000000000000010
+              strategy: hitl_quick_entry
+              accepted: true
+              attempt: 1
+              attempts_remaining: 2
+              expires_at: '2026-12-12T15:16:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/mfa/site-policies:
+  get:
+    operationId: listMFASitePolicies
+    tags:
+    - signin
+    summary: List per-site MFA policies
+    description: Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SIGNIN
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: mfa_policy
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: domain
+      in: query
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/MFASitePolicy'
+                next_cursor:
+                  type: string
+            example:
+              items:
+              - id: 01J00000000000000000000020
+                domain: accounts.example.test
+                prefer_local_host_profile: true
+                has_vault_totp: true
+                vault_totp_secret_id: 01J00000000000000000000030
+                allow_mail_otp_match: true
+                allow_sms_otp_match: false
+                otp_sender_allowlist:
+                - security@example.test
+                otp_window_sec: 120
+                max_attempts: 3
+                updated_at: '2026-12-12T15:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putMFASitePolicy
+    tags:
+    - signin
+    summary: Upsert per-site MFA policy
+    description: Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SIGNIN
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: mfa_policy
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/MFASitePolicyInput'
+          example:
+            domain: accounts.example.test
+            prefer_local_host_profile: true
+            vault_totp_secret_id: 01J00000000000000000000030
+            allow_mail_otp_match: true
+            allow_sms_otp_match: false
+            otp_sender_allowlist:
+            - security@example.test
+            otp_window_sec: 120
+            max_attempts: 3
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/MFASitePolicy'
+            example:
+              id: 01J00000000000000000000020
+              domain: accounts.example.test
+              prefer_local_host_profile: true
+              has_vault_totp: true
+              vault_totp_secret_id: 01J00000000000000000000030
+              allow_mail_otp_match: true
+              allow_sms_otp_match: false
+              otp_sender_allowlist:
+              - security@example.test
+              otp_window_sec: 120
+              max_attempts: 3
+              updated_at: '2026-12-12T15:15:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
