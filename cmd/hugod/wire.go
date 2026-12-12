@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/bot/service"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
@@ -44,6 +45,7 @@ func init() {
 	register(localapi.Wire)
 	register(browserrouter.Wire)
 	register(xai.Wire)
+	register(selection.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
 }

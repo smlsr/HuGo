@@ -1841,6 +1841,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/top20": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List top-20 integration templates */
+        get: operations["listTop20Integrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List known connector directory entries */
+        get: operations["listKnownDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discover integration candidates for a domain */
+        post: operations["discoverDomainIntegrations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/discover/{id}:decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record explicit decision for a discovered integration */
+        post: operations["decideDiscoveredIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/domain-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List domain integration routing policies */
+        get: operations["listDomainPolicies"];
+        /** Put domain integration routing policy */
+        put: operations["putDomainRoutingPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mcp/gateway": {
         parameters: {
             query?: never;
@@ -2240,7 +2326,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List inference models */
+        /**
+         * List inference models
+         * @description Returns enabled platform-managed HUGO Inference catalog entries from `price_list`, including logical aliases (`hugo/fast`, `hugo/smart`), pinned provider models (including `xai`), capabilities, and micro-dollar rates.
+         */
         get: operations["listInferenceModels"];
         put?: never;
         post?: never;
@@ -2259,7 +2348,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create chat completion */
+        /**
+         * Create chat completion
+         * @description OpenAI-compatible platform-managed chat completions proxy routed via Bifrost with the caller account's virtual key. Enforces Casbin (`inference:use`), per-account and per-key rate limits, monthly budget and prepaid credit reservation, unbuffered SSE streaming or JSON passthrough, and exact usage settlement even on client disconnect. Rejects tenant BYOK credential injection and `local:*` model references.
+         */
         post: operations["createChatCompletion"];
         delete?: never;
         options?: never;
@@ -2276,7 +2368,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create response */
+        /**
+         * Create response
+         * @description OpenAI Responses API compatible platform-managed inference proxy routed via Bifrost with prepaid credit reservation, SSE or JSON passthrough, and exact usage settlement.
+         */
         post: operations["createResponse"];
         delete?: never;
         options?: never;
@@ -2293,7 +2388,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create embedding */
+        /**
+         * Create embedding
+         * @description OpenAI-compatible platform-managed embeddings proxy routed via Bifrost with prepaid credit reservation and exact usage settlement.
+         */
         post: operations["createEmbedding"];
         delete?: never;
         options?: never;
@@ -2898,6 +2996,106 @@ export interface components {
         /** @description ScimResource: fields are completed by the owning ticket before code (rule 18). */
         ScimResource: {
             [key: string]: unknown;
+        };
+        /** @description RFC 7643 §3.1 SCIM 2.0 resource metadata. */
+        ScimMeta: {
+            /** @description SCIM resource type name (e.g. `User`). */
+            resourceType: string;
+            /**
+             * Format: date-time
+             * @description UTC creation timestamp.
+             */
+            created?: string;
+            /**
+             * Format: date-time
+             * @description UTC last-modified timestamp.
+             */
+            lastModified?: string;
+            /** @description Canonical SCIM resource location path. */
+            location?: string;
+        };
+        /** @description RFC 7643 §4.1.1 structured user name components. */
+        ScimName: {
+            formatted?: string;
+            givenName?: string;
+            familyName?: string;
+        };
+        /** @description RFC 7643 §4.1.2 multi-valued SCIM email address entry. */
+        ScimEmail: {
+            value: string;
+            type?: string;
+            primary?: boolean;
+        };
+        /** @description RFC 7643 §4.1 SCIM 2.0 User resource backed by `users` and `memberships` (AUTH-SCIM-USERS). */
+        ScimUser: {
+            /** @description SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:User`). */
+            schemas: string[];
+            /** @description Canonical user ULID. */
+            id: string;
+            /** @description Optional bound IdP subject identifier when set. */
+            externalId?: string;
+            /** @description Normalized lowercase user email identifier. */
+            userName: string;
+            /** @description Human-readable display name. */
+            displayName?: string;
+            name?: components["schemas"]["ScimName"];
+            emails?: components["schemas"]["ScimEmail"][];
+            /** @description Whether the user account is active (`status == "active"`). */
+            active: boolean;
+            meta?: components["schemas"]["ScimMeta"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Users. */
+        ScimUserListResponse: {
+            /** @description SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`). */
+            schemas: string[];
+            totalResults: number;
+            startIndex: number;
+            itemsPerPage: number;
+            Resources: components["schemas"]["ScimUser"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7643 §4.1 SCIM 2.0 User creation payload accepted by `POST /scim/v2/Users` (parsed via `ssokit/scim.Flatten`). */
+        ScimUserCreateRequest: {
+            schemas?: string[];
+            externalId?: string;
+            userName?: string;
+            displayName?: string;
+            name?: components["schemas"]["ScimName"];
+            emails?: components["schemas"]["ScimEmail"][];
+            active?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive). */
+        ScimPatchOperation: {
+            /** @description Operation verb (`add`, `replace`, or `remove`, case-insensitive). */
+            op?: string;
+            /** @description Optional SCIM attribute path expression. */
+            path?: string;
+            /** @description Operation value (boolean, string, object, or array depending on `op` and `path`). */
+            value?: unknown;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.5.2 SCIM 2.0 PatchOp request envelope applied via `ssokit/scim.ApplyPatch`. */
+        ScimPatchOp: {
+            schemas?: string[];
+            Operations?: components["schemas"]["ScimPatchOperation"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.12 SCIM 2.0 error response (`application/scim+json`). */
+        ScimError: {
+            schemas: string[];
+            /** @description HTTP status code serialized as a string per RFC 7644 §3.12. */
+            status: string;
+            /** @description Optional SCIM error keyword (`invalidFilter`, `invalidSyntax`, `invalidValue`, `uniqueness`, `noTarget`). */
+            scimType?: string;
+            /** @description Human-readable error detail without secrets or leaked tenant existence. */
+            detail?: string;
         };
         /** @description Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`. */
         Me: {
@@ -3655,6 +3853,192 @@ export interface components {
             health?: string;
             /** Format: int64 */
             version?: number;
+            /** @description Environment variable names referenced by the server (values are never returned). */
+            env_keys?: string[];
+            /** @description Header names referenced by the server (values are never returned). */
+            header_keys?: string[];
+            /** @description True when an OAuth token bundle is linked for this server (tokens are never returned). */
+            oauth_connected?: boolean;
+            /** @description True when a bot-side sync command was queued for this mutation. */
+            queued?: boolean;
+        };
+        /** @description Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields). */
+        McpParseDraft: {
+            name: string;
+            transport: string;
+            command?: string;
+            args?: string[];
+            url?: string;
+            runs_on?: string;
+            scope?: string;
+            env_keys?: string[];
+            header_keys?: string[];
+            missing_fields?: string[];
+            warnings?: string[];
+        };
+        /** @description Parsed MCP server drafts produced from pasted configuration or CLI commands. */
+        McpParseResponse: {
+            kind: string;
+            drafts: components["schemas"]["McpParseDraft"][];
+        };
+        /** @description Discovered or configured MCP tool and its effective execution policy. */
+        McpTool: {
+            name: string;
+            description?: string;
+            /** @enum {string} */
+            policy: "allow" | "ask" | "block";
+            /** @enum {string} */
+            default_policy?: "allow" | "ask" | "block";
+            read_only?: boolean;
+            destructive?: boolean;
+            open_world?: boolean;
+        };
+        /** @description Result of testing connectivity and tool discovery for an MCP server. */
+        McpTestResult: {
+            server_id: string;
+            ok: boolean;
+            health: string;
+            /** Format: int64 */
+            latency_ms?: number;
+            tool_count?: number;
+            tools?: components["schemas"]["McpTool"][];
+            routing_mode?: string;
+            policy_reason?: string;
+            detail?: string;
+            /** Format: date-time */
+            checked_at?: string;
+        };
+        /** @description Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server. */
+        McpOAuthStartResponse: {
+            server_id: string;
+            authorization_url: string;
+            state: string;
+            redirect_uri: string;
+            /** @enum {string} */
+            callback_mode: "cloud" | "local_loopback";
+            client_id?: string;
+            dynamic_client?: boolean;
+            scopes?: string[];
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Non-secret confirmation returned after completing an MCP OAuth 2.1 callback. */
+        McpOAuthCallbackResult: {
+            status: string;
+            server_id: string;
+            client_id?: string;
+            scopes?: string[];
+            /** Format: date-time */
+            expires_at?: string;
+            has_refresh?: boolean;
+        };
+        /** @description Canonical Top-20 connector template (secret values never included). */
+        IntegrationTemplate: {
+            id: string;
+            vendor_name: string;
+            category: string;
+            connector_kind: string;
+            domains: string[];
+            default_transport?: string;
+            default_url?: string;
+            default_command?: string;
+            default_args?: string[];
+            default_runs_on?: string;
+            auth_method: string;
+            required_env_keys?: string[];
+            required_header_keys?: string[];
+            oauth_scopes?: string[];
+            trust_tier: string;
+            docs_url?: string;
+            summary?: string;
+        };
+        /** @description Global signed known-connector directory record (`known_connector_directory`). */
+        KnownConnectorDirectoryEntry: {
+            id: string;
+            domain: string;
+            vendor_name: string;
+            connector_kind: string;
+            endpoint_url?: string;
+            trust_tier: string;
+            auth_methods?: string[];
+            capabilities?: string[];
+            docs_url?: string;
+            template_id?: string;
+            /** Format: date-time */
+            verified_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Tenant-scoped discovered digital integration candidate (`discovered_integrations`). */
+        DiscoveredIntegration: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            connector_kind: string;
+            endpoint_url?: string;
+            trust_tier: string;
+            discovery_source?: string;
+            /** @enum {string} */
+            status: "discovered" | "approved" | "denied" | "installed";
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            discovered_at?: string;
+            /** Format: date-time */
+            expires_at?: string;
+        };
+        /** @description Request payload to discover digital integration candidates for a domain. */
+        IntegrationDiscoverRequest: {
+            domain: string;
+            bot_id?: string;
+            url?: string;
+        };
+        /** @description Discovered integration candidates and effective domain routing mode (discovery never auto-installs). */
+        IntegrationDiscoverResponse: {
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            auto_install: boolean;
+            policy_reason?: string;
+            items: components["schemas"]["DiscoveredIntegration"][];
+        };
+        /** @description Tenant-scoped per-domain integration routing policy (`integration_domain_policies`). */
+        IntegrationDomainPolicy: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            denied_connectors?: string[];
+            approved_connectors?: string[];
+            reason?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Explicit admin decision on a discovered integration candidate. */
+        IntegrationDecisionRequest: {
+            /** @enum {string} */
+            decision: "approve" | "deny" | "deny_and_force_browser";
+            reason?: string;
+            bot_id?: string;
+        };
+        /** @description Recorded decision outcome for a discovered integration and any updated domain routing policy. */
+        IntegrationDecisionResponse: {
+            integration: components["schemas"]["DiscoveredIntegration"];
+            policy?: components["schemas"]["IntegrationDomainPolicy"];
+        };
+        /** @description Upsert request for a per-org or per-bot domain integration routing policy. */
+        PutIntegrationDomainPolicyRequest: {
+            id?: string;
+            bot_id?: string;
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            denied_connectors?: string[];
+            approved_connectors?: string[];
+            reason?: string;
         };
         /** @description McpGateway: fields are completed by the owning ticket before code (rule 18). */
         McpGateway: {
@@ -3707,9 +4091,83 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description InferenceModel: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012). */
         InferenceModel: {
-            [key: string]: unknown;
+            /** @description Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID. */
+            id: string;
+            /** @description Human-readable display name shown in clients and pickers. */
+            display_name: string;
+            /**
+             * @description Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+             * @enum {string}
+             */
+            provider: "hugo" | "openai" | "anthropic" | "google" | "vertex" | "xai" | "compat";
+            /** @description Canonical upstream `<provider>/<model>` routed via Bifrost. */
+            upstream_model?: string;
+            /** @description Maximum context window size in tokens. */
+            context_window?: number;
+            /** @description Whether the model supports image inputs. */
+            vision?: boolean;
+            /** @description Whether the model supports function/tool calls. */
+            tool_calls?: boolean;
+            /** @description Whether the model supports JSON schema structured outputs. */
+            structured_outputs?: boolean;
+            /** @description Whether the model accepts the `reasoning_effort` parameter (CR-008). */
+            reasoning_effort?: boolean;
+            /** @description CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`. */
+            supports_reasoning_effort?: boolean;
+            /**
+             * Format: int64
+             * @description Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            input_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            output_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-read input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_read_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-write input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_write_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+             */
+            reasoning_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Embedding token price in micro-dollars per 1M tokens (CR-012).
+             */
+            embedding_per_mtok_micros?: number;
+            /** @description Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`). */
+            input_per_mtok?: number;
+            /** @description Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`). */
+            output_per_mtok?: number;
+            /** @description CR-010 logical aliases resolving to this model. */
+            aliases?: string[];
+            /**
+             * @description CR-010 catalog cost tier for routing and policy evaluation.
+             * @enum {string}
+             */
+            cost_tier?: "economy" | "standard" | "flagship" | "unlimited";
+            /** @description CR-010 flag indicating whether the model router may select this model. */
+            router_eligible?: boolean;
+            /**
+             * @description CR-012 rate-card SKU kind.
+             * @enum {string}
+             */
+            sku_kind?: "llm" | "router" | "embedding" | "multimodal";
+            /** @description CR-012 rate-card version identifier. */
+            rate_card_version?: string;
+            /** @description Whether this catalog entry is currently enabled. */
+            enabled?: boolean;
         };
         /** @description Balance: fields are completed by the owning ticket before code (rule 18). */
         Balance: {
@@ -4261,6 +4719,89 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Bad request (RFC 7644 SCIM error or RFC 9457 Problem) */
+        ScimBadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "400",
+                 *       "scimType": "invalidFilter",
+                 *       "detail": "unsupported filter expression"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Bad request",
+                 *       "status": 400,
+                 *       "code": "invalid_request"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Resource not found (RFC 7644 SCIM error or RFC 9457 Problem; identical for missing and cross-tenant resources) */
+        ScimNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "404",
+                 *       "detail": "resource not found"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Not found",
+                 *       "status": 404,
+                 *       "code": "not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Conflict (RFC 7644 SCIM uniqueness error or RFC 9457 Problem) */
+        ScimConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "409",
+                 *       "scimType": "uniqueness",
+                 *       "detail": "a user with that userName already exists"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Conflict",
+                 *       "status": 409,
+                 *       "code": "conflict"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Validation failed */
         Validation: {
             headers: {
@@ -4324,6 +4865,42 @@ export interface components {
                  *       "title": "Bot offline or upstream unavailable",
                  *       "status": 0,
                  *       "code": "bot_offline"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Insufficient prepaid credit balance or monthly budget exceeded */
+        PaymentRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Payment Required",
+                 *       "status": 402,
+                 *       "code": "insufficient_credit",
+                 *       "detail": "insufficient credit balance"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Upstream inference gateway unavailable */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Bad Gateway",
+                 *       "status": 502,
+                 *       "code": "upstream_unavailable",
+                 *       "detail": "inference upstream unavailable"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -9636,6 +10213,13 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                name?: string;
+                transport?: "stdio" | "streamable-http" | "http" | "sse";
+                runs_on?: "host" | "computer" | "cloud" | "gateway" | "bot";
+                scope?: string;
+                source?: string;
+                health?: string;
+                enabled?: boolean;
             };
             header?: never;
             path?: never;
@@ -9653,7 +10237,24 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "name": "fixture",
+                     *           "transport": "http",
+                     *           "url": "https://mcp.acme.test/v1",
+                     *           "runs_on": "cloud",
+                     *           "scope": "account",
+                     *           "source": "user",
+                     *           "enabled": true,
+                     *           "sampling": false,
+                     *           "tools": {
+                     *             "echo": "allow"
+                     *           },
+                     *           "health": "connected",
+                     *           "version": 1
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -9682,9 +10283,23 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description MCP server definition (`name`, `transport` (`stdio|http|sse`), `command`/`args` or `url`, optional `runs_on`, `scope`, `source`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, `device_id`). Plaintext secret values are rejected with 422. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "acme-crm",
+                 *       "transport": "http",
+                 *       "url": "https://mcp.acme.test/v1",
+                 *       "runs_on": "cloud",
+                 *       "scope": "account",
+                 *       "enabled": true,
+                 *       "sampling": false,
+                 *       "tools": {
+                 *         "echo": "allow"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9699,7 +10314,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "acme-crm",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "unknown",
+                     *       "version": 1
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -9723,9 +10355,14 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Pasted MCP server text (`input` or `text`: URL, `claude mcp add`, `claude mcp add-json`, CLI command, or `mcpServers` JSON). Any pasted secret values are stripped before returning drafts. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "input": "https://mcp.linear.app/sse"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9740,8 +10377,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "kind": "url",
+                     *       "drafts": [
+                     *         {
+                     *           "name": "linear",
+                     *           "transport": "sse",
+                     *           "url": "https://mcp.linear.app/sse",
+                     *           "runs_on": "cloud",
+                     *           "scope": "account",
+                     *           "missing_fields": [],
+                     *           "warnings": []
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpParseResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9774,7 +10426,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "connected",
+                     *       "version": 1
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -9831,9 +10500,15 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Partial update fields for an MCP server (`name`, `transport`, `command`, `args`, `url`, `runs_on`, `scope`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, optional optimistic `base_version` / `version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "enabled": false,
+                 *       "sampling": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9848,7 +10523,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": false,
+                     *       "sampling": true,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "disabled",
+                     *       "version": 2
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -9874,6 +10566,7 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Optional live-test parameters (`device_id`, `bot_id`, `timeout_ms`). Bot-hosted servers forward over the live tunnel and return 503 `bot_offline` when the target bot is disconnected. */
         requestBody: {
             content: {
                 /** @example {} */
@@ -9891,8 +10584,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "ok": true,
+                     *       "health": "connected",
+                     *       "latency_ms": 14,
+                     *       "tool_count": 1,
+                     *       "tools": [
+                     *         {
+                     *           "name": "echo",
+                     *           "policy": "allow",
+                     *           "default_policy": "allow",
+                     *           "read_only": true
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpTestResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9930,11 +10639,18 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "name": "echo",
+                     *           "policy": "allow",
+                     *           "default_policy": "allow",
+                     *           "read_only": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
-                        items: components["schemas"]["McpServer"][];
+                        items: components["schemas"]["McpTool"][];
                         next_cursor?: string;
                     };
                 };
@@ -9962,9 +10678,14 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Per-tool execution policy override (`policy`: `allow | ask | block`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "policy": "ask"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9979,7 +10700,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "ask"
+                     *       },
+                     *       "health": "connected",
+                     *       "version": 2
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -10005,9 +10743,16 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Optional OAuth start overrides (`redirect_uri`, `scopes`, `client_id`, `callback_mode`, `resource_metadata_url`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "scopes": [
+                 *         "mcp:tools"
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -10022,8 +10767,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "authorization_url": "https://auth.acme.test/authorize?client_id=hugo&state=st1",
+                     *       "state": "st1",
+                     *       "redirect_uri": "https://hugo.localtest.me/api/v1/mcp/oauth/callback",
+                     *       "callback_mode": "cloud",
+                     *       "client_id": "hugo",
+                     *       "dynamic_client": false,
+                     *       "scopes": [
+                     *         "mcp:tools"
+                     *       ],
+                     *       "expires_at": "2026-12-12T16:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpOAuthStartResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -10039,7 +10798,12 @@ export interface operations {
     };
     mcpOAuthCallback: {
         parameters: {
-            query?: never;
+            query?: {
+                state?: string;
+                code?: string;
+                error?: string;
+                error_description?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10054,12 +10818,352 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "status": "connected",
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "client_id": "hugo",
+                     *       "scopes": [
+                     *         "mcp:tools"
+                     *       ],
+                     *       "expires_at": "2026-12-12T17:00:00Z",
+                     *       "has_refresh": true
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpOAuthCallbackResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTop20Integrations: {
+        parameters: {
+            query?: {
+                category?: string;
+                connector_kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "github",
+                     *           "vendor_name": "GitHub",
+                     *           "category": "developer",
+                     *           "connector_kind": "mcp",
+                     *           "domains": [
+                     *             "github.com"
+                     *           ],
+                     *           "default_transport": "http",
+                     *           "default_url": "https://api.githubcopilot.com/mcp/",
+                     *           "default_runs_on": "cloud",
+                     *           "auth_method": "oauth2",
+                     *           "trust_tier": "official",
+                     *           "summary": "GitHub issues, pull requests, and repositories."
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["IntegrationTemplate"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listKnownDirectory: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                connector_kind?: string;
+                trust_tier?: string;
+                vendor_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "dir-github",
+                     *           "domain": "github.com",
+                     *           "vendor_name": "GitHub",
+                     *           "connector_kind": "mcp",
+                     *           "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *           "trust_tier": "official",
+                     *           "auth_methods": [
+                     *             "oauth2"
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["KnownConnectorDirectoryEntry"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    discoverDomainIntegrations: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "github.com"
+                 *     }
+                 */
+                "application/json": components["schemas"]["IntegrationDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "domain": "github.com",
+                     *       "routing_mode": "ask_on_discover",
+                     *       "auto_install": false,
+                     *       "items": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDiscoverResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decideDiscoveredIntegration: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "decision": "approve",
+                 *       "reason": "Approved for engineering workflows"
+                 *     }
+                 */
+                "application/json": components["schemas"]["IntegrationDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "integration": {
+                     *         "id": "01J00000000000000000000002",
+                     *         "domain": "github.com",
+                     *         "connector_kind": "mcp",
+                     *         "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *         "trust_tier": "official",
+                     *         "status": "approved"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDecisionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listDomainPolicies: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                bot_id?: string;
+                routing_mode?: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000003",
+                     *           "domain": "portal.acme.test",
+                     *           "routing_mode": "force_browser",
+                     *           "denied_connectors": [
+                     *             "mcp"
+                     *           ],
+                     *           "reason": "Always use authenticated browser session"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["IntegrationDomainPolicy"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putDomainRoutingPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "portal.acme.test",
+                 *       "routing_mode": "force_browser",
+                 *       "denied_connectors": [
+                 *         "mcp"
+                 *       ],
+                 *       "reason": "Use browser UI only"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutIntegrationDomainPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000003",
+                     *       "domain": "portal.acme.test",
+                     *       "routing_mode": "force_browser",
+                     *       "denied_connectors": [
+                     *         "mcp"
+                     *       ],
+                     *       "reason": "Use browser UI only"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDomainPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
@@ -10967,7 +12071,54 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "hugo/fast",
+                     *           "display_name": "HUGO Fast",
+                     *           "provider": "hugo",
+                     *           "upstream_model": "openai/fake-fast",
+                     *           "context_window": 128000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 150000,
+                     *           "output_per_mtok_micros": 600000,
+                     *           "input_per_mtok": 0.15,
+                     *           "output_per_mtok": 0.6,
+                     *           "aliases": [
+                     *             "hugo/fast"
+                     *           ],
+                     *           "cost_tier": "economy",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         },
+                     *         {
+                     *           "id": "xai/grok-4",
+                     *           "display_name": "xAI Grok 4",
+                     *           "provider": "xai",
+                     *           "upstream_model": "xai/grok-4",
+                     *           "context_window": 256000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 3000000,
+                     *           "output_per_mtok_micros": 15000000,
+                     *           "input_per_mtok": 3,
+                     *           "output_per_mtok": 15,
+                     *           "aliases": [],
+                     *           "cost_tier": "flagship",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -10992,20 +12143,45 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`). */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "stream": false,
+                 *       "messages": [
+                 *         {
+                 *           "role": "user",
+                 *           "content": "Say hello in one short sentence."
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (JSON completion or Server-Sent Events stream when `stream=true`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -11013,18 +12189,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "chatcmpl_01HZX000000000000000000001",
+                     *       "object": "chat.completion",
+                     *       "created": 1765545000,
+                     *       "model": "openai/fake-fast",
+                     *       "choices": [
+                     *         {
+                     *           "index": 0,
+                     *           "message": {
+                     *             "role": "assistant",
+                     *             "content": "Hello from HUGO Inference."
+                     *           },
+                     *           "finish_reason": "stop"
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 12,
+                     *         "completion_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}
+                     *
+                     *     data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}
+                     *
+                     *     data: [DONE]
+                     */
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -11033,20 +12244,39 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "input": "Summarize the deployment status."
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (JSON response or Server-Sent Events stream when `stream=true`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -11054,18 +12284,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "resp_01HZX000000000000000000001",
+                     *       "object": "response",
+                     *       "status": "completed",
+                     *       "model": "openai/fake-fast",
+                     *       "output_text": "Deployment is healthy.",
+                     *       "usage": {
+                     *         "input_tokens": 12,
+                     *         "output_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example event: response.output_text.delta
+                     *     data: {"type":"response.output_text.delta","delta":"Deployment is healthy."}
+                     *
+                     *     event: response.completed
+                     *     data: {"type":"response.completed","response":{"id":"resp_1","model":"openai/fake-fast","usage":{"input_tokens":12,"output_tokens":7,"total_tokens":19}}}
+                     */
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -11074,13 +12330,28 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution. */
+                "X-Hugo-Conversation"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/embed",
+                 *       "input": "HUGO platform inference proxy"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -11095,18 +12366,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "object": "list",
+                     *       "model": "openai/text-embedding-3-small",
+                     *       "data": [
+                     *         {
+                     *           "object": "embedding",
+                     *           "index": 0,
+                     *           "embedding": [
+                     *             0.012,
+                     *             -0.034
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 6,
+                     *         "total_tokens": 6
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -11952,7 +13246,23 @@ export interface operations {
     };
     scimListUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Optional RFC 7644 §3.4.2.2 `eq` filter expression (e.g. `userName eq "dana@acme.test"`), parsed with `ssokit/scim.ParseEq`.
+                 * @example userName eq "dana@acme.test"
+                 */
+                filter?: string;
+                /**
+                 * @description 1-based RFC 7644 pagination index.
+                 * @example 1
+                 */
+                startIndex?: number;
+                /**
+                 * @description Maximum number of User resources to return per page (0 returns only `totalResults`).
+                 * @example 50
+                 */
+                count?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11967,15 +13277,83 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *           ],
+                     *           "id": "01J00000000000000000000010",
+                     *           "userName": "dana@acme.test",
+                     *           "displayName": "Dana Example",
+                     *           "emails": [
+                     *             {
+                     *               "value": "dana@acme.test",
+                     *               "type": "work",
+                     *               "primary": true
+                     *             }
+                     *           ],
+                     *           "active": true,
+                     *           "meta": {
+                     *             "resourceType": "User",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUserListResponse"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *           ],
+                     *           "id": "01J00000000000000000000010",
+                     *           "userName": "dana@acme.test",
+                     *           "displayName": "Dana Example",
+                     *           "emails": [
+                     *             {
+                     *               "value": "dana@acme.test",
+                     *               "type": "work",
+                     *               "primary": true
+                     *             }
+                     *           ],
+                     *           "active": true,
+                     *           "meta": {
+                     *             "resourceType": "User",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUserListResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -11993,10 +13371,50 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                 *       ],
+                 *       "userName": "dana@acme.test",
+                 *       "displayName": "Dana Example",
+                 *       "name": {
+                 *         "givenName": "Dana",
+                 *         "familyName": "Example"
+                 *       },
+                 *       "emails": [
+                 *         {
+                 *           "value": "dana@acme.test",
+                 *           "type": "work",
+                 *           "primary": true
+                 *         }
+                 *       ],
+                 *       "active": true
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimUserCreateRequest"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                 *       ],
+                 *       "userName": "dana@acme.test",
+                 *       "displayName": "Dana Example",
+                 *       "name": {
+                 *         "givenName": "Dana",
+                 *         "familyName": "Example"
+                 *       },
+                 *       "emails": [
+                 *         {
+                 *           "value": "dana@acme.test",
+                 *           "type": "work",
+                 *           "primary": true
+                 *         }
+                 *       ],
+                 *       "active": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimUserCreateRequest"];
             };
         };
         responses: {
@@ -12008,15 +13426,125 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /** @description Created */
+            201: {
+                headers: {
+                    /** @description Canonical SCIM location of the newly created User resource. */
+                    Location?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
+                };
+            };
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -12028,6 +13556,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
@@ -12042,15 +13571,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -12064,6 +13641,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
@@ -12077,11 +13655,11 @@ export interface operations {
                 };
                 content?: never;
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -12095,16 +13673,43 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "replace",
+                 *           "path": "active",
+                 *           "value": false
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimPatchOp"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "replace",
+                 *           "path": "active",
+                 *           "value": false
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimPatchOp"];
             };
         };
         responses: {
@@ -12116,15 +13721,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": false,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": false,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

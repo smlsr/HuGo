@@ -416,7 +416,7 @@ func TestAC1_HappyLinkFlowAndEd25519CredentialBoundToAcme(t *testing.T) {
 	if err := json.Unmarshal(approveRec.Body.Bytes(), &approveResp); err != nil {
 		t.Fatalf("decode approveResp: %v", err)
 	}
-	if approveResp.Status != gen.Approved || approveResp.AccountId != acmeAccountID || approveResp.ApprovedBy != acmeOwnerID {
+	if approveResp.Status != gen.DeviceLinkApproveResponseStatusApproved || approveResp.AccountId != acmeAccountID || approveResp.ApprovedBy != acmeOwnerID {
 		t.Fatalf("unexpected approveResp: %+v", approveResp)
 	}
 

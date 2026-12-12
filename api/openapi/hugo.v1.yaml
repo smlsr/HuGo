@@ -233,6 +233,16 @@ paths:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1oauth~1start
   /api/v1/mcp/oauth/callback:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1oauth~1callback
+  /api/v1/integrations/top20:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1top20
+  /api/v1/integrations/directory:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1directory
+  /api/v1/integrations/discover:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover
+  /api/v1/integrations/discover/{id}:decide:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover~1{id}:decide
+  /api/v1/integrations/domain-policies:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1domain-policies
   /api/v1/mcp/gateway:
     $ref: paths/mcpgateway.yaml#/~1api~1v1~1mcp~1gateway
   /api/v1/plugins:
@@ -431,6 +441,65 @@ components:
             title: Gone
             status: 410
             code: link_expired
+    ScimBadRequest:
+      description: Bad request (RFC 7644 SCIM error or RFC 9457 Problem)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '400'
+            scimType: invalidFilter
+            detail: 'unsupported filter expression'
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad request
+            status: 400
+            code: invalid_request
+    ScimNotFound:
+      description: Resource not found (RFC 7644 SCIM error or RFC 9457 Problem; identical for missing and cross-tenant resources)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '404'
+            detail: resource not found
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not found
+            status: 404
+            code: not_found
+    ScimConflict:
+      description: Conflict (RFC 7644 SCIM uniqueness error or RFC 9457 Problem)
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/ScimError'
+          example:
+            schemas:
+              - urn:ietf:params:scim:api:messages:2.0:Error
+            status: '409'
+            scimType: uniqueness
+            detail: a user with that userName already exists
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 409
+            code: conflict
     Validation:
       description: Validation failed
       content:
@@ -475,6 +544,30 @@ components:
             title: Bot offline or upstream unavailable
             status: 0
             code: bot_offline
+    PaymentRequired:
+      description: Insufficient prepaid credit balance or monthly budget exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payment Required
+            status: 402
+            code: insufficient_credit
+            detail: insufficient credit balance
+    BadGateway:
+      description: Upstream inference gateway unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Gateway
+            status: 502
+            code: upstream_unavailable
+            detail: inference upstream unavailable
   schemas:
     Problem:
       type: object
@@ -677,6 +770,185 @@ components:
       type: object
       description: 'ScimResource: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ScimMeta:
+      type: object
+      description: RFC 7643 §3.1 SCIM 2.0 resource metadata.
+      required:
+        - resourceType
+      properties:
+        resourceType:
+          type: string
+          description: SCIM resource type name (e.g. `User`).
+        created:
+          type: string
+          format: date-time
+          description: UTC creation timestamp.
+        lastModified:
+          type: string
+          format: date-time
+          description: UTC last-modified timestamp.
+        location:
+          type: string
+          description: Canonical SCIM resource location path.
+    ScimName:
+      type: object
+      description: RFC 7643 §4.1.1 structured user name components.
+      properties:
+        formatted:
+          type: string
+        givenName:
+          type: string
+        familyName:
+          type: string
+    ScimEmail:
+      type: object
+      description: RFC 7643 §4.1.2 multi-valued SCIM email address entry.
+      required:
+        - value
+      properties:
+        value:
+          type: string
+        type:
+          type: string
+        primary:
+          type: boolean
+    ScimUser:
+      type: object
+      description: RFC 7643 §4.1 SCIM 2.0 User resource backed by `users` and `memberships` (AUTH-SCIM-USERS).
+      required:
+        - schemas
+        - id
+        - userName
+        - active
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:User`).
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical user ULID.
+        externalId:
+          type: string
+          description: Optional bound IdP subject identifier when set.
+        userName:
+          type: string
+          description: Normalized lowercase user email identifier.
+        displayName:
+          type: string
+          description: Human-readable display name.
+        name:
+          $ref: '#/components/schemas/ScimName'
+        emails:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimEmail'
+        active:
+          type: boolean
+          description: Whether the user account is active (`status == "active"`).
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+      additionalProperties: true
+    ScimUserListResponse:
+      type: object
+      description: RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Users.
+      required:
+        - schemas
+        - totalResults
+        - startIndex
+        - itemsPerPage
+        - Resources
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`).
+        totalResults:
+          type: integer
+          minimum: 0
+        startIndex:
+          type: integer
+          minimum: 1
+        itemsPerPage:
+          type: integer
+          minimum: 0
+        Resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimUser'
+      additionalProperties: true
+    ScimUserCreateRequest:
+      type: object
+      description: RFC 7643 §4.1 SCIM 2.0 User creation payload accepted by `POST /scim/v2/Users` (parsed via `ssokit/scim.Flatten`).
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        externalId:
+          type: string
+        userName:
+          type: string
+        displayName:
+          type: string
+        name:
+          $ref: '#/components/schemas/ScimName'
+        emails:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimEmail'
+        active:
+          type: boolean
+      additionalProperties: true
+    ScimPatchOperation:
+      type: object
+      description: Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive).
+      properties:
+        op:
+          type: string
+          description: Operation verb (`add`, `replace`, or `remove`, case-insensitive).
+        path:
+          type: string
+          description: Optional SCIM attribute path expression.
+        value:
+          description: Operation value (boolean, string, object, or array depending on `op` and `path`).
+      additionalProperties: true
+    ScimPatchOp:
+      type: object
+      description: RFC 7644 §3.5.2 SCIM 2.0 PatchOp request envelope applied via `ssokit/scim.ApplyPatch`.
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        Operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimPatchOperation'
+      additionalProperties: true
+    ScimError:
+      type: object
+      description: RFC 7644 §3.12 SCIM 2.0 error response (`application/scim+json`).
+      required:
+        - schemas
+        - status
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          description: HTTP status code serialized as a string per RFC 7644 §3.12.
+        scimType:
+          type: string
+          description: Optional SCIM error keyword (`invalidFilter`, `invalidSyntax`, `invalidValue`, `uniqueness`, `noTarget`).
+        detail:
+          type: string
+          description: Human-readable error detail without secrets or leaked tenant existence.
     Me:
       type: object
       description: Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`.
@@ -2036,6 +2308,460 @@ components:
         version:
           type: integer
           format: int64
+        env_keys:
+          type: array
+          items:
+            type: string
+          description: Environment variable names referenced by the server (values are never returned).
+        header_keys:
+          type: array
+          items:
+            type: string
+          description: Header names referenced by the server (values are never returned).
+        oauth_connected:
+          type: boolean
+          description: True when an OAuth token bundle is linked for this server (tokens are never returned).
+        queued:
+          type: boolean
+          description: True when a bot-side sync command was queued for this mutation.
+    McpParseDraft:
+      type: object
+      description: Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields).
+      required:
+      - name
+      - transport
+      properties:
+        name:
+          type: string
+        transport:
+          type: string
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        runs_on:
+          type: string
+        scope:
+          type: string
+        env_keys:
+          type: array
+          items:
+            type: string
+        header_keys:
+          type: array
+          items:
+            type: string
+        missing_fields:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+    McpParseResponse:
+      type: object
+      description: Parsed MCP server drafts produced from pasted configuration or CLI commands.
+      required:
+      - kind
+      - drafts
+      properties:
+        kind:
+          type: string
+        drafts:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpParseDraft'
+    McpTool:
+      type: object
+      description: Discovered or configured MCP tool and its effective execution policy.
+      required:
+      - name
+      - policy
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        default_policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        read_only:
+          type: boolean
+        destructive:
+          type: boolean
+        open_world:
+          type: boolean
+    McpTestResult:
+      type: object
+      description: Result of testing connectivity and tool discovery for an MCP server.
+      required:
+      - server_id
+      - ok
+      - health
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        ok:
+          type: boolean
+        health:
+          type: string
+        latency_ms:
+          type: integer
+          format: int64
+        tool_count:
+          type: integer
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpTool'
+        routing_mode:
+          type: string
+        policy_reason:
+          type: string
+        detail:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+    McpOAuthStartResponse:
+      type: object
+      description: Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server.
+      required:
+      - server_id
+      - authorization_url
+      - state
+      - redirect_uri
+      - callback_mode
+      - expires_at
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        authorization_url:
+          type: string
+        state:
+          type: string
+        redirect_uri:
+          type: string
+        callback_mode:
+          type: string
+          enum:
+          - cloud
+          - local_loopback
+        client_id:
+          type: string
+        dynamic_client:
+          type: boolean
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    McpOAuthCallbackResult:
+      type: object
+      description: Non-secret confirmation returned after completing an MCP OAuth 2.1 callback.
+      required:
+      - status
+      - server_id
+      properties:
+        status:
+          type: string
+        server_id:
+          type: string
+        client_id:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        has_refresh:
+          type: boolean
+    IntegrationTemplate:
+      type: object
+      description: Canonical Top-20 connector template (secret values never included).
+      required:
+      - id
+      - vendor_name
+      - category
+      - connector_kind
+      - domains
+      - auth_method
+      - trust_tier
+      properties:
+        id:
+          type: string
+        vendor_name:
+          type: string
+        category:
+          type: string
+        connector_kind:
+          type: string
+        domains:
+          type: array
+          items:
+            type: string
+        default_transport:
+          type: string
+        default_url:
+          type: string
+        default_command:
+          type: string
+        default_args:
+          type: array
+          items:
+            type: string
+        default_runs_on:
+          type: string
+        auth_method:
+          type: string
+        required_env_keys:
+          type: array
+          items:
+            type: string
+        required_header_keys:
+          type: array
+          items:
+            type: string
+        oauth_scopes:
+          type: array
+          items:
+            type: string
+        trust_tier:
+          type: string
+        docs_url:
+          type: string
+        summary:
+          type: string
+    KnownConnectorDirectoryEntry:
+      type: object
+      description: Global signed known-connector directory record (`known_connector_directory`).
+      required:
+      - id
+      - domain
+      - vendor_name
+      - connector_kind
+      - trust_tier
+      properties:
+        id:
+          type: string
+        domain:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        auth_methods:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        docs_url:
+          type: string
+        template_id:
+          type: string
+        verified_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DiscoveredIntegration:
+      type: object
+      description: Tenant-scoped discovered digital integration candidate (`discovered_integrations`).
+      required:
+      - id
+      - domain
+      - connector_kind
+      - trust_tier
+      - status
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        discovery_source:
+          type: string
+        status:
+          type: string
+          enum:
+          - discovered
+          - approved
+          - denied
+          - installed
+        metadata:
+          type: object
+          additionalProperties: true
+        discovered_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    IntegrationDiscoverRequest:
+      type: object
+      description: Request payload to discover digital integration candidates for a domain.
+      required:
+      - domain
+      properties:
+        domain:
+          type: string
+        bot_id:
+          type: string
+        url:
+          type: string
+    IntegrationDiscoverResponse:
+      type: object
+      description: Discovered integration candidates and effective domain routing mode (discovery never auto-installs).
+      required:
+      - domain
+      - routing_mode
+      - auto_install
+      - items
+      properties:
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        auto_install:
+          type: boolean
+        policy_reason:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveredIntegration'
+    IntegrationDomainPolicy:
+      type: object
+      description: Tenant-scoped per-domain integration routing policy (`integration_domain_policies`).
+      required:
+      - id
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    IntegrationDecisionRequest:
+      type: object
+      description: Explicit admin decision on a discovered integration candidate.
+      required:
+      - decision
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - deny
+          - deny_and_force_browser
+        reason:
+          type: string
+        bot_id:
+          type: string
+    IntegrationDecisionResponse:
+      type: object
+      description: Recorded decision outcome for a discovered integration and any updated domain routing policy.
+      required:
+      - integration
+      properties:
+        integration:
+          $ref: '#/components/schemas/DiscoveredIntegration'
+        policy:
+          $ref: '#/components/schemas/IntegrationDomainPolicy'
+    PutIntegrationDomainPolicyRequest:
+      type: object
+      description: Upsert request for a per-org or per-bot domain integration routing policy.
+      required:
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
     McpGateway:
       type: object
       description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'
@@ -2112,8 +2838,119 @@ components:
           format: date-time
     InferenceModel:
       type: object
-      description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012).
+      required:
+      - id
+      - display_name
+      - provider
+      properties:
+        id:
+          type: string
+          description: Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID.
+        display_name:
+          type: string
+          description: Human-readable display name shown in clients and pickers.
+        provider:
+          type: string
+          enum:
+          - hugo
+          - openai
+          - anthropic
+          - google
+          - vertex
+          - xai
+          - compat
+          description: Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+        upstream_model:
+          type: string
+          description: Canonical upstream `<provider>/<model>` routed via Bifrost.
+        context_window:
+          type: integer
+          minimum: 1
+          description: Maximum context window size in tokens.
+        vision:
+          type: boolean
+          description: Whether the model supports image inputs.
+        tool_calls:
+          type: boolean
+          description: Whether the model supports function/tool calls.
+        structured_outputs:
+          type: boolean
+          description: Whether the model supports JSON schema structured outputs.
+        reasoning_effort:
+          type: boolean
+          description: Whether the model accepts the `reasoning_effort` parameter (CR-008).
+        supports_reasoning_effort:
+          type: boolean
+          description: CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`.
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-read input price in micro-dollars per 1M tokens (CR-012).
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-write input price in micro-dollars per 1M tokens (CR-012).
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Embedding token price in micro-dollars per 1M tokens (CR-012).
+        input_per_mtok:
+          type: number
+          minimum: 0
+          description: Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`).
+        output_per_mtok:
+          type: number
+          minimum: 0
+          description: Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`).
+        aliases:
+          type: array
+          items:
+            type: string
+          description: CR-010 logical aliases resolving to this model.
+        cost_tier:
+          type: string
+          enum:
+          - economy
+          - standard
+          - flagship
+          - unlimited
+          description: CR-010 catalog cost tier for routing and policy evaluation.
+        router_eligible:
+          type: boolean
+          description: CR-010 flag indicating whether the model router may select this model.
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          description: CR-012 rate-card SKU kind.
+        rate_card_version:
+          type: string
+          description: CR-012 rate-card version identifier.
+        enabled:
+          type: boolean
+          description: Whether this catalog entry is currently enabled.
     Balance:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'

@@ -185,7 +185,8 @@ type Run struct {
 	Origin         string
 	PolicyMode     ports.PolicyMode
 
-	Models registry.ModelRoles
+	Models          registry.ModelRoles
+	PinnedSelection *PinnedSelection
 
 	Soul             string
 	MemoryOn         bool
@@ -209,13 +210,14 @@ type Run struct {
 
 // RunResult summarizes the outcome of a single Runner.Execute call.
 type RunResult struct {
-	RunID        string
-	Status       RunStatus
-	Steps        int
-	Usage        ports.TokenUsage
-	FinalMessage *ports.Message
-	ErrorCode    string
-	Duration     time.Duration
+	RunID           string
+	Status          RunStatus
+	Steps           int
+	Usage           ports.TokenUsage
+	FinalMessage    *ports.Message
+	ErrorCode       string
+	Duration        time.Duration
+	PinnedSelection *PinnedSelection
 }
 
 // Runner executes bot runs through the model-streaming, policy-gated tool-dispatch loop
@@ -346,6 +348,10 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 	var totalUsage ports.TokenUsage
 	modelName := run.Models.Main.Model
 	stepsExecuted := 0
+	pinnedSel := run.PinnedSelection.Clone()
+	if pinnedSel == nil {
+		pinnedSel = PinnedSelectionFromMetadata(run.Metadata)
+	}
 
 	finalize := func(status RunStatus, errCode, outcome, errMsg string, finalMsg *ports.Message, retErr error) (*RunResult, error) {
 		elapsed := r.clock.Now().UTC().Sub(startedAt)
@@ -454,13 +460,14 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		)
 
 		return &RunResult{
-			RunID:        runID,
-			Status:       status,
-			Steps:        stepsExecuted,
-			Usage:        totalUsage,
-			FinalMessage: finalMsg,
-			ErrorCode:    errCode,
-			Duration:     elapsed,
+			RunID:           runID,
+			Status:          status,
+			Steps:           stepsExecuted,
+			Usage:           totalUsage,
+			FinalMessage:    finalMsg,
+			ErrorCode:       errCode,
+			Duration:        elapsed,
+			PinnedSelection: pinnedSel.Clone(),
 		}, retErr
 	}
 
@@ -497,12 +504,15 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		}
 	}
 
+	turnEffort := pinnedSel.TurnEffort(mainRole.Ref.Effort)
+	turnMetadata := pinnedSel.ApplyMetadata(run.Metadata, convID)
+
 	tc, err := contextasm.Assemble(ctx, contextasm.Input{
 		AccountID:        accountID,
 		BotID:            botID,
 		RunID:            runID,
 		Model:            modelName,
-		Effort:           mainRole.Ref.Effort,
+		Effort:           turnEffort,
 		Soul:             run.Soul,
 		MemoryOn:         run.MemoryOn,
 		Memory:           run.Memory,
@@ -515,7 +525,7 @@ func (r *Runner) Execute(ctx context.Context, run *Run) (*RunResult, error) {
 		Tools:            mergeToolSpecs(r.tools.Specs(), run.ExtraTools),
 		RecentToolNames:  run.RecentToolNames,
 		Secrets:          run.Secrets,
-		Metadata:         run.Metadata,
+		Metadata:         turnMetadata,
 		Compact:          compactCfg,
 		Logger:           r.logger,
 	})

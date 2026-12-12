@@ -13,3 +13,4 @@
 !pkg/**
 !cmd/**
 !fixtures/data/**
+!HUGO/reference/ssokit/ssokit/**
