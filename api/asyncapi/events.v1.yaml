@@ -96,6 +96,12 @@ channels:
         $ref: '#/components/messages/AuditAppended'
       UsageRecorded:
         $ref: '#/components/messages/UsageRecorded'
+      UsageBudgetThreshold:
+        $ref: '#/components/messages/UsageBudgetThreshold'
+      UsageBudgetExceeded:
+        $ref: '#/components/messages/UsageBudgetExceeded'
+      UsageReconciled:
+        $ref: '#/components/messages/UsageReconciled'
       FleetDrift:
         $ref: '#/components/messages/FleetDrift'
 
@@ -1188,7 +1194,7 @@ components:
 
     UsageRecordedData:
       type: object
-      description: Payload for usage.recorded emitted by cloud when a usage ledger row settles.
+      description: Payload for usage.recorded emitted by cloud (or bot for local/BYOK telemetry) when a usage ledger row settles.
       required:
         - account_id
         - model
@@ -1216,6 +1222,146 @@ components:
         seconds:
           type: integer
           format: int64
+        idempotency_key:
+          type: string
+        call_kind:
+          type: string
+        provider:
+          type: string
+        model_ref:
+          type: string
+        sku:
+          type: string
+        hosted_by:
+          type: string
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+        run_id:
+          type: string
+        root_run_id:
+          type: string
+        step_index:
+          type: integer
+        tool_call_id:
+          type: string
+        selection_id:
+          type: string
+        uncached_input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        cache_write_tokens:
+          type: integer
+          format: int64
+        reasoning_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        embedding_tokens:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        latency_ms:
+          type: integer
+          format: int64
+        outcome:
+          type: string
+        provider_cost_micros:
+          type: integer
+          format: int64
+        billed_cost_micros:
+          type: integer
+          format: int64
+        estimated_provider_cost_micros:
+          type: integer
+          format: int64
+        rate_card_version:
+          type: string
+
+    UsageBudgetThresholdData:
+      type: object
+      description: Payload for usage.budget.threshold emitted once per billing period when monthly hugo_cloud spend crosses alert_threshold_pct.
+      required:
+        - budget_id
+        - period
+        - spend_micros
+        - limit_micros
+        - threshold_pct
+      properties:
+        budget_id:
+          type: string
+        bot_id:
+          type: string
+        period:
+          type: string
+        spend_micros:
+          type: integer
+          format: int64
+        limit_micros:
+          type: integer
+          format: int64
+        threshold_pct:
+          type: integer
+
+    UsageBudgetExceededData:
+      type: object
+      description: Payload for usage.budget.exceeded emitted when monthly hugo_cloud spend reaches or exceeds monthly_limit_micros.
+      required:
+        - budget_id
+        - period
+        - spend_micros
+        - limit_micros
+        - hard_stop_enabled
+      properties:
+        budget_id:
+          type: string
+        bot_id:
+          type: string
+        period:
+          type: string
+        spend_micros:
+          type: integer
+          format: int64
+        limit_micros:
+          type: integer
+          format: int64
+        hard_stop_enabled:
+          type: boolean
+
+    UsageReconciledData:
+      type: object
+      description: Payload for usage.reconciled emitted when nightly billing reconciliation completes for an account and resource kind.
+      required:
+        - period
+        - kind
+        - ledger_micros
+        - upstream_micros
+        - drift_bps
+        - alert_raised
+      properties:
+        period:
+          type: string
+        kind:
+          type: string
+        ledger_micros:
+          type: integer
+          format: int64
+        upstream_micros:
+          type: integer
+          format: int64
+        drift_bps:
+          type: integer
+          format: int64
+        alert_raised:
+          type: boolean
 
     FleetDriftData:
       type: object
@@ -2008,7 +2154,68 @@ components:
             output_tokens: 412
             cost_micros: 14250
             ledger_id: 01J00000000000000000000019
-            kind: inference
+            kind: llm
+            call_kind: turn
+            hosted_by: hugo_cloud
+            uncached_input_tokens: 1440
+            cache_read_tokens: 400
+            total_tokens: 2252
+            billed_cost_micros: 14250
+
+    UsageBudgetThreshold:
+      name: usage.budget.threshold
+      title: Usage Budget Threshold Crossed
+      summary: Emitted once per billing period when monthly HUGO Cloud spend first crosses alert_threshold_pct.
+      x-publisher: cloud
+      x-subscribers: [billing screens, notifications]
+      payload:
+        $ref: '#/components/schemas/UsageBudgetThresholdData'
+      examples:
+        - name: default
+          summary: Account monthly HUGO Cloud spend crossed 80% threshold
+          payload:
+            budget_id: 01J00000000000000000000040
+            period: "2026-12"
+            spend_micros: 405000000
+            limit_micros: 500000000
+            threshold_pct: 80
+
+    UsageBudgetExceeded:
+      name: usage.budget.exceeded
+      title: Usage Budget Exceeded
+      summary: Emitted when monthly HUGO Cloud spend reaches or exceeds monthly_limit_micros.
+      x-publisher: cloud
+      x-subscribers: [billing screens, notifications]
+      payload:
+        $ref: '#/components/schemas/UsageBudgetExceededData'
+      examples:
+        - name: default
+          summary: Account monthly HUGO Cloud spend reached cap with hard stop enabled
+          payload:
+            budget_id: 01J00000000000000000000040
+            period: "2026-12"
+            spend_micros: 500000000
+            limit_micros: 500000000
+            hard_stop_enabled: true
+
+    UsageReconciled:
+      name: usage.reconciled
+      title: Usage Reconciled
+      summary: Emitted when nightly billing reconciliation completes for an account and resource kind.
+      x-publisher: cloud
+      x-subscribers: [operators]
+      payload:
+        $ref: '#/components/schemas/UsageReconciledData'
+      examples:
+        - name: default
+          summary: Nightly LLM reconciliation within tolerance
+          payload:
+            period: "2026-12-11"
+            kind: llm
+            ledger_micros: 1000000
+            upstream_micros: 1005000
+            drift_bps: 50
+            alert_raised: false
 
     FleetDrift:
       name: fleet.drift

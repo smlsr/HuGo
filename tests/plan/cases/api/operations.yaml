@@ -1119,6 +1119,51 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: getUsageSummary
+  method: GET
+  path: /api/v1/billing/usage/summary
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: exportUsage
+  method: GET
+  path: /api/v1/billing/usage/export
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBillingBudget
+  method: GET
+  path: /api/v1/billing/budget
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putBillingBudget
+  method: PUT
+  path: /api/v1/billing/budget
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPriceList
+  method: GET
+  path: /api/v1/billing/price-list
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
 - operationId: getEntitlements
   method: GET
   path: /api/v1/entitlements

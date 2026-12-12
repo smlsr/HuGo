@@ -7,7 +7,7 @@ part of 'list_usage200_response.dart';
 // **************************************************************************
 
 abstract class _$ListUsage200ResponseCWProxy {
-  ListUsage200Response items(List<Map<String, Object?>> items);
+  ListUsage200Response items(List<RunUsageItem> items);
 
   ListUsage200Response nextCursor(String? nextCursor);
 
@@ -17,10 +17,7 @@ abstract class _$ListUsage200ResponseCWProxy {
   /// ```dart
   /// ListUsage200Response(...).copyWith(id: 12, name: "My name")
   /// ````
-  ListUsage200Response call({
-    List<Map<String, Object?>> items,
-    String? nextCursor,
-  });
+  ListUsage200Response call({List<RunUsageItem> items, String? nextCursor});
 }
 
 /// Proxy class for `copyWith` functionality. This is a callable class and can be used as follows: `instanceOfListUsage200Response.copyWith(...)`. Additionally contains functions for specific fields e.g. `instanceOfListUsage200Response.copyWith.fieldName(...)`
@@ -31,8 +28,7 @@ class _$ListUsage200ResponseCWProxyImpl
   final ListUsage200Response _value;
 
   @override
-  ListUsage200Response items(List<Map<String, Object?>> items) =>
-      this(items: items);
+  ListUsage200Response items(List<RunUsageItem> items) => this(items: items);
 
   @override
   ListUsage200Response nextCursor(String? nextCursor) =>
@@ -53,7 +49,7 @@ class _$ListUsage200ResponseCWProxyImpl
       items: items == const $CopyWithPlaceholder()
           ? _value.items
           // ignore: cast_nullable_to_non_nullable
-          : items as List<Map<String, Object?>>,
+          : items as List<RunUsageItem>,
       nextCursor: nextCursor == const $CopyWithPlaceholder()
           ? _value.nextCursor
           // ignore: cast_nullable_to_non_nullable
@@ -80,8 +76,9 @@ ListUsage200Response _$ListUsage200ResponseFromJson(
   final val = ListUsage200Response(
     items: $checkedConvert(
       'items',
-      (v) =>
-          (v as List<dynamic>).map((e) => e as Map<String, dynamic>).toList(),
+      (v) => (v as List<dynamic>)
+          .map((e) => RunUsageItem.fromJson(e as Map<String, dynamic>))
+          .toList(),
     ),
     nextCursor: $checkedConvert('next_cursor', (v) => v as String?),
   );
@@ -91,6 +88,6 @@ ListUsage200Response _$ListUsage200ResponseFromJson(
 Map<String, dynamic> _$ListUsage200ResponseToJson(
   ListUsage200Response instance,
 ) => <String, dynamic>{
-  'items': instance.items,
+  'items': instance.items.map((e) => e.toJson()).toList(),
   'next_cursor': ?instance.nextCursor,
 };

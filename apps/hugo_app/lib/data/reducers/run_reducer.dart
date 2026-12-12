@@ -854,6 +854,9 @@ class RunStreamState {
       case TeachDraftedEvent():
       case TeachStartedEvent():
       case TeachStoppedEvent():
+      case UsageBudgetExceededEvent():
+      case UsageBudgetThresholdEvent():
+      case UsageReconciledEvent():
       case UsageRecordedEvent():
         break;
     }

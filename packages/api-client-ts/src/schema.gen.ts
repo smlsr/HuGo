@@ -1987,7 +1987,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get balance */
+        /**
+         * Get balance
+         * @description Returns the authenticated tenant's prepaid HUGO Cloud credit balance, reserved holds, spendable credit, and current-month HUGO Cloud spend against the active account-default budget.
+         */
         get: operations["getBalance"];
         put?: never;
         post?: never;
@@ -2004,8 +2007,51 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List usage */
+        /**
+         * List usage
+         * @description Lists tenant-scoped usage ledger entries with full CR-012 token breakdown, provider/markup/billed cost separation, and HUGO Cloud vs BYOK/local attribution filters.
+         */
         get: operations["listUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/usage/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Grouped usage and cost summary
+         * @description Aggregates tenant usage and cost by model, SKU, call kind, usage kind, provider, hosted_by/billing_mode, bot, run, or UTC day, keeping HUGO Cloud billed charges strictly separated from BYOK estimated reference costs and local telemetry.
+         */
+        get: operations["getUsageSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/usage/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export usage ledger (CSV or JSON)
+         * @description Exports tenant-scoped usage ledger rows as CSV (`format=csv`, default) or structured JSON (`format=json`) with full CR-012 billing columns.
+         */
+        get: operations["exportUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2023,7 +2069,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create checkout */
+        /**
+         * Create checkout
+         * @description Creates a prepaid HUGO Cloud credit top-up checkout session via `ports.Billing`. Supports idempotent replay via `Idempotency-Key`.
+         */
         post: operations["createCheckout"];
         delete?: never;
         options?: never;
@@ -2038,7 +2087,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List invoices */
+        /**
+         * List invoices
+         * @description Lists tenant-scoped invoices ordered newest first with keyset cursor pagination.
+         */
         get: operations["listInvoices"];
         put?: never;
         post?: never;
@@ -2057,8 +2109,55 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Receive billing webhook */
+        /**
+         * Receive billing webhook
+         * @description Receives a signed billing provider webhook (`X-Hugo-Signature` or `Stripe-Signature`), verifies the HMAC signature against the configured secret, and atomically deduplicates credit top-ups and paid invoice rows by webhook event ID.
+         */
         post: operations["receiveBillingWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get monthly HUGO Cloud spend budget
+         * @description Returns the tenant's monthly HUGO Cloud spend budget (account default and optional per-bot overrides) alongside current calendar-month `hugo_cloud` spend. BYOK and local usage are excluded from budget limits.
+         */
+        get: operations["getBillingBudget"];
+        /**
+         * Create or update monthly HUGO Cloud spend budget
+         * @description Creates or atomically updates an account-default or per-bot monthly HUGO Cloud spend budget with optimistic concurrency (`base_version`).
+         */
+        put: operations["putBillingBudget"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/billing/price-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List effective HUGO Cloud rate card
+         * @description Lists effective HUGO Cloud price-list SKU entries covering LLM, router, embedding, multimodal, compute, browser, routine, storage, and MCP metering.
+         */
+        get: operations["listPriceList"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3088,9 +3187,309 @@ export interface components {
             /** @description Whether this catalog entry is currently enabled. */
             enabled?: boolean;
         };
-        /** @description Balance: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Tenant prepaid HUGO Cloud credit balance and active monthly budget snapshot (INFER-CREDITS, CR-012). */
         Balance: {
+            /**
+             * Format: int64
+             * @description Total prepaid credit balance in micro-dollars (`1,000,000 = $1.00 USD`).
+             */
+            balance_micros: number;
+            /**
+             * Format: int64
+             * @description Credit currently reserved for in-flight platform-managed inference/resource requests.
+             */
+            reserved_micros: number;
+            /**
+             * Format: int64
+             * @description Spendable credit (`max(0, balance_micros - reserved_micros)`).
+             */
+            available_micros: number;
+            /** @description ISO 4217 lowercase currency code (default `usd`). */
+            currency: string;
+            /**
+             * Format: date-time
+             * @description Timestamp of the most recent balance mutation.
+             */
+            updated_at?: string;
+            /**
+             * Format: int64
+             * @description Current calendar-month HUGO Cloud (`hosted_by=hugo_cloud`) billed spend in micro-dollars.
+             */
+            monthly_cloud_spend_micros?: number;
+            /**
+             * Format: int64
+             * @description Active account-default monthly HUGO Cloud spend limit in micro-dollars when configured.
+             */
+            monthly_limit_micros?: number;
+            /** @description Soft-alert threshold percentage for the active account-default monthly budget. */
+            alert_threshold_pct?: number;
+            /** @description Whether the active account-default monthly budget enforces HTTP 402 hard stops on `hugo_cloud` calls. */
+            hard_stop_enabled?: boolean;
+        };
+        /** @description Request payload for creating a prepaid HUGO Cloud credit checkout session (`platform_managed` billing only; BYOK/local runs are never billed through HUGO Cloud). */
+        CheckoutRequest: {
+            /**
+             * Format: int64
+             * @description Positive credit top-up amount in micro-dollars (`1,000,000 = $1.00 USD`). Required.
+             */
+            amount_micros?: number;
+            /** @description Lowercase 3-letter ISO currency code (defaults to `usd`). */
+            currency?: string;
+            /**
+             * Format: uri
+             * @description Redirect URL after checkout completes.
+             */
+            success_url?: string;
+            /**
+             * Format: uri
+             * @description Redirect URL if the user cancels checkout.
+             */
+            cancel_url?: string;
+            /** @description Optional non-secret string key/value metadata attached to the checkout session. */
+            metadata?: {
+                [key: string]: string;
+            };
+        } & {
             [key: string]: unknown;
+        };
+        /** @description Hosted checkout session created via `ports.Billing` for prepaid HUGO Cloud credit top-ups. */
+        CheckoutSession: {
+            /** @description Billing provider checkout session identifier. */
+            id: string;
+            /**
+             * Format: uri
+             * @description Hosted checkout URL returned by the billing provider.
+             */
+            url: string;
+            /**
+             * Format: int64
+             * @description Credit top-up amount in micro-dollars.
+             */
+            amount_micros: number;
+            /** @description Lowercase ISO currency code. */
+            currency: string;
+            /** @description Checkout session status (e.g. `open`). */
+            status: string;
+            /**
+             * Format: date-time
+             * @description Session expiry timestamp if supplied by the billing provider.
+             */
+            expires_at?: string;
+        };
+        /** @description Projection of table `invoices` (tenant column omitted). */
+        Invoice: {
+            /** @description Canonical 26-character Crockford ULID of the invoice. */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Inclusive billing period start timestamp.
+             */
+            period_start: string;
+            /**
+             * Format: date-time
+             * @description Exclusive billing period end timestamp.
+             */
+            period_end: string;
+            /**
+             * Format: int64
+             * @description Invoice total in micro-dollars (`1,000,000 = $1.00 USD`).
+             */
+            total_micros: number;
+            /** @description Billing provider reference or webhook event identifier. */
+            provider_ref?: string;
+            /** @description Invoice lifecycle status (`open`, `paid`, `void`, `uncollectible`). */
+            status: string;
+        };
+        /** @description Idempotent acknowledgment returned after verifying and processing a billing provider webhook. */
+        BillingWebhookResult: {
+            /** @description Always `true` when the webhook signature was verified and handled. */
+            received: boolean;
+            /** @description Unique billing provider webhook event identifier. */
+            event_id: string;
+            /** @description Canonical billing provider event type (e.g. `checkout.session.completed`). */
+            event_type: string;
+            /** @description True when this webhook event was already processed and skipped without re-crediting. */
+            duplicate: boolean;
+            /**
+             * Format: int64
+             * @description Micro-dollars credited to the account by this delivery (`0` on duplicate replays or non-credit events).
+             */
+            credited_micros: number;
+            /**
+             * Format: int64
+             * @description Account credit balance in micro-dollars after processing.
+             */
+            balance_micros?: number;
+            /** @description Paid invoice ULID created or matched for this webhook event. */
+            invoice_id?: string;
+        };
+        /** @description Aggregated usage and cost totals for one grouping bucket (CR-012). */
+        UsageSummaryGroup: {
+            /** @description Grouping key value (model, sku, call_kind, kind, provider, hosted_by, bot_id, run_id, or YYYY-MM-DD day). */
+            key: string;
+            /** @description Attribution source when grouping by `hosted_by` or when uniform across the bucket. */
+            hosted_by?: string;
+            /** @description Canonical alias of `hosted_by`. */
+            billing_mode?: string;
+            /** Format: int64 */
+            event_count: number;
+            tokens: components["schemas"]["UsageTokenCounts"];
+            /** Format: int64 */
+            seconds?: number;
+            /** Format: int64 */
+            bytes?: number;
+            /** Format: int64 */
+            provider_cost_micros: number;
+            /** Format: int64 */
+            markup_micros: number;
+            /** Format: int64 */
+            billed_cost_micros: number;
+            /** Format: int64 */
+            estimated_provider_cost_micros: number;
+        };
+        /** @description Grouped billing usage and cost summary cleanly separating HUGO Cloud billed charges from BYOK and local telemetry (CR-012). */
+        UsageSummary: {
+            /** @enum {string} */
+            group_by: "model" | "sku" | "call_kind" | "kind" | "provider" | "hosted_by" | "bot" | "run" | "day";
+            /** Format: date-time */
+            from?: string;
+            /** Format: date-time */
+            to?: string;
+            /** Format: int64 */
+            total_events: number;
+            total_tokens: components["schemas"]["UsageTokenCounts"];
+            /** Format: int64 */
+            total_seconds?: number;
+            /** Format: int64 */
+            total_bytes?: number;
+            /** Format: int64 */
+            total_provider_cost_micros: number;
+            /** Format: int64 */
+            total_markup_micros: number;
+            /** Format: int64 */
+            total_billed_micros: number;
+            /** Format: int64 */
+            total_estimated_provider_micros: number;
+            /**
+             * Format: int64
+             * @description Total HUGO Cloud (`hosted_by=hugo_cloud`) billed cost in micro-dollars.
+             */
+            cloud_billed_micros: number;
+            /**
+             * Format: int64
+             * @description Total BYOK (`hosted_by=byok`) reference estimated provider cost in micro-dollars (never billed by HUGO Cloud).
+             */
+            byok_estimated_micros: number;
+            /**
+             * Format: int64
+             * @description Total local (`hosted_by=local`) usage event count ($0 cloud charge).
+             */
+            local_events: number;
+            groups: components["schemas"]["UsageSummaryGroup"][];
+        };
+        /** @description Structured JSON export of tenant-scoped usage ledger entries (CR-012). */
+        UsageExport: {
+            /** Format: date-time */
+            exported_at: string;
+            /** @enum {string} */
+            format: "json" | "csv";
+            count: number;
+            items: components["schemas"]["RunUsageItem"][];
+            next_cursor?: string;
+        };
+        /** @description Monthly HUGO Cloud spend budget for an account or bot override (never blocks BYOK/local runs, CR-012). */
+        UsageBudget: {
+            id: string;
+            /** @description Scoped bot ULID when this budget is a per-bot override; omitted for the account default budget. */
+            bot_id?: string;
+            /** Format: int64 */
+            monthly_limit_micros: number;
+            alert_threshold_pct: number;
+            hard_stop_enabled: boolean;
+            /** @description Most recent `YYYY-MM` period for which `usage.budget.threshold` was emitted. */
+            last_alert_period?: string;
+            /**
+             * Format: int64
+             * @description Optimistic concurrency version incremented on every update.
+             */
+            version: number;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Account or per-bot monthly HUGO Cloud budget configuration and current calendar-month spend (CR-012). */
+        BillingBudgetResponse: {
+            /** @description Active calendar billing month (`YYYY-MM` UTC). */
+            period: string;
+            /**
+             * Format: int64
+             * @description Current calendar-month `hugo_cloud` billed spend in micro-dollars for the queried scope.
+             */
+            monthly_cloud_spend_micros: number;
+            budget?: components["schemas"]["UsageBudget"];
+            items: components["schemas"]["UsageBudget"][];
+        };
+        /** @description Request payload to create (base_version 0) or atomically update (base_version >= 1) a monthly HUGO Cloud usage budget (CR-012). */
+        PutBillingBudgetRequest: {
+            /** @description Optional bot ULID for a per-bot override; omit to manage the account default budget. */
+            bot_id?: string;
+            /**
+             * Format: int64
+             * @description Monthly HUGO Cloud spend cap in micro-dollars.
+             */
+            monthly_limit_micros: number;
+            /** @description Percentage of `monthly_limit_micros` that triggers `usage.budget.threshold` once per month (defaults to 80). */
+            alert_threshold_pct?: number;
+            /** @description When true, `hugo_cloud` calls exceeding `monthly_limit_micros` return HTTP 402 `budget_exceeded` (BYOK/local calls are never blocked). */
+            hard_stop_enabled?: boolean;
+            /**
+             * Format: int64
+             * @description Expected current version for optimistic concurrency (`0` creates a new budget; mismatch returns `409 conflict`).
+             */
+            base_version?: number;
+            /**
+             * Format: int64
+             * @description Accepted alias for `base_version` when updating an existing budget.
+             */
+            version?: number;
+        };
+        /** @description Effective SKU rate-card entry from `price_list` covering LLM, router, embedding, multimodal, compute, browser, routine, storage, and MCP metering (CR-012). */
+        PriceListEntry: {
+            model: string;
+            /** @enum {string} */
+            sku_kind: "llm" | "router" | "embedding" | "multimodal" | "computer" | "browser" | "routine" | "storage" | "mcp";
+            provider: string;
+            upstream_model: string;
+            /** @enum {string} */
+            unit_kind: "token" | "second" | "minute" | "execution" | "gb_month" | "gb_egress" | "image";
+            /** Format: int64 */
+            unit_price_micros: number;
+            /** Format: int64 */
+            input_per_mtok_micros: number;
+            /** Format: int64 */
+            output_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros: number;
+            /** Format: int64 */
+            audio_in_per_min_micros: number;
+            /** Format: int64 */
+            audio_out_per_min_micros: number;
+            /** Format: int64 */
+            image_per_unit_micros: number;
+            markup_bps: number;
+            rate_card_version: string;
+            /** Format: date-time */
+            effective_from?: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled: boolean;
         };
         /** @description Entitlements: fields are completed by the owning ticket before code (rule 18). */
         Entitlements: {
@@ -9500,7 +9899,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "balance_micros": 25000000,
+                     *       "reserved_micros": 0,
+                     *       "available_micros": 25000000,
+                     *       "currency": "usd",
+                     *       "monthly_cloud_spend_micros": 1250000,
+                     *       "monthly_limit_micros": 500000000,
+                     *       "alert_threshold_pct": 80,
+                     *       "hard_stop_enabled": false
+                     *     }
+                     */
                     "application/json": components["schemas"]["Balance"];
                 };
             };
@@ -9520,6 +9930,30 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Filter by execution/billing source (`hugo_cloud`, `byok`, `local`, or `platform_included`). */
+                hosted_by?: "hugo_cloud" | "byok" | "local" | "platform_included";
+                /** @description Canonical alias for `hosted_by` (`hugo_cloud`, `byok`, `local`, `platform_included`; also accepts `platform_managed` and `tenant_byok`). */
+                billing_mode?: "hugo_cloud" | "byok" | "local" | "platform_included" | "platform_managed" | "tenant_byok";
+                /** @description Filter by usage kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`). */
+                kind?: string;
+                /** @description Filter by call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`, `resource`). */
+                call_kind?: string;
+                /** @description Filter by normalized upstream provider slug (e.g. `openai`, `anthropic`, `hugo_cloud`). */
+                provider?: string;
+                /** @description Filter by model identifier. */
+                model?: string;
+                /** @description Filter by canonical SKU identifier. */
+                sku?: string;
+                /** @description Filter by bot ULID. */
+                bot_id?: string;
+                /** @description Filter by run ULID. */
+                run_id?: string;
+                /** @description Filter by root run ULID across subagent trees. */
+                root_run_id?: string;
+                /** @description Inclusive RFC3339 lower bound on `created_at`. */
+                from?: string;
+                /** @description Exclusive RFC3339 upper bound on `created_at`. */
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -9541,9 +9975,136 @@ export interface operations {
                      *     }
                      */
                     "application/json": {
-                        items: components["schemas"]["Balance"][];
+                        items: components["schemas"]["RunUsageItem"][];
                         next_cursor?: string;
                     };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getUsageSummary: {
+        parameters: {
+            query?: {
+                /** @description Aggregation dimension (defaults to `hosted_by`). */
+                group_by?: "model" | "sku" | "call_kind" | "kind" | "provider" | "hosted_by" | "bot" | "run" | "day";
+                hosted_by?: "hugo_cloud" | "byok" | "local" | "platform_included";
+                billing_mode?: "hugo_cloud" | "byok" | "local" | "platform_included" | "platform_managed" | "tenant_byok";
+                kind?: string;
+                call_kind?: string;
+                provider?: string;
+                model?: string;
+                sku?: string;
+                bot_id?: string;
+                run_id?: string;
+                root_run_id?: string;
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "group_by": "hosted_by",
+                     *       "total_events": 0,
+                     *       "total_tokens": {
+                     *         "input_tokens": 0,
+                     *         "uncached_input_tokens": 0,
+                     *         "cache_read_tokens": 0,
+                     *         "cache_write_tokens": 0,
+                     *         "output_tokens": 0,
+                     *         "reasoning_tokens": 0,
+                     *         "total_tokens": 0
+                     *       },
+                     *       "total_provider_cost_micros": 0,
+                     *       "total_markup_micros": 0,
+                     *       "total_billed_micros": 0,
+                     *       "total_estimated_provider_micros": 0,
+                     *       "cloud_billed_micros": 0,
+                     *       "byok_estimated_micros": 0,
+                     *       "local_events": 0,
+                     *       "groups": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UsageSummary"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    exportUsage: {
+        parameters: {
+            query?: {
+                /** @description Export format (`csv` or `json`, defaults to `csv`). */
+                format?: "csv" | "json";
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                hosted_by?: "hugo_cloud" | "byok" | "local" | "platform_included";
+                billing_mode?: "hugo_cloud" | "byok" | "local" | "platform_included" | "platform_managed" | "tenant_byok";
+                kind?: string;
+                call_kind?: string;
+                provider?: string;
+                model?: string;
+                sku?: string;
+                bot_id?: string;
+                run_id?: string;
+                root_run_id?: string;
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example id,at,hosted_by,kind,call_kind,provider,model,sku,input_tokens,uncached_input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,total_tokens,provider_cost_micros,markup_micros,billed_cost_micros,estimated_provider_cost_micros,outcome */
+                    "text/csv": string;
+                    /**
+                     * @example {
+                     *       "exported_at": "2026-12-12T00:00:00Z",
+                     *       "format": "json",
+                     *       "count": 0,
+                     *       "items": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UsageExport"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9568,10 +10129,15 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "amount_micros": 25000000,
+                 *       "currency": "usd",
+                 *       "success_url": "https://hugo.localtest.me/portal/billing?checkout=success",
+                 *       "cancel_url": "https://hugo.localtest.me/portal/billing?checkout=cancel"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CheckoutRequest"];
             };
         };
         responses: {
@@ -9583,8 +10149,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Balance"];
+                    /**
+                     * @example {
+                     *       "id": "cs_test_01J00000000000000000000001",
+                     *       "url": "https://billing.fake.local/checkout/cs_test_01J00000000000000000000001",
+                     *       "amount_micros": 25000000,
+                     *       "currency": "usd",
+                     *       "status": "open"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["CheckoutSession"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9624,7 +10198,7 @@ export interface operations {
                      *     }
                      */
                     "application/json": {
-                        items: components["schemas"]["Balance"][];
+                        items: components["schemas"]["Invoice"][];
                         next_cursor?: string;
                     };
                 };
@@ -9651,7 +10225,14 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "id": "evt_01J00000000000000000000001",
+                 *       "type": "checkout.session.completed",
+                 *       "account_id": "01J00000000000000000000001",
+                 *       "amount_micros": 25000000
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9666,12 +10247,164 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Balance"];
+                    /**
+                     * @example {
+                     *       "received": true,
+                     *       "event_id": "evt_01J00000000000000000000001",
+                     *       "event_type": "checkout.session.completed",
+                     *       "duplicate": false,
+                     *       "credited_micros": 25000000,
+                     *       "balance_micros": 25000000,
+                     *       "invoice_id": "01J00000000000000000000050"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BillingWebhookResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBillingBudget: {
+        parameters: {
+            query?: {
+                /** @description Optional bot ULID to inspect a per-bot override budget. */
+                bot_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "period": "2026-12",
+                     *       "monthly_cloud_spend_micros": 0,
+                     *       "items": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BillingBudgetResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBillingBudget: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "monthly_limit_micros": 500000000,
+                 *       "alert_threshold_pct": 80,
+                 *       "hard_stop_enabled": false,
+                 *       "base_version": 0
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutBillingBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000040",
+                     *       "monthly_limit_micros": 500000000,
+                     *       "alert_threshold_pct": 80,
+                     *       "hard_stop_enabled": false,
+                     *       "version": 1,
+                     *       "updated_at": "2026-12-12T00:00:00Z",
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["UsageBudget"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPriceList: {
+        parameters: {
+            query?: {
+                /** @description Filter by SKU kind (`llm`, `router`, `embedding`, `multimodal`, `computer`, `browser`, `routine`, `storage`, `mcp`). */
+                sku_kind?: "llm" | "router" | "embedding" | "multimodal" | "computer" | "browser" | "routine" | "storage" | "mcp";
+                /** @description Filter by normalized upstream provider slug. */
+                provider?: string;
+                /** @description Include disabled SKUs when set to `true`. */
+                include_disabled?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": []
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["PriceListEntry"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];

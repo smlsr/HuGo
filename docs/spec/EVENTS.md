@@ -23,18 +23,20 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `bot.presence` / `device.revoked` / `session.revoked` | cloud | presence and revocation | ids | clients, hub |
 | `lease.granted` / `bot.activate` | cloud | failover | bot, device, fence | devices |
 | `audit.appended` | bot or cloud | audit row written | id, action, outcome | cloud projection |
-| `usage.recorded` | cloud | ledger settle | account, model, tokens, cost | billing screens |
+| `usage.recorded` | cloud or bot | ledger settle / local BYOK telemetry | account, model, tokens, hosted_by, cost | billing screens |
+| `usage.budget.threshold` / `usage.budget.exceeded` | cloud | monthly HUGO Cloud budget alert or cap reached | budget_id, bot_id?, period, spend_micros, limit_micros | billing screens, notifications |
+| `usage.reconciled` | cloud | nightly reconciliation finishes | period, kind, ledger_micros, upstream_micros, drift_bps, alert_raised | operators |
 | `fleet.drift` | cloud | version mismatch persists | service, versions | operators |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 41 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 44 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 41 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 44 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -83,11 +85,11 @@ The following events are reserved by `CR-010` and will be added to `api/asyncapi
 - `model.profile.changed` (publisher: cloud; when: a `model_profiles` record is created, updated, or deleted; min data: `profile_id`, `scope`, `bot_id`, `version`, `op`; subscribers: sync, clients).
 - `model.policy.changed` (publisher: cloud; when: an `account_model_policies` row or override is created, updated, or deleted; min data: `policy_id`, `lock_mode`, `bot_id`, `role_name`, `version`; subscribers: sync, paired `hugod` daemons, clients).
 
-## Planned usage tagging & budget events (`CR-012`, `D-070`..`D-073`)
+## Usage tagging & budget events (`CR-012`, `D-070`..`D-073`, `INFER-CREDITS`)
 
-Reserved by `CR-012` and added to `api/asyncapi/events.v1.yaml` + regenerated via `make gen` when `CAP-BIL-METER` / `INFER-CREDITS` land (documented as a bullet list until then so `api/gen/events_test.go` stays 1:1 with the generated event table above; never carrying prompt text, tool arguments, secrets, or BYOK keys):
+Promoted into `api/asyncapi/events.v1.yaml`, the canonical event table above, and generated Go/TypeScript/Dart bindings in `INFER-CREDITS` (never carrying prompt text, tool arguments, secrets, or BYOK keys):
 
-- `usage.recorded` (additive optional fields on existing `usage.recorded` event: `idempotency_key`, `kind`, `call_kind`, `provider`, `model`, `model_ref`, `sku`, `hosted_by`, `bot_id`, `conversation_id`, `run_id`, `root_run_id`, `step_index`, `tool_call_id`, `selection_id`, `input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `embedding_tokens`, `seconds`, `bytes`, `latency_ms`, `outcome`, `provider_cost_micros`, `billed_cost_micros`, `estimated_provider_cost_micros`, `rate_card_version`; publisher: `cloud` for HuGo Cloud services, `bot` for local/BYOK telemetry synced via `SYNC-INGEST`).
+- `usage.recorded` (additive optional fields on `usage.recorded`: `idempotency_key`, `kind`, `call_kind`, `provider`, `model`, `model_ref`, `sku`, `hosted_by`, `bot_id`, `conversation_id`, `run_id`, `root_run_id`, `step_index`, `tool_call_id`, `selection_id`, `input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `embedding_tokens`, `seconds`, `bytes`, `latency_ms`, `outcome`, `provider_cost_micros`, `billed_cost_micros`, `estimated_provider_cost_micros`, `rate_card_version`; publisher: `cloud` for HuGo Cloud services, `bot` for local/BYOK telemetry synced via `SYNC-INGEST`).
 - `usage.budget.threshold` (publisher: `cloud`; when: an account or bot monthly `hugo_cloud` `billed_cost_micros` first crosses `alert_threshold_pct` in a billing period; min data: `budget_id`, `bot_id?`, `period`, `spend_micros`, `limit_micros`, `threshold_pct`; subscribers: billing screens, notifications).
 - `usage.budget.exceeded` (publisher: `cloud`; when: an account or bot monthly `hugo_cloud` `billed_cost_micros` reaches `monthly_limit_micros`; min data: `budget_id`, `bot_id?`, `period`, `spend_micros`, `limit_micros`, `hard_stop_enabled`; subscribers: billing screens, notifications).
 - `usage.reconciled` (publisher: `cloud`; when: nightly reconciliation completes for an account; min data: `period`, `kind`, `ledger_micros`, `upstream_micros`, `drift_bps`, `alert_raised`; subscribers: operators).
