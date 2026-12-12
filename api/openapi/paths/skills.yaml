@@ -5,7 +5,7 @@
     - skills
     summary: List skills
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -16,6 +16,30 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: bot_id
+      in: query
+      required: false
+      description: Filter skills owned by or attached to a bot ULID.
+      schema:
+        type: string
+    - name: source
+      in: query
+      required: false
+      description: Filter skills by source (`authored`, `taught`, `saved_by_bot`, `plugin`, `builtin`).
+      schema:
+        type: string
+    - name: enabled
+      in: query
+      required: false
+      description: Filter skills by enabled status (`true` or `false`).
+      schema:
+        type: boolean
+    - name: name
+      in: query
+      required: false
+      description: Filter skills by exact skill name.
+      schema:
+        type: string
     responses:
       '200':
         description: OK
@@ -38,7 +62,16 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000001
+                bot_id: 01J00000000000000000000002
+                name: invoice-triage
+                description: Triage incoming vendor invoices
+                source: authored
+                revision: 1
+                digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                content_ref: blob://skills/01J00000000000000000000001/rev-1
+                enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,7 +96,7 @@
     - skills
     summary: Create skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -78,9 +111,12 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillCreateRequest'
+          example:
+            bot_id: 01J00000000000000000000002
+            source: authored
+            enabled: true
+            skill_md: "---\nname: invoice-triage\ndescription: Triage incoming vendor invoices\n---\n\nInspect invoice headers and summarize line items.\n"
     responses:
       '200':
         description: OK
@@ -93,7 +129,16 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices
+              source: authored
+              revision: 1
+              digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              content_ref: blob://skills/01J00000000000000000000001/rev-1
+              enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -119,7 +164,7 @@
     - skills
     summary: Import skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -134,9 +179,11 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillImportRequest'
+          example:
+            url: https://github.com/acme/skills/tree/main/invoice-triage
+            preview: false
+            bot_id: 01J00000000000000000000002
     responses:
       '200':
         description: OK
@@ -148,8 +195,33 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillImportResponse'
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices
+              source: github:acme/skills@0123456789abcdef0123456789abcdef01234567:invoice-triage
+              revision: 1
+              digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              content_ref: blob://skills/01J00000000000000000000001/rev-1
+              enabled: true
+              commit_sha: 0123456789abcdef0123456789abcdef01234567
+              owner: acme
+              repo: skills
+              folder_path: invoice-triage
+              preview: false
+              scripts_unapproved: false
+              imported:
+              - id: 01J00000000000000000000001
+                bot_id: 01J00000000000000000000002
+                name: invoice-triage
+                description: Triage incoming vendor invoices
+                source: github:acme/skills@0123456789abcdef0123456789abcdef01234567:invoice-triage
+                revision: 1
+                digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                content_ref: blob://skills/01J00000000000000000000001/rev-1
+                enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -175,7 +247,7 @@
     - skills
     summary: Get skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -201,7 +273,16 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices
+              source: authored
+              revision: 1
+              digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              content_ref: blob://skills/01J00000000000000000000001/rev-1
+              enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -226,7 +307,7 @@
     - skills
     summary: Put skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -246,9 +327,11 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillPutRequest'
+          example:
+            base_revision: 1
+            enabled: true
+            skill_md: "---\nname: invoice-triage\ndescription: Triage incoming vendor invoices (v2)\n---\n\nInspect invoice headers, verify totals, and summarize line items.\n"
     responses:
       '200':
         description: OK
@@ -261,7 +344,16 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices (v2)
+              source: authored
+              revision: 2
+              digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+              content_ref: blob://skills/01J00000000000000000000001/rev-2
+              enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -286,7 +378,7 @@
     - skills
     summary: Delete skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -329,7 +421,7 @@
     - skills
     summary: List skill revisions
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -363,11 +455,19 @@
                 items:
                   type: array
                   items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/Skill'
+                    $ref: '../hugo.v1.yaml#/components/schemas/SkillRevision'
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000001
+                skill_id: 01J00000000000000000000001
+                name: invoice-triage
+                revision: 2
+                digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+                content_ref: blob://skills/01J00000000000000000000001/rev-2
+                author: 01J00000000000000000000003
+                created_at: '2026-12-12T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -393,7 +493,7 @@
     - skills
     summary: Rollback skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -413,9 +513,10 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillRollbackRequest'
+          example:
+            target_revision: 1
+            base_revision: 2
     responses:
       '200':
         description: OK
@@ -428,7 +529,16 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices
+              source: authored
+              revision: 3
+              digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              content_ref: blob://skills/01J00000000000000000000001/rev-3
+              enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -454,7 +564,7 @@
     - skills
     summary: Test skill
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-SKILLS
     security:
     - session: []
@@ -474,9 +584,9 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillTestRequest'
+          example:
+            mode: validate
     responses:
       '200':
         description: OK
@@ -488,8 +598,595 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Skill'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillTestResponse'
+            example:
+              id: 01J00000000000000000000001
+              bot_id: 01J00000000000000000000002
+              name: invoice-triage
+              description: Triage incoming vendor invoices
+              source: authored
+              revision: 1
+              digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              content_ref: blob://skills/01J00000000000000000000001/rev-1
+              enabled: true
+              ok: true
+              valid: true
+              mode: validate
+              output: skill bundle valid
+              file_count: 1
+              total_bytes: 128
+              errors: []
+              warnings: []
+              scripts: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/skills/{skillId}/files:
+  get:
+    operationId: listSkillFiles
+    tags:
+    - skills
+    summary: List skill bundle files
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: read
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: revision
+      in: query
+      required: false
+      description: Optional skill revision number (defaults to current revision).
+      schema:
+        type: integer
+        minimum: 1
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/SkillFile'
+                revision:
+                  type: integer
+                bundle_digest:
+                  type: string
+                next_cursor:
+                  type: string
+            example:
+              revision: 2
+              bundle_digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              items:
+              - skill_id: 01J00000000000000000000001
+                revision: 2
+                path: SKILL.md
+                content_type: text/markdown; charset=utf-8
+                size_bytes: 120
+                sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                executable: false
+                created_at: '2026-12-12T10:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/skills/{skillId}/files/content:
+  get:
+    operationId: getSkillFile
+    tags:
+    - skills
+    summary: Get skill bundle file content
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: read
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: path
+      in: query
+      required: true
+      description: Bundle-relative file path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`).
+      schema:
+        type: string
+        example: SKILL.md
+    - name: revision
+      in: query
+      required: false
+      description: Optional skill revision number (defaults to current revision).
+      schema:
+        type: integer
+        minimum: 1
+    - name: encoding
+      in: query
+      required: false
+      description: Optional response encoding (`utf8` or `base64`).
+      schema:
+        type: string
+        enum:
+        - utf8
+        - base64
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillFileContent'
+            example:
+              skill_id: 01J00000000000000000000001
+              revision: 2
+              path: scripts/summarize.py
+              content_type: text/x-python
+              size_bytes: 34
+              sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              executable: true
+              encoding: utf8
+              content: "print('summary ok')\n"
+              created_at: '2026-12-12T10:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putSkillFile
+    tags:
+    - skills
+    summary: Put skill bundle file
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: write
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: path
+      in: query
+      required: false
+      description: Optional bundle-relative file path (may also be supplied in request body `path`).
+      schema:
+        type: string
+        example: scripts/summarize.py
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillFilePutRequest'
+          example:
+            path: scripts/summarize.py
+            content: "print('summary ok')\n"
+            encoding: utf8
+            content_type: text/x-python
+            executable: true
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillFilePutResponse'
+            example:
+              revision: 2
+              bundle_digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              skill:
+                id: 01J00000000000000000000001
+                bot_id: 01J00000000000000000000002
+                name: invoice-triage
+                description: Triage incoming vendor invoices
+                source: authored
+                revision: 2
+                digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                content_ref: blob://skills/01J00000000000000000000001/rev-2
+                enabled: true
+              file:
+                skill_id: 01J00000000000000000000001
+                revision: 2
+                path: scripts/summarize.py
+                content_type: text/x-python
+                size_bytes: 20
+                sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                executable: true
+                created_at: '2026-12-12T10:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteSkillFile
+    tags:
+    - skills
+    summary: Delete skill bundle file
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: write
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: path
+      in: query
+      required: true
+      description: Bundle-relative file path to remove (`SKILL.md` cannot be deleted).
+      schema:
+        type: string
+        example: references/schema.md
+    - name: base_revision
+      in: query
+      required: false
+      description: Optional optimistic concurrency guard; returns 409 on mismatch.
+      schema:
+        type: integer
+        minimum: 1
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillFileDeleteResponse'
+            example:
+              deleted_path: references/schema.md
+              revision: 3
+              bundle_digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              skill:
+                id: 01J00000000000000000000001
+                bot_id: 01J00000000000000000000002
+                name: invoice-triage
+                description: Triage incoming vendor invoices
+                source: authored
+                revision: 3
+                digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                content_ref: blob://skills/01J00000000000000000000001/rev-3
+                enabled: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/skills/{skillId}/scripts/approvals:
+  post:
+    operationId: approveSkillScript
+    tags:
+    - skills
+    summary: Approve skill script digest
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: admin
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SkillScriptApprovalRequest'
+          example:
+            script_path: scripts/summarize.py
+            script_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            runtime: python3
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/SkillScriptApproval'
+            example:
+              id: 01J00000000000000000000004
+              skill_id: 01J00000000000000000000001
+              script_path: scripts/summarize.py
+              script_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              runtime: python33
+              approved_by: 01J00000000000000000000003
+              approved_at: '2026-12-12T10:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/skills/{skillId}/scripts/approvals/{approvalId}:
+  delete:
+    operationId: revokeSkillScriptApproval
+    tags:
+    - skills
+    summary: Revoke skill script approval
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: admin
+    parameters:
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: approvalId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Revoked
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/bots/{botId}/skills/{skillId}:
+  put:
+    operationId: attachBotSkill
+    tags:
+    - skills
+    summary: Attach skill to bot
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/BotSkillAttachment'
+            example:
+              bot_id: 01J00000000000000000000002
+              skill_id: 01J00000000000000000000001
+              attached: true
+              grant_id: 01J00000000000000000000005
+              created_at: '2026-12-12T10:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: detachBotSkill
+    tags:
+    - skills
+    summary: Detach skill from bot
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-SKILLS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: skill
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: skillId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Detached
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

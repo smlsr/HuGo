@@ -158,6 +158,16 @@ paths:
     $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1rollback
   /api/v1/skills/{skillId}/test:
     $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1test
+  /api/v1/skills/{skillId}/files:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1files
+  /api/v1/skills/{skillId}/files/content:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1files~1content
+  /api/v1/skills/{skillId}/scripts/approvals:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1scripts~1approvals
+  /api/v1/skills/{skillId}/scripts/approvals/{approvalId}:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1scripts~1approvals~1{approvalId}
+  /api/v1/bots/{botId}/skills/{skillId}:
+    $ref: paths/skills.yaml#/~1api~1v1~1bots~1{botId}~1skills~1{skillId}
   /api/v1/bots/{botId}/teach/sessions:
     $ref: paths/teach.yaml#/~1api~1v1~1bots~1{botId}~1teach~1sessions
   /api/v1/teach/sessions/{sessionId}/stop:
@@ -971,6 +981,444 @@ components:
           type: string
         enabled:
           type: boolean
+    SkillFileInput:
+      type: object
+      description: Input file entry in a multi-file skill bundle.
+      properties:
+        path:
+          type: string
+          description: Bundle-relative path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`).
+        content:
+          type: string
+          description: UTF-8 text or standard base64-encoded bytes depending on `encoding`.
+        encoding:
+          type: string
+          description: Content encoding (`utf8` default, or `base64` for binary assets).
+        content_type:
+          type: string
+          description: Optional MIME content type; auto-detected when omitted.
+        executable:
+          type: boolean
+          description: Optional POSIX executable flag for scripts under `scripts/`.
+    SkillScriptApprovalSummary:
+      type: object
+      description: Digest-pinned approval status for a bundled script file.
+      properties:
+        approved:
+          type: boolean
+        approval_id:
+          type: string
+        runtime:
+          type: string
+        approved_by:
+          type: string
+        approved_at:
+          type: string
+          format: date-time
+    SkillFile:
+      type: object
+      description: Metadata projection of table `skill_files` for one file in a skill bundle revision.
+      properties:
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        revision:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        executable:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        approval:
+          $ref: '#/components/schemas/SkillScriptApprovalSummary'
+    SkillFileContent:
+      type: object
+      description: File metadata and exact content returned by `getSkillFile`.
+      properties:
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        revision:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        executable:
+          type: boolean
+        encoding:
+          type: string
+          enum:
+          - utf8
+          - base64
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillFilePutRequest:
+      type: object
+      description: Request body to create or replace a file within a skill bundle and bump its revision.
+      properties:
+        path:
+          type: string
+          description: Bundle-relative path (e.g. `scripts/summarize.py`, `references/schema.md`).
+        content:
+          type: string
+          description: File content encoded according to `encoding` (`utf8` default or `base64`).
+        encoding:
+          type: string
+          enum:
+          - utf8
+          - base64
+        content_type:
+          type: string
+        executable:
+          type: boolean
+        base_revision:
+          type: integer
+          description: Optional optimistic concurrency guard; returns 409 on mismatch.
+        device_id:
+          type: string
+    SkillFilePutResponse:
+      type: object
+      description: Result of writing a file into a skill bundle.
+      properties:
+        skill:
+          $ref: '#/components/schemas/Skill'
+        file:
+          $ref: '#/components/schemas/SkillFile'
+        revision:
+          type: integer
+        bundle_digest:
+          type: string
+    SkillFileDeleteResponse:
+      type: object
+      description: Result of removing a file from a skill bundle.
+      properties:
+        skill:
+          $ref: '#/components/schemas/Skill'
+        deleted_path:
+          type: string
+        revision:
+          type: integer
+        bundle_digest:
+          type: string
+    SkillScriptApproval:
+      type: object
+      description: Digest-pinned operator approval for executing a bundled skill script.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+        runtime:
+          type: string
+          enum:
+          - python3
+          - bash
+        approved_by:
+          type: string
+        approved_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    SkillScriptApprovalRequest:
+      type: object
+      description: Request body to approve execution of a bundled skill script pinned to its SHA-256 digest.
+      properties:
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+        runtime:
+          type: string
+        revision:
+          type: integer
+        device_id:
+          type: string
+    BotSkillAttachment:
+      type: object
+      description: Per-bot skill attachment grant stored in `bot_grants`.
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        attached:
+          type: boolean
+        grant_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillRevision:
+      type: object
+      description: Immutable skill revision record (superset of `Skill` projection).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        author:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillImportResponse:
+      type: object
+      description: Result of importing one or more skills from a GitHub repository or URL.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        commit_sha:
+          type: string
+        owner:
+          type: string
+        repo:
+          type: string
+        folder_path:
+          type: string
+        preview:
+          type: boolean
+        scripts_unapproved:
+          type: boolean
+        imported:
+          type: array
+          items:
+            $ref: '#/components/schemas/Skill'
+        skipped:
+          type: array
+          items:
+            type: string
+    SkillTestScriptStatus:
+      type: object
+      description: Script verification and approval status returned by `testSkill`.
+      properties:
+        path:
+          type: string
+        sha256:
+          type: string
+        approved:
+          type: boolean
+        runtime:
+          type: string
+    SkillTestResponse:
+      type: object
+      description: Result of testing or validating a skill bundle.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        ok:
+          type: boolean
+        valid:
+          type: boolean
+        mode:
+          type: string
+        output:
+          type: string
+        file_count:
+          type: integer
+        total_bytes:
+          type: integer
+          format: int64
+        errors:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        scripts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillTestScriptStatus'
+    SkillCreateRequest:
+      type: object
+      description: Request body to create a new single-file or multi-file skill.
+      additionalProperties: true
+      properties:
+        bot_id:
+          type: string
+        scope:
+          type: string
+        source:
+          type: string
+        enabled:
+          type: boolean
+        skill_md:
+          type: string
+        manifest:
+          type: object
+          additionalProperties: true
+        replay_yaml:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+        expected_digest:
+          type: string
+        device_id:
+          type: string
+    SkillImportRequest:
+      type: object
+      description: Request body to preview or import skills from a GitHub URL.
+      additionalProperties: true
+      properties:
+        url:
+          type: string
+        ref:
+          type: string
+        commit_sha:
+          type: string
+        subpath:
+          type: string
+        selected:
+          type: array
+          items:
+            type: string
+        preview:
+          type: boolean
+        bot_id:
+          type: string
+        scope:
+          type: string
+        device_id:
+          type: string
+    SkillPutRequest:
+      type: object
+      description: Request body to update an existing skill and create a new immutable revision.
+      additionalProperties: true
+      properties:
+        base_revision:
+          type: integer
+        source:
+          type: string
+        enabled:
+          type: boolean
+        skill_md:
+          type: string
+        manifest:
+          type: object
+          additionalProperties: true
+        replay_yaml:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+        expected_digest:
+          type: string
+        device_id:
+          type: string
+    SkillRollbackRequest:
+      type: object
+      description: Request body to roll back a skill to a prior immutable revision.
+      additionalProperties: true
+      properties:
+        target_revision:
+          type: integer
+        base_revision:
+          type: integer
+        device_id:
+          type: string
+    SkillTestRequest:
+      type: object
+      description: Request body to validate or live-test a skill bundle.
+      additionalProperties: true
+      properties:
+        mode:
+          type: string
+        device_id:
+          type: string
+        bot_id:
+          type: string
+        script_path:
+          type: string
+        inputs:
+          type: object
+          additionalProperties: true
     TeachSession:
       type: object
       description: Projection of table `teach_recordings` (secret and tenant columns never returned).

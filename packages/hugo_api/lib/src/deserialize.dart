@@ -4,6 +4,7 @@ import 'package:hugo_api/src/model/approval.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
+import 'package:hugo_api/src/model/bot_skill_attachment.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
@@ -30,6 +31,8 @@ import 'package:hugo_api/src/model/list_plans200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
+import 'package:hugo_api/src/model/list_skill_files200_response.dart';
+import 'package:hugo_api/src/model/list_skill_revisions200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
@@ -49,6 +52,24 @@ import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
+import 'package:hugo_api/src/model/skill_create_request.dart';
+import 'package:hugo_api/src/model/skill_file.dart';
+import 'package:hugo_api/src/model/skill_file_content.dart';
+import 'package:hugo_api/src/model/skill_file_delete_response.dart';
+import 'package:hugo_api/src/model/skill_file_input.dart';
+import 'package:hugo_api/src/model/skill_file_put_request.dart';
+import 'package:hugo_api/src/model/skill_file_put_response.dart';
+import 'package:hugo_api/src/model/skill_import_request.dart';
+import 'package:hugo_api/src/model/skill_import_response.dart';
+import 'package:hugo_api/src/model/skill_put_request.dart';
+import 'package:hugo_api/src/model/skill_revision.dart';
+import 'package:hugo_api/src/model/skill_rollback_request.dart';
+import 'package:hugo_api/src/model/skill_script_approval.dart';
+import 'package:hugo_api/src/model/skill_script_approval_request.dart';
+import 'package:hugo_api/src/model/skill_script_approval_summary.dart';
+import 'package:hugo_api/src/model/skill_test_request.dart';
+import 'package:hugo_api/src/model/skill_test_response.dart';
+import 'package:hugo_api/src/model/skill_test_script_status.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
@@ -94,6 +115,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotSkillAttachment':
+          return BotSkillAttachment.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
@@ -146,6 +169,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListRoutines200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListSignInRequests200Response':
           return ListSignInRequests200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListSkillFiles200Response':
+          return ListSkillFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListSkillRevisions200Response':
+          return ListSkillRevisions200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListSkills200Response':
           return ListSkills200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListUsage200Response':
@@ -184,6 +211,42 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SignInRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Skill':
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillCreateRequest':
+          return SkillCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFile':
+          return SkillFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFileContent':
+          return SkillFileContent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFileDeleteResponse':
+          return SkillFileDeleteResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFileInput':
+          return SkillFileInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFilePutRequest':
+          return SkillFilePutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillFilePutResponse':
+          return SkillFilePutResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillImportRequest':
+          return SkillImportRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillImportResponse':
+          return SkillImportResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillPutRequest':
+          return SkillPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillRevision':
+          return SkillRevision.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillRollbackRequest':
+          return SkillRollbackRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillScriptApproval':
+          return SkillScriptApproval.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillScriptApprovalRequest':
+          return SkillScriptApprovalRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillScriptApprovalSummary':
+          return SkillScriptApprovalSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillTestRequest':
+          return SkillTestRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillTestResponse':
+          return SkillTestResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SkillTestScriptStatus':
+          return SkillTestScriptStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':

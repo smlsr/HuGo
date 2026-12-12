@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,78 @@ import (
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for SkillFileContentEncoding.
+const (
+	SkillFileContentEncodingBase64 SkillFileContentEncoding = "base64"
+	SkillFileContentEncodingUtf8   SkillFileContentEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the SkillFileContentEncoding enum.
+func (e SkillFileContentEncoding) Valid() bool {
+	switch e {
+	case SkillFileContentEncodingBase64:
+		return true
+	case SkillFileContentEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SkillFilePutRequestEncoding.
+const (
+	SkillFilePutRequestEncodingBase64 SkillFilePutRequestEncoding = "base64"
+	SkillFilePutRequestEncodingUtf8   SkillFilePutRequestEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the SkillFilePutRequestEncoding enum.
+func (e SkillFilePutRequestEncoding) Valid() bool {
+	switch e {
+	case SkillFilePutRequestEncodingBase64:
+		return true
+	case SkillFilePutRequestEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SkillScriptApprovalRuntime.
+const (
+	Bash    SkillScriptApprovalRuntime = "bash"
+	Python3 SkillScriptApprovalRuntime = "python3"
+)
+
+// Valid indicates whether the value is a known member of the SkillScriptApprovalRuntime enum.
+func (e SkillScriptApprovalRuntime) Valid() bool {
+	switch e {
+	case Bash:
+		return true
+	case Python3:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GetSkillFileParamsEncoding.
+const (
+	GetSkillFileParamsEncodingBase64 GetSkillFileParamsEncoding = "base64"
+	GetSkillFileParamsEncodingUtf8   GetSkillFileParamsEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the GetSkillFileParamsEncoding enum.
+func (e GetSkillFileParamsEncoding) Valid() bool {
+	switch e {
+	case GetSkillFileParamsEncodingBase64:
+		return true
+	case GetSkillFileParamsEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
 
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
@@ -98,6 +171,15 @@ type Bot struct {
 	Name         *string    `json:"name,omitempty"`
 	Placement    *string    `json:"placement,omitempty"`
 	Version      *int64     `json:"version,omitempty"`
+}
+
+// BotSkillAttachment Per-bot skill attachment grant stored in `bot_grants`.
+type BotSkillAttachment struct {
+	Attached  *bool      `json:"attached,omitempty"`
+	BotId     *string    `json:"bot_id,omitempty"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	GrantId   *string    `json:"grant_id,omitempty"`
+	SkillId   *string    `json:"skill_id,omitempty"`
 }
 
 // Channel Projection of table `channels` (secret and tenant columns never returned).
@@ -417,6 +499,257 @@ type Skill struct {
 	Name        *string `json:"name,omitempty"`
 	Revision    *int    `json:"revision,omitempty"`
 	Source      *string `json:"source,omitempty"`
+}
+
+// SkillCreateRequest Request body to create a new single-file or multi-file skill.
+type SkillCreateRequest struct {
+	BotId                *string           `json:"bot_id,omitempty"`
+	DeviceId             *string           `json:"device_id,omitempty"`
+	Enabled              *bool             `json:"enabled,omitempty"`
+	ExpectedDigest       *string           `json:"expected_digest,omitempty"`
+	Files                *[]SkillFileInput `json:"files,omitempty"`
+	Manifest             *map[string]any   `json:"manifest,omitempty"`
+	ReplayYaml           *string           `json:"replay_yaml,omitempty"`
+	Scope                *string           `json:"scope,omitempty"`
+	SkillMd              *string           `json:"skill_md,omitempty"`
+	Source               *string           `json:"source,omitempty"`
+	AdditionalProperties map[string]any    `json:"-"`
+}
+
+// SkillFile Metadata projection of table `skill_files` for one file in a skill bundle revision.
+type SkillFile struct {
+	// Approval Digest-pinned approval status for a bundled script file.
+	Approval    *SkillScriptApprovalSummary `json:"approval,omitempty"`
+	ContentType *string                     `json:"content_type,omitempty"`
+	CreatedAt   *time.Time                  `json:"created_at,omitempty"`
+	Executable  *bool                       `json:"executable,omitempty"`
+	Path        *string                     `json:"path,omitempty"`
+	Revision    *int                        `json:"revision,omitempty"`
+	Sha256      *string                     `json:"sha256,omitempty"`
+	SizeBytes   *int64                      `json:"size_bytes,omitempty"`
+	SkillId     *string                     `json:"skill_id,omitempty"`
+}
+
+// SkillFileContent File metadata and exact content returned by `getSkillFile`.
+type SkillFileContent struct {
+	Content     *string                   `json:"content,omitempty"`
+	ContentType *string                   `json:"content_type,omitempty"`
+	CreatedAt   *time.Time                `json:"created_at,omitempty"`
+	Encoding    *SkillFileContentEncoding `json:"encoding,omitempty"`
+	Executable  *bool                     `json:"executable,omitempty"`
+	Path        *string                   `json:"path,omitempty"`
+	Revision    *int                      `json:"revision,omitempty"`
+	Sha256      *string                   `json:"sha256,omitempty"`
+	SizeBytes   *int64                    `json:"size_bytes,omitempty"`
+	SkillId     *string                   `json:"skill_id,omitempty"`
+}
+
+// SkillFileContentEncoding defines model for SkillFileContent.Encoding.
+type SkillFileContentEncoding string
+
+// SkillFileDeleteResponse Result of removing a file from a skill bundle.
+type SkillFileDeleteResponse struct {
+	BundleDigest *string `json:"bundle_digest,omitempty"`
+	DeletedPath  *string `json:"deleted_path,omitempty"`
+	Revision     *int    `json:"revision,omitempty"`
+
+	// Skill Projection of table `skills` (secret and tenant columns never returned).
+	Skill *Skill `json:"skill,omitempty"`
+}
+
+// SkillFileInput Input file entry in a multi-file skill bundle.
+type SkillFileInput struct {
+	// Content UTF-8 text or standard base64-encoded bytes depending on `encoding`.
+	Content *string `json:"content,omitempty"`
+
+	// ContentType Optional MIME content type; auto-detected when omitted.
+	ContentType *string `json:"content_type,omitempty"`
+
+	// Encoding Content encoding (`utf8` default, or `base64` for binary assets).
+	Encoding *string `json:"encoding,omitempty"`
+
+	// Executable Optional POSIX executable flag for scripts under `scripts/`.
+	Executable *bool `json:"executable,omitempty"`
+
+	// Path Bundle-relative path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`).
+	Path *string `json:"path,omitempty"`
+}
+
+// SkillFilePutRequest Request body to create or replace a file within a skill bundle and bump its revision.
+type SkillFilePutRequest struct {
+	// BaseRevision Optional optimistic concurrency guard; returns 409 on mismatch.
+	BaseRevision *int `json:"base_revision,omitempty"`
+
+	// Content File content encoded according to `encoding` (`utf8` default or `base64`).
+	Content     *string                      `json:"content,omitempty"`
+	ContentType *string                      `json:"content_type,omitempty"`
+	DeviceId    *string                      `json:"device_id,omitempty"`
+	Encoding    *SkillFilePutRequestEncoding `json:"encoding,omitempty"`
+	Executable  *bool                        `json:"executable,omitempty"`
+
+	// Path Bundle-relative path (e.g. `scripts/summarize.py`, `references/schema.md`).
+	Path *string `json:"path,omitempty"`
+}
+
+// SkillFilePutRequestEncoding defines model for SkillFilePutRequest.Encoding.
+type SkillFilePutRequestEncoding string
+
+// SkillFilePutResponse Result of writing a file into a skill bundle.
+type SkillFilePutResponse struct {
+	BundleDigest *string `json:"bundle_digest,omitempty"`
+
+	// File Metadata projection of table `skill_files` for one file in a skill bundle revision.
+	File     *SkillFile `json:"file,omitempty"`
+	Revision *int       `json:"revision,omitempty"`
+
+	// Skill Projection of table `skills` (secret and tenant columns never returned).
+	Skill *Skill `json:"skill,omitempty"`
+}
+
+// SkillImportRequest Request body to preview or import skills from a GitHub URL.
+type SkillImportRequest struct {
+	BotId                *string        `json:"bot_id,omitempty"`
+	CommitSha            *string        `json:"commit_sha,omitempty"`
+	DeviceId             *string        `json:"device_id,omitempty"`
+	Preview              *bool          `json:"preview,omitempty"`
+	Ref                  *string        `json:"ref,omitempty"`
+	Scope                *string        `json:"scope,omitempty"`
+	Selected             *[]string      `json:"selected,omitempty"`
+	Subpath              *string        `json:"subpath,omitempty"`
+	Url                  *string        `json:"url,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// SkillImportResponse Result of importing one or more skills from a GitHub repository or URL.
+type SkillImportResponse struct {
+	BotId             *string   `json:"bot_id,omitempty"`
+	CommitSha         *string   `json:"commit_sha,omitempty"`
+	ContentRef        *string   `json:"content_ref,omitempty"`
+	Description       *string   `json:"description,omitempty"`
+	Digest            *string   `json:"digest,omitempty"`
+	Enabled           *bool     `json:"enabled,omitempty"`
+	FolderPath        *string   `json:"folder_path,omitempty"`
+	Id                *string   `json:"id,omitempty"`
+	Imported          *[]Skill  `json:"imported,omitempty"`
+	Name              *string   `json:"name,omitempty"`
+	Owner             *string   `json:"owner,omitempty"`
+	Preview           *bool     `json:"preview,omitempty"`
+	Repo              *string   `json:"repo,omitempty"`
+	Revision          *int      `json:"revision,omitempty"`
+	ScriptsUnapproved *bool     `json:"scripts_unapproved,omitempty"`
+	Skipped           *[]string `json:"skipped,omitempty"`
+	Source            *string   `json:"source,omitempty"`
+}
+
+// SkillPutRequest Request body to update an existing skill and create a new immutable revision.
+type SkillPutRequest struct {
+	BaseRevision         *int              `json:"base_revision,omitempty"`
+	DeviceId             *string           `json:"device_id,omitempty"`
+	Enabled              *bool             `json:"enabled,omitempty"`
+	ExpectedDigest       *string           `json:"expected_digest,omitempty"`
+	Files                *[]SkillFileInput `json:"files,omitempty"`
+	Manifest             *map[string]any   `json:"manifest,omitempty"`
+	ReplayYaml           *string           `json:"replay_yaml,omitempty"`
+	SkillMd              *string           `json:"skill_md,omitempty"`
+	Source               *string           `json:"source,omitempty"`
+	AdditionalProperties map[string]any    `json:"-"`
+}
+
+// SkillRevision Immutable skill revision record (superset of `Skill` projection).
+type SkillRevision struct {
+	Author      *string    `json:"author,omitempty"`
+	BotId       *string    `json:"bot_id,omitempty"`
+	ContentRef  *string    `json:"content_ref,omitempty"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	Description *string    `json:"description,omitempty"`
+	Digest      *string    `json:"digest,omitempty"`
+	Enabled     *bool      `json:"enabled,omitempty"`
+	Id          *string    `json:"id,omitempty"`
+	Name        *string    `json:"name,omitempty"`
+	Revision    *int       `json:"revision,omitempty"`
+	SkillId     *string    `json:"skill_id,omitempty"`
+	Source      *string    `json:"source,omitempty"`
+}
+
+// SkillRollbackRequest Request body to roll back a skill to a prior immutable revision.
+type SkillRollbackRequest struct {
+	BaseRevision         *int           `json:"base_revision,omitempty"`
+	DeviceId             *string        `json:"device_id,omitempty"`
+	TargetRevision       *int           `json:"target_revision,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// SkillScriptApproval Digest-pinned operator approval for executing a bundled skill script.
+type SkillScriptApproval struct {
+	ApprovedAt   *time.Time                  `json:"approved_at,omitempty"`
+	ApprovedBy   *string                     `json:"approved_by,omitempty"`
+	Id           *string                     `json:"id,omitempty"`
+	RevokedAt    *time.Time                  `json:"revoked_at,omitempty"`
+	Runtime      *SkillScriptApprovalRuntime `json:"runtime,omitempty"`
+	ScriptPath   *string                     `json:"script_path,omitempty"`
+	ScriptSha256 *string                     `json:"script_sha256,omitempty"`
+	SkillId      *string                     `json:"skill_id,omitempty"`
+}
+
+// SkillScriptApprovalRuntime defines model for SkillScriptApproval.Runtime.
+type SkillScriptApprovalRuntime string
+
+// SkillScriptApprovalRequest Request body to approve execution of a bundled skill script pinned to its SHA-256 digest.
+type SkillScriptApprovalRequest struct {
+	DeviceId     *string `json:"device_id,omitempty"`
+	Revision     *int    `json:"revision,omitempty"`
+	Runtime      *string `json:"runtime,omitempty"`
+	ScriptPath   *string `json:"script_path,omitempty"`
+	ScriptSha256 *string `json:"script_sha256,omitempty"`
+}
+
+// SkillScriptApprovalSummary Digest-pinned approval status for a bundled script file.
+type SkillScriptApprovalSummary struct {
+	ApprovalId *string    `json:"approval_id,omitempty"`
+	Approved   *bool      `json:"approved,omitempty"`
+	ApprovedAt *time.Time `json:"approved_at,omitempty"`
+	ApprovedBy *string    `json:"approved_by,omitempty"`
+	Runtime    *string    `json:"runtime,omitempty"`
+}
+
+// SkillTestRequest Request body to validate or live-test a skill bundle.
+type SkillTestRequest struct {
+	BotId                *string         `json:"bot_id,omitempty"`
+	DeviceId             *string         `json:"device_id,omitempty"`
+	Inputs               *map[string]any `json:"inputs,omitempty"`
+	Mode                 *string         `json:"mode,omitempty"`
+	ScriptPath           *string         `json:"script_path,omitempty"`
+	AdditionalProperties map[string]any  `json:"-"`
+}
+
+// SkillTestResponse Result of testing or validating a skill bundle.
+type SkillTestResponse struct {
+	BotId       *string                  `json:"bot_id,omitempty"`
+	ContentRef  *string                  `json:"content_ref,omitempty"`
+	Description *string                  `json:"description,omitempty"`
+	Digest      *string                  `json:"digest,omitempty"`
+	Enabled     *bool                    `json:"enabled,omitempty"`
+	Errors      *[]string                `json:"errors,omitempty"`
+	FileCount   *int                     `json:"file_count,omitempty"`
+	Id          *string                  `json:"id,omitempty"`
+	Mode        *string                  `json:"mode,omitempty"`
+	Name        *string                  `json:"name,omitempty"`
+	Ok          *bool                    `json:"ok,omitempty"`
+	Output      *string                  `json:"output,omitempty"`
+	Revision    *int                     `json:"revision,omitempty"`
+	Scripts     *[]SkillTestScriptStatus `json:"scripts,omitempty"`
+	Source      *string                  `json:"source,omitempty"`
+	TotalBytes  *int64                   `json:"total_bytes,omitempty"`
+	Valid       *bool                    `json:"valid,omitempty"`
+	Warnings    *[]string                `json:"warnings,omitempty"`
+}
+
+// SkillTestScriptStatus Script verification and approval status returned by `testSkill`.
+type SkillTestScriptStatus struct {
+	Approved *bool   `json:"approved,omitempty"`
+	Path     *string `json:"path,omitempty"`
+	Runtime  *string `json:"runtime,omitempty"`
+	Sha256   *string `json:"sha256,omitempty"`
 }
 
 // TeachSession Projection of table `teach_recordings` (secret and tenant columns never returned).
@@ -758,6 +1091,16 @@ type CreateRoutineJSONBody map[string]any
 
 // CreateRoutineParams defines parameters for CreateRoutine.
 type CreateRoutineParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// DetachBotSkillParams defines parameters for DetachBotSkill.
+type DetachBotSkillParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// AttachBotSkillParams defines parameters for AttachBotSkill.
+type AttachBotSkillParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
@@ -1290,18 +1633,24 @@ type TakeOverSignInParams struct {
 type ListSkillsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-}
 
-// CreateSkillJSONBody defines body for CreateSkill for application/json ContentType.
-type CreateSkillJSONBody map[string]any
+	// BotId Filter skills owned by or attached to a bot ULID.
+	BotId *string `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+
+	// Source Filter skills by source (`authored`, `taught`, `saved_by_bot`, `plugin`, `builtin`).
+	Source *string `form:"source,omitempty" json:"source,omitempty"`
+
+	// Enabled Filter skills by enabled status (`true` or `false`).
+	Enabled *bool `form:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// Name Filter skills by exact skill name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+}
 
 // CreateSkillParams defines parameters for CreateSkill.
 type CreateSkillParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
-
-// ImportSkillJSONBody defines body for ImportSkill for application/json ContentType.
-type ImportSkillJSONBody map[string]any
 
 // ImportSkillParams defines parameters for ImportSkill.
 type ImportSkillParams struct {
@@ -1313,11 +1662,48 @@ type DeleteSkillParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// PutSkillJSONBody defines body for PutSkill for application/json ContentType.
-type PutSkillJSONBody map[string]any
-
 // PutSkillParams defines parameters for PutSkill.
 type PutSkillParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListSkillFilesParams defines parameters for ListSkillFiles.
+type ListSkillFilesParams struct {
+	// Revision Optional skill revision number (defaults to current revision).
+	Revision *int    `form:"revision,omitempty" json:"revision,omitempty"`
+	Cursor   *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit    *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// DeleteSkillFileParams defines parameters for DeleteSkillFile.
+type DeleteSkillFileParams struct {
+	// Path Bundle-relative file path to remove (`SKILL.md` cannot be deleted).
+	Path string `form:"path" json:"path"`
+
+	// BaseRevision Optional optimistic concurrency guard; returns 409 on mismatch.
+	BaseRevision   *int            `form:"base_revision,omitempty" json:"base_revision,omitempty"`
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// GetSkillFileParams defines parameters for GetSkillFile.
+type GetSkillFileParams struct {
+	// Path Bundle-relative file path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`).
+	Path string `form:"path" json:"path"`
+
+	// Revision Optional skill revision number (defaults to current revision).
+	Revision *int `form:"revision,omitempty" json:"revision,omitempty"`
+
+	// Encoding Optional response encoding (`utf8` or `base64`).
+	Encoding *GetSkillFileParamsEncoding `form:"encoding,omitempty" json:"encoding,omitempty"`
+}
+
+// GetSkillFileParamsEncoding defines parameters for GetSkillFile.
+type GetSkillFileParamsEncoding string
+
+// PutSkillFileParams defines parameters for PutSkillFile.
+type PutSkillFileParams struct {
+	// Path Optional bundle-relative file path (may also be supplied in request body `path`).
+	Path           *string         `form:"path,omitempty" json:"path,omitempty"`
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
@@ -1327,16 +1713,20 @@ type ListSkillRevisionsParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// RollbackSkillJSONBody defines body for RollbackSkill for application/json ContentType.
-type RollbackSkillJSONBody map[string]any
-
 // RollbackSkillParams defines parameters for RollbackSkill.
 type RollbackSkillParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// TestSkillJSONBody defines body for TestSkill for application/json ContentType.
-type TestSkillJSONBody map[string]any
+// ApproveSkillScriptParams defines parameters for ApproveSkillScript.
+type ApproveSkillScriptParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RevokeSkillScriptApprovalParams defines parameters for RevokeSkillScriptApproval.
+type RevokeSkillScriptApprovalParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
 // TestSkillParams defines parameters for TestSkill.
 type TestSkillParams struct {
@@ -1624,19 +2014,25 @@ type FinishSignInJSONRequestBody FinishSignInJSONBody
 type TakeOverSignInJSONRequestBody TakeOverSignInJSONBody
 
 // CreateSkillJSONRequestBody defines body for CreateSkill for application/json ContentType.
-type CreateSkillJSONRequestBody CreateSkillJSONBody
+type CreateSkillJSONRequestBody = SkillCreateRequest
 
 // ImportSkillJSONRequestBody defines body for ImportSkill for application/json ContentType.
-type ImportSkillJSONRequestBody ImportSkillJSONBody
+type ImportSkillJSONRequestBody = SkillImportRequest
 
 // PutSkillJSONRequestBody defines body for PutSkill for application/json ContentType.
-type PutSkillJSONRequestBody PutSkillJSONBody
+type PutSkillJSONRequestBody = SkillPutRequest
+
+// PutSkillFileJSONRequestBody defines body for PutSkillFile for application/json ContentType.
+type PutSkillFileJSONRequestBody = SkillFilePutRequest
 
 // RollbackSkillJSONRequestBody defines body for RollbackSkill for application/json ContentType.
-type RollbackSkillJSONRequestBody RollbackSkillJSONBody
+type RollbackSkillJSONRequestBody = SkillRollbackRequest
+
+// ApproveSkillScriptJSONRequestBody defines body for ApproveSkillScript for application/json ContentType.
+type ApproveSkillScriptJSONRequestBody = SkillScriptApprovalRequest
 
 // TestSkillJSONRequestBody defines body for TestSkill for application/json ContentType.
-type TestSkillJSONRequestBody TestSkillJSONBody
+type TestSkillJSONRequestBody = SkillTestRequest
 
 // SaveTeachDraftJSONRequestBody defines body for SaveTeachDraft for application/json ContentType.
 type SaveTeachDraftJSONRequestBody SaveTeachDraftJSONBody
@@ -1655,6 +2051,811 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for SkillCreateRequest. Returns the specified
+// element and whether it was found
+func (a SkillCreateRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SkillCreateRequest
+func (a *SkillCreateRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SkillCreateRequest to handle AdditionalProperties
+func (a *SkillCreateRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["bot_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BotId)
+		if err != nil {
+			return fmt.Errorf("error reading 'bot_id': %w", err)
+		}
+		delete(object, "bot_id")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["enabled"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Enabled)
+		if err != nil {
+			return fmt.Errorf("error reading 'enabled': %w", err)
+		}
+		delete(object, "enabled")
+	}
+
+	if raw, found := object["expected_digest"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ExpectedDigest)
+		if err != nil {
+			return fmt.Errorf("error reading 'expected_digest': %w", err)
+		}
+		delete(object, "expected_digest")
+	}
+
+	if raw, found := object["files"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Files)
+		if err != nil {
+			return fmt.Errorf("error reading 'files': %w", err)
+		}
+		delete(object, "files")
+	}
+
+	if raw, found := object["manifest"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Manifest)
+		if err != nil {
+			return fmt.Errorf("error reading 'manifest': %w", err)
+		}
+		delete(object, "manifest")
+	}
+
+	if raw, found := object["replay_yaml"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ReplayYaml)
+		if err != nil {
+			return fmt.Errorf("error reading 'replay_yaml': %w", err)
+		}
+		delete(object, "replay_yaml")
+	}
+
+	if raw, found := object["scope"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Scope)
+		if err != nil {
+			return fmt.Errorf("error reading 'scope': %w", err)
+		}
+		delete(object, "scope")
+	}
+
+	if raw, found := object["skill_md"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SkillMd)
+		if err != nil {
+			return fmt.Errorf("error reading 'skill_md': %w", err)
+		}
+		delete(object, "skill_md")
+	}
+
+	if raw, found := object["source"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Source)
+		if err != nil {
+			return fmt.Errorf("error reading 'source': %w", err)
+		}
+		delete(object, "source")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SkillCreateRequest to handle AdditionalProperties
+func (a SkillCreateRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BotId != nil {
+		object["bot_id"], err = runtime.JSONMarshal(a.BotId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'bot_id': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.Enabled != nil {
+		object["enabled"], err = runtime.JSONMarshal(a.Enabled)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'enabled': %w", err)
+		}
+	}
+
+	if a.ExpectedDigest != nil {
+		object["expected_digest"], err = runtime.JSONMarshal(a.ExpectedDigest)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expected_digest': %w", err)
+		}
+	}
+
+	if a.Files != nil {
+		object["files"], err = runtime.JSONMarshal(a.Files)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'files': %w", err)
+		}
+	}
+
+	if a.Manifest != nil {
+		object["manifest"], err = runtime.JSONMarshal(a.Manifest)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'manifest': %w", err)
+		}
+	}
+
+	if a.ReplayYaml != nil {
+		object["replay_yaml"], err = runtime.JSONMarshal(a.ReplayYaml)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'replay_yaml': %w", err)
+		}
+	}
+
+	if a.Scope != nil {
+		object["scope"], err = runtime.JSONMarshal(a.Scope)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'scope': %w", err)
+		}
+	}
+
+	if a.SkillMd != nil {
+		object["skill_md"], err = runtime.JSONMarshal(a.SkillMd)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'skill_md': %w", err)
+		}
+	}
+
+	if a.Source != nil {
+		object["source"], err = runtime.JSONMarshal(a.Source)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'source': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SkillImportRequest. Returns the specified
+// element and whether it was found
+func (a SkillImportRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SkillImportRequest
+func (a *SkillImportRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SkillImportRequest to handle AdditionalProperties
+func (a *SkillImportRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["bot_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BotId)
+		if err != nil {
+			return fmt.Errorf("error reading 'bot_id': %w", err)
+		}
+		delete(object, "bot_id")
+	}
+
+	if raw, found := object["commit_sha"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.CommitSha)
+		if err != nil {
+			return fmt.Errorf("error reading 'commit_sha': %w", err)
+		}
+		delete(object, "commit_sha")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["preview"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Preview)
+		if err != nil {
+			return fmt.Errorf("error reading 'preview': %w", err)
+		}
+		delete(object, "preview")
+	}
+
+	if raw, found := object["ref"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Ref)
+		if err != nil {
+			return fmt.Errorf("error reading 'ref': %w", err)
+		}
+		delete(object, "ref")
+	}
+
+	if raw, found := object["scope"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Scope)
+		if err != nil {
+			return fmt.Errorf("error reading 'scope': %w", err)
+		}
+		delete(object, "scope")
+	}
+
+	if raw, found := object["selected"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Selected)
+		if err != nil {
+			return fmt.Errorf("error reading 'selected': %w", err)
+		}
+		delete(object, "selected")
+	}
+
+	if raw, found := object["subpath"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Subpath)
+		if err != nil {
+			return fmt.Errorf("error reading 'subpath': %w", err)
+		}
+		delete(object, "subpath")
+	}
+
+	if raw, found := object["url"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Url)
+		if err != nil {
+			return fmt.Errorf("error reading 'url': %w", err)
+		}
+		delete(object, "url")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SkillImportRequest to handle AdditionalProperties
+func (a SkillImportRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BotId != nil {
+		object["bot_id"], err = runtime.JSONMarshal(a.BotId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'bot_id': %w", err)
+		}
+	}
+
+	if a.CommitSha != nil {
+		object["commit_sha"], err = runtime.JSONMarshal(a.CommitSha)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'commit_sha': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.Preview != nil {
+		object["preview"], err = runtime.JSONMarshal(a.Preview)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'preview': %w", err)
+		}
+	}
+
+	if a.Ref != nil {
+		object["ref"], err = runtime.JSONMarshal(a.Ref)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'ref': %w", err)
+		}
+	}
+
+	if a.Scope != nil {
+		object["scope"], err = runtime.JSONMarshal(a.Scope)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'scope': %w", err)
+		}
+	}
+
+	if a.Selected != nil {
+		object["selected"], err = runtime.JSONMarshal(a.Selected)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'selected': %w", err)
+		}
+	}
+
+	if a.Subpath != nil {
+		object["subpath"], err = runtime.JSONMarshal(a.Subpath)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'subpath': %w", err)
+		}
+	}
+
+	if a.Url != nil {
+		object["url"], err = runtime.JSONMarshal(a.Url)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'url': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SkillPutRequest. Returns the specified
+// element and whether it was found
+func (a SkillPutRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SkillPutRequest
+func (a *SkillPutRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SkillPutRequest to handle AdditionalProperties
+func (a *SkillPutRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["base_revision"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BaseRevision)
+		if err != nil {
+			return fmt.Errorf("error reading 'base_revision': %w", err)
+		}
+		delete(object, "base_revision")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["enabled"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Enabled)
+		if err != nil {
+			return fmt.Errorf("error reading 'enabled': %w", err)
+		}
+		delete(object, "enabled")
+	}
+
+	if raw, found := object["expected_digest"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ExpectedDigest)
+		if err != nil {
+			return fmt.Errorf("error reading 'expected_digest': %w", err)
+		}
+		delete(object, "expected_digest")
+	}
+
+	if raw, found := object["files"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Files)
+		if err != nil {
+			return fmt.Errorf("error reading 'files': %w", err)
+		}
+		delete(object, "files")
+	}
+
+	if raw, found := object["manifest"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Manifest)
+		if err != nil {
+			return fmt.Errorf("error reading 'manifest': %w", err)
+		}
+		delete(object, "manifest")
+	}
+
+	if raw, found := object["replay_yaml"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ReplayYaml)
+		if err != nil {
+			return fmt.Errorf("error reading 'replay_yaml': %w", err)
+		}
+		delete(object, "replay_yaml")
+	}
+
+	if raw, found := object["skill_md"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SkillMd)
+		if err != nil {
+			return fmt.Errorf("error reading 'skill_md': %w", err)
+		}
+		delete(object, "skill_md")
+	}
+
+	if raw, found := object["source"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Source)
+		if err != nil {
+			return fmt.Errorf("error reading 'source': %w", err)
+		}
+		delete(object, "source")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SkillPutRequest to handle AdditionalProperties
+func (a SkillPutRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BaseRevision != nil {
+		object["base_revision"], err = runtime.JSONMarshal(a.BaseRevision)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'base_revision': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.Enabled != nil {
+		object["enabled"], err = runtime.JSONMarshal(a.Enabled)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'enabled': %w", err)
+		}
+	}
+
+	if a.ExpectedDigest != nil {
+		object["expected_digest"], err = runtime.JSONMarshal(a.ExpectedDigest)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expected_digest': %w", err)
+		}
+	}
+
+	if a.Files != nil {
+		object["files"], err = runtime.JSONMarshal(a.Files)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'files': %w", err)
+		}
+	}
+
+	if a.Manifest != nil {
+		object["manifest"], err = runtime.JSONMarshal(a.Manifest)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'manifest': %w", err)
+		}
+	}
+
+	if a.ReplayYaml != nil {
+		object["replay_yaml"], err = runtime.JSONMarshal(a.ReplayYaml)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'replay_yaml': %w", err)
+		}
+	}
+
+	if a.SkillMd != nil {
+		object["skill_md"], err = runtime.JSONMarshal(a.SkillMd)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'skill_md': %w", err)
+		}
+	}
+
+	if a.Source != nil {
+		object["source"], err = runtime.JSONMarshal(a.Source)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'source': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SkillRollbackRequest. Returns the specified
+// element and whether it was found
+func (a SkillRollbackRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SkillRollbackRequest
+func (a *SkillRollbackRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SkillRollbackRequest to handle AdditionalProperties
+func (a *SkillRollbackRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["base_revision"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BaseRevision)
+		if err != nil {
+			return fmt.Errorf("error reading 'base_revision': %w", err)
+		}
+		delete(object, "base_revision")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["target_revision"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.TargetRevision)
+		if err != nil {
+			return fmt.Errorf("error reading 'target_revision': %w", err)
+		}
+		delete(object, "target_revision")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SkillRollbackRequest to handle AdditionalProperties
+func (a SkillRollbackRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BaseRevision != nil {
+		object["base_revision"], err = runtime.JSONMarshal(a.BaseRevision)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'base_revision': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.TargetRevision != nil {
+		object["target_revision"], err = runtime.JSONMarshal(a.TargetRevision)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'target_revision': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SkillTestRequest. Returns the specified
+// element and whether it was found
+func (a SkillTestRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SkillTestRequest
+func (a *SkillTestRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SkillTestRequest to handle AdditionalProperties
+func (a *SkillTestRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["bot_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BotId)
+		if err != nil {
+			return fmt.Errorf("error reading 'bot_id': %w", err)
+		}
+		delete(object, "bot_id")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["inputs"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Inputs)
+		if err != nil {
+			return fmt.Errorf("error reading 'inputs': %w", err)
+		}
+		delete(object, "inputs")
+	}
+
+	if raw, found := object["mode"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Mode)
+		if err != nil {
+			return fmt.Errorf("error reading 'mode': %w", err)
+		}
+		delete(object, "mode")
+	}
+
+	if raw, found := object["script_path"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ScriptPath)
+		if err != nil {
+			return fmt.Errorf("error reading 'script_path': %w", err)
+		}
+		delete(object, "script_path")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SkillTestRequest to handle AdditionalProperties
+func (a SkillTestRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BotId != nil {
+		object["bot_id"], err = runtime.JSONMarshal(a.BotId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'bot_id': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.Inputs != nil {
+		object["inputs"], err = runtime.JSONMarshal(a.Inputs)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'inputs': %w", err)
+		}
+	}
+
+	if a.Mode != nil {
+		object["mode"], err = runtime.JSONMarshal(a.Mode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'mode': %w", err)
+		}
+	}
+
+	if a.ScriptPath != nil {
+		object["script_path"], err = runtime.JSONMarshal(a.ScriptPath)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'script_path': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2204,6 +3405,16 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/routines (the `CreateRoutine` operationId).
 	CreateRoutine(ctx context.Context, botId string, params *CreateRoutineParams, body CreateRoutineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DetachBotSkill Detach skill from bot
+	//
+	// Corresponds with DELETE /api/v1/bots/{botId}/skills/{skillId} (the `DetachBotSkill` operationId).
+	DetachBotSkill(ctx context.Context, botId string, skillId string, params *DetachBotSkillParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AttachBotSkill Attach skill to bot
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/skills/{skillId} (the `AttachBotSkill` operationId).
+	AttachBotSkill(ctx context.Context, botId string, skillId string, params *AttachBotSkillParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// StartTeachSessionWithBody Start teach session
 	//
@@ -3201,6 +4412,35 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/skills/{skillId} (the `PutSkill` operationId).
 	PutSkill(ctx context.Context, skillId string, params *PutSkillParams, body PutSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListSkillFiles List skill bundle files
+	//
+	// Corresponds with GET /api/v1/skills/{skillId}/files (the `ListSkillFiles` operationId).
+	ListSkillFiles(ctx context.Context, skillId string, params *ListSkillFilesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteSkillFile Delete skill bundle file
+	//
+	// Corresponds with DELETE /api/v1/skills/{skillId}/files/content (the `DeleteSkillFile` operationId).
+	DeleteSkillFile(ctx context.Context, skillId string, params *DeleteSkillFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetSkillFile Get skill bundle file content
+	//
+	// Corresponds with GET /api/v1/skills/{skillId}/files/content (the `GetSkillFile` operationId).
+	GetSkillFile(ctx context.Context, skillId string, params *GetSkillFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutSkillFileWithBody Put skill bundle file
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+	PutSkillFileWithBody(ctx context.Context, skillId string, params *PutSkillFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutSkillFile Put skill bundle file
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+	PutSkillFile(ctx context.Context, skillId string, params *PutSkillFileParams, body PutSkillFileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListSkillRevisions List skill revisions
 	//
 	// Corresponds with GET /api/v1/skills/{skillId}/revisions (the `ListSkillRevisions` operationId).
@@ -3219,6 +4459,25 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/skills/{skillId}/rollback (the `RollbackSkill` operationId).
 	RollbackSkill(ctx context.Context, skillId string, params *RollbackSkillParams, body RollbackSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveSkillScriptWithBody Approve skill script digest
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+	ApproveSkillScriptWithBody(ctx context.Context, skillId string, params *ApproveSkillScriptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveSkillScript Approve skill script digest
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+	ApproveSkillScript(ctx context.Context, skillId string, params *ApproveSkillScriptParams, body ApproveSkillScriptJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeSkillScriptApproval Revoke skill script approval
+	//
+	// Corresponds with DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId} (the `RevokeSkillScriptApproval` operationId).
+	RevokeSkillScriptApproval(ctx context.Context, skillId string, approvalId string, params *RevokeSkillScriptApprovalParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TestSkillWithBody Test skill
 	//
@@ -4569,6 +5828,36 @@ func (c *Client) CreateRoutineWithBody(ctx context.Context, botId string, params
 // Corresponds with POST /api/v1/bots/{botId}/routines (the `CreateRoutine` operationId).
 func (c *Client) CreateRoutine(ctx context.Context, botId string, params *CreateRoutineParams, body CreateRoutineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateRoutineRequest(c.Server, botId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DetachBotSkill Detach skill from bot
+//
+// Corresponds with DELETE /api/v1/bots/{botId}/skills/{skillId} (the `DetachBotSkill` operationId).
+func (c *Client) DetachBotSkill(ctx context.Context, botId string, skillId string, params *DetachBotSkillParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDetachBotSkillRequest(c.Server, botId, skillId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AttachBotSkill Attach skill to bot
+//
+// Corresponds with PUT /api/v1/bots/{botId}/skills/{skillId} (the `AttachBotSkill` operationId).
+func (c *Client) AttachBotSkill(ctx context.Context, botId string, skillId string, params *AttachBotSkillParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAttachBotSkillRequest(c.Server, botId, skillId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -7075,6 +8364,85 @@ func (c *Client) PutSkill(ctx context.Context, skillId string, params *PutSkillP
 	return c.Client.Do(req)
 }
 
+// ListSkillFiles List skill bundle files
+//
+// Corresponds with GET /api/v1/skills/{skillId}/files (the `ListSkillFiles` operationId).
+func (c *Client) ListSkillFiles(ctx context.Context, skillId string, params *ListSkillFilesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSkillFilesRequest(c.Server, skillId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteSkillFile Delete skill bundle file
+//
+// Corresponds with DELETE /api/v1/skills/{skillId}/files/content (the `DeleteSkillFile` operationId).
+func (c *Client) DeleteSkillFile(ctx context.Context, skillId string, params *DeleteSkillFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteSkillFileRequest(c.Server, skillId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetSkillFile Get skill bundle file content
+//
+// Corresponds with GET /api/v1/skills/{skillId}/files/content (the `GetSkillFile` operationId).
+func (c *Client) GetSkillFile(ctx context.Context, skillId string, params *GetSkillFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSkillFileRequest(c.Server, skillId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutSkillFileWithBody Put skill bundle file
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+func (c *Client) PutSkillFileWithBody(ctx context.Context, skillId string, params *PutSkillFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutSkillFileRequestWithBody(c.Server, skillId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutSkillFile Put skill bundle file
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+func (c *Client) PutSkillFile(ctx context.Context, skillId string, params *PutSkillFileParams, body PutSkillFileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutSkillFileRequest(c.Server, skillId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListSkillRevisions List skill revisions
 //
 // Corresponds with GET /api/v1/skills/{skillId}/revisions (the `ListSkillRevisions` operationId).
@@ -7114,6 +8482,55 @@ func (c *Client) RollbackSkillWithBody(ctx context.Context, skillId string, para
 // Corresponds with POST /api/v1/skills/{skillId}/rollback (the `RollbackSkill` operationId).
 func (c *Client) RollbackSkill(ctx context.Context, skillId string, params *RollbackSkillParams, body RollbackSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRollbackSkillRequest(c.Server, skillId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveSkillScriptWithBody Approve skill script digest
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+func (c *Client) ApproveSkillScriptWithBody(ctx context.Context, skillId string, params *ApproveSkillScriptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveSkillScriptRequestWithBody(c.Server, skillId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveSkillScript Approve skill script digest
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+func (c *Client) ApproveSkillScript(ctx context.Context, skillId string, params *ApproveSkillScriptParams, body ApproveSkillScriptJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveSkillScriptRequest(c.Server, skillId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeSkillScriptApproval Revoke skill script approval
+//
+// Corresponds with DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId} (the `RevokeSkillScriptApproval` operationId).
+func (c *Client) RevokeSkillScriptApproval(ctx context.Context, skillId string, approvalId string, params *RevokeSkillScriptApprovalParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeSkillScriptApprovalRequest(c.Server, skillId, approvalId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -10221,6 +11638,118 @@ func NewCreateRoutineRequestWithBody(server string, botId string, params *Create
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDetachBotSkillRequest constructs an http.Request for the DetachBotSkill method
+func NewDetachBotSkillRequest(server string, botId string, skillId string, params *DetachBotSkillParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "botId", botId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/bots/" + pathParam0 + "/skills/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewAttachBotSkillRequest constructs an http.Request for the AttachBotSkill method
+func NewAttachBotSkillRequest(server string, botId string, skillId string, params *AttachBotSkillParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "botId", botId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/bots/" + pathParam0 + "/skills/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	if params != nil {
 
@@ -15312,6 +16841,54 @@ func NewListSkillsRequest(server string, params *ListSkillsParams) (*http.Reques
 
 		}
 
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Source != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source", *params.Source, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Enabled != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "enabled", *params.Enabled, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Name != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "name", *params.Name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -15581,6 +17158,345 @@ func NewPutSkillRequestWithBody(server string, skillId string, params *PutSkillP
 	return req, nil
 }
 
+// NewListSkillFilesRequest constructs an http.Request for the ListSkillFiles method
+func NewListSkillFilesRequest(server string, skillId string, params *ListSkillFilesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/files"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Revision != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "revision", *params.Revision, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDeleteSkillFileRequest constructs an http.Request for the DeleteSkillFile method
+func NewDeleteSkillFileRequest(server string, skillId string, params *DeleteSkillFileParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/files/content"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.BaseRevision != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "base_revision", *params.BaseRevision, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetSkillFileRequest constructs an http.Request for the GetSkillFile method
+func NewGetSkillFileRequest(server string, skillId string, params *GetSkillFileParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/files/content"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Revision != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "revision", *params.Revision, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Encoding != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "encoding", *params.Encoding, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutSkillFileRequest calls the generic PutSkillFile builder with application/json body
+func NewPutSkillFileRequest(server string, skillId string, params *PutSkillFileParams, body PutSkillFileJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutSkillFileRequestWithBody(server, skillId, params, "application/json", bodyReader)
+}
+
+// NewPutSkillFileRequestWithBody constructs an http.Request for the PutSkillFile method, with any body, and a specified content type
+func NewPutSkillFileRequestWithBody(server string, skillId string, params *PutSkillFileParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/files/content"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Path != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", *params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListSkillRevisionsRequest constructs an http.Request for the ListSkillRevisions method
 func NewListSkillRevisionsRequest(server string, skillId string, params *ListSkillRevisionsParams) (*http.Request, error) {
 	var err error
@@ -15697,6 +17613,124 @@ func NewRollbackSkillRequestWithBody(server string, skillId string, params *Roll
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewApproveSkillScriptRequest calls the generic ApproveSkillScript builder with application/json body
+func NewApproveSkillScriptRequest(server string, skillId string, params *ApproveSkillScriptParams, body ApproveSkillScriptJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewApproveSkillScriptRequestWithBody(server, skillId, params, "application/json", bodyReader)
+}
+
+// NewApproveSkillScriptRequestWithBody constructs an http.Request for the ApproveSkillScript method, with any body, and a specified content type
+func NewApproveSkillScriptRequestWithBody(server string, skillId string, params *ApproveSkillScriptParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/scripts/approvals"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewRevokeSkillScriptApprovalRequest constructs an http.Request for the RevokeSkillScriptApproval method
+func NewRevokeSkillScriptApprovalRequest(server string, skillId string, approvalId string, params *RevokeSkillScriptApprovalParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "skillId", skillId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "approvalId", approvalId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/skills/" + pathParam0 + "/scripts/approvals/" + pathParam1
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	if params != nil {
 
@@ -16952,6 +18986,20 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/bots/{botId}/routines (the `CreateRoutine` operationId).
 	CreateRoutineWithResponse(ctx context.Context, botId string, params *CreateRoutineParams, body CreateRoutineJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRoutineResponse, error)
 
+	// DetachBotSkillWithResponse Detach skill from bot
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/bots/{botId}/skills/{skillId} (the `DetachBotSkill` operationId).
+	DetachBotSkillWithResponse(ctx context.Context, botId string, skillId string, params *DetachBotSkillParams, reqEditors ...RequestEditorFn) (*DetachBotSkillResponse, error)
+
+	// AttachBotSkillWithResponse Attach skill to bot
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/skills/{skillId} (the `AttachBotSkill` operationId).
+	AttachBotSkillWithResponse(ctx context.Context, botId string, skillId string, params *AttachBotSkillParams, reqEditors ...RequestEditorFn) (*AttachBotSkillResponse, error)
+
 	// StartTeachSessionWithBodyWithResponse Start teach session
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -18040,6 +20088,41 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/skills/{skillId} (the `PutSkill` operationId).
 	PutSkillWithResponse(ctx context.Context, skillId string, params *PutSkillParams, body PutSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*PutSkillResponse, error)
 
+	// ListSkillFilesWithResponse List skill bundle files
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/skills/{skillId}/files (the `ListSkillFiles` operationId).
+	ListSkillFilesWithResponse(ctx context.Context, skillId string, params *ListSkillFilesParams, reqEditors ...RequestEditorFn) (*ListSkillFilesResponse, error)
+
+	// DeleteSkillFileWithResponse Delete skill bundle file
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/skills/{skillId}/files/content (the `DeleteSkillFile` operationId).
+	DeleteSkillFileWithResponse(ctx context.Context, skillId string, params *DeleteSkillFileParams, reqEditors ...RequestEditorFn) (*DeleteSkillFileResponse, error)
+
+	// GetSkillFileWithResponse Get skill bundle file content
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/skills/{skillId}/files/content (the `GetSkillFile` operationId).
+	GetSkillFileWithResponse(ctx context.Context, skillId string, params *GetSkillFileParams, reqEditors ...RequestEditorFn) (*GetSkillFileResponse, error)
+
+	// PutSkillFileWithBodyWithResponse Put skill bundle file
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+	PutSkillFileWithBodyWithResponse(ctx context.Context, skillId string, params *PutSkillFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutSkillFileResponse, error)
+
+	// PutSkillFileWithResponse Put skill bundle file
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+	PutSkillFileWithResponse(ctx context.Context, skillId string, params *PutSkillFileParams, body PutSkillFileJSONRequestBody, reqEditors ...RequestEditorFn) (*PutSkillFileResponse, error)
+
 	// ListSkillRevisionsWithResponse List skill revisions
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -18060,6 +20143,27 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/skills/{skillId}/rollback (the `RollbackSkill` operationId).
 	RollbackSkillWithResponse(ctx context.Context, skillId string, params *RollbackSkillParams, body RollbackSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*RollbackSkillResponse, error)
+
+	// ApproveSkillScriptWithBodyWithResponse Approve skill script digest
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+	ApproveSkillScriptWithBodyWithResponse(ctx context.Context, skillId string, params *ApproveSkillScriptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveSkillScriptResponse, error)
+
+	// ApproveSkillScriptWithResponse Approve skill script digest
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+	ApproveSkillScriptWithResponse(ctx context.Context, skillId string, params *ApproveSkillScriptParams, body ApproveSkillScriptJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveSkillScriptResponse, error)
+
+	// RevokeSkillScriptApprovalWithResponse Revoke skill script approval
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId} (the `RevokeSkillScriptApproval` operationId).
+	RevokeSkillScriptApprovalWithResponse(ctx context.Context, skillId string, approvalId string, params *RevokeSkillScriptApprovalParams, reqEditors ...RequestEditorFn) (*RevokeSkillScriptApprovalResponse, error)
 
 	// TestSkillWithBodyWithResponse Test skill
 	//
@@ -23782,6 +25886,215 @@ func (r CreateRoutineResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CreateRoutineResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DetachBotSkillResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DetachBotSkillResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DetachBotSkillResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DetachBotSkillResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DetachBotSkillResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DetachBotSkillResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// AttachBotSkillResponse200Headers the declared response headers of an HTTP 200 response for AttachBotSkill
+type AttachBotSkillResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type AttachBotSkillResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BotSkillAttachment
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *AttachBotSkillResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AttachBotSkillResponse) GetJSON200() *BotSkillAttachment {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r AttachBotSkillResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r AttachBotSkillResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AttachBotSkillResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AttachBotSkillResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AttachBotSkillResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -34292,7 +36605,7 @@ type ImportSkillResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Skill
+	JSON200 *SkillImportResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -34316,7 +36629,7 @@ type ImportSkillResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ImportSkillResponse) GetJSON200() *Skill {
+func (r ImportSkillResponse) GetJSON200() *SkillImportResponse {
 	return r.JSON200
 }
 
@@ -34715,6 +37028,464 @@ func (r PutSkillResponse) ContentType() string {
 	return ""
 }
 
+// ListSkillFilesResponse200Headers the declared response headers of an HTTP 200 response for ListSkillFiles
+type ListSkillFilesResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListSkillFilesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		BundleDigest *string     `json:"bundle_digest,omitempty"`
+		Items        []SkillFile `json:"items"`
+		NextCursor   *string     `json:"next_cursor,omitempty"`
+		Revision     *int        `json:"revision,omitempty"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListSkillFilesResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListSkillFilesResponse) GetJSON200() *struct {
+	BundleDigest *string     `json:"bundle_digest,omitempty"`
+	Items        []SkillFile `json:"items"`
+	NextCursor   *string     `json:"next_cursor,omitempty"`
+	Revision     *int        `json:"revision,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListSkillFilesResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListSkillFilesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListSkillFilesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListSkillFilesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListSkillFilesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteSkillFileResponse200Headers the declared response headers of an HTTP 200 response for DeleteSkillFile
+type DeleteSkillFileResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DeleteSkillFileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SkillFileDeleteResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *DeleteSkillFileResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteSkillFileResponse) GetJSON200() *SkillFileDeleteResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteSkillFileResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteSkillFileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteSkillFileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteSkillFileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteSkillFileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetSkillFileResponse200Headers the declared response headers of an HTTP 200 response for GetSkillFile
+type GetSkillFileResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetSkillFileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SkillFileContent
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetSkillFileResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetSkillFileResponse) GetJSON200() *SkillFileContent {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetSkillFileResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetSkillFileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSkillFileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSkillFileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetSkillFileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutSkillFileResponse200Headers the declared response headers of an HTTP 200 response for PutSkillFile
+type PutSkillFileResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutSkillFileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SkillFilePutResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutSkillFileResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutSkillFileResponse) GetJSON200() *SkillFilePutResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutSkillFileResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutSkillFileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutSkillFileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutSkillFileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutSkillFileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListSkillRevisionsResponse200Headers the declared response headers of an HTTP 200 response for ListSkillRevisions
 type ListSkillRevisionsResponse200Headers struct {
 	XHugoVersion        *string
@@ -34726,8 +37497,8 @@ type ListSkillRevisionsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *struct {
-		Items      []Skill `json:"items"`
-		NextCursor *string `json:"next_cursor,omitempty"`
+		Items      []SkillRevision `json:"items"`
+		NextCursor *string         `json:"next_cursor,omitempty"`
 	}
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
@@ -34753,8 +37524,8 @@ type ListSkillRevisionsResponse struct {
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListSkillRevisionsResponse) GetJSON200() *struct {
-	Items      []Skill `json:"items"`
-	NextCursor *string `json:"next_cursor,omitempty"`
+	Items      []SkillRevision `json:"items"`
+	NextCursor *string         `json:"next_cursor,omitempty"`
 } {
 	return r.JSON200
 }
@@ -34945,6 +37716,215 @@ func (r RollbackSkillResponse) ContentType() string {
 	return ""
 }
 
+// ApproveSkillScriptResponse200Headers the declared response headers of an HTTP 200 response for ApproveSkillScript
+type ApproveSkillScriptResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ApproveSkillScriptResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SkillScriptApproval
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ApproveSkillScriptResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ApproveSkillScriptResponse) GetJSON200() *SkillScriptApproval {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ApproveSkillScriptResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ApproveSkillScriptResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ApproveSkillScriptResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApproveSkillScriptResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ApproveSkillScriptResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokeSkillScriptApprovalResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RevokeSkillScriptApprovalResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeSkillScriptApprovalResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeSkillScriptApprovalResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeSkillScriptApprovalResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeSkillScriptApprovalResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // TestSkillResponse200Headers the declared response headers of an HTTP 200 response for TestSkill
 type TestSkillResponse200Headers struct {
 	XHugoVersion        *string
@@ -34955,7 +37935,7 @@ type TestSkillResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Skill
+	JSON200 *SkillTestResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -34979,7 +37959,7 @@ type TestSkillResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r TestSkillResponse) GetJSON200() *Skill {
+func (r TestSkillResponse) GetJSON200() *SkillTestResponse {
 	return r.JSON200
 }
 
@@ -37436,6 +40416,32 @@ func (c *ClientWithResponses) CreateRoutineWithResponse(ctx context.Context, bot
 	return ParseCreateRoutineResponse(rsp)
 }
 
+// DetachBotSkillWithResponse Detach skill from bot
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/bots/{botId}/skills/{skillId} (the `DetachBotSkill` operationId).
+func (c *ClientWithResponses) DetachBotSkillWithResponse(ctx context.Context, botId string, skillId string, params *DetachBotSkillParams, reqEditors ...RequestEditorFn) (*DetachBotSkillResponse, error) {
+	rsp, err := c.DetachBotSkill(ctx, botId, skillId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDetachBotSkillResponse(rsp)
+}
+
+// AttachBotSkillWithResponse Attach skill to bot
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/bots/{botId}/skills/{skillId} (the `AttachBotSkill` operationId).
+func (c *ClientWithResponses) AttachBotSkillWithResponse(ctx context.Context, botId string, skillId string, params *AttachBotSkillParams, reqEditors ...RequestEditorFn) (*AttachBotSkillResponse, error) {
+	rsp, err := c.AttachBotSkill(ctx, botId, skillId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAttachBotSkillResponse(rsp)
+}
+
 // StartTeachSessionWithBodyWithResponse Start teach session
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -39424,6 +42430,71 @@ func (c *ClientWithResponses) PutSkillWithResponse(ctx context.Context, skillId 
 	return ParsePutSkillResponse(rsp)
 }
 
+// ListSkillFilesWithResponse List skill bundle files
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/skills/{skillId}/files (the `ListSkillFiles` operationId).
+func (c *ClientWithResponses) ListSkillFilesWithResponse(ctx context.Context, skillId string, params *ListSkillFilesParams, reqEditors ...RequestEditorFn) (*ListSkillFilesResponse, error) {
+	rsp, err := c.ListSkillFiles(ctx, skillId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSkillFilesResponse(rsp)
+}
+
+// DeleteSkillFileWithResponse Delete skill bundle file
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/skills/{skillId}/files/content (the `DeleteSkillFile` operationId).
+func (c *ClientWithResponses) DeleteSkillFileWithResponse(ctx context.Context, skillId string, params *DeleteSkillFileParams, reqEditors ...RequestEditorFn) (*DeleteSkillFileResponse, error) {
+	rsp, err := c.DeleteSkillFile(ctx, skillId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteSkillFileResponse(rsp)
+}
+
+// GetSkillFileWithResponse Get skill bundle file content
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/skills/{skillId}/files/content (the `GetSkillFile` operationId).
+func (c *ClientWithResponses) GetSkillFileWithResponse(ctx context.Context, skillId string, params *GetSkillFileParams, reqEditors ...RequestEditorFn) (*GetSkillFileResponse, error) {
+	rsp, err := c.GetSkillFile(ctx, skillId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSkillFileResponse(rsp)
+}
+
+// PutSkillFileWithBodyWithResponse Put skill bundle file
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+func (c *ClientWithResponses) PutSkillFileWithBodyWithResponse(ctx context.Context, skillId string, params *PutSkillFileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutSkillFileResponse, error) {
+	rsp, err := c.PutSkillFileWithBody(ctx, skillId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutSkillFileResponse(rsp)
+}
+
+// PutSkillFileWithResponse Put skill bundle file
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/skills/{skillId}/files/content (the `PutSkillFile` operationId).
+func (c *ClientWithResponses) PutSkillFileWithResponse(ctx context.Context, skillId string, params *PutSkillFileParams, body PutSkillFileJSONRequestBody, reqEditors ...RequestEditorFn) (*PutSkillFileResponse, error) {
+	rsp, err := c.PutSkillFile(ctx, skillId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutSkillFileResponse(rsp)
+}
+
 // ListSkillRevisionsWithResponse List skill revisions
 //
 // Returns a wrapper object for the known response body format(s).
@@ -39461,6 +42532,45 @@ func (c *ClientWithResponses) RollbackSkillWithResponse(ctx context.Context, ski
 		return nil, err
 	}
 	return ParseRollbackSkillResponse(rsp)
+}
+
+// ApproveSkillScriptWithBodyWithResponse Approve skill script digest
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+func (c *ClientWithResponses) ApproveSkillScriptWithBodyWithResponse(ctx context.Context, skillId string, params *ApproveSkillScriptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveSkillScriptResponse, error) {
+	rsp, err := c.ApproveSkillScriptWithBody(ctx, skillId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveSkillScriptResponse(rsp)
+}
+
+// ApproveSkillScriptWithResponse Approve skill script digest
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/skills/{skillId}/scripts/approvals (the `ApproveSkillScript` operationId).
+func (c *ClientWithResponses) ApproveSkillScriptWithResponse(ctx context.Context, skillId string, params *ApproveSkillScriptParams, body ApproveSkillScriptJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveSkillScriptResponse, error) {
+	rsp, err := c.ApproveSkillScript(ctx, skillId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveSkillScriptResponse(rsp)
+}
+
+// RevokeSkillScriptApprovalWithResponse Revoke skill script approval
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId} (the `RevokeSkillScriptApproval` operationId).
+func (c *ClientWithResponses) RevokeSkillScriptApprovalWithResponse(ctx context.Context, skillId string, approvalId string, params *RevokeSkillScriptApprovalParams, reqEditors ...RequestEditorFn) (*RevokeSkillScriptApprovalResponse, error) {
+	rsp, err := c.RevokeSkillScriptApproval(ctx, skillId, approvalId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeSkillScriptApprovalResponse(rsp)
 }
 
 // TestSkillWithBodyWithResponse Test skill
@@ -45085,6 +48195,200 @@ func ParseCreateRoutineResponse(rsp *http.Response) (*CreateRoutineResponse, err
 	switch {
 	case rsp.StatusCode == 200:
 		var headers CreateRoutineResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDetachBotSkillResponse parses an HTTP response from a DetachBotSkillWithResponse call
+func ParseDetachBotSkillResponse(rsp *http.Response) (*DetachBotSkillResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DetachBotSkillResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAttachBotSkillResponse parses an HTTP response from a AttachBotSkillWithResponse call
+func ParseAttachBotSkillResponse(rsp *http.Response) (*AttachBotSkillResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AttachBotSkillResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BotSkillAttachment
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers AttachBotSkillResponse200Headers
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -55287,7 +58591,7 @@ func ParseImportSkillResponse(rsp *http.Response) (*ImportSkillResponse, error) 
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Skill
+		var dest SkillImportResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -55684,6 +58988,447 @@ func ParsePutSkillResponse(rsp *http.Response) (*PutSkillResponse, error) {
 	return response, nil
 }
 
+// ParseListSkillFilesResponse parses an HTTP response from a ListSkillFilesWithResponse call
+func ParseListSkillFilesResponse(rsp *http.Response) (*ListSkillFilesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListSkillFilesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			BundleDigest *string     `json:"bundle_digest,omitempty"`
+			Items        []SkillFile `json:"items"`
+			NextCursor   *string     `json:"next_cursor,omitempty"`
+			Revision     *int        `json:"revision,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListSkillFilesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteSkillFileResponse parses an HTTP response from a DeleteSkillFileWithResponse call
+func ParseDeleteSkillFileResponse(rsp *http.Response) (*DeleteSkillFileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteSkillFileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SkillFileDeleteResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers DeleteSkillFileResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetSkillFileResponse parses an HTTP response from a GetSkillFileWithResponse call
+func ParseGetSkillFileResponse(rsp *http.Response) (*GetSkillFileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSkillFileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SkillFileContent
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetSkillFileResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutSkillFileResponse parses an HTTP response from a PutSkillFileWithResponse call
+func ParsePutSkillFileResponse(rsp *http.Response) (*PutSkillFileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutSkillFileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SkillFilePutResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutSkillFileResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListSkillRevisionsResponse parses an HTTP response from a ListSkillRevisionsWithResponse call
 func ParseListSkillRevisionsResponse(rsp *http.Response) (*ListSkillRevisionsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -55700,8 +59445,8 @@ func ParseListSkillRevisionsResponse(rsp *http.Response) (*ListSkillRevisionsRes
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Items      []Skill `json:"items"`
-			NextCursor *string `json:"next_cursor,omitempty"`
+			Items      []SkillRevision `json:"items"`
+			NextCursor *string         `json:"next_cursor,omitempty"`
 		}
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
@@ -55905,6 +59650,200 @@ func ParseRollbackSkillResponse(rsp *http.Response) (*RollbackSkillResponse, err
 	return response, nil
 }
 
+// ParseApproveSkillScriptResponse parses an HTTP response from a ApproveSkillScriptWithResponse call
+func ParseApproveSkillScriptResponse(rsp *http.Response) (*ApproveSkillScriptResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApproveSkillScriptResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SkillScriptApproval
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ApproveSkillScriptResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseRevokeSkillScriptApprovalResponse parses an HTTP response from a RevokeSkillScriptApprovalWithResponse call
+func ParseRevokeSkillScriptApprovalResponse(rsp *http.Response) (*RevokeSkillScriptApprovalResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeSkillScriptApprovalResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseTestSkillResponse parses an HTTP response from a TestSkillWithResponse call
 func ParseTestSkillResponse(rsp *http.Response) (*TestSkillResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -55920,7 +59859,7 @@ func ParseTestSkillResponse(rsp *http.Response) (*TestSkillResponse, error) {
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Skill
+		var dest SkillTestResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -57504,6 +61443,12 @@ type ServerInterface interface {
 	// CreateRoutine Create routine
 	// (POST /api/v1/bots/{botId}/routines)
 	CreateRoutine(w http.ResponseWriter, r *http.Request, botId string, params CreateRoutineParams)
+	// DetachBotSkill Detach skill from bot
+	// (DELETE /api/v1/bots/{botId}/skills/{skillId})
+	DetachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params DetachBotSkillParams)
+	// AttachBotSkill Attach skill to bot
+	// (PUT /api/v1/bots/{botId}/skills/{skillId})
+	AttachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params AttachBotSkillParams)
 	// StartTeachSession Start teach session
 	// (POST /api/v1/bots/{botId}/teach/sessions)
 	StartTeachSession(w http.ResponseWriter, r *http.Request, botId string, params StartTeachSessionParams)
@@ -57798,12 +61743,30 @@ type ServerInterface interface {
 	// PutSkill Put skill
 	// (PUT /api/v1/skills/{skillId})
 	PutSkill(w http.ResponseWriter, r *http.Request, skillId string, params PutSkillParams)
+	// ListSkillFiles List skill bundle files
+	// (GET /api/v1/skills/{skillId}/files)
+	ListSkillFiles(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillFilesParams)
+	// DeleteSkillFile Delete skill bundle file
+	// (DELETE /api/v1/skills/{skillId}/files/content)
+	DeleteSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params DeleteSkillFileParams)
+	// GetSkillFile Get skill bundle file content
+	// (GET /api/v1/skills/{skillId}/files/content)
+	GetSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params GetSkillFileParams)
+	// PutSkillFile Put skill bundle file
+	// (PUT /api/v1/skills/{skillId}/files/content)
+	PutSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params PutSkillFileParams)
 	// ListSkillRevisions List skill revisions
 	// (GET /api/v1/skills/{skillId}/revisions)
 	ListSkillRevisions(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillRevisionsParams)
 	// RollbackSkill Rollback skill
 	// (POST /api/v1/skills/{skillId}/rollback)
 	RollbackSkill(w http.ResponseWriter, r *http.Request, skillId string, params RollbackSkillParams)
+	// ApproveSkillScript Approve skill script digest
+	// (POST /api/v1/skills/{skillId}/scripts/approvals)
+	ApproveSkillScript(w http.ResponseWriter, r *http.Request, skillId string, params ApproveSkillScriptParams)
+	// RevokeSkillScriptApproval Revoke skill script approval
+	// (DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId})
+	RevokeSkillScriptApproval(w http.ResponseWriter, r *http.Request, skillId string, approvalId string, params RevokeSkillScriptApprovalParams)
 	// TestSkill Test skill
 	// (POST /api/v1/skills/{skillId}/test)
 	TestSkill(w http.ResponseWriter, r *http.Request, skillId string, params TestSkillParams)
@@ -58148,6 +62111,18 @@ func (_ Unimplemented) ListRoutines(w http.ResponseWriter, r *http.Request, botI
 // CreateRoutine Create routine
 // (POST /api/v1/bots/{botId}/routines)
 func (_ Unimplemented) CreateRoutine(w http.ResponseWriter, r *http.Request, botId string, params CreateRoutineParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DetachBotSkill Detach skill from bot
+// (DELETE /api/v1/bots/{botId}/skills/{skillId})
+func (_ Unimplemented) DetachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params DetachBotSkillParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AttachBotSkill Attach skill to bot
+// (PUT /api/v1/bots/{botId}/skills/{skillId})
+func (_ Unimplemented) AttachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params AttachBotSkillParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -58739,6 +62714,30 @@ func (_ Unimplemented) PutSkill(w http.ResponseWriter, r *http.Request, skillId 
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListSkillFiles List skill bundle files
+// (GET /api/v1/skills/{skillId}/files)
+func (_ Unimplemented) ListSkillFiles(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DeleteSkillFile Delete skill bundle file
+// (DELETE /api/v1/skills/{skillId}/files/content)
+func (_ Unimplemented) DeleteSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params DeleteSkillFileParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetSkillFile Get skill bundle file content
+// (GET /api/v1/skills/{skillId}/files/content)
+func (_ Unimplemented) GetSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params GetSkillFileParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutSkillFile Put skill bundle file
+// (PUT /api/v1/skills/{skillId}/files/content)
+func (_ Unimplemented) PutSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params PutSkillFileParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListSkillRevisions List skill revisions
 // (GET /api/v1/skills/{skillId}/revisions)
 func (_ Unimplemented) ListSkillRevisions(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillRevisionsParams) {
@@ -58748,6 +62747,18 @@ func (_ Unimplemented) ListSkillRevisions(w http.ResponseWriter, r *http.Request
 // RollbackSkill Rollback skill
 // (POST /api/v1/skills/{skillId}/rollback)
 func (_ Unimplemented) RollbackSkill(w http.ResponseWriter, r *http.Request, skillId string, params RollbackSkillParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ApproveSkillScript Approve skill script digest
+// (POST /api/v1/skills/{skillId}/scripts/approvals)
+func (_ Unimplemented) ApproveSkillScript(w http.ResponseWriter, r *http.Request, skillId string, params ApproveSkillScriptParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokeSkillScriptApproval Revoke skill script approval
+// (DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId})
+func (_ Unimplemented) RevokeSkillScriptApproval(w http.ResponseWriter, r *http.Request, skillId string, approvalId string, params RevokeSkillScriptApprovalParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -60963,6 +64974,124 @@ func (siw *ServerInterfaceWrapper) CreateRoutine(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateRoutine(w, r, botId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DetachBotSkill operation middleware
+func (siw *ServerInterfaceWrapper) DetachBotSkill(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "botId" -------------
+	var botId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "botId", chi.URLParam(r, "botId"), &botId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "botId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DetachBotSkillParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DetachBotSkill(w, r, botId, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AttachBotSkill operation middleware
+func (siw *ServerInterfaceWrapper) AttachBotSkill(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "botId" -------------
+	var botId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "botId", chi.URLParam(r, "botId"), &botId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "botId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AttachBotSkillParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AttachBotSkill(w, r, botId, skillId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -64868,6 +68997,58 @@ func (siw *ServerInterfaceWrapper) ListSkills(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "enabled" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "enabled", r.URL.Query(), &params.Enabled, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "enabled"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "enabled", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListSkills(w, r, params)
 	}))
@@ -65087,6 +69268,281 @@ func (siw *ServerInterfaceWrapper) PutSkill(w http.ResponseWriter, r *http.Reque
 	handler.ServeHTTP(w, r)
 }
 
+// ListSkillFiles operation middleware
+func (siw *ServerInterfaceWrapper) ListSkillFiles(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSkillFilesParams
+
+	// ------------- Optional query parameter "revision" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "revision", r.URL.Query(), &params.Revision, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "revision"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "revision", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSkillFiles(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteSkillFile operation middleware
+func (siw *ServerInterfaceWrapper) DeleteSkillFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteSkillFileParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "base_revision" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "base_revision", r.URL.Query(), &params.BaseRevision, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "base_revision"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "base_revision", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteSkillFile(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSkillFile operation middleware
+func (siw *ServerInterfaceWrapper) GetSkillFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSkillFileParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "revision" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "revision", r.URL.Query(), &params.Revision, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "revision"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "revision", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "encoding" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "encoding", r.URL.Query(), &params.Encoding, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "encoding"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "encoding", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSkillFile(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutSkillFile operation middleware
+func (siw *ServerInterfaceWrapper) PutSkillFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutSkillFileParams
+
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutSkillFile(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListSkillRevisions operation middleware
 func (siw *ServerInterfaceWrapper) ListSkillRevisions(w http.ResponseWriter, r *http.Request) {
 
@@ -65183,6 +69639,115 @@ func (siw *ServerInterfaceWrapper) RollbackSkill(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.RollbackSkill(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveSkillScript operation middleware
+func (siw *ServerInterfaceWrapper) ApproveSkillScript(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApproveSkillScriptParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveSkillScript(w, r, skillId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeSkillScriptApproval operation middleware
+func (siw *ServerInterfaceWrapper) RevokeSkillScriptApproval(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "skillId" -------------
+	var skillId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "skillId", chi.URLParam(r, "skillId"), &skillId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "skillId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "approvalId" -------------
+	var approvalId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "approvalId", chi.URLParam(r, "approvalId"), &approvalId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "approvalId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RevokeSkillScriptApprovalParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeSkillScriptApproval(w, r, skillId, approvalId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -66059,6 +70624,30 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/skills/{skillId}/test", wrapper.TestSkill)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/skills/{skillId}/files", wrapper.ListSkillFiles)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/skills/{skillId}/files/content", wrapper.DeleteSkillFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/skills/{skillId}/files/content", wrapper.GetSkillFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/skills/{skillId}/files/content", wrapper.PutSkillFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/skills/{skillId}/scripts/approvals", wrapper.ApproveSkillScript)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/skills/{skillId}/scripts/approvals/{approvalId}", wrapper.RevokeSkillScriptApproval)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/bots/{botId}/skills/{skillId}", wrapper.DetachBotSkill)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/bots/{botId}/skills/{skillId}", wrapper.AttachBotSkill)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/bots/{botId}/teach/sessions", wrapper.StartTeachSession)
@@ -75821,6 +80410,362 @@ type CreateRoutine503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response CreateRoutine503ApplicationProblemPlusJSONResponse) VisitCreateRoutineResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkillRequestObject struct {
+	BotId   string `json:"botId"`
+	SkillId string `json:"skillId"`
+	Params  DetachBotSkillParams
+}
+
+type DetachBotSkillResponseObject interface {
+	VisitDetachBotSkillResponse(w http.ResponseWriter) error
+}
+
+type DetachBotSkill204Response struct {
+}
+
+func (response DetachBotSkill204Response) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DetachBotSkill400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill400ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill401ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill403ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill404ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill409ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill422ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill429ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill500ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DetachBotSkill503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DetachBotSkill503ApplicationProblemPlusJSONResponse) VisitDetachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkillRequestObject struct {
+	BotId   string `json:"botId"`
+	SkillId string `json:"skillId"`
+	Params  AttachBotSkillParams
+}
+
+type AttachBotSkillResponseObject interface {
+	VisitAttachBotSkillResponse(w http.ResponseWriter) error
+}
+
+type AttachBotSkill200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type AttachBotSkill200JSONResponse struct {
+	Body    BotSkillAttachment
+	Headers AttachBotSkill200ResponseHeaders
+}
+
+func (response AttachBotSkill200JSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill400ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill401ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill403ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill404ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill409ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill422ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill429ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill500ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AttachBotSkill503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response AttachBotSkill503ApplicationProblemPlusJSONResponse) VisitAttachBotSkillResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -93829,7 +98774,7 @@ type ImportSkill200ResponseHeaders struct {
 }
 
 type ImportSkill200JSONResponse struct {
-	Body    Skill
+	Body    SkillImportResponse
 	Headers ImportSkill200ResponseHeaders
 }
 
@@ -94554,6 +99499,784 @@ func (response PutSkill503ApplicationProblemPlusJSONResponse) VisitPutSkillRespo
 	return err
 }
 
+type ListSkillFilesRequestObject struct {
+	SkillId string `json:"skillId"`
+	Params  ListSkillFilesParams
+}
+
+type ListSkillFilesResponseObject interface {
+	VisitListSkillFilesResponse(w http.ResponseWriter) error
+}
+
+type ListSkillFiles200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListSkillFiles200JSONResponse struct {
+	Body struct {
+		BundleDigest *string     `json:"bundle_digest,omitempty"`
+		Items        []SkillFile `json:"items"`
+		NextCursor   *string     `json:"next_cursor,omitempty"`
+		Revision     *int        `json:"revision,omitempty"`
+	}
+	Headers ListSkillFiles200ResponseHeaders
+}
+
+func (response ListSkillFiles200JSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles400ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles401ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles403ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles404ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles409ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles422ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles429ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles500ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSkillFiles503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListSkillFiles503ApplicationProblemPlusJSONResponse) VisitListSkillFilesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFileRequestObject struct {
+	SkillId string `json:"skillId"`
+	Params  DeleteSkillFileParams
+}
+
+type DeleteSkillFileResponseObject interface {
+	VisitDeleteSkillFileResponse(w http.ResponseWriter) error
+}
+
+type DeleteSkillFile200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DeleteSkillFile200JSONResponse struct {
+	Body    SkillFileDeleteResponse
+	Headers DeleteSkillFile200ResponseHeaders
+}
+
+func (response DeleteSkillFile200JSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile400ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile401ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile403ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile404ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile409ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile422ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile429ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile500ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteSkillFile503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteSkillFile503ApplicationProblemPlusJSONResponse) VisitDeleteSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFileRequestObject struct {
+	SkillId string `json:"skillId"`
+	Params  GetSkillFileParams
+}
+
+type GetSkillFileResponseObject interface {
+	VisitGetSkillFileResponse(w http.ResponseWriter) error
+}
+
+type GetSkillFile200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetSkillFile200JSONResponse struct {
+	Body    SkillFileContent
+	Headers GetSkillFile200ResponseHeaders
+}
+
+func (response GetSkillFile200JSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile400ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile401ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile403ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile404ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile409ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile422ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile429ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile500ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSkillFile503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetSkillFile503ApplicationProblemPlusJSONResponse) VisitGetSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFileRequestObject struct {
+	SkillId string `json:"skillId"`
+	Params  PutSkillFileParams
+	Body    *PutSkillFileJSONRequestBody
+}
+
+type PutSkillFileResponseObject interface {
+	VisitPutSkillFileResponse(w http.ResponseWriter) error
+}
+
+type PutSkillFile200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutSkillFile200JSONResponse struct {
+	Body    SkillFilePutResponse
+	Headers PutSkillFile200ResponseHeaders
+}
+
+func (response PutSkillFile200JSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile400ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile401ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile403ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile404ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile409ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile422ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile429ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile500ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutSkillFile503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutSkillFile503ApplicationProblemPlusJSONResponse) VisitPutSkillFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListSkillRevisionsRequestObject struct {
 	SkillId string `json:"skillId"`
 	Params  ListSkillRevisionsParams
@@ -94570,8 +100293,8 @@ type ListSkillRevisions200ResponseHeaders struct {
 
 type ListSkillRevisions200JSONResponse struct {
 	Body struct {
-		Items      []Skill `json:"items"`
-		NextCursor *string `json:"next_cursor,omitempty"`
+		Items      []SkillRevision `json:"items"`
+		NextCursor *string         `json:"next_cursor,omitempty"`
 	}
 	Headers ListSkillRevisions200ResponseHeaders
 }
@@ -94944,6 +100667,362 @@ func (response RollbackSkill503ApplicationProblemPlusJSONResponse) VisitRollback
 	return err
 }
 
+type ApproveSkillScriptRequestObject struct {
+	SkillId string `json:"skillId"`
+	Params  ApproveSkillScriptParams
+	Body    *ApproveSkillScriptJSONRequestBody
+}
+
+type ApproveSkillScriptResponseObject interface {
+	VisitApproveSkillScriptResponse(w http.ResponseWriter) error
+}
+
+type ApproveSkillScript200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ApproveSkillScript200JSONResponse struct {
+	Body    SkillScriptApproval
+	Headers ApproveSkillScript200ResponseHeaders
+}
+
+func (response ApproveSkillScript200JSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript400ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript401ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript403ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript404ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript409ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript422ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript429ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript500ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveSkillScript503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveSkillScript503ApplicationProblemPlusJSONResponse) VisitApproveSkillScriptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApprovalRequestObject struct {
+	SkillId    string `json:"skillId"`
+	ApprovalId string `json:"approvalId"`
+	Params     RevokeSkillScriptApprovalParams
+}
+
+type RevokeSkillScriptApprovalResponseObject interface {
+	VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error
+}
+
+type RevokeSkillScriptApproval204Response struct {
+}
+
+func (response RevokeSkillScriptApproval204Response) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeSkillScriptApproval400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval400ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval401ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval403ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval404ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval409ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval422ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval429ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval500ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeSkillScriptApproval503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response RevokeSkillScriptApproval503ApplicationProblemPlusJSONResponse) VisitRevokeSkillScriptApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type TestSkillRequestObject struct {
 	SkillId string `json:"skillId"`
 	Params  TestSkillParams
@@ -94960,7 +101039,7 @@ type TestSkill200ResponseHeaders struct {
 }
 
 type TestSkill200JSONResponse struct {
-	Body    Skill
+	Body    SkillTestResponse
 	Headers TestSkill200ResponseHeaders
 }
 
@@ -97683,6 +103762,12 @@ type StrictServerInterface interface {
 	// CreateRoutine Create routine
 	// (POST /api/v1/bots/{botId}/routines)
 	CreateRoutine(ctx context.Context, request CreateRoutineRequestObject) (CreateRoutineResponseObject, error)
+	// DetachBotSkill Detach skill from bot
+	// (DELETE /api/v1/bots/{botId}/skills/{skillId})
+	DetachBotSkill(ctx context.Context, request DetachBotSkillRequestObject) (DetachBotSkillResponseObject, error)
+	// AttachBotSkill Attach skill to bot
+	// (PUT /api/v1/bots/{botId}/skills/{skillId})
+	AttachBotSkill(ctx context.Context, request AttachBotSkillRequestObject) (AttachBotSkillResponseObject, error)
 	// StartTeachSession Start teach session
 	// (POST /api/v1/bots/{botId}/teach/sessions)
 	StartTeachSession(ctx context.Context, request StartTeachSessionRequestObject) (StartTeachSessionResponseObject, error)
@@ -97977,12 +104062,30 @@ type StrictServerInterface interface {
 	// PutSkill Put skill
 	// (PUT /api/v1/skills/{skillId})
 	PutSkill(ctx context.Context, request PutSkillRequestObject) (PutSkillResponseObject, error)
+	// ListSkillFiles List skill bundle files
+	// (GET /api/v1/skills/{skillId}/files)
+	ListSkillFiles(ctx context.Context, request ListSkillFilesRequestObject) (ListSkillFilesResponseObject, error)
+	// DeleteSkillFile Delete skill bundle file
+	// (DELETE /api/v1/skills/{skillId}/files/content)
+	DeleteSkillFile(ctx context.Context, request DeleteSkillFileRequestObject) (DeleteSkillFileResponseObject, error)
+	// GetSkillFile Get skill bundle file content
+	// (GET /api/v1/skills/{skillId}/files/content)
+	GetSkillFile(ctx context.Context, request GetSkillFileRequestObject) (GetSkillFileResponseObject, error)
+	// PutSkillFile Put skill bundle file
+	// (PUT /api/v1/skills/{skillId}/files/content)
+	PutSkillFile(ctx context.Context, request PutSkillFileRequestObject) (PutSkillFileResponseObject, error)
 	// ListSkillRevisions List skill revisions
 	// (GET /api/v1/skills/{skillId}/revisions)
 	ListSkillRevisions(ctx context.Context, request ListSkillRevisionsRequestObject) (ListSkillRevisionsResponseObject, error)
 	// RollbackSkill Rollback skill
 	// (POST /api/v1/skills/{skillId}/rollback)
 	RollbackSkill(ctx context.Context, request RollbackSkillRequestObject) (RollbackSkillResponseObject, error)
+	// ApproveSkillScript Approve skill script digest
+	// (POST /api/v1/skills/{skillId}/scripts/approvals)
+	ApproveSkillScript(ctx context.Context, request ApproveSkillScriptRequestObject) (ApproveSkillScriptResponseObject, error)
+	// RevokeSkillScriptApproval Revoke skill script approval
+	// (DELETE /api/v1/skills/{skillId}/scripts/approvals/{approvalId})
+	RevokeSkillScriptApproval(ctx context.Context, request RevokeSkillScriptApprovalRequestObject) (RevokeSkillScriptApprovalResponseObject, error)
 	// TestSkill Test skill
 	// (POST /api/v1/skills/{skillId}/test)
 	TestSkill(ctx context.Context, request TestSkillRequestObject) (TestSkillResponseObject, error)
@@ -99553,6 +105656,62 @@ func (sh *strictHandler) CreateRoutine(w http.ResponseWriter, r *http.Request, b
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CreateRoutineResponseObject); ok {
 		if err := validResponse.VisitCreateRoutineResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DetachBotSkill operation middleware
+func (sh *strictHandler) DetachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params DetachBotSkillParams) {
+	var request DetachBotSkillRequestObject
+
+	request.BotId = botId
+	request.SkillId = skillId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DetachBotSkill(ctx, request.(DetachBotSkillRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DetachBotSkill")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DetachBotSkillResponseObject); ok {
+		if err := validResponse.VisitDetachBotSkillResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AttachBotSkill operation middleware
+func (sh *strictHandler) AttachBotSkill(w http.ResponseWriter, r *http.Request, botId string, skillId string, params AttachBotSkillParams) {
+	var request AttachBotSkillRequestObject
+
+	request.BotId = botId
+	request.SkillId = skillId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.AttachBotSkill(ctx, request.(AttachBotSkillRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AttachBotSkill")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AttachBotSkillResponseObject); ok {
+		if err := validResponse.VisitAttachBotSkillResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -102504,6 +108663,121 @@ func (sh *strictHandler) PutSkill(w http.ResponseWriter, r *http.Request, skillI
 	}
 }
 
+// ListSkillFiles operation middleware
+func (sh *strictHandler) ListSkillFiles(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillFilesParams) {
+	var request ListSkillFilesRequestObject
+
+	request.SkillId = skillId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListSkillFiles(ctx, request.(ListSkillFilesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSkillFiles")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListSkillFilesResponseObject); ok {
+		if err := validResponse.VisitListSkillFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteSkillFile operation middleware
+func (sh *strictHandler) DeleteSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params DeleteSkillFileParams) {
+	var request DeleteSkillFileRequestObject
+
+	request.SkillId = skillId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteSkillFile(ctx, request.(DeleteSkillFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteSkillFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteSkillFileResponseObject); ok {
+		if err := validResponse.VisitDeleteSkillFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSkillFile operation middleware
+func (sh *strictHandler) GetSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params GetSkillFileParams) {
+	var request GetSkillFileRequestObject
+
+	request.SkillId = skillId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSkillFile(ctx, request.(GetSkillFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSkillFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSkillFileResponseObject); ok {
+		if err := validResponse.VisitGetSkillFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutSkillFile operation middleware
+func (sh *strictHandler) PutSkillFile(w http.ResponseWriter, r *http.Request, skillId string, params PutSkillFileParams) {
+	var request PutSkillFileRequestObject
+
+	request.SkillId = skillId
+	request.Params = params
+
+	var body PutSkillFileJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutSkillFile(ctx, request.(PutSkillFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutSkillFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutSkillFileResponseObject); ok {
+		if err := validResponse.VisitPutSkillFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListSkillRevisions operation middleware
 func (sh *strictHandler) ListSkillRevisions(w http.ResponseWriter, r *http.Request, skillId string, params ListSkillRevisionsParams) {
 	var request ListSkillRevisionsRequestObject
@@ -102558,6 +108832,68 @@ func (sh *strictHandler) RollbackSkill(w http.ResponseWriter, r *http.Request, s
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RollbackSkillResponseObject); ok {
 		if err := validResponse.VisitRollbackSkillResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveSkillScript operation middleware
+func (sh *strictHandler) ApproveSkillScript(w http.ResponseWriter, r *http.Request, skillId string, params ApproveSkillScriptParams) {
+	var request ApproveSkillScriptRequestObject
+
+	request.SkillId = skillId
+	request.Params = params
+
+	var body ApproveSkillScriptJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveSkillScript(ctx, request.(ApproveSkillScriptRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveSkillScript")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveSkillScriptResponseObject); ok {
+		if err := validResponse.VisitApproveSkillScriptResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeSkillScriptApproval operation middleware
+func (sh *strictHandler) RevokeSkillScriptApproval(w http.ResponseWriter, r *http.Request, skillId string, approvalId string, params RevokeSkillScriptApprovalParams) {
+	var request RevokeSkillScriptApprovalRequestObject
+
+	request.SkillId = skillId
+	request.ApprovalId = approvalId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokeSkillScriptApproval(ctx, request.(RevokeSkillScriptApprovalRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeSkillScriptApproval")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeSkillScriptApprovalResponseObject); ok {
+		if err := validResponse.VisitRevokeSkillScriptApprovalResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -102984,220 +109320,271 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"JhsB9rJyFXhYDBjPyJKJffz5/ef/DQAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

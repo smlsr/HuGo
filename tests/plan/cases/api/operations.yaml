@@ -589,6 +589,70 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listSkillFiles
+  method: GET
+  path: /api/v1/skills/{skillId}/files
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getSkillFile
+  method: GET
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putSkillFile
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteSkillFile
+  method: DELETE
+  path: /api/v1/skills/{skillId}/files/content
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: approveSkillScript
+  method: POST
+  path: /api/v1/skills/{skillId}/scripts/approvals
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: revokeSkillScriptApproval
+  method: DELETE
+  path: /api/v1/skills/{skillId}/scripts/approvals/{approvalId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: attachBotSkill
+  method: PUT
+  path: /api/v1/bots/{botId}/skills/{skillId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: detachBotSkill
+  method: DELETE
+  path: /api/v1/bots/{botId}/skills/{skillId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: startTeachSession
   method: POST
   path: /api/v1/bots/{botId}/teach/sessions

@@ -1013,6 +1013,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/skills/{skillId}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List skill bundle files */
+        get: operations["listSkillFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skillId}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get skill bundle file content */
+        get: operations["getSkillFile"];
+        /** Put skill bundle file */
+        put: operations["putSkillFile"];
+        post?: never;
+        /** Delete skill bundle file */
+        delete: operations["deleteSkillFile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skillId}/scripts/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve skill script digest */
+        post: operations["approveSkillScript"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/skills/{skillId}/scripts/approvals/{approvalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke skill script approval */
+        delete: operations["revokeSkillScriptApproval"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/skills/{skillId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Attach skill to bot */
+        put: operations["attachBotSkill"];
+        post?: never;
+        /** Detach skill from bot */
+        delete: operations["detachBotSkill"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bots/{botId}/teach/sessions": {
         parameters: {
             query?: never;
@@ -2541,6 +2629,249 @@ export interface components {
             digest?: string;
             content_ref?: string;
             enabled?: boolean;
+        };
+        /** @description Input file entry in a multi-file skill bundle. */
+        SkillFileInput: {
+            /** @description Bundle-relative path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`). */
+            path?: string;
+            /** @description UTF-8 text or standard base64-encoded bytes depending on `encoding`. */
+            content?: string;
+            /** @description Content encoding (`utf8` default, or `base64` for binary assets). */
+            encoding?: string;
+            /** @description Optional MIME content type; auto-detected when omitted. */
+            content_type?: string;
+            /** @description Optional POSIX executable flag for scripts under `scripts/`. */
+            executable?: boolean;
+        };
+        /** @description Digest-pinned approval status for a bundled script file. */
+        SkillScriptApprovalSummary: {
+            approved?: boolean;
+            approval_id?: string;
+            runtime?: string;
+            approved_by?: string;
+            /** Format: date-time */
+            approved_at?: string;
+        };
+        /** @description Metadata projection of table `skill_files` for one file in a skill bundle revision. */
+        SkillFile: {
+            skill_id?: string;
+            revision?: number;
+            path?: string;
+            content_type?: string;
+            /** Format: int64 */
+            size_bytes?: number;
+            sha256?: string;
+            executable?: boolean;
+            /** Format: date-time */
+            created_at?: string;
+            approval?: components["schemas"]["SkillScriptApprovalSummary"];
+        };
+        /** @description File metadata and exact content returned by `getSkillFile`. */
+        SkillFileContent: {
+            skill_id?: string;
+            revision?: number;
+            path?: string;
+            content_type?: string;
+            /** Format: int64 */
+            size_bytes?: number;
+            sha256?: string;
+            executable?: boolean;
+            /** @enum {string} */
+            encoding?: "utf8" | "base64";
+            content?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Request body to create or replace a file within a skill bundle and bump its revision. */
+        SkillFilePutRequest: {
+            /** @description Bundle-relative path (e.g. `scripts/summarize.py`, `references/schema.md`). */
+            path?: string;
+            /** @description File content encoded according to `encoding` (`utf8` default or `base64`). */
+            content?: string;
+            /** @enum {string} */
+            encoding?: "utf8" | "base64";
+            content_type?: string;
+            executable?: boolean;
+            /** @description Optional optimistic concurrency guard; returns 409 on mismatch. */
+            base_revision?: number;
+            device_id?: string;
+        };
+        /** @description Result of writing a file into a skill bundle. */
+        SkillFilePutResponse: {
+            skill?: components["schemas"]["Skill"];
+            file?: components["schemas"]["SkillFile"];
+            revision?: number;
+            bundle_digest?: string;
+        };
+        /** @description Result of removing a file from a skill bundle. */
+        SkillFileDeleteResponse: {
+            skill?: components["schemas"]["Skill"];
+            deleted_path?: string;
+            revision?: number;
+            bundle_digest?: string;
+        };
+        /** @description Digest-pinned operator approval for executing a bundled skill script. */
+        SkillScriptApproval: {
+            id?: string;
+            skill_id?: string;
+            script_path?: string;
+            script_sha256?: string;
+            /** @enum {string} */
+            runtime?: "python3" | "bash";
+            approved_by?: string;
+            /** Format: date-time */
+            approved_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+        };
+        /** @description Request body to approve execution of a bundled skill script pinned to its SHA-256 digest. */
+        SkillScriptApprovalRequest: {
+            script_path?: string;
+            script_sha256?: string;
+            runtime?: string;
+            revision?: number;
+            device_id?: string;
+        };
+        /** @description Per-bot skill attachment grant stored in `bot_grants`. */
+        BotSkillAttachment: {
+            bot_id?: string;
+            skill_id?: string;
+            attached?: boolean;
+            grant_id?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Immutable skill revision record (superset of `Skill` projection). */
+        SkillRevision: {
+            id?: string;
+            skill_id?: string;
+            bot_id?: string;
+            name?: string;
+            description?: string;
+            source?: string;
+            revision?: number;
+            digest?: string;
+            content_ref?: string;
+            enabled?: boolean;
+            author?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Result of importing one or more skills from a GitHub repository or URL. */
+        SkillImportResponse: {
+            id?: string;
+            bot_id?: string;
+            name?: string;
+            description?: string;
+            source?: string;
+            revision?: number;
+            digest?: string;
+            content_ref?: string;
+            enabled?: boolean;
+            commit_sha?: string;
+            owner?: string;
+            repo?: string;
+            folder_path?: string;
+            preview?: boolean;
+            scripts_unapproved?: boolean;
+            imported?: components["schemas"]["Skill"][];
+            skipped?: string[];
+        };
+        /** @description Script verification and approval status returned by `testSkill`. */
+        SkillTestScriptStatus: {
+            path?: string;
+            sha256?: string;
+            approved?: boolean;
+            runtime?: string;
+        };
+        /** @description Result of testing or validating a skill bundle. */
+        SkillTestResponse: {
+            id?: string;
+            bot_id?: string;
+            name?: string;
+            description?: string;
+            source?: string;
+            revision?: number;
+            digest?: string;
+            content_ref?: string;
+            enabled?: boolean;
+            ok?: boolean;
+            valid?: boolean;
+            mode?: string;
+            output?: string;
+            file_count?: number;
+            /** Format: int64 */
+            total_bytes?: number;
+            errors?: string[];
+            warnings?: string[];
+            scripts?: components["schemas"]["SkillTestScriptStatus"][];
+        };
+        /** @description Request body to create a new single-file or multi-file skill. */
+        SkillCreateRequest: {
+            bot_id?: string;
+            scope?: string;
+            source?: string;
+            enabled?: boolean;
+            skill_md?: string;
+            manifest?: {
+                [key: string]: unknown;
+            };
+            replay_yaml?: string;
+            files?: components["schemas"]["SkillFileInput"][];
+            expected_digest?: string;
+            device_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request body to preview or import skills from a GitHub URL. */
+        SkillImportRequest: {
+            url?: string;
+            ref?: string;
+            commit_sha?: string;
+            subpath?: string;
+            selected?: string[];
+            preview?: boolean;
+            bot_id?: string;
+            scope?: string;
+            device_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request body to update an existing skill and create a new immutable revision. */
+        SkillPutRequest: {
+            base_revision?: number;
+            source?: string;
+            enabled?: boolean;
+            skill_md?: string;
+            manifest?: {
+                [key: string]: unknown;
+            };
+            replay_yaml?: string;
+            files?: components["schemas"]["SkillFileInput"][];
+            expected_digest?: string;
+            device_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request body to roll back a skill to a prior immutable revision. */
+        SkillRollbackRequest: {
+            target_revision?: number;
+            base_revision?: number;
+            device_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request body to validate or live-test a skill bundle. */
+        SkillTestRequest: {
+            mode?: string;
+            device_id?: string;
+            bot_id?: string;
+            script_path?: string;
+            inputs?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /** @description Projection of table `teach_recordings` (secret and tenant columns never returned). */
         TeachSession: {
@@ -5537,6 +5868,14 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Filter skills owned by or attached to a bot ULID. */
+                bot_id?: string;
+                /** @description Filter skills by source (`authored`, `taught`, `saved_by_bot`, `plugin`, `builtin`). */
+                source?: string;
+                /** @description Filter skills by enabled status (`true` or `false`). */
+                enabled?: boolean;
+                /** @description Filter skills by exact skill name. */
+                name?: string;
             };
             header?: never;
             path?: never;
@@ -5554,7 +5893,19 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "bot_id": "01J00000000000000000000002",
+                     *           "name": "invoice-triage",
+                     *           "description": "Triage incoming vendor invoices",
+                     *           "source": "authored",
+                     *           "revision": 1,
+                     *           "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *           "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *           "enabled": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -5585,10 +5936,15 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "bot_id": "01J00000000000000000000002",
+                 *       "source": "authored",
+                 *       "enabled": true,
+                 *       "skill_md": "---\nname: invoice-triage\ndescription: Triage incoming vendor invoices\n---\n\nInspect invoice headers and summarize line items.\n"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillCreateRequest"];
             };
         };
         responses: {
@@ -5600,7 +5956,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices",
+                     *       "source": "authored",
+                     *       "revision": 1,
+                     *       "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *       "enabled": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Skill"];
                 };
             };
@@ -5626,10 +5994,14 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "url": "https://github.com/acme/skills/tree/main/invoice-triage",
+                 *       "preview": false,
+                 *       "bot_id": "01J00000000000000000000002"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillImportRequest"];
             };
         };
         responses: {
@@ -5641,8 +6013,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Skill"];
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices",
+                     *       "source": "github:acme/skills@0123456789abcdef0123456789abcdef01234567:invoice-triage",
+                     *       "revision": 1,
+                     *       "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *       "enabled": true,
+                     *       "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+                     *       "owner": "acme",
+                     *       "repo": "skills",
+                     *       "folder_path": "invoice-triage",
+                     *       "preview": false,
+                     *       "scripts_unapproved": false,
+                     *       "imported": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "bot_id": "01J00000000000000000000002",
+                     *           "name": "invoice-triage",
+                     *           "description": "Triage incoming vendor invoices",
+                     *           "source": "github:acme/skills@0123456789abcdef0123456789abcdef01234567:invoice-triage",
+                     *           "revision": 1,
+                     *           "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *           "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *           "enabled": true
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillImportResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -5675,7 +6078,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices",
+                     *       "source": "authored",
+                     *       "revision": 1,
+                     *       "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *       "enabled": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Skill"];
                 };
             };
@@ -5703,10 +6118,14 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "base_revision": 1,
+                 *       "enabled": true,
+                 *       "skill_md": "---\nname: invoice-triage\ndescription: Triage incoming vendor invoices (v2)\n---\n\nInspect invoice headers, verify totals, and summarize line items.\n"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillPutRequest"];
             };
         };
         responses: {
@@ -5718,7 +6137,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices (v2)",
+                     *       "source": "authored",
+                     *       "revision": 2,
+                     *       "digest": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-2",
+                     *       "enabled": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Skill"];
                 };
             };
@@ -5788,11 +6219,22 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "skill_id": "01J00000000000000000000001",
+                     *           "name": "invoice-triage",
+                     *           "revision": 2,
+                     *           "digest": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                     *           "content_ref": "blob://skills/01J00000000000000000000001/rev-2",
+                     *           "author": "01J00000000000000000000003",
+                     *           "created_at": "2026-12-12T10:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
-                        items: components["schemas"]["Skill"][];
+                        items: components["schemas"]["SkillRevision"][];
                         next_cursor?: string;
                     };
                 };
@@ -5821,10 +6263,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "target_revision": 1,
+                 *       "base_revision": 2
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillRollbackRequest"];
             };
         };
         responses: {
@@ -5836,7 +6281,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices",
+                     *       "source": "authored",
+                     *       "revision": 3,
+                     *       "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-3",
+                     *       "enabled": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Skill"];
                 };
             };
@@ -5864,10 +6321,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "mode": "validate"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillTestRequest"];
             };
         };
         responses: {
@@ -5879,9 +6338,447 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Skill"];
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "name": "invoice-triage",
+                     *       "description": "Triage incoming vendor invoices",
+                     *       "source": "authored",
+                     *       "revision": 1,
+                     *       "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "content_ref": "blob://skills/01J00000000000000000000001/rev-1",
+                     *       "enabled": true,
+                     *       "ok": true,
+                     *       "valid": true,
+                     *       "mode": "validate",
+                     *       "output": "skill bundle valid",
+                     *       "file_count": 1,
+                     *       "total_bytes": 128,
+                     *       "errors": [],
+                     *       "warnings": [],
+                     *       "scripts": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillTestResponse"];
                 };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listSkillFiles: {
+        parameters: {
+            query?: {
+                /** @description Optional skill revision number (defaults to current revision). */
+                revision?: number;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": 2,
+                     *       "bundle_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "items": [
+                     *         {
+                     *           "skill_id": "01J00000000000000000000001",
+                     *           "revision": 2,
+                     *           "path": "SKILL.md",
+                     *           "content_type": "text/markdown; charset=utf-8",
+                     *           "size_bytes": 120,
+                     *           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *           "executable": false,
+                     *           "created_at": "2026-12-12T10:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["SkillFile"][];
+                        revision?: number;
+                        bundle_digest?: string;
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getSkillFile: {
+        parameters: {
+            query: {
+                /** @description Bundle-relative file path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`). */
+                path: string;
+                /** @description Optional skill revision number (defaults to current revision). */
+                revision?: number;
+                /** @description Optional response encoding (`utf8` or `base64`). */
+                encoding?: "utf8" | "base64";
+            };
+            header?: never;
+            path: {
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "skill_id": "01J00000000000000000000001",
+                     *       "revision": 2,
+                     *       "path": "scripts/summarize.py",
+                     *       "content_type": "text/x-python",
+                     *       "size_bytes": 34,
+                     *       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "executable": true,
+                     *       "encoding": "utf8",
+                     *       "content": "print('summary ok')\n",
+                     *       "created_at": "2026-12-12T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillFileContent"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putSkillFile: {
+        parameters: {
+            query?: {
+                /** @description Optional bundle-relative file path (may also be supplied in request body `path`). */
+                path?: string;
+            };
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "path": "scripts/summarize.py",
+                 *       "content": "print('summary ok')\n",
+                 *       "encoding": "utf8",
+                 *       "content_type": "text/x-python",
+                 *       "executable": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillFilePutRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": 2,
+                     *       "bundle_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "skill": {
+                     *         "id": "01J00000000000000000000001",
+                     *         "bot_id": "01J00000000000000000000002",
+                     *         "name": "invoice-triage",
+                     *         "description": "Triage incoming vendor invoices",
+                     *         "source": "authored",
+                     *         "revision": 2,
+                     *         "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *         "content_ref": "blob://skills/01J00000000000000000000001/rev-2",
+                     *         "enabled": true
+                     *       },
+                     *       "file": {
+                     *         "skill_id": "01J00000000000000000000001",
+                     *         "revision": 2,
+                     *         "path": "scripts/summarize.py",
+                     *         "content_type": "text/x-python",
+                     *         "size_bytes": 20,
+                     *         "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *         "executable": true,
+                     *         "created_at": "2026-12-12T10:00:00Z"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillFilePutResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteSkillFile: {
+        parameters: {
+            query: {
+                /** @description Bundle-relative file path to remove (`SKILL.md` cannot be deleted). */
+                path: string;
+                /** @description Optional optimistic concurrency guard; returns 409 on mismatch. */
+                base_revision?: number;
+            };
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "deleted_path": "references/schema.md",
+                     *       "revision": 3,
+                     *       "bundle_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "skill": {
+                     *         "id": "01J00000000000000000000001",
+                     *         "bot_id": "01J00000000000000000000002",
+                     *         "name": "invoice-triage",
+                     *         "description": "Triage incoming vendor invoices",
+                     *         "source": "authored",
+                     *         "revision": 3,
+                     *         "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *         "content_ref": "blob://skills/01J00000000000000000000001/rev-3",
+                     *         "enabled": true
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillFileDeleteResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    approveSkillScript: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "script_path": "scripts/summarize.py",
+                 *       "script_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                 *       "runtime": "python3"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SkillScriptApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000004",
+                     *       "skill_id": "01J00000000000000000000001",
+                     *       "script_path": "scripts/summarize.py",
+                     *       "script_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "runtime": "python33",
+                     *       "approved_by": "01J00000000000000000000003",
+                     *       "approved_at": "2026-12-12T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SkillScriptApproval"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeSkillScriptApproval: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                skillId: string;
+                approvalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    attachBotSkill: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                botId: string;
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "skill_id": "01J00000000000000000000001",
+                     *       "attached": true,
+                     *       "grant_id": "01J00000000000000000000005",
+                     *       "created_at": "2026-12-12T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["BotSkillAttachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    detachBotSkill: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                botId: string;
+                skillId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Detached */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

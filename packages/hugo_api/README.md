@@ -216,13 +216,21 @@ Class | Method | HTTP request | Description
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
+[*SkillsApi*](doc/SkillsApi.md) | [**approveSkillScript**](doc/SkillsApi.md#approveskillscript) | **POST** /api/v1/skills/{skillId}/scripts/approvals | Approve skill script digest
+[*SkillsApi*](doc/SkillsApi.md) | [**attachBotSkill**](doc/SkillsApi.md#attachbotskill) | **PUT** /api/v1/bots/{botId}/skills/{skillId} | Attach skill to bot
 [*SkillsApi*](doc/SkillsApi.md) | [**createSkill**](doc/SkillsApi.md#createskill) | **POST** /api/v1/skills | Create skill
 [*SkillsApi*](doc/SkillsApi.md) | [**deleteSkill**](doc/SkillsApi.md#deleteskill) | **DELETE** /api/v1/skills/{skillId} | Delete skill
+[*SkillsApi*](doc/SkillsApi.md) | [**deleteSkillFile**](doc/SkillsApi.md#deleteskillfile) | **DELETE** /api/v1/skills/{skillId}/files/content | Delete skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**detachBotSkill**](doc/SkillsApi.md#detachbotskill) | **DELETE** /api/v1/bots/{botId}/skills/{skillId} | Detach skill from bot
 [*SkillsApi*](doc/SkillsApi.md) | [**getSkill**](doc/SkillsApi.md#getskill) | **GET** /api/v1/skills/{skillId} | Get skill
+[*SkillsApi*](doc/SkillsApi.md) | [**getSkillFile**](doc/SkillsApi.md#getskillfile) | **GET** /api/v1/skills/{skillId}/files/content | Get skill bundle file content
 [*SkillsApi*](doc/SkillsApi.md) | [**importSkill**](doc/SkillsApi.md#importskill) | **POST** /api/v1/skills/import | Import skill
+[*SkillsApi*](doc/SkillsApi.md) | [**listSkillFiles**](doc/SkillsApi.md#listskillfiles) | **GET** /api/v1/skills/{skillId}/files | List skill bundle files
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkillRevisions**](doc/SkillsApi.md#listskillrevisions) | **GET** /api/v1/skills/{skillId}/revisions | List skill revisions
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkills**](doc/SkillsApi.md#listskills) | **GET** /api/v1/skills | List skills
 [*SkillsApi*](doc/SkillsApi.md) | [**putSkill**](doc/SkillsApi.md#putskill) | **PUT** /api/v1/skills/{skillId} | Put skill
+[*SkillsApi*](doc/SkillsApi.md) | [**putSkillFile**](doc/SkillsApi.md#putskillfile) | **PUT** /api/v1/skills/{skillId}/files/content | Put skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**revokeSkillScriptApproval**](doc/SkillsApi.md#revokeskillscriptapproval) | **DELETE** /api/v1/skills/{skillId}/scripts/approvals/{approvalId} | Revoke skill script approval
 [*SkillsApi*](doc/SkillsApi.md) | [**rollbackSkill**](doc/SkillsApi.md#rollbackskill) | **POST** /api/v1/skills/{skillId}/rollback | Rollback skill
 [*SkillsApi*](doc/SkillsApi.md) | [**testSkill**](doc/SkillsApi.md#testskill) | **POST** /api/v1/skills/{skillId}/test | Test skill
 [*TeachApi*](doc/TeachApi.md) | [**getTeachDraft**](doc/TeachApi.md#getteachdraft) | **GET** /api/v1/teach/sessions/{sessionId}/draft | Get teach draft
@@ -240,6 +248,7 @@ Class | Method | HTTP request | Description
  - [AuditEvent](doc/AuditEvent.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [BotSkillAttachment](doc/BotSkillAttachment.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
@@ -266,6 +275,8 @@ Class | Method | HTTP request | Description
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
+ - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
+ - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
  - [McpServer](doc/McpServer.md)
@@ -285,6 +296,24 @@ Class | Method | HTTP request | Description
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
+ - [SkillCreateRequest](doc/SkillCreateRequest.md)
+ - [SkillFile](doc/SkillFile.md)
+ - [SkillFileContent](doc/SkillFileContent.md)
+ - [SkillFileDeleteResponse](doc/SkillFileDeleteResponse.md)
+ - [SkillFileInput](doc/SkillFileInput.md)
+ - [SkillFilePutRequest](doc/SkillFilePutRequest.md)
+ - [SkillFilePutResponse](doc/SkillFilePutResponse.md)
+ - [SkillImportRequest](doc/SkillImportRequest.md)
+ - [SkillImportResponse](doc/SkillImportResponse.md)
+ - [SkillPutRequest](doc/SkillPutRequest.md)
+ - [SkillRevision](doc/SkillRevision.md)
+ - [SkillRollbackRequest](doc/SkillRollbackRequest.md)
+ - [SkillScriptApproval](doc/SkillScriptApproval.md)
+ - [SkillScriptApprovalRequest](doc/SkillScriptApprovalRequest.md)
+ - [SkillScriptApprovalSummary](doc/SkillScriptApprovalSummary.md)
+ - [SkillTestRequest](doc/SkillTestRequest.md)
+ - [SkillTestResponse](doc/SkillTestResponse.md)
+ - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
  - [TeachSession](doc/TeachSession.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
