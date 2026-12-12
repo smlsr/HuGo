@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -447,15 +448,34 @@ func (p *sqliteRuleProvider) RulesFor(ctx context.Context, req ports.PolicyReque
 	return policycel.CompileFailClosed(filtered, policycel.WithEnv(p.env))
 }
 
-// canonicalTargetFromPolicyRequest mirrors cards.Service target normalization:
-// when req.Target is set, normalize it through cards.CanonicalTarget's meta
-// target path; otherwise derive and normalize the target from req.Call args,
-// recipients, site, or tool name.
+// canonicalTargetFromPolicyRequest mirrors cards.Service.CreateCard target
+// normalization: when req.Target is set, normalize it through
+// cards.CanonicalTarget's meta target path; otherwise derive site, recipients
+// (including JSON array/plural fields on to/recipient/recipients/cc and
+// metadata), and pass req.Metadata into cards.CanonicalTarget.
 func canonicalTargetFromPolicyRequest(req ports.PolicyRequest) string {
 	if t := strings.TrimSpace(req.Target); t != "" {
 		return policycards.CanonicalTarget(req.Call.Name, req.Site, req.Recipients, nil, map[string]string{"target": t})
 	}
-	return policycards.CanonicalTarget(req.Call.Name, req.Site, req.Recipients, decodePolicyArgsMap(req.Call.Arguments), nil)
+	args := decodePolicyArgsMap(req.Call.Arguments)
+	meta := req.Metadata
+
+	site := strings.TrimSpace(req.Site)
+	if site == "" {
+		site = firstNonEmptyString(
+			metaPolicyString(meta, "site"),
+			argPolicyString(args, "site", "domain", "host"),
+			hostFromPolicyURL(firstNonEmptyString(
+				argPolicyString(args, "url", "page_url", "href", "endpoint"),
+				metaPolicyString(meta, "url"),
+			)),
+		)
+	}
+	recipients := nonEmptyTrimmedStrings(req.Recipients)
+	if len(recipients) == 0 {
+		recipients = extractPolicyRecipients(args, meta)
+	}
+	return policycards.CanonicalTarget(req.Call.Name, site, recipients, args, meta)
 }
 
 func decodePolicyArgsMap(raw json.RawMessage) map[string]any {
@@ -467,6 +487,106 @@ func decodePolicyArgsMap(raw json.RawMessage) map[string]any {
 		return nil
 	}
 	return out
+}
+
+func nonEmptyTrimmedStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	var out []string
+	for _, s := range in {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func extractPolicyRecipients(args map[string]any, meta map[string]string) []string {
+	var out []string
+	add := func(v string) {
+		for _, part := range strings.Split(v, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	for _, k := range []string{"recipients", "to", "recipient", "cc"} {
+		val, ok := args[k]
+		if !ok || val == nil {
+			continue
+		}
+		switch typed := val.(type) {
+		case string:
+			add(typed)
+		case []any:
+			for _, elem := range typed {
+				if s, ok := elem.(string); ok {
+					add(s)
+				}
+			}
+		case []string:
+			for _, s := range typed {
+				add(s)
+			}
+		}
+	}
+	for _, k := range []string{"recipients", "to", "recipient"} {
+		if s := metaPolicyString(meta, k); s != "" {
+			add(s)
+		}
+	}
+	return out
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func metaPolicyString(meta map[string]string, keys ...string) string {
+	for _, k := range keys {
+		if s := strings.TrimSpace(meta[k]); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func argPolicyString(args map[string]any, keys ...string) string {
+	for _, k := range keys {
+		val, ok := args[k]
+		if !ok || val == nil {
+			continue
+		}
+		switch v := val.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		case fmt.Stringer:
+			if s := strings.TrimSpace(v.String()); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func hostFromPolicyURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
 }
 
 func approvalRuleTargetMatches(spec policycel.RuleSpec, reqTarget string) bool {
