@@ -11,6 +11,7 @@ import (
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
@@ -50,4 +51,5 @@ func init() {
 	register(cloudaudit.WireHugod)
 	register(tunnelclient.Wire)
 	register(synccommands.WireBot)
+	register(syncconflict.WireBot)
 }
