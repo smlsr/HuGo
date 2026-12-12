@@ -1737,7 +1737,9 @@ func TestAC_CR012_VersionedPriceListPreservesHistoricalUsageLedger(t *testing.T)
 		t.Fatalf("future-scheduled update must not report archived_model_key when prior remains active, got %q", *schedResp.ArchivedModelKey)
 	}
 
-	// Live lookup at t1+30m (< t2) MUST still match active canonical v1!
+	// Live lookup at t1+30m (< t2) MUST still match active canonical v1, and
+	// canonical v1's EffectiveTo MUST remain nil while v2 is only staged so
+	// direct LookupPrice calls never hit ErrPriceNotFound once now >= t2.
 	liveV1, err := env.meter.LookupPrice(ctx, "anthropic/claude-sonnet-4-6", t1.Add(30*time.Minute))
 	if err != nil {
 		t.Fatalf("live LookupPrice broke after scheduling future window: %v", err)
@@ -1745,16 +1747,40 @@ func TestAC_CR012_VersionedPriceListPreservesHistoricalUsageLedger(t *testing.T)
 	if liveV1.RateCardVersion != "v1" || liveV1.InputPerMTokMicros != 3000000 {
 		t.Fatalf("expected live canonical window to remain v1, got %+v", liveV1)
 	}
-	if liveV1.EffectiveTo == nil || !liveV1.EffectiveTo.Equal(t2) {
-		t.Fatalf("expected live canonical v1 EffectiveTo=%s, got %v", t2, liveV1.EffectiveTo)
+	if liveV1.EffectiveTo != nil {
+		t.Fatalf("expected live canonical v1 EffectiveTo=<nil> while v2 is staged, got %v", liveV1.EffectiveTo)
 	}
 
-	// 6. Advance clock past t2 and activate v3 immediately (effective_from <= now):
-	//    v1 is archived to model@v1 with Enabled=false (never leaking as an
-	//    active SKU in ListPrices), v3 auto-bumps past both v1 and staged v2,
-	//    and canonical SKU resolves v3 immediately.
+	// 6. Advance clock past t2 (t2+10m):
+	//    - Even BEFORE explicit promotion runs, raw LookupPrice MUST NOT fail
+	//      with ErrPriceNotFound.
+	//    - Calling PromoteDuePrices archives v1 with EffectiveTo=t2 (Enabled=false)
+	//      and promotes v2 onto the canonical SKU key.
+	env.clock.Advance(2*time.Hour + 10*time.Minute)
+	if _, err := env.meter.LookupPrice(ctx, "anthropic/claude-sonnet-4-6", t2.Add(10*time.Minute)); err != nil {
+		t.Fatalf("LookupPrice after wall clock crossed effective_from returned error: %v", err)
+	}
+	promotedCount, err := env.handler.PromoteDuePrices(ctx)
+	if err != nil {
+		t.Fatalf("PromoteDuePrices: %v", err)
+	}
+	if promotedCount != 1 {
+		t.Fatalf("PromoteDuePrices promoted = %d, want 1", promotedCount)
+	}
+	liveV2, err := env.meter.LookupPrice(ctx, "anthropic/claude-sonnet-4-6", t2.Add(10*time.Minute))
+	if err != nil {
+		t.Fatalf("LookupPrice after promotion: %v", err)
+	}
+	if liveV2.RateCardVersion != "v2" || liveV2.InputPerMTokMicros != 4500000 {
+		t.Fatalf("expected promoted canonical window v2, got %+v", liveV2)
+	}
+
+	// 7. Advance clock to t3 (t2+30m) and activate v3 immediately (effective_from <= now):
+	//    v2 is archived to model@v2 with Enabled=false, v1 stays archived at
+	//    model@v1 with EffectiveTo=t2, v3 auto-bumps past both v1 and v2, and
+	//    canonical SKU resolves v3 immediately.
 	t3 := t2.Add(30 * time.Minute)
-	env.clock.Advance(2*time.Hour + 30*time.Minute)
+	env.clock.Advance(20 * time.Minute)
 	env.tokens["operator@hugo.test"] = mintTestToken(t, "operator@hugo.test", "acme", env.clock.Now().UTC())
 
 	reqV3, recV3 := env.do(http.MethodPut, "/api/v1/operator/price-list", "operator@hugo.test", nil, map[string]any{
@@ -1782,41 +1808,46 @@ func TestAC_CR012_VersionedPriceListPreservesHistoricalUsageLedger(t *testing.T)
 		t.Fatalf("decode PriceListEntry v3: %v", err)
 	}
 	if v3Resp.RateCardVersion != "v3" {
-		t.Fatalf("expected auto-bumped rate_card_version=v3 (accounting for archived v2), got %q", v3Resp.RateCardVersion)
+		t.Fatalf("expected auto-bumped rate_card_version=v3 (accounting for v1 and v2), got %q", v3Resp.RateCardVersion)
 	}
-	if v3Resp.PreviousRateCardVersion == nil || *v3Resp.PreviousRateCardVersion != "v1" {
-		t.Fatalf("expected previous_rate_card_version=v1, got %v", v3Resp.PreviousRateCardVersion)
+	if v3Resp.PreviousRateCardVersion == nil || *v3Resp.PreviousRateCardVersion != "v2" {
+		t.Fatalf("expected previous_rate_card_version=v2, got %v", v3Resp.PreviousRateCardVersion)
 	}
-	// Earlier prior.EffectiveTo (t2) MUST be preserved rather than extended to t3!
-	if v3Resp.PreviousEffectiveTo == nil || !v3Resp.PreviousEffectiveTo.Equal(t2) {
-		t.Fatalf("expected earlier prior.EffectiveTo=%s preserved, got %v", t2, v3Resp.PreviousEffectiveTo)
+	if v3Resp.PreviousEffectiveTo == nil || !v3Resp.PreviousEffectiveTo.Equal(t3) {
+		t.Fatalf("expected previous_effective_to=%s, got %v", t3, v3Resp.PreviousEffectiveTo)
 	}
-	if v3Resp.ArchivedModelKey == nil || *v3Resp.ArchivedModelKey != "anthropic/claude-sonnet-4-6@v1" {
-		t.Fatalf("expected archived_model_key=anthropic/claude-sonnet-4-6@v1, got %v", v3Resp.ArchivedModelKey)
+	if v3Resp.ArchivedModelKey == nil || *v3Resp.ArchivedModelKey != "anthropic/claude-sonnet-4-6@v2" {
+		t.Fatalf("expected archived_model_key=anthropic/claude-sonnet-4-6@v2, got %v", v3Resp.ArchivedModelKey)
 	}
 
 	// Verify all archived/staged @version rows are Enabled=false in ListPrices
-	// while retaining exact historical effective windows.
+	// while retaining exact historical effective windows (v1 closed at t2, v2 closed at t3).
 	allPrices, err := env.meter.ListPrices(ctx)
 	if err != nil {
 		t.Fatalf("ListPrices: %v", err)
 	}
-	foundArchivedV1 := false
+	foundArchivedV1, foundArchivedV2 := false, false
 	for _, p := range allPrices {
 		if strings.Contains(p.Model, "@") {
 			if p.Enabled {
 				t.Fatalf("archived/staged row %q leaked with Enabled=true in ListPrices", p.Model)
 			}
-			if p.Model == *v3Resp.ArchivedModelKey {
+			if p.Model == "anthropic/claude-sonnet-4-6@v1" {
 				foundArchivedV1 = true
 				if p.EffectiveTo == nil || !p.EffectiveTo.Equal(t2) {
-					t.Fatalf("archived v1 EffectiveTo = %v, want preserved %s", p.EffectiveTo, t2)
+					t.Fatalf("archived v1 EffectiveTo = %v, want %s", p.EffectiveTo, t2)
+				}
+			}
+			if p.Model == "anthropic/claude-sonnet-4-6@v2" {
+				foundArchivedV2 = true
+				if p.EffectiveTo == nil || !p.EffectiveTo.Equal(t3) {
+					t.Fatalf("archived v2 EffectiveTo = %v, want %s", p.EffectiveTo, t3)
 				}
 			}
 		}
 	}
-	if !foundArchivedV1 {
-		t.Fatalf("expected archived row %q in price catalog", *v3Resp.ArchivedModelKey)
+	if !foundArchivedV1 || !foundArchivedV2 {
+		t.Fatalf("expected archived v1 and v2 rows in price catalog (v1=%v, v2=%v)", foundArchivedV1, foundArchivedV2)
 	}
 
 	// Verify active model resolves v3 at t3+.
@@ -2398,6 +2429,647 @@ func TestBugbotRound1_SecurityConcurrencyAuditURLAndIdempotency(t *testing.T) {
 		}
 		if _, err := env.meter.LookupPrice(ctx, "openai/audit-fail-sku", env.clock.Now().UTC()); !errors.Is(err, ports.ErrPriceNotFound) {
 			t.Fatalf("putPriceListEntry mutated price catalog despite audit failure: err=%v", err)
+		}
+	})
+}
+
+func TestBugbotRound2_WildcardOperatorPricePromotionSQLiteTxAndDeviceSync(t *testing.T) {
+	t.Run("defect1_wildcard_platform_domain_operator_allowed", func(t *testing.T) {
+		env := setupPlatformTestEnv(t)
+		ctx := context.Background()
+
+		// Bind `g, user:op1, role:operator, *` ONLY in wildcard PlatformDomain
+		// (`*`), with ZERO per-account `acct:<accountID>` role bindings!
+		if _, err := env.enforcer.AddGroupingPolicy(ctx, "user:op1", "role:operator", enforcer.PlatformDomain); err != nil {
+			t.Fatalf("AddGroupingPolicy(user:op1, role:operator, *): %v", err)
+		}
+
+		h := platformapi.NewHandler(platformapi.Config{
+			Enforcer:        env.enforcer,
+			Prober:          env.prober,
+			Plans:           env.plans,
+			VersionPolicies: env.versionPolicies,
+			Directory:       env.directory,
+			Prices:          env.meter,
+			Auditor:         env.auditChain,
+			Clock:           env.clock,
+			Logger:          env.logger,
+		})
+		r := chi.NewRouter()
+		platformapi.MountLocalRoutes(r, h)
+
+		cases := []struct {
+			name      string
+			principal enforcer.Principal
+			planID    string
+			dirID     string
+			model     string
+		}{
+			{
+				name: "empty_account_id",
+				principal: enforcer.Principal{
+					Subject: "user:op1",
+					UserID:  "op1",
+				},
+				planID: "wildcard-op-empty-acct",
+				dirID:  "wildcard-dir-empty-acct",
+				model:  "openai/wildcard-empty-acct",
+			},
+			{
+				name: "with_account_id_without_tenant_role",
+				principal: enforcer.Principal{
+					Subject:     "user:op1",
+					UserID:      "op1",
+					AccountID:   acmeAccountID,
+					AccountSlug: "acme",
+				},
+				planID: "wildcard-op-with-acct",
+				dirID:  "wildcard-dir-with-acct",
+				model:  "openai/wildcard-with-acct",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				call := func(method, path string, body any) *httptest.ResponseRecorder {
+					var bodyReader io.Reader
+					if body != nil {
+						raw, _ := json.Marshal(body)
+						bodyReader = bytes.NewReader(raw)
+					}
+					req := httptest.NewRequest(method, "https://hugo.localtest.me"+path, bodyReader)
+					if body != nil {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					req = req.WithContext(enforcer.WithPrincipal(req.Context(), tc.principal))
+					rec := httptest.NewRecorder()
+					r.ServeHTTP(rec, req)
+					return rec
+				}
+
+				if rec := call(http.MethodGet, "/api/v1/admin/fleet", nil); rec.Code != http.StatusOK {
+					t.Fatalf("GET fleet status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+				if rec := call(http.MethodGet, "/api/v1/admin/plans", nil); rec.Code != http.StatusOK {
+					t.Fatalf("GET plans status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+				if rec := call(http.MethodPut, "/api/v1/admin/plans/"+tc.planID, map[string]any{
+					"name":         "Wildcard Op Plan",
+					"entitlements": map[string]any{"max_bots": 10},
+				}); rec.Code != http.StatusOK {
+					t.Fatalf("PUT plan status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+				if rec := call(http.MethodPut, "/api/v1/admin/client-version-policies/macos", map[string]any{
+					"min_supported_version": "1.0.0",
+					"recommended_version":   "1.2.0",
+					"update_url":            "https://hugo.localtest.me/update/macos",
+				}); rec.Code != http.StatusOK {
+					t.Fatalf("PUT version policy status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+				if rec := call(http.MethodPut, "/api/v1/admin/integrations/directory/"+tc.dirID, map[string]any{
+					"domain_pattern": "wildcard.example.com",
+					"vendor_name":    "Wildcard Vendor",
+					"connector_kind": "mcp",
+					"endpoint_url":   "https://wildcard.example.com/mcp",
+					"transport":      "streamable_http",
+					"auth_method":    "oauth21",
+					"trust_tier":     "verified_vendor",
+					"capabilities":   []string{"read"},
+					"signature":      "ed25519:wildcard-sig",
+				}); rec.Code != http.StatusOK {
+					t.Fatalf("PUT directory status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+				if rec := call(http.MethodPut, "/api/v1/operator/price-list", map[string]any{
+					"model":                 tc.model,
+					"input_per_mtok_micros": 2500000,
+				}); rec.Code != http.StatusOK {
+					t.Fatalf("PUT price-list status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+				}
+			})
+		}
+
+		// Non-operator without role in * or acct:* must still be denied 403.
+		req := httptest.NewRequest(http.MethodGet, "https://hugo.localtest.me/api/v1/admin/fleet", nil)
+		req = req.WithContext(enforcer.WithPrincipal(req.Context(), enforcer.Principal{
+			Subject: "user:regular-no-role",
+			UserID:  "regular-no-role",
+		}))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("non-operator GET fleet status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Audit hash chains for both platform-scoped and tenant-scoped operator mutations verify cleanly.
+		if err := env.auditChain.Verify(ports.WithAccount(ctx, "00000000000000000000000000"), "00000000000000000000000000"); err != nil {
+			t.Fatalf("auditChain.Verify platform account: %v", err)
+		}
+		if err := env.auditChain.Verify(ports.WithAccount(ctx, acmeAccountID), acmeAccountID); err != nil {
+			t.Fatalf("auditChain.Verify acme account: %v", err)
+		}
+	})
+
+	t.Run("defect2_future_price_update_lookup_and_promotion_past_effective_from", func(t *testing.T) {
+		env := setupPlatformTestEnv(t)
+		ctx := context.Background()
+
+		if err := meter.ApplySQLiteSchema(ctx, env.store.DB()); err != nil {
+			t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+		}
+
+		a, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			ServiceName: "hugo-cloud-api-price-promo-test",
+		}, app.WithClock(env.clock), app.WithRegistrations(func(a *app.App) {
+			a.Enforcer = env.enforcer
+			a.Repos.Register("core.store", env.store)
+			a.Repos.Register(platformapi.RepoKeyFleetProber, env.prober)
+		}, platformapi.WireApp))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(ctx) })
+
+		rawPrices, ok := a.Repos.Lookup(platformapi.RepoKeyPriceCatalog)
+		if !ok {
+			t.Fatalf("expected WireApp to register %q", platformapi.RepoKeyPriceCatalog)
+		}
+		dbPrices, ok := rawPrices.(ports.PriceCatalog)
+		if !ok {
+			t.Fatalf("registered price catalog has unexpected type %T", rawPrices)
+		}
+
+		opPrincipal := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(operatorUserID),
+			UserID:      operatorUserID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		}
+		putPrice := func(body map[string]any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(body)
+			req := httptest.NewRequest(http.MethodPut, "https://hugo.localtest.me/api/v1/operator/price-list", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), opPrincipal))
+			rec := httptest.NewRecorder()
+			a.Router.ServeHTTP(rec, req)
+			return rec
+		}
+
+		t1 := env.clock.Now().UTC()
+		t2 := t1.Add(2 * time.Hour)
+
+		// Seed v1 (active, open-ended).
+		if rec := putPrice(map[string]any{
+			"model":                 "anthropic/claude-future-promo",
+			"input_per_mtok_micros": 3000000,
+			"effective_from":        t1.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("seed v1 status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Schedule future v2 effective at t2 (> now).
+		if rec := putPrice(map[string]any{
+			"model":                 "anthropic/claude-future-promo",
+			"input_per_mtok_micros": 4500000,
+			"effective_from":        t2.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("schedule v2 status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Before t2: live LookupPrice returns v1.
+		gotBefore, err := dbPrices.LookupPrice(ctx, "anthropic/claude-future-promo", t1.Add(30*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice before t2: %v", err)
+		}
+		if gotBefore.RateCardVersion != "v1" || gotBefore.InputPerMTokMicros != 3000000 {
+			t.Fatalf("before t2 expected v1/3000000, got %+v", gotBefore)
+		}
+
+		// Advance clock past t2 -> LookupPrice MUST lazily promote v2 and NEVER return ErrPriceNotFound!
+		env.clock.Advance(2*time.Hour + 5*time.Minute)
+		gotAfter, err := dbPrices.LookupPrice(ctx, "anthropic/claude-future-promo", t2.Add(5*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice after clock crossed effective_from returned error: %v", err)
+		}
+		if gotAfter.RateCardVersion != "v2" || gotAfter.InputPerMTokMicros != 4500000 {
+			t.Fatalf("after t2 expected promoted v2/4500000, got %+v", gotAfter)
+		}
+
+		// Verify v1 was archived with EffectiveTo=t2, Enabled=false, and staged @v2 row was cleaned up.
+		entries, err := dbPrices.ListPrices(ctx)
+		if err != nil {
+			t.Fatalf("ListPrices after promotion: %v", err)
+		}
+		foundV1Archive := false
+		for _, e := range entries {
+			if e.Model == "anthropic/claude-future-promo@v2" {
+				t.Fatalf("stale staged row %q was not deleted after DB promotion", e.Model)
+			}
+			if e.Model == "anthropic/claude-future-promo@v1" {
+				foundV1Archive = true
+				if e.Enabled {
+					t.Fatalf("archived v1 must have Enabled=false")
+				}
+				if e.EffectiveTo == nil || !e.EffectiveTo.Equal(t2) {
+					t.Fatalf("archived v1 EffectiveTo = %v, want %s", e.EffectiveTo, t2)
+				}
+			}
+		}
+		if !foundV1Archive {
+			t.Fatalf("expected archived anthropic/claude-future-promo@v1 after promotion")
+		}
+
+		// Also verify an earlier explicit prior.EffectiveTo is preserved (not extended) upon promotion.
+		tEarlyStart := env.clock.Now().UTC()
+		tEarlyEnd := tEarlyStart.Add(30 * time.Minute)
+		tNextStart := tEarlyStart.Add(1 * time.Hour)
+		if rec := putPrice(map[string]any{
+			"model":                 "openai/early-expiry-model",
+			"input_per_mtok_micros": 1000000,
+			"effective_from":        tEarlyStart.Format(time.RFC3339),
+			"effective_to":          tEarlyEnd.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("seed early-expiry v1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec := putPrice(map[string]any{
+			"model":                 "openai/early-expiry-model",
+			"input_per_mtok_micros": 2000000,
+			"effective_from":        tNextStart.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("schedule early-expiry v2 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		env.clock.Advance(65 * time.Minute)
+		promotedEarly, err := dbPrices.LookupPrice(ctx, "openai/early-expiry-model", tNextStart.Add(5*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice early-expiry v2: %v", err)
+		}
+		if promotedEarly.RateCardVersion != "v2" {
+			t.Fatalf("expected early-expiry promoted to v2, got %+v", promotedEarly)
+		}
+		earlyEntries, err := dbPrices.ListPrices(ctx)
+		if err != nil {
+			t.Fatalf("ListPrices early-expiry: %v", err)
+		}
+		for _, e := range earlyEntries {
+			if e.Model == "openai/early-expiry-model@v1" {
+				if e.EffectiveTo == nil || !e.EffectiveTo.Equal(tEarlyEnd) {
+					t.Fatalf("archived v1 EffectiveTo = %v, want preserved earlier %s", e.EffectiveTo, tEarlyEnd)
+				}
+			}
+		}
+	})
+
+	t.Run("defect3_sqlite_max_open_conns_1_atomic_tx_and_inmem_rollback", func(t *testing.T) {
+		env := setupPlatformTestEnv(t)
+		ctx := context.Background()
+
+		sqlDB, err := env.store.DB().DB()
+		if err != nil {
+			t.Fatalf("unwrap sql.DB: %v", err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+
+		a, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			ServiceName: "hugo-cloud-api-sqlite1-test",
+		}, app.WithClock(env.clock), app.WithRegistrations(func(a *app.App) {
+			a.Enforcer = env.enforcer
+			a.Repos.Register("core.store", env.store)
+			a.Repos.Register(platformapi.RepoKeyFleetProber, env.prober)
+		}, platformapi.WireApp))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(ctx) })
+
+		opPrincipal := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(operatorUserID),
+			UserID:      operatorUserID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		}
+		doWired := func(path string, body any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(body)
+			req := httptest.NewRequest(http.MethodPut, "https://hugo.localtest.me"+path, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), opPrincipal))
+			rec := httptest.NewRecorder()
+			a.Router.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// Before prodcap/plans tables exist, PutClientVersionPolicy and
+		// PutKnownDirectoryEntry must fail closed, roll back audit_events
+		// atomically on SetMaxOpenConns(1), and NOT deadlock!
+		if rec := doWired("/api/v1/admin/client-version-policies/macos", map[string]any{
+			"min_supported_version": "1.0.0",
+			"recommended_version":   "1.1.0",
+			"update_url":            "https://hugo.localtest.me/update/macos",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("PutClientVersionPolicy before table status = %d, want 500", rec.Code)
+		}
+		if rec := doWired("/api/v1/admin/integrations/directory/dir-rb", map[string]any{
+			"domain_pattern": "rb.example.com",
+			"vendor_name":    "RB",
+			"connector_kind": "mcp",
+			"endpoint_url":   "https://rb.example.com/mcp",
+			"transport":      "streamable_http",
+			"auth_method":    "oauth21",
+			"trust_tier":     "verified_vendor",
+			"capabilities":   []string{"read"},
+			"signature":      "ed25519:rb",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("PutKnownDirectoryEntry before table status = %d, want 500", rec.Code)
+		}
+		preAudits, err := env.approvalsStore.AuditEvents().List(ports.WithAccount(ctx, acmeAccountID), ports.ListOpts{Limit: 50})
+		if err != nil {
+			t.Fatalf("list pre-migration audits: %v", err)
+		}
+		if len(preAudits.Items) != 0 {
+			t.Fatalf("expected 0 orphaned audit rows after rolled-back SQLite txs, got %d", len(preAudits.Items))
+		}
+
+		// Create plans, prodcap cloud tables, and price_list on the SetMaxOpenConns(1) SQLite DB.
+		if err := env.store.DB().WithContext(ctx).Exec(`
+			CREATE TABLE IF NOT EXISTS plans (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				entitlements TEXT NOT NULL
+			)
+		`).Error; err != nil {
+			t.Fatalf("create plans table: %v", err)
+		}
+		if err := prodcapstore.ApplySQLiteCloudTables(ctx, sqlDB); err != nil {
+			t.Fatalf("prodcapstore.ApplySQLiteCloudTables: %v", err)
+		}
+		if err := meter.ApplySQLiteSchema(ctx, env.store.DB()); err != nil {
+			t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+		}
+
+		// All 4 admin/operator mutations MUST succeed atomically on SetMaxOpenConns(1) SQLite with zero deadlock!
+		if rec := doWired("/api/v1/admin/plans/sqlite1-plan", map[string]any{
+			"name":         "SQLite1 Plan",
+			"entitlements": map[string]any{"max_bots": 4},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("SQLite1 PutPlan status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec := doWired("/api/v1/admin/client-version-policies/macos", map[string]any{
+			"min_supported_version": "1.0.0",
+			"recommended_version":   "1.2.0",
+			"update_url":            "https://hugo.localtest.me/update/macos",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("SQLite1 PutClientVersionPolicy status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec := doWired("/api/v1/admin/integrations/directory/sqlite1-dir", map[string]any{
+			"domain_pattern": "sqlite1.example.com",
+			"vendor_name":    "SQLite1 Vendor",
+			"connector_kind": "mcp",
+			"endpoint_url":   "https://sqlite1.example.com/mcp",
+			"transport":      "streamable_http",
+			"auth_method":    "oauth21",
+			"trust_tier":     "verified_vendor",
+			"capabilities":   []string{"read"},
+			"signature":      "ed25519:sqlite1",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("SQLite1 PutKnownDirectoryEntry status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec := doWired("/api/v1/operator/price-list", map[string]any{
+			"model":                 "openai/sqlite1-sku",
+			"input_per_mtok_micros": 1200000,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("SQLite1 PutPriceListEntry status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Also verify passing Config.Tx = env.store alongside separate stores + env.auditChain
+		// on SetMaxOpenConns(1) SQLite NEVER deadlocks!
+		crossStoreHandler := platformapi.NewHandler(platformapi.Config{
+			Enforcer:        env.enforcer,
+			Prober:          env.prober,
+			Plans:           env.plans,
+			VersionPolicies: env.versionPolicies,
+			Directory:       env.directory,
+			Prices:          env.meter,
+			Auditor:         env.auditChain,
+			Tx:              env.store,
+			Clock:           env.clock,
+			Logger:          env.logger,
+		})
+		rCross := chi.NewRouter()
+		platformapi.MountLocalRoutes(rCross, crossStoreHandler)
+		doCross := func(path string, body any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(body)
+			req := httptest.NewRequest(http.MethodPut, "https://hugo.localtest.me"+path, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), opPrincipal))
+			rec := httptest.NewRecorder()
+			rCross.ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := doCross("/api/v1/admin/client-version-policies/ios", map[string]any{
+			"min_supported_version": "1.0.0",
+			"recommended_version":   "1.1.0",
+			"update_url":            "https://hugo.localtest.me/update/ios",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("cross-store PutClientVersionPolicy with Tx on SQLite1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		if rec := doCross("/api/v1/admin/integrations/directory/cross-dir", map[string]any{
+			"domain_pattern": "cross.example.com",
+			"vendor_name":    "Cross",
+			"connector_kind": "mcp",
+			"endpoint_url":   "https://cross.example.com/mcp",
+			"transport":      "streamable_http",
+			"auth_method":    "oauth21",
+			"trust_tier":     "verified_vendor",
+			"capabilities":   []string{"read"},
+			"signature":      "ed25519:cross",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("cross-store PutKnownDirectoryEntry with Tx on SQLite1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Verify compensating rollback restores existing entries on in-memory stores when Auditor fails!
+		if err := env.plans.Put(ctx, computers.Plan{ID: "existing-plan", Name: "Original Name", Entitlements: computers.JSON(`{"max_bots":2}`)}); err != nil {
+			t.Fatalf("seed existing-plan: %v", err)
+		}
+		if err := env.versionPolicies.UpsertPolicy(ctx, portprodcap.ClientVersionPolicy{
+			Platform:            portprodcap.PlatformMacOS,
+			MinSupportedVersion: "1.0.0",
+			RecommendedVersion:  "1.0.1",
+			UpdateURL:           "https://hugo.localtest.me/update/orig",
+			UpdatedAt:           env.clock.Now().UTC(),
+			UpdatedBy:           "seed",
+		}); err != nil {
+			t.Fatalf("seed existing version policy: %v", err)
+		}
+		if err := env.directory.Put(ctx, prodcapstore.KnownConnectorEntry{
+			ID:            "existing-dir",
+			DomainPattern: "orig.example.com",
+			VendorName:    "Original Vendor",
+			ConnectorKind: "mcp",
+			EndpointURL:   "https://orig.example.com/mcp",
+			Transport:     "streamable_http",
+			AuthMethod:    "oauth21",
+			TrustTier:     "verified_vendor",
+			Capabilities:  `["read"]`,
+			Signature:     "ed25519:orig",
+		}); err != nil {
+			t.Fatalf("seed existing-dir: %v", err)
+		}
+
+		failHandler := platformapi.NewHandler(platformapi.Config{
+			Enforcer:        env.enforcer,
+			Prober:          env.prober,
+			Plans:           env.plans,
+			VersionPolicies: env.versionPolicies,
+			Directory:       env.directory,
+			Prices:          env.meter,
+			Auditor:         failingAuditor{err: errors.New("audit unavailable")},
+			Clock:           env.clock,
+			Logger:          env.logger,
+		})
+		rFail := chi.NewRouter()
+		platformapi.MountLocalRoutes(rFail, failHandler)
+		doFail := func(path string, body any) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(body)
+			req := httptest.NewRequest(http.MethodPut, "https://hugo.localtest.me"+path, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), opPrincipal))
+			rec := httptest.NewRecorder()
+			rFail.ServeHTTP(rec, req)
+			return rec
+		}
+
+		if rec := doFail("/api/v1/admin/plans/existing-plan", map[string]any{
+			"name":         "Mutated Name",
+			"entitlements": map[string]any{"max_bots": 99},
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("overwrite plan audit fail status = %d, want 500", rec.Code)
+		}
+		if got, err := env.plans.Get(ctx, "existing-plan"); err != nil || got.Name != "Original Name" {
+			t.Fatalf("plan not restored after audit failure: got=%+v err=%v", got, err)
+		}
+
+		if rec := doFail("/api/v1/admin/client-version-policies/macos", map[string]any{
+			"min_supported_version": "2.0.0",
+			"recommended_version":   "2.1.0",
+			"update_url":            "https://hugo.localtest.me/update/mutated",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("overwrite version policy audit fail status = %d, want 500", rec.Code)
+		}
+		if got, err := env.versionPolicies.GetPolicy(ctx, portprodcap.PlatformMacOS); err != nil || got.MinSupportedVersion != "1.0.0" {
+			t.Fatalf("version policy not restored after audit failure: got=%+v err=%v", got, err)
+		}
+
+		if rec := doFail("/api/v1/admin/integrations/directory/existing-dir", map[string]any{
+			"domain_pattern": "mutated.example.com",
+			"vendor_name":    "Mutated Vendor",
+			"connector_kind": "mcp",
+			"endpoint_url":   "https://mutated.example.com/mcp",
+			"transport":      "streamable_http",
+			"auth_method":    "oauth21",
+			"trust_tier":     "verified_vendor",
+			"capabilities":   []string{"write"},
+			"signature":      "ed25519:mutated",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("overwrite directory audit fail status = %d, want 500", rec.Code)
+		}
+		if got, err := env.directory.Get(ctx, "existing-dir"); err != nil || got.VendorName != "Original Vendor" {
+			t.Fatalf("directory entry not restored after audit failure: got=%+v err=%v", got, err)
+		}
+
+		if err := env.auditChain.Verify(ports.WithAccount(ctx, acmeAccountID), acmeAccountID); err != nil {
+			t.Fatalf("auditChain.Verify after SQLite1 + cross-store writes: %v", err)
+		}
+	})
+
+	t.Run("defect4_put_price_list_enqueue_device_sync_uses_resolved_version_and_effective_from", func(t *testing.T) {
+		env := setupPlatformTestEnv(t)
+		ctx := context.Background()
+
+		// Seed v1 on cloud.
+		if _, rec := env.do(http.MethodPut, "/api/v1/operator/price-list", "operator@hugo.test", nil, map[string]any{
+			"model":                 "anthropic/sync-resolved-sku",
+			"input_per_mtok_micros": 1000000,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("seed v1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		env.clock.Advance(5 * time.Minute)
+
+		// Put v2 with X-Hugo-Device and OMIT rate_card_version & effective_from so cloud resolves them.
+		_, recV2 := env.do(http.MethodPut, "/api/v1/operator/price-list", "operator@hugo.test", map[string]string{
+			"X-Hugo-Device": "dev-sync-price-1",
+		}, map[string]any{
+			"model":                 "anthropic/sync-resolved-sku",
+			"input_per_mtok_micros": 2200000,
+		})
+		if recV2.Code != http.StatusOK {
+			t.Fatalf("putPriceListEntry with X-Hugo-Device status = %d, want 200 (body=%s)", recV2.Code, recV2.Body.String())
+		}
+
+		var resp gen.PriceListEntry
+		if err := json.Unmarshal(recV2.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode PriceListEntry response: %v", err)
+		}
+		if resp.RateCardVersion != "v2" {
+			t.Fatalf("expected resolved RateCardVersion=v2, got %q", resp.RateCardVersion)
+		}
+
+		// Inspect the queued device-sync command payload.
+		acctCtx := ports.WithAccount(ctx, acmeAccountID)
+		cmds := env.commands.List(acmeAccountID, "dev-sync-price-1")
+		if len(cmds) != 1 {
+			t.Fatalf("expected 1 queued device command, got %d", len(cmds))
+		}
+		if cmds[0].Type != platformapi.CommandPutPriceListEntry {
+			t.Fatalf("queued command type = %q, want %q", cmds[0].Type, platformapi.CommandPutPriceListEntry)
+		}
+
+		var payload platformapi.PutPriceListEntryCommand
+		if err := json.Unmarshal(cmds[0].Payload, &payload); err != nil {
+			t.Fatalf("unmarshal PutPriceListEntryCommand: %v", err)
+		}
+		if payload.Request.RateCardVersion == nil || *payload.Request.RateCardVersion != resp.RateCardVersion {
+			t.Fatalf("queued command RateCardVersion = %v, want %q", payload.Request.RateCardVersion, resp.RateCardVersion)
+		}
+		if payload.Request.EffectiveFrom == nil || !payload.Request.EffectiveFrom.Equal(resp.EffectiveFrom) {
+			t.Fatalf("queued command EffectiveFrom = %v, want %s", payload.Request.EffectiveFrom, resp.EffectiveFrom)
+		}
+
+		// Apply the enqueued command on a bot with a skewed clock (+1h) and verify
+		// the bot records the EXACT canonical version and effective_from from cloud!
+		botClock := fakes.NewFakeClock(env.clock.Now().UTC().Add(time.Hour))
+		botMeter := meterfake.NewMemoryMeter(meterfake.WithClock(botClock))
+		appliers := fakes.NewMemoryAppliers()
+		if err := platformapi.RegisterAppliers(appliers, platformapi.ApplierConfig{
+			Prices:  botMeter,
+			Auditor: env.auditChain,
+			Clock:   botClock,
+			Logger:  env.logger,
+		}); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		res, err := appliers.Apply(acctCtx, cmds[0])
+		if err != nil {
+			t.Fatalf("bot PutPriceList applier returned error: %v", err)
+		}
+		if res.Rejected {
+			t.Fatalf("bot PutPriceList applier rejected command: %s", res.Reason)
+		}
+		var botResp gen.PriceListEntry
+		if err := json.Unmarshal(res.Data, &botResp); err != nil {
+			t.Fatalf("decode bot applier result: %v", err)
+		}
+		if botResp.RateCardVersion != resp.RateCardVersion {
+			t.Fatalf("bot applied RateCardVersion = %q, want %q", botResp.RateCardVersion, resp.RateCardVersion)
+		}
+		if !botResp.EffectiveFrom.Equal(resp.EffectiveFrom) {
+			t.Fatalf("bot applied EffectiveFrom = %s, want %s", botResp.EffectiveFrom, resp.EffectiveFrom)
 		}
 	})
 }

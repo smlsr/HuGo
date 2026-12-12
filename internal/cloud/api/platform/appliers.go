@@ -163,12 +163,23 @@ func makePutPlanApplier(cfg ApplierConfig) ports.CommandApplier {
 		if cfg.Plans == nil {
 			return ports.CommandResult{}, errors.New("platform: local plan store unavailable")
 		}
-		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
-			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.plan.put", "plan:"+id); err != nil {
-				return err
+		prior, priorErr := cfg.Plans.Get(ctx, id)
+		existed := priorErr == nil
+		if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+			return ports.CommandResult{}, priorErr
+		}
+		if err := cfg.Plans.Put(ctx, plan); err != nil {
+			if errors.Is(err, ports.ErrInvalidInput) {
+				return rejectedResult(err.Error()), nil
 			}
-			return cfg.Plans.Put(txCtx, plan)
-		}); err != nil {
+			return ports.CommandResult{}, err
+		}
+		if err := recordApplierAudit(ctx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.plan.put", "plan:"+id); err != nil {
+			if existed {
+				_ = cfg.Plans.Put(ctx, prior)
+			} else {
+				_ = cfg.Plans.Delete(ctx, id)
+			}
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return rejectedResult(err.Error()), nil
 			}
@@ -204,16 +215,38 @@ func makePutVersionPolicyApplier(cfg ApplierConfig) ports.CommandApplier {
 		if cfg.VersionPolicies == nil {
 			return ports.CommandResult{}, errors.New("platform: local version policy store unavailable")
 		}
-		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
-			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.version_policy.put", "client_version_policy:"+string(plat)); err != nil {
-				return err
+		prior, priorErr := cfg.VersionPolicies.GetPolicy(ctx, plat)
+		existed := priorErr == nil
+		if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+			return ports.CommandResult{}, priorErr
+		}
+		if existed {
+			if err := cfg.VersionPolicies.UpsertPolicy(ctx, pol); err != nil {
+				if errors.Is(err, ports.ErrInvalidInput) {
+					return rejectedResult(err.Error()), nil
+				}
+				return ports.CommandResult{}, err
 			}
-			return cfg.VersionPolicies.UpsertPolicy(txCtx, pol)
-		}); err != nil {
-			if errors.Is(err, ports.ErrInvalidInput) {
-				return rejectedResult(err.Error()), nil
+			if err := recordApplierAudit(ctx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.version_policy.put", "client_version_policy:"+string(plat)); err != nil {
+				_ = cfg.VersionPolicies.UpsertPolicy(ctx, prior)
+				if errors.Is(err, ports.ErrInvalidInput) {
+					return rejectedResult(err.Error()), nil
+				}
+				return ports.CommandResult{}, err
 			}
-			return ports.CommandResult{}, err
+		} else {
+			if err := recordApplierAudit(ctx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.version_policy.put", "client_version_policy:"+string(plat)); err != nil {
+				if errors.Is(err, ports.ErrInvalidInput) {
+					return rejectedResult(err.Error()), nil
+				}
+				return ports.CommandResult{}, err
+			}
+			if err := cfg.VersionPolicies.UpsertPolicy(ctx, pol); err != nil {
+				if errors.Is(err, ports.ErrInvalidInput) {
+					return rejectedResult(err.Error()), nil
+				}
+				return ports.CommandResult{}, err
+			}
 		}
 		data, err := json.Marshal(versionPolicyToGen(pol))
 		if err != nil {
@@ -241,12 +274,23 @@ func makePutDirectoryEntryApplier(cfg ApplierConfig) ports.CommandApplier {
 		if cfg.Directory == nil {
 			return ports.CommandResult{}, errors.New("platform: local directory store unavailable")
 		}
-		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
-			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.directory_entry.put", "directory_entry:"+id); err != nil {
-				return err
+		prior, priorErr := cfg.Directory.Get(ctx, id)
+		existed := priorErr == nil
+		if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+			return ports.CommandResult{}, priorErr
+		}
+		if err := cfg.Directory.Put(ctx, entry); err != nil {
+			if errors.Is(err, ports.ErrInvalidInput) {
+				return rejectedResult(err.Error()), nil
 			}
-			return cfg.Directory.Put(txCtx, entry)
-		}); err != nil {
+			return ports.CommandResult{}, err
+		}
+		if err := recordApplierAudit(ctx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.directory_entry.put", "directory_entry:"+id); err != nil {
+			if existed {
+				_ = cfg.Directory.Put(ctx, prior)
+			} else {
+				_ = cfg.Directory.Delete(ctx, id)
+			}
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return rejectedResult(err.Error()), nil
 			}
@@ -277,13 +321,13 @@ func makePutPriceListApplier(cfg ApplierConfig) ports.CommandApplier {
 		}
 
 		var resp gen.PriceListEntry
-		err = runSerializedPriceUpdate(ctx, cfg.Prices, cfg.Tx, candidate.Model, func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error {
+		err = runSerializedPriceUpdate(ctx, cfg.Prices, candidate.Model, func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender, deleteModel func(string) error) error {
 			aud := txAuditor
 			if aud == nil {
 				aud = cfg.Auditor
 			}
 			var applyErr error
-			resp, applyErr = applyVersionedPriceUpdateLocked(txCtx, txCatalog, candidate, explicitFrom, now, func(resolved ports.PriceEntry) error {
+			resp, applyErr = applyVersionedPriceUpdateLocked(txCtx, txCatalog, candidate, explicitFrom, now, deleteModel, func(resolved ports.PriceEntry) error {
 				return recordApplierAudit(txCtx, aud, cfg.Clock, cmd.AccountID, "platform.price_list.put", "price_list:"+resolved.Model+"@"+resolved.RateCardVersion)
 			})
 			return applyErr
@@ -303,13 +347,6 @@ func makePutPriceListApplier(cfg ApplierConfig) ports.CommandApplier {
 		logApplierOutcome(ctx, cfg.Logger, cmd.AccountID, "applied")
 		return ports.CommandResult{Data: data}, nil
 	}
-}
-
-func runApplierInTx(ctx context.Context, tx ports.Tx, fn func(txCtx context.Context) error) error {
-	if tx != nil {
-		return tx.InTx(ctx, fn)
-	}
-	return fn(ctx)
 }
 
 func rejectedResult(reason string) ports.CommandResult {

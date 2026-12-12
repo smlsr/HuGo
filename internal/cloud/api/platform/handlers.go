@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,12 @@ const (
 	maxSignatureLen     = 4096
 	maxCapabilitiesLen  = 128
 	maxRequestBodyBytes = httpx.DefaultMaxBodyBytes
+
+	// platformAuditAccountID is the 26-char sentinel account scope used ONLY
+	// after Casbin authorizes an authenticated principal via PlatformDomain
+	// ("*") whose principal carries no tenant account_id. Unauthenticated
+	// callers are always rejected with 401 before this scope is ever consulted.
+	platformAuditAccountID = "00000000000000000000000000"
 )
 
 var (
@@ -106,7 +113,7 @@ type priceUpdateTxCatalog interface {
 	RunPriceUpdateTx(
 		ctx context.Context,
 		model string,
-		fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error,
+		fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender, deleteModel func(string) error) error,
 	) error
 }
 
@@ -117,6 +124,26 @@ type planUpdateTxRepo interface {
 	RunPlanUpdateTx(
 		ctx context.Context,
 		fn func(txCtx context.Context, txPlans ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error,
+	) error
+}
+
+// versionPolicyUpdateTxStore is an optional internal capability implemented by
+// DB-backed version policy stores to run policy upserts and audit recording
+// atomically inside a single SQL transaction.
+type versionPolicyUpdateTxStore interface {
+	RunVersionPolicyUpdateTx(
+		ctx context.Context,
+		fn func(txCtx context.Context, txPolicies portprodcap.VersionPolicyStore, txAuditor AuditAppender) error,
+	) error
+}
+
+// directoryUpdateTxRepo is an optional internal capability implemented by
+// DB-backed known connector directory repositories to run directory upserts and
+// audit recording atomically inside a single SQL transaction.
+type directoryUpdateTxRepo interface {
+	RunDirectoryUpdateTx(
+		ctx context.Context,
+		fn func(txCtx context.Context, txDir ports.Repo[prodcapstore.KnownConnectorEntry], txAuditor AuditAppender) error,
 	) error
 }
 
@@ -147,7 +174,6 @@ type Handler struct {
 	directory         ports.Repo[prodcapstore.KnownConnectorEntry]
 	prices            ports.PriceCatalog
 	auditor           AuditAppender
-	tx                ports.Tx
 	commands          ports.Commands
 	forwarder         ports.Forwarder
 	idempotency       *httpx.IdempotencyMiddleware
@@ -181,7 +207,6 @@ func NewHandler(cfg Config) *Handler {
 		directory:       cfg.Directory,
 		prices:          cfg.Prices,
 		auditor:         cfg.Auditor,
-		tx:              cfg.Tx,
 		commands:        cfg.Commands,
 		forwarder:       cfg.Forwarder,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
@@ -343,22 +368,13 @@ func (h *Handler) PutPlan(w http.ResponseWriter, r *http.Request, planId string,
 
 		if txPlans, ok := h.plans.(planUpdateTxRepo); ok {
 			err = txPlans.RunPlanUpdateTx(r.Context(), func(txCtx context.Context, plansRepo ports.PlanRepo[computers.Plan], txAuditor AuditAppender) error {
-				aud := txAuditor
-				if aud == nil {
-					aud = h.auditor
-				}
-				if err := h.recordAuditWith(txCtx, aud, principal, "platform.plan.put", "plan:"+id, "allow"); err != nil {
+				if err := h.recordAuditWith(txCtx, txAuditor, principal, "platform.plan.put", "plan:"+id, "allow"); err != nil {
 					return fmt.Errorf("audit plan put: %w", err)
 				}
 				return plansRepo.Put(txCtx, plan)
 			})
 		} else {
-			err = h.runInTx(r.Context(), func(txCtx context.Context) error {
-				if err := h.recordAuditWith(txCtx, h.auditor, principal, "platform.plan.put", "plan:"+id, "allow"); err != nil {
-					return fmt.Errorf("audit plan put: %w", err)
-				}
-				return h.plans.Put(txCtx, plan)
-			})
+			err = h.putPlanWithAuditRollback(r.Context(), principal, id, plan)
 		}
 		if err != nil {
 			h.logOutcome(r.Context(), "put_plan_error")
@@ -474,12 +490,16 @@ func (h *Handler) PutClientVersionPolicy(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		err = h.runInTx(r.Context(), func(txCtx context.Context) error {
-			if err := h.recordAuditWith(txCtx, h.auditor, principal, "platform.version_policy.put", "client_version_policy:"+string(plat), "allow"); err != nil {
-				return fmt.Errorf("audit version policy put: %w", err)
-			}
-			return h.versionPolicies.UpsertPolicy(txCtx, pol)
-		})
+		if txPolicies, ok := h.versionPolicies.(versionPolicyUpdateTxStore); ok {
+			err = txPolicies.RunVersionPolicyUpdateTx(r.Context(), func(txCtx context.Context, policiesStore portprodcap.VersionPolicyStore, txAuditor AuditAppender) error {
+				if err := h.recordAuditWith(txCtx, txAuditor, principal, "platform.version_policy.put", "client_version_policy:"+string(plat), "allow"); err != nil {
+					return fmt.Errorf("audit version policy put: %w", err)
+				}
+				return policiesStore.UpsertPolicy(txCtx, pol)
+			})
+		} else {
+			err = h.putVersionPolicyWithAuditRollback(r.Context(), principal, plat, pol)
+		}
 		if err != nil {
 			h.logOutcome(r.Context(), "put_version_policy_error")
 			httpx.FromError(w, r, err)
@@ -557,12 +577,16 @@ func (h *Handler) PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		err = h.runInTx(r.Context(), func(txCtx context.Context) error {
-			if err := h.recordAuditWith(txCtx, h.auditor, principal, "platform.directory_entry.put", "directory_entry:"+id, "allow"); err != nil {
-				return fmt.Errorf("audit directory entry put: %w", err)
-			}
-			return h.directory.Put(txCtx, entry)
-		})
+		if txDir, ok := h.directory.(directoryUpdateTxRepo); ok {
+			err = txDir.RunDirectoryUpdateTx(r.Context(), func(txCtx context.Context, dirRepo ports.Repo[prodcapstore.KnownConnectorEntry], txAuditor AuditAppender) error {
+				if err := h.recordAuditWith(txCtx, txAuditor, principal, "platform.directory_entry.put", "directory_entry:"+id, "allow"); err != nil {
+					return fmt.Errorf("audit directory entry put: %w", err)
+				}
+				return dirRepo.Put(txCtx, entry)
+			})
+		} else {
+			err = h.putDirectoryEntryWithAuditRollback(r.Context(), principal, id, entry)
+		}
 		if err != nil {
 			h.logOutcome(r.Context(), "put_directory_entry_error")
 			httpx.FromError(w, r, err)
@@ -638,13 +662,13 @@ func (h *Handler) PutPriceListEntry(w http.ResponseWriter, r *http.Request, _ ge
 		}
 
 		var resp gen.PriceListEntry
-		err = runSerializedPriceUpdate(r.Context(), h.prices, h.tx, candidate.Model, func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error {
+		err = runSerializedPriceUpdate(r.Context(), h.prices, candidate.Model, func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender, deleteModel func(string) error) error {
 			aud := txAuditor
 			if aud == nil {
 				aud = h.auditor
 			}
 			var applyErr error
-			resp, applyErr = applyVersionedPriceUpdateLocked(txCtx, txCatalog, candidate, explicitFrom, now, func(resolved ports.PriceEntry) error {
+			resp, applyErr = applyVersionedPriceUpdateLocked(txCtx, txCatalog, candidate, explicitFrom, now, deleteModel, func(resolved ports.PriceEntry) error {
 				return h.recordAuditWith(txCtx, aud, principal, "platform.price_list.put", "price_list:"+resolved.Model+"@"+resolved.RateCardVersion, "allow")
 			})
 			return applyErr
@@ -656,8 +680,13 @@ func (h *Handler) PutPriceListEntry(w http.ResponseWriter, r *http.Request, _ ge
 		}
 
 		if deviceID := targetDeviceID(r); deviceID != "" {
+			syncReq := req
+			resolvedVer := resp.RateCardVersion
+			resolvedFrom := resp.EffectiveFrom.UTC()
+			syncReq.RateCardVersion = &resolvedVer
+			syncReq.EffectiveFrom = &resolvedFrom
 			h.enqueueDeviceSync(r.Context(), principal, deviceID, CommandPutPriceListEntry, PutPriceListEntryCommand{
-				Request: req,
+				Request: syncReq,
 			})
 		}
 
@@ -706,9 +735,8 @@ func lockPriceModel(model string) func() {
 func runSerializedPriceUpdate(
 	ctx context.Context,
 	catalog ports.PriceCatalog,
-	tx ports.Tx,
 	model string,
-	fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error,
+	fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender, deleteModel func(string) error) error,
 ) error {
 	unlock := lockPriceModel(model)
 	defer unlock()
@@ -716,12 +744,184 @@ func runSerializedPriceUpdate(
 	if txCat, ok := catalog.(priceUpdateTxCatalog); ok {
 		return txCat.RunPriceUpdateTx(ctx, model, fn)
 	}
-	if tx != nil {
-		return tx.InTx(ctx, func(txCtx context.Context) error {
-			return fn(txCtx, catalog, nil)
-		})
+	return fn(ctx, catalog, nil, nil)
+}
+
+// PromoteDuePrices promotes any future-scheduled SKU price windows whose
+// effective_from <= h.clock.Now() onto their canonical model key so live
+// LookupPrice calls resolve the newly effective rate card without interruption.
+func (h *Handler) PromoteDuePrices(ctx context.Context) (int, error) {
+	if h == nil || h.prices == nil {
+		return 0, nil
 	}
-	return fn(ctx, catalog, nil)
+	return PromoteDuePriceWindows(ctx, h.prices, h.clock.Now().UTC())
+}
+
+// PromoteDuePriceWindows scans catalog for staged future `model@version` rows
+// whose effective_from <= now, archives the superseded canonical window with
+// Enabled=false, and activates the due window on the canonical model key.
+func PromoteDuePriceWindows(ctx context.Context, catalog ports.PriceCatalog, now time.Time) (int, error) {
+	if catalog == nil {
+		return 0, nil
+	}
+	now = now.UTC()
+	entries, err := catalog.ListPrices(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	canonicalModels := make(map[string]struct{})
+	for _, e := range entries {
+		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
+			canonicalModels[e.Model[:idx]] = struct{}{}
+		}
+	}
+	models := make([]string, 0, len(canonicalModels))
+	for m := range canonicalModels {
+		models = append(models, m)
+	}
+	sort.Strings(models)
+
+	promoted := 0
+	for _, model := range models {
+		var didPromote bool
+		err := runSerializedPriceUpdate(ctx, catalog, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+			var pErr error
+			didPromote, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
+			return pErr
+		})
+		if err != nil {
+			return promoted, err
+		}
+		if didPromote {
+			promoted++
+		}
+	}
+	return promoted, nil
+}
+
+// promoteDueForModelLocked promotes the latest due staged window for canonical
+// model (if any has effective_from > prior.EffectiveFrom and <= now and is not
+// already expired), archiving the superseded prior canonical window with
+// Enabled=false. Caller must hold lockPriceModel(model).
+func promoteDueForModelLocked(
+	ctx context.Context,
+	catalog ports.PriceCatalog,
+	model string,
+	now time.Time,
+	deleteModel func(string) error,
+) (bool, error) {
+	now = now.UTC()
+	existing, err := catalog.ListPrices(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	existingByModel := make(map[string]ports.PriceEntry, len(existing))
+	versionedPrefix := model + "@"
+	var stagedDue []ports.PriceEntry
+	for _, item := range existing {
+		existingByModel[item.Model] = item
+	}
+	prior, found := existingByModel[model]
+	if !found {
+		return false, nil
+	}
+
+	priorFrom := prior.EffectiveFrom.UTC()
+	for _, item := range existing {
+		if !strings.HasPrefix(item.Model, versionedPrefix) {
+			continue
+		}
+		rf := item.EffectiveFrom.UTC()
+		if !rf.After(priorFrom) || rf.After(now) {
+			continue
+		}
+		stagedDue = append(stagedDue, item)
+	}
+	if len(stagedDue) == 0 {
+		return false, nil
+	}
+
+	sort.Slice(stagedDue, func(i, j int) bool {
+		return stagedDue[i].EffectiveFrom.UTC().Before(stagedDue[j].EffectiveFrom.UTC())
+	})
+
+	// Pick the latest due staged window that is active at now.
+	winnerIdx := -1
+	for i := len(stagedDue) - 1; i >= 0; i-- {
+		w := stagedDue[i]
+		if w.EffectiveTo == nil || now.Before(w.EffectiveTo.UTC()) {
+			winnerIdx = i
+			break
+		}
+	}
+	if winnerIdx < 0 {
+		return false, nil
+	}
+
+	winner := stagedDue[winnerIdx]
+	earliestDueFrom := stagedDue[0].EffectiveFrom.UTC()
+
+	priorVer := strings.TrimSpace(prior.RateCardVersion)
+	if priorVer == "" {
+		priorVer = "v1"
+	}
+	closedAt := earliestDueFrom
+	if prior.EffectiveTo != nil && prior.EffectiveTo.UTC().Before(closedAt) {
+		closedAt = prior.EffectiveTo.UTC()
+	}
+
+	archiveKey := archiveKeyForPrior(prior, priorVer, closedAt, existingByModel)
+	archived := prior
+	archived.Model = archiveKey
+	archived.RateCardVersion = priorVer
+	archived.EffectiveTo = &closedAt
+	archived.Enabled = false
+
+	promoted := winner
+	promoted.Model = model
+	promoted.Enabled = true
+
+	if err := catalog.UpsertPrice(ctx, archived); err != nil {
+		return false, err
+	}
+	// Close any intermediate due windows strictly before winner so historical
+	// windows remain non-overlapping.
+	for i := 0; i < winnerIdx; i++ {
+		nextStart := stagedDue[i+1].EffectiveFrom.UTC()
+		inter := stagedDue[i]
+		if inter.EffectiveTo == nil || inter.EffectiveTo.UTC().After(nextStart) {
+			capAt := nextStart
+			inter.EffectiveTo = &capAt
+			inter.Enabled = false
+			if err := catalog.UpsertPrice(ctx, inter); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := catalog.UpsertPrice(ctx, promoted); err != nil {
+		return false, err
+	}
+	if deleteModel != nil && winner.Model != model && winner.Model != archiveKey {
+		if err := deleteModel(winner.Model); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// archiveKeyForPrior returns the archive key for prior. When prior was
+// previously promoted from a staged row on a non-deletable catalog, reusing
+// that exact same model@version key avoids duplicate archive entries.
+func archiveKeyForPrior(prior ports.PriceEntry, priorVer string, closedAt time.Time, existing map[string]ports.PriceEntry) string {
+	base := fmt.Sprintf("%s@%s", prior.Model, sanitizeVersionTag(priorVer))
+	if row, exists := existing[base]; exists {
+		if strings.TrimSpace(row.RateCardVersion) == priorVer && row.EffectiveFrom.UTC().Equal(prior.EffectiveFrom.UTC()) {
+			return base
+		}
+	}
+	return uniqueVersionedKey(prior.Model, priorVer, closedAt, existing)
 }
 
 // applyVersionedPriceUpdateLocked performs a versioned price_list update while
@@ -733,9 +933,17 @@ func applyVersionedPriceUpdateLocked(
 	candidate ports.PriceEntry,
 	explicitFrom bool,
 	now time.Time,
+	deleteModel func(string) error,
 	beforeWrite func(resolved ports.PriceEntry) error,
 ) (gen.PriceListEntry, error) {
 	now = now.UTC()
+
+	// Promote any due future-scheduled windows for this SKU first so canonical
+	// state and version history are strictly up to date before applying candidate.
+	if _, err := promoteDueForModelLocked(ctx, catalog, candidate.Model, now, deleteModel); err != nil {
+		return gen.PriceListEntry{}, err
+	}
+
 	existing, err := catalog.ListPrices(ctx)
 	if err != nil {
 		return gen.PriceListEntry{}, err
@@ -840,22 +1048,20 @@ func applyVersionedPriceUpdateLocked(
 		closedAt = prior.EffectiveTo.UTC()
 	}
 
-	// Future-scheduled update while a canonical window already exists: keep the
-	// canonical SKU row active for live lookups until effective_from arrives,
-	// tightening its EffectiveTo to closedAt and staging the future window under
-	// a disabled versioned key so ListPrices does not expose it as an active SKU.
+	// Future-scheduled update while a canonical window already exists:
+	// Leave the canonical SKU row untouched (including prior.EffectiveTo) so
+	// direct LookupPrice(model, at) calls never hit a dead-zone ErrPriceNotFound
+	// when wall-clock time crosses effective_from before promotion runs. Stage
+	// the future window under a disabled model@version key so ListPrices never
+	// exposes it as an active SKU until promoted.
 	if candidate.EffectiveFrom.After(now) {
 		stagedKey := uniqueVersionedKey(candidate.Model, candidate.RateCardVersion, candidate.EffectiveFrom, existingByModel)
 		staged := candidate
 		staged.Model = stagedKey
 		staged.Enabled = false
 
-		updatedPrior := prior
-		updatedPrior.RateCardVersion = priorVer
-		updatedPrior.EffectiveTo = &closedAt
-
 		// If an earlier future-scheduled window already exists without a tighter
-		// closing boundary, cap its EffectiveTo at candidate.EffectiveFrom too.
+		// closing boundary, cap its EffectiveTo at candidate.EffectiveFrom.
 		var tightenedScheduled []ports.PriceEntry
 		for _, row := range versionedRows {
 			rf := row.EffectiveFrom.UTC()
@@ -884,9 +1090,6 @@ func applyVersionedPriceUpdateLocked(
 				return gen.PriceListEntry{}, err
 			}
 		}
-		if err := catalog.UpsertPrice(ctx, updatedPrior); err != nil {
-			return gen.PriceListEntry{}, err
-		}
 
 		pv := priorVer
 		prevVersion = &pv
@@ -902,7 +1105,7 @@ func applyVersionedPriceUpdateLocked(
 	// window with Enabled=false so ListPrices never surfaces archived history
 	// rows as active SKUs, cap any earlier unclosed staged windows, and activate
 	// candidate on the canonical model key.
-	archiveKey := uniqueVersionedKey(prior.Model, priorVer, closedAt, existingByModel)
+	archiveKey := archiveKeyForPrior(prior, priorVer, closedAt, existingByModel)
 	archived := prior
 	archived.Model = archiveKey
 	archived.RateCardVersion = priorVer
@@ -911,6 +1114,9 @@ func applyVersionedPriceUpdateLocked(
 
 	var tightenedPriorVersions []ports.PriceEntry
 	for _, row := range versionedRows {
+		if row.Model == archiveKey {
+			continue
+		}
 		rf := row.EffectiveFrom.UTC()
 		if !rf.IsZero() && rf.Before(candidate.EffectiveFrom) {
 			if row.EffectiveTo == nil || row.EffectiveTo.UTC().After(candidate.EffectiveFrom) {
@@ -1054,11 +1260,16 @@ func uniqueVersionedKey(canonicalModel, version string, ts time.Time, existing m
 
 // authorizeProtected enforces authentication and Casbin authorization
 // fail-closed on protected platform endpoints (never defaulting missing
-// principals to "system" or a placeholder account ID).
+// principals to "system" or an unauthenticated account ID).
+//
+// Platform staff hold `role:operator` in the wildcard PlatformDomain (`*`) and
+// may authenticate with or without a tenant AccountID. When the tenant domain
+// does not grant `(obj, act)`, authorizeProtected also evaluates the wildcard
+// PlatformDomain (`*`).
 func (h *Handler) authorizeProtected(w http.ResponseWriter, r *http.Request, obj, act string) (authzenforcer.Principal, bool) {
 	ctx := r.Context()
 	principal, ok := authzenforcer.PrincipalFromContext(ctx)
-	if !ok || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+	if !ok || strings.TrimSpace(principal.Subject) == "" {
 		h.logOutcome(ctx, "unauthenticated")
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
 		return authzenforcer.Principal{}, false
@@ -1087,11 +1298,25 @@ func (h *Handler) authorizeProtected(w http.ResponseWriter, r *http.Request, obj
 		return principal, true
 	}
 
-	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), obj, act)
-	if err != nil {
-		h.logOutcome(ctx, "authz_error")
-		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-		return authzenforcer.Principal{}, false
+	allowed := false
+	dom := strings.TrimSpace(principal.Domain())
+	if dom != "" && dom != authzenforcer.PlatformDomain {
+		var err error
+		allowed, err = h.enforcer.Enforce(ctx, principal.Subject, dom, obj, act)
+		if err != nil {
+			h.logOutcome(ctx, "authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return authzenforcer.Principal{}, false
+		}
+	}
+	if !allowed {
+		var err error
+		allowed, err = h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, obj, act)
+		if err != nil {
+			h.logOutcome(ctx, "authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return authzenforcer.Principal{}, false
+		}
 	}
 	if !allowed {
 		h.logOutcome(ctx, "forbidden")
@@ -1147,11 +1372,83 @@ func principalMatchesAccount(p authzenforcer.Principal, targetRaw string) bool {
 	return false
 }
 
-func (h *Handler) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
-	if h != nil && h.tx != nil {
-		return h.tx.InTx(ctx, fn)
+// effectiveAccountID returns the authenticated account scope for audit rows,
+// idempotency keys, and sync commands AFTER authorizeProtected has succeeded.
+// Platform-wide operators authorized via PlatformDomain ("*") without a tenant
+// AccountID record under platformAuditAccountID.
+func effectiveAccountID(ctx context.Context, principal authzenforcer.Principal) string {
+	if acct := strings.TrimSpace(principal.AccountID); acct != "" {
+		return acct
 	}
-	return fn(ctx)
+	if acct, err := ports.RequireAccount(ctx); err == nil && strings.TrimSpace(acct) != "" {
+		return strings.TrimSpace(acct)
+	}
+	return platformAuditAccountID
+}
+
+func (h *Handler) putPlanWithAuditRollback(ctx context.Context, principal authzenforcer.Principal, id string, plan computers.Plan) error {
+	prior, priorErr := h.plans.Get(ctx, id)
+	existed := priorErr == nil
+	if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+		return priorErr
+	}
+	if err := h.plans.Put(ctx, plan); err != nil {
+		return err
+	}
+	if err := h.recordAuditWith(ctx, h.auditor, principal, "platform.plan.put", "plan:"+id, "allow"); err != nil {
+		if existed {
+			_ = h.plans.Put(ctx, prior)
+		} else {
+			_ = h.plans.Delete(ctx, id)
+		}
+		return fmt.Errorf("audit plan put: %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) putVersionPolicyWithAuditRollback(ctx context.Context, principal authzenforcer.Principal, plat portprodcap.Platform, pol portprodcap.ClientVersionPolicy) error {
+	prior, priorErr := h.versionPolicies.GetPolicy(ctx, plat)
+	existed := priorErr == nil
+	if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+		return priorErr
+	}
+	if existed {
+		if err := h.versionPolicies.UpsertPolicy(ctx, pol); err != nil {
+			return err
+		}
+		if err := h.recordAuditWith(ctx, h.auditor, principal, "platform.version_policy.put", "client_version_policy:"+string(plat), "allow"); err != nil {
+			_ = h.versionPolicies.UpsertPolicy(ctx, prior)
+			return fmt.Errorf("audit version policy put: %w", err)
+		}
+		return nil
+	}
+	// VersionPolicyStore has no DeletePolicy method; for net-new inserts on
+	// non-transactional stores, append audit first so an audit failure never
+	// leaves an un-deletable row behind.
+	if err := h.recordAuditWith(ctx, h.auditor, principal, "platform.version_policy.put", "client_version_policy:"+string(plat), "allow"); err != nil {
+		return fmt.Errorf("audit version policy put: %w", err)
+	}
+	return h.versionPolicies.UpsertPolicy(ctx, pol)
+}
+
+func (h *Handler) putDirectoryEntryWithAuditRollback(ctx context.Context, principal authzenforcer.Principal, id string, entry prodcapstore.KnownConnectorEntry) error {
+	prior, priorErr := h.directory.Get(ctx, id)
+	existed := priorErr == nil
+	if priorErr != nil && !errors.Is(priorErr, ports.ErrNotFound) {
+		return priorErr
+	}
+	if err := h.directory.Put(ctx, entry); err != nil {
+		return err
+	}
+	if err := h.recordAuditWith(ctx, h.auditor, principal, "platform.directory_entry.put", "directory_entry:"+id, "allow"); err != nil {
+		if existed {
+			_ = h.directory.Put(ctx, prior)
+		} else {
+			_ = h.directory.Delete(ctx, id)
+		}
+		return fmt.Errorf("audit directory entry put: %w", err)
+	}
+	return nil
 }
 
 func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, principal authzenforcer.Principal, next http.HandlerFunc) {
@@ -1165,12 +1462,12 @@ func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, princi
 		return
 	}
 
-	acctID := strings.TrimSpace(principal.AccountID)
-	if acctID == "" {
+	if strings.TrimSpace(principal.Subject) == "" {
 		h.logOutcome(r.Context(), "unauthenticated")
 		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
 		return
 	}
+	acctID := effectiveAccountID(r.Context(), principal)
 
 	reqCtx := ports.WithAccount(r.Context(), acctID)
 	trimmedKey, valid := validateRawIdempotencyKey(rawKey)
@@ -1260,10 +1557,10 @@ func (h *Handler) enqueueDeviceSync(
 	if h == nil || h.commands == nil || strings.TrimSpace(deviceID) == "" {
 		return
 	}
-	acctID := strings.TrimSpace(principal.AccountID)
-	if acctID == "" {
+	if strings.TrimSpace(principal.Subject) == "" {
 		return
 	}
+	acctID := effectiveAccountID(ctx, principal)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		h.logOutcome(ctx, "sync_command_marshal_error")
@@ -1287,14 +1584,11 @@ func (h *Handler) recordAuditWith(
 	if auditor == nil {
 		return errors.New("audit log unavailable")
 	}
-	acctID := strings.TrimSpace(principal.AccountID)
-	if acctID == "" {
-		return errors.New("authenticated account context is required for audit")
-	}
 	actor := actorFromPrincipal(principal)
 	if actor == "" {
 		return errors.New("authenticated actor is required for audit")
 	}
+	acctID := effectiveAccountID(ctx, principal)
 
 	kind := string(ports.ActionKindAccountSetting)
 	tgt := target
@@ -2123,11 +2417,10 @@ func (a *txAuditAppender) Append(ctx context.Context, ev approvals.AuditEvent) (
 
 type dbPlanRepo struct {
 	ports.PlanRepo[computers.Plan]
-	db              *gorm.DB
-	dialect         computers.Dialect
-	clock           ports.Clock
-	logger          *slog.Logger
-	useTxAuditChain bool
+	db      *gorm.DB
+	dialect computers.Dialect
+	clock   ports.Clock
+	logger  *slog.Logger
 }
 
 func (r *dbPlanRepo) RunPlanUpdateTx(
@@ -2139,15 +2432,64 @@ func (r *dbPlanRepo) RunPlanUpdateTx(
 		if err != nil {
 			return err
 		}
-		var txAuditor AuditAppender
-		if r.useTxAuditChain {
-			auditDialect := approvals.DialectPostgres
-			if r.dialect == computers.DialectSQLite {
-				auditDialect = approvals.DialectSQLite
-			}
-			txAuditor = &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: r.clock}
+		auditDialect := approvals.DialectPostgres
+		if r.dialect == computers.DialectSQLite {
+			auditDialect = approvals.DialectSQLite
 		}
+		txAuditor := &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: r.clock}
 		return fn(ctx, txCompStore.Plans(), txAuditor)
+	})
+}
+
+type dbVersionPolicyStore struct {
+	portprodcap.VersionPolicyStore
+	db      *gorm.DB
+	dialect prodcapstore.Dialect
+	clock   ports.Clock
+	logger  *slog.Logger
+}
+
+func (s *dbVersionPolicyStore) RunVersionPolicyUpdateTx(
+	ctx context.Context,
+	fn func(txCtx context.Context, txPolicies portprodcap.VersionPolicyStore, txAuditor AuditAppender) error,
+) error {
+	return s.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		txProdcap, err := prodcapstore.NewFromGORM(txDB, s.dialect, prodcapstore.WithLogger(s.logger), prodcapstore.WithClock(s.clock))
+		if err != nil {
+			return err
+		}
+		auditDialect := approvals.DialectPostgres
+		if s.dialect == prodcapstore.DialectSQLite {
+			auditDialect = approvals.DialectSQLite
+		}
+		txAuditor := &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: s.clock}
+		return fn(ctx, txProdcap.ClientVersionPolicies(), txAuditor)
+	})
+}
+
+type dbDirectoryRepo struct {
+	ports.Repo[prodcapstore.KnownConnectorEntry]
+	db      *gorm.DB
+	dialect prodcapstore.Dialect
+	clock   ports.Clock
+	logger  *slog.Logger
+}
+
+func (r *dbDirectoryRepo) RunDirectoryUpdateTx(
+	ctx context.Context,
+	fn func(txCtx context.Context, txDir ports.Repo[prodcapstore.KnownConnectorEntry], txAuditor AuditAppender) error,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		txProdcap, err := prodcapstore.NewFromGORM(txDB, r.dialect, prodcapstore.WithLogger(r.logger), prodcapstore.WithClock(r.clock))
+		if err != nil {
+			return err
+		}
+		auditDialect := approvals.DialectPostgres
+		if r.dialect == prodcapstore.DialectSQLite {
+			auditDialect = approvals.DialectSQLite
+		}
+		txAuditor := &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: r.clock}
+		return fn(ctx, txProdcap.KnownConnectorDirectory(), txAuditor)
 	})
 }
 
@@ -2161,10 +2503,196 @@ type dbPriceCatalog struct {
 	useTxAuditChain bool
 }
 
+func (c *dbPriceCatalog) nowUTC() time.Time {
+	if c.clock != nil {
+		return c.clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func hasDueStagedWindow(entries []ports.PriceEntry, model string, now time.Time) bool {
+	prefix := model + "@"
+	var priorFrom time.Time
+	hasPrior := false
+	for _, e := range entries {
+		if e.Model == model {
+			priorFrom = e.EffectiveFrom.UTC()
+			hasPrior = true
+			break
+		}
+	}
+	if !hasPrior {
+		return false
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Model, prefix) {
+			continue
+		}
+		rf := e.EffectiveFrom.UTC()
+		if !rf.After(priorFrom) || rf.After(now) {
+			continue
+		}
+		if e.EffectiveTo == nil || now.Before(e.EffectiveTo.UTC()) {
+			return true
+		}
+	}
+	return false
+}
+
+type promotingPriceCatalog struct {
+	ports.PriceCatalog
+	clock ports.Clock
+}
+
+func (c *promotingPriceCatalog) nowUTC() time.Time {
+	if c.clock != nil {
+		return c.clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (c *promotingPriceCatalog) LookupPrice(ctx context.Context, skuOrModel string, at time.Time) (ports.PriceEntry, error) {
+	key := strings.TrimSpace(skuOrModel)
+	if key != "" && !strings.Contains(key, "@") {
+		now := c.nowUTC()
+		if entries, err := c.PriceCatalog.ListPrices(ctx); err == nil {
+			if hasDueStagedWindow(entries, key, now) {
+				_ = runSerializedPriceUpdate(ctx, c.PriceCatalog, key, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+					_, pErr := promoteDueForModelLocked(txCtx, txCatalog, key, now, deleteModel)
+					return pErr
+				})
+			} else if !at.IsZero() && at.UTC().After(now) {
+				if matched, ok := resolveStagedWindowAt(entries, key, at.UTC()); ok {
+					return matched, nil
+				}
+			}
+		}
+	}
+	return c.PriceCatalog.LookupPrice(ctx, skuOrModel, at)
+}
+
+func (c *promotingPriceCatalog) ListPrices(ctx context.Context) ([]ports.PriceEntry, error) {
+	entries, err := c.PriceCatalog.ListPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := c.nowUTC()
+	canonicalModels := make(map[string]struct{})
+	for _, e := range entries {
+		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
+			canonicalModels[e.Model[:idx]] = struct{}{}
+		}
+	}
+	promoted := false
+	for model := range canonicalModels {
+		if !hasDueStagedWindow(entries, model, now) {
+			continue
+		}
+		var did bool
+		_ = runSerializedPriceUpdate(ctx, c.PriceCatalog, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+			var pErr error
+			did, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
+			return pErr
+		})
+		if did {
+			promoted = true
+		}
+	}
+	if promoted {
+		return c.PriceCatalog.ListPrices(ctx)
+	}
+	return entries, nil
+}
+
+func (c *dbPriceCatalog) LookupPrice(ctx context.Context, skuOrModel string, at time.Time) (ports.PriceEntry, error) {
+	key := strings.TrimSpace(skuOrModel)
+	if key != "" && !strings.Contains(key, "@") {
+		now := c.nowUTC()
+		if entries, err := c.PriceCatalog.ListPrices(ctx); err == nil {
+			if hasDueStagedWindow(entries, key, now) {
+				_ = runSerializedPriceUpdate(ctx, c, key, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+					_, pErr := promoteDueForModelLocked(txCtx, txCatalog, key, now, deleteModel)
+					return pErr
+				})
+			} else if !at.IsZero() && at.UTC().After(now) {
+				if matched, ok := resolveStagedWindowAt(entries, key, at.UTC()); ok {
+					return matched, nil
+				}
+			}
+		}
+	}
+	return c.PriceCatalog.LookupPrice(ctx, skuOrModel, at)
+}
+
+func (c *dbPriceCatalog) ListPrices(ctx context.Context) ([]ports.PriceEntry, error) {
+	entries, err := c.PriceCatalog.ListPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := c.nowUTC()
+	canonicalModels := make(map[string]struct{})
+	for _, e := range entries {
+		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
+			canonicalModels[e.Model[:idx]] = struct{}{}
+		}
+	}
+	promoted := false
+	for model := range canonicalModels {
+		if !hasDueStagedWindow(entries, model, now) {
+			continue
+		}
+		var did bool
+		_ = runSerializedPriceUpdate(ctx, c, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+			var pErr error
+			did, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
+			return pErr
+		})
+		if did {
+			promoted = true
+		}
+	}
+	if promoted {
+		return c.PriceCatalog.ListPrices(ctx)
+	}
+	return entries, nil
+}
+
+func resolveStagedWindowAt(entries []ports.PriceEntry, canonicalModel string, at time.Time) (ports.PriceEntry, bool) {
+	prefix := canonicalModel + "@"
+	var priorFrom time.Time
+	for _, e := range entries {
+		if e.Model == canonicalModel {
+			priorFrom = e.EffectiveFrom.UTC()
+			break
+		}
+	}
+	var best ports.PriceEntry
+	found := false
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Model, prefix) {
+			continue
+		}
+		rf := e.EffectiveFrom.UTC()
+		if !rf.After(priorFrom) || at.Before(rf) {
+			continue
+		}
+		if e.EffectiveTo != nil && !at.Before(e.EffectiveTo.UTC()) {
+			continue
+		}
+		if !found || rf.After(best.EffectiveFrom.UTC()) {
+			best = e
+			best.Model = canonicalModel
+			best.Enabled = true
+			found = true
+		}
+	}
+	return best, found
+}
+
 func (c *dbPriceCatalog) RunPriceUpdateTx(
 	ctx context.Context,
 	model string,
-	fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error,
+	fn func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender, deleteModel func(string) error) error,
 ) error {
 	return c.db.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
 		if c.dialect == storebilling.DialectPostgres {
@@ -2203,7 +2731,10 @@ func (c *dbPriceCatalog) RunPriceUpdateTx(
 			txAuditor = &txAuditAppender{txDB: txDB, dialect: auditDialect, clock: c.clock}
 		}
 
-		return fn(ctx, txMeter, txAuditor)
+		deleteModel := func(m string) error {
+			return txDB.WithContext(ctx).Where("model = ?", m).Delete(&meter.PriceListRow{}).Error
+		}
+		return fn(ctx, txMeter, txAuditor, deleteModel)
 	})
 }
 
@@ -2375,19 +2906,80 @@ func WireApp(a *app.App) {
 					cfg.Auditor = appStore.AuditChain()
 				}
 			}
+			shareDBAudit := !customAuditor && cfg.Auditor != nil
+
+			prodcapDialect := prodcapstore.DialectPostgres
+			if cs.Dialect() == corestore.DialectSQLite {
+				prodcapDialect = prodcapstore.DialectSQLite
+			}
+			if cfg.VersionPolicies == nil {
+				if pcStore, err := prodcapstore.NewFromGORM(cs.DB(), prodcapDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
+					if shareDBAudit {
+						cfg.VersionPolicies = &dbVersionPolicyStore{
+							VersionPolicyStore: pcStore.ClientVersionPolicies(),
+							db:                 cs.DB(),
+							dialect:            prodcapDialect,
+							clock:              a.Clock,
+							logger:             a.Logger,
+						}
+					} else {
+						cfg.VersionPolicies = pcStore.ClientVersionPolicies()
+					}
+				}
+			} else if shareDBAudit && cs.Dialect() == corestore.DialectPostgres {
+				if _, isDBRepo := cfg.VersionPolicies.(*prodcapstore.ClientVersionPolicyRepo); isDBRepo {
+					cfg.VersionPolicies = &dbVersionPolicyStore{
+						VersionPolicyStore: cfg.VersionPolicies,
+						db:                 cs.DB(),
+						dialect:            prodcapDialect,
+						clock:              a.Clock,
+						logger:             a.Logger,
+					}
+				}
+			}
+
+			if cfg.Directory == nil {
+				if pcStore, err := prodcapstore.NewFromGORM(cs.DB(), prodcapDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
+					if shareDBAudit {
+						cfg.Directory = &dbDirectoryRepo{
+							Repo:    pcStore.KnownConnectorDirectory(),
+							db:      cs.DB(),
+							dialect: prodcapDialect,
+							clock:   a.Clock,
+							logger:  a.Logger,
+						}
+					} else {
+						cfg.Directory = pcStore.KnownConnectorDirectory()
+					}
+				}
+			} else if shareDBAudit && cs.Dialect() == corestore.DialectPostgres {
+				if _, isDBRepo := cfg.Directory.(*prodcapstore.KnownConnectorDirectoryRepo); isDBRepo {
+					cfg.Directory = &dbDirectoryRepo{
+						Repo:    cfg.Directory,
+						db:      cs.DB(),
+						dialect: prodcapDialect,
+						clock:   a.Clock,
+						logger:  a.Logger,
+					}
+				}
+			}
+
 			if cfg.Plans == nil {
 				compDialect := computers.DialectPostgres
 				if cs.Dialect() == corestore.DialectSQLite {
 					compDialect = computers.DialectSQLite
 				}
 				if compStore, err := computers.NewStore(cs.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
-					cfg.Plans = &dbPlanRepo{
-						PlanRepo:        compStore.Plans(),
-						db:              cs.DB(),
-						dialect:         compDialect,
-						clock:           a.Clock,
-						logger:          a.Logger,
-						useTxAuditChain: !customAuditor && cfg.Auditor != nil,
+					if shareDBAudit {
+						cfg.Plans = &dbPlanRepo{
+							PlanRepo: compStore.Plans(),
+							db:       cs.DB(),
+							dialect:  compDialect,
+							clock:    a.Clock,
+							logger:   a.Logger,
+						}
+					} else {
+						cfg.Plans = compStore.Plans()
 					}
 				}
 			}
@@ -2403,14 +2995,22 @@ func WireApp(a *app.App) {
 						meterOpts = append(meterOpts, meter.WithInstruments(a.Telemetry.Instruments))
 					}
 					if m, mErr := meter.New(billStore, meterOpts...); mErr == nil {
-						cfg.Prices = &dbPriceCatalog{
-							PriceCatalog:    m,
-							db:              cs.DB(),
-							dialect:         billDialect,
-							clock:           a.Clock,
-							logger:          a.Logger,
-							meterOpts:       meterOpts,
-							useTxAuditChain: !customAuditor && cfg.Auditor != nil,
+						if shareDBAudit || cs.Dialect() == corestore.DialectPostgres {
+							dbPrices := &dbPriceCatalog{
+								PriceCatalog:    m,
+								db:              cs.DB(),
+								dialect:         billDialect,
+								clock:           a.Clock,
+								logger:          a.Logger,
+								meterOpts:       meterOpts,
+								useTxAuditChain: shareDBAudit,
+							}
+							cfg.Prices = dbPrices
+							a.Repos.Register(RepoKeyPriceCatalog, dbPrices)
+						} else {
+							promotedPrices := &promotingPriceCatalog{PriceCatalog: m, clock: a.Clock}
+							cfg.Prices = promotedPrices
+							a.Repos.Register(RepoKeyPriceCatalog, promotedPrices)
 						}
 					}
 				}
