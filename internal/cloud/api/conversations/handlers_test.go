@@ -31,6 +31,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -1814,6 +1815,305 @@ func TestSendMessageCommitsBeforeLiveForwardAndFallsBackOnTOCTOU(t *testing.T) {
 		pending := cmds.List(acmeAccountID, atlasDeviceID)
 		if len(pending) != 1 || pending[0].Type != conversations.CommandKindSendMessage {
 			t.Fatalf("expected 1 queued send_message command on TOCTOU fallback, got %+v", pending)
+		}
+	})
+}
+
+type devicesCommandsAdapter struct {
+	repo *devices.CommandRepo
+}
+
+func (a devicesCommandsAdapter) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	cmd, err := a.repo.Enqueue(ctx, deviceID, cmdType, devices.JSONB(payload))
+	if err != nil {
+		return ports.Command{}, err
+	}
+	return ports.Command{
+		DeviceID:  cmd.DeviceID,
+		CSeq:      cmd.CSeq,
+		AccountID: cmd.AccountID,
+		Type:      cmd.Type,
+		Payload:   json.RawMessage(cmd.Payload),
+		Status:    ports.CommandStatus(cmd.Status),
+		CreatedAt: cmd.CreatedAt,
+	}, nil
+}
+
+type failingCommandsPort struct {
+	err error
+}
+
+func (f failingCommandsPort) Enqueue(context.Context, string, string, json.RawMessage) (ports.Command, error) {
+	return ports.Command{}, f.err
+}
+
+// TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation exercises
+// offline CreateConversation + SendMessage against a real *bots.Store and
+// *devices.Store sharing a single-connection SQLite DB (SetMaxOpenConns(1)),
+// proving zero nested-transaction deadlocks, and verifies compensating cleanup
+// + staged selection_id restoration when Commands.Enqueue fails.
+func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.T) {
+	devRes := conversations.DeviceResolverFunc(func(_ context.Context, botID string) (string, bool, error) {
+		if botID == atlasBotID {
+			return atlasDeviceID, true, nil
+		}
+		return "", false, nil
+	})
+	offlineFwd := fakeForwarder{
+		fn: func(http.ResponseWriter, *http.Request, string) error {
+			return ports.ErrBotOffline
+		},
+	}
+
+	t.Run("single_conn_sqlite_real_bots_and_devices_stores_no_deadlock", func(t *testing.T) {
+		ctx := context.Background()
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		dbPath := filepath.Join(t.TempDir(), "single_conn_offline.db")
+
+		runner, err := migrate.OpenBot(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("migrate.OpenBot: %v", err)
+		}
+		if _, err := runner.Up(ctx); err != nil {
+			_ = runner.Close()
+			t.Fatalf("migrate.OpenBot Up: %v", err)
+		}
+		_ = runner.Close()
+
+		cs, err := corestore.Open(ctx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+			Clock:   clk,
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		if err := cs.Migrate(ctx); err != nil {
+			t.Fatalf("corestore.Migrate: %v", err)
+		}
+
+		// Explicitly enforce single-connection SQLite pool (SetMaxOpenConns(1)):
+		// nesting devices.CommandRepo.Enqueue inside bots.Store.InTx would deadlock!
+		sqlDB, err := cs.DB().DB()
+		if err != nil {
+			t.Fatalf("cs.DB().DB(): %v", err)
+		}
+		sqlDB.SetMaxOpenConns(1)
+
+		bs, err := bots.New(cs.DB(), bots.DialectSQLite, bots.WithClock(clk))
+		if err != nil {
+			t.Fatalf("bots.New: %v", err)
+		}
+		ds, err := devices.NewStore(cs.DB(), devices.DialectSQLite, devices.WithClock(clk))
+		if err != nil {
+			t.Fatalf("devices.NewStore: %v", err)
+		}
+
+		// Seed account, user, Casbin role, bot, and real device row.
+		if err := cs.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "team"}); err != nil {
+			t.Fatalf("seed account: %v", err)
+		}
+		if err := cs.Users().Put(ctx, corestore.User{
+			ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: strPtr("Acme Owner"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+		if _, err := authzload.LoadDefaultGORM(ctx, cs.DB()); err != nil {
+			t.Fatalf("LoadDefaultGORM: %v", err)
+		}
+		enf, err := authzenforcer.New(authzenforcer.Config{DB: cs.DB()})
+		if err != nil {
+			t.Fatalf("authzenforcer.New: %v", err)
+		}
+		if _, err := enf.AddGroupingPolicy(ctx, "user:"+acmeOwnerID, "role:owner", authzenforcer.DomainForAccount(acmeAccountID)); err != nil {
+			t.Fatalf("AddGroupingPolicy: %v", err)
+		}
+
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		if err := bs.Bots().Put(acmeCtx, bots.Bot{
+			ID: atlasBotID, Name: "atlas", Instructions: "Atlas", Models: bots.JSON(`{}`),
+			Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1,
+		}); err != nil {
+			t.Fatalf("seed bot: %v", err)
+		}
+		if err := ds.Devices.Put(acmeCtx, devices.Device{
+			ID:        atlasDeviceID,
+			AccountID: acmeAccountID,
+			Name:      "atlas-host",
+			Kind:      devices.DeviceKindServer,
+			PublicKey: make([]byte, 32),
+			CreatedAt: clk.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed device: %v", err)
+		}
+
+		h, err := conversations.NewHandler(conversations.Config{
+			Bots:           bs.Bots(),
+			Conversations:  bs.Conversations(),
+			Messages:       bs.Messages(),
+			Runs:           bs.Runs(),
+			Tx:             bs,
+			Clock:          clk,
+			Enforcer:       enf,
+			Forwarder:      offlineFwd,
+			Commands:       devicesCommandsAdapter{repo: ds.Commands},
+			DeviceResolver: devRes,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		authn, err := authzenforcer.NewJWTAuthenticator(authzenforcer.JWTAuthenticatorConfig{
+			SigningKey: testSigningKeyHex,
+			Env:        "ci",
+			Store:      cs,
+			Clock:      clk,
+		})
+		if err != nil {
+			t.Fatalf("NewJWTAuthenticator: %v", err)
+		}
+		mw, err := authzenforcer.NewMiddleware(authzenforcer.MiddlewareConfig{
+			Enforcer:      enf,
+			Authenticator: authn,
+			Clock:         clk,
+		})
+		if err != nil {
+			t.Fatalf("NewMiddleware: %v", err)
+		}
+		r := chi.NewRouter()
+		r.Use(httpx.RequestID)
+		r.Use(mw.Handler)
+		gen.HandlerFromMux(conversations.WrapServer(nil, h), r)
+		srv := httptest.NewServer(r)
+		t.Cleanup(srv.Close)
+
+		tok, err := dev.MintToken(dev.MintOptions{
+			User: "owner@acme.test", Account: "acme", TTL: time.Hour, Env: "ci", SigningKey: testSigningKeyHex, Now: clk.Now,
+		})
+		if err != nil {
+			t.Fatalf("MintToken: %v", err)
+		}
+
+		// Tight 5s timeout ensures any nested-tx deadlock immediately fails the test.
+		client := &http.Client{Timeout: 5 * time.Second}
+		doPost := func(path string, payload any) (*http.Response, []byte) {
+			rawReq, _ := json.Marshal(payload)
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(rawReq))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("POST %s failed (possible deadlock): %v", path, err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			return resp, body
+		}
+
+		resp, raw := doPost("/api/v1/bots/"+atlasBotID+"/conversations", map[string]any{
+			"kind":  "direct",
+			"title": "Single Conn SQLite Offline",
+		})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("single-conn offline createConversation status=%d want 202 body=%s", resp.StatusCode, raw)
+		}
+		var conv gen.Conversation
+		_ = json.Unmarshal(raw, &conv)
+		if conv.Id == nil || *conv.Id == "" {
+			t.Fatalf("missing conv id: %s", raw)
+		}
+
+		resp, raw = doPost("/api/v1/conversations/"+*conv.Id+"/messages", map[string]any{
+			"text": "Offline message on single-conn SQLite",
+		})
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("single-conn offline sendMessage status=%d want 202 body=%s", resp.StatusCode, raw)
+		}
+
+		pending, err := ds.Commands.ListPending(acmeCtx, atlasDeviceID, 10)
+		if err != nil {
+			t.Fatalf("ListPending: %v", err)
+		}
+		if len(pending) != 2 {
+			t.Fatalf("pending commands in real devices.Store=%d want 2", len(pending))
+		}
+		if pending[0].Type != conversations.CommandKindCreateConversation || pending[1].Type != conversations.CommandKindSendMessage {
+			t.Fatalf("unexpected command types: %q, %q", pending[0].Type, pending[1].Type)
+		}
+	})
+
+	t.Run("enqueue_failure_compensates_db_and_restores_staged_selection", func(t *testing.T) {
+		env := setupTestEnv(t, envOptions{
+			forwarder:      offlineFwd,
+			commands:       failingCommandsPort{err: errors.New("command queue unavailable")},
+			deviceResolver: devRes,
+		})
+		ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		const compCreateSelID = "01J00000000000000000006601"
+		const compConvID = "01J00000000000000000006602"
+		const compSendSelID = "01J00000000000000000006603"
+
+		if _, err := env.staged.Put(acmeCtx, modelselect.StagedPrompt{
+			SelectionID:     compCreateSelID,
+			AccountID:       acmeAccountID,
+			BotID:           atlasBotID,
+			ConversationID:  compConvID,
+			ActorUserID:     acmeOwnerID,
+			ModeRequested:   modelselect.SelectionModeCloud,
+			ResolvedTarget:  "cloud:google/gemini-4-neon",
+			ReasoningEffort: modelselect.ReasoningEffortLow,
+			PromptPayload:   []byte(`{"blocks":[{"kind":"text","text":"create comp"}]}`),
+		}, 2*time.Minute); err != nil {
+			t.Fatalf("stage create prompt: %v", err)
+		}
+		if _, err := env.staged.Put(acmeCtx, modelselect.StagedPrompt{
+			SelectionID:     compSendSelID,
+			AccountID:       acmeAccountID,
+			BotID:           atlasBotID,
+			ConversationID:  seededAcmeConv,
+			ActorUserID:     acmeOwnerID,
+			ModeRequested:   modelselect.SelectionModeCloud,
+			ResolvedTarget:  "cloud:google/gemini-4-neon",
+			ReasoningEffort: modelselect.ReasoningEffortMedium,
+			PromptPayload:   []byte(`{"blocks":[{"kind":"text","text":"send comp"}]}`),
+		}, 2*time.Minute); err != nil {
+			t.Fatalf("stage send prompt: %v", err)
+		}
+
+		// Failing Enqueue on offline CreateConversation -> 500 + deleted conversation + restored staged selection.
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"id":           compConvID,
+			"kind":         "direct",
+			"title":        "Should Compensate",
+			"selection_id": compCreateSelID,
+		}, nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("failing enqueue createConversation status=%d want 500 body=%s", resp.StatusCode, raw)
+		}
+		if _, err := env.botsStore.Conversations().Get(acmeCtx, compConvID); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("expected conversation %s to be compensated/deleted, got err=%v", compConvID, err)
+		}
+
+		// Failing Enqueue on offline SendMessage -> 500 + deleted message/run + restored staged selection.
+		msgsBefore, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		runsBefore, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+			"selection_id": compSendSelID,
+		}, nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("failing enqueue sendMessage status=%d want 500 body=%s", resp.StatusCode, raw)
+		}
+		msgsAfter, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		runsAfter, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		if len(msgsAfter.Items) != len(msgsBefore.Items) || len(runsAfter.Items) != len(runsBefore.Items) {
+			t.Fatalf("expected message & run rows compensated on enqueue failure: msgs %d->%d runs %d->%d",
+				len(msgsBefore.Items), len(msgsAfter.Items), len(runsBefore.Items), len(runsAfter.Items))
+		}
+		if active := env.staged.ActiveCount(acmeAccountID); active != 2 {
+			t.Fatalf("expected both staged prompts restored after enqueue failure, got ActiveCount=%d want 2", active)
 		}
 	})
 }

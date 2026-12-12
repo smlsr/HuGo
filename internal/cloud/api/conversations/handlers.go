@@ -473,8 +473,16 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 	}
 
 	// Validate repository invariants (ChannelID ownership, cross-tenant ID
-	// collisions) and commit cloud rows (plus offline command enqueue inside the
-	// same transaction) BEFORE dispatching any live tunnel forward.
+	// collisions) and commit cloud rows BEFORE enqueuing offline commands (which
+	// use a separate store/transaction context and would deadlock single-conn
+	// SQLite if nested inside bots.Store.InTx) or dispatching live forwards.
+	var existedBefore bool
+	if parsed.ID != "" {
+		if _, gErr := h.conversations.Get(ctx, rec.ID); gErr == nil {
+			existedBefore = true
+		}
+	}
+
 	var cmdID string
 	queued := plan.mode == remoteDeliveryQueue
 	persist := func(txCtx context.Context) error {
@@ -486,13 +494,6 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 				return err
 			}
 		}
-		if plan.mode == remoteDeliveryQueue {
-			cmd, err := h.commands.Enqueue(txCtx, plan.deviceID, CommandKindCreateConversation, cmdRaw)
-			if err != nil {
-				return err
-			}
-			cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
-		}
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
@@ -503,6 +504,19 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		}
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	if plan.mode == remoteDeliveryQueue {
+		cmd, eErr := h.commands.Enqueue(ctx, plan.deviceID, CommandKindCreateConversation, cmdRaw)
+		if eErr != nil {
+			if !existedBefore {
+				_ = h.conversations.Delete(ctx, rec.ID)
+			}
+			h.restoreStagedPrompt(ctx, consumedStaged)
+			httpx.FromError(w, r, eErr)
+			return
+		}
+		cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
 	}
 
 	// Post-commit live forward (F4 Sync). If the bot disconnected after
@@ -930,10 +944,11 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		}
 	}
 
-	// Commit message + queued run (and enqueue offline command inside the same
-	// transaction when offline) BEFORE dispatching a live tunnel forward so
-	// hugod's synced run transitions never get clobbered back to queued/fence=0
-	// and child FK rows always find the committed run.
+	// Commit message + queued run FIRST and release the bots.Store transaction
+	// BEFORE enqueuing offline commands (which open their own devices.Store
+	// transaction and would deadlock single-conn SQLite if nested) or
+	// dispatching a live tunnel forward (so hugod's synced run transitions never
+	// get clobbered back to queued/fence=0 and child FK rows find the run).
 	var cmdID string
 	queued := plan.mode == remoteDeliveryQueue
 	persist := func(txCtx context.Context) error {
@@ -953,19 +968,27 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 				return err
 			}
 		}
-		if plan.mode == remoteDeliveryQueue {
-			cmd, err := h.commands.Enqueue(txCtx, plan.deviceID, CommandKindSendMessage, cmdRaw)
-			if err != nil {
-				return err
-			}
-			cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
-		}
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
 		h.restoreStagedPrompt(ctx, consumedStaged)
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	if plan.mode == remoteDeliveryQueue {
+		cmd, eErr := h.commands.Enqueue(ctx, plan.deviceID, CommandKindSendMessage, cmdRaw)
+		if eErr != nil {
+			_ = h.inTx(ctx, func(txCtx context.Context) error {
+				_ = h.messages.Delete(txCtx, msgRec.ID)
+				_ = h.runs.Delete(txCtx, runRec.ID)
+				return nil
+			})
+			h.restoreStagedPrompt(ctx, consumedStaged)
+			httpx.FromError(w, r, eErr)
+			return
+		}
+		cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
 	}
 
 	if h.receipts != nil && pin.SelectionID != "" {
