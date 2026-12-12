@@ -981,6 +981,9 @@ assert 'PATH="${CACHE_DIR}/tools/flutter/bin:${PATH}" FLUTTER_SUPPRESS_ANALYTICS
 assert 'export PATH="${SHIM_DIR}/../../node/bin:${PATH}"' in src, (
     "openapi-generator-cli shim must prepend ../../node/bin to PATH for #!/usr/bin/env node"
 )
+assert 'git clone --quiet --local --no-hardlinks --no-checkout' in src, (
+    "infra lane clone must pass --no-hardlinks so /workspace -> /tmp never fails with EXDEV"
+)
 PYEOF
 
   # Behavioral regression test 1: remove python3 from PATH while setting CLOUDSDK_PYTHON to real python3;

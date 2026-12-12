@@ -1218,7 +1218,8 @@ while IFS=$'\t' read -r lname lslug ljson lkinds lcpus lcpuset; do
     lws="${WORK_TMP}/lane-ws/${lslug}"
     if [[ "$lkinds" == *",infra,"* ]]; then
       # infra runs cloudbuild_ci_test.sh which inspects a real .git/ directory (not a linked-worktree .git file).
-      git clone --quiet --local --no-checkout "$REPO_ROOT" "$lws"
+      # Use --no-hardlinks because Cloud Build mounts /workspace and /tmp on separate filesystems (EXDEV).
+      git clone --quiet --local --no-hardlinks --no-checkout "$REPO_ROOT" "$lws"
       if [ -n "$HEAD_SHA" ] && ! git -C "$lws" rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
         git -C "$lws" fetch --quiet --no-tags "$REPO_ROOT" "$HEAD_SHA"
       fi
