@@ -111,13 +111,6 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "RTN-WEBHOOK",
 		},
 		{
-			name:         "scim_list_groups",
-			method:       http.MethodGet,
-			target:       "/scim/v2/Groups",
-			wantOpID:     "ScimListGroups",
-			wantTicketID: "AUTH-SCIM-GROUPS",
-		},
-		{
 			name:         "admin_plans_with_query",
 			method:       http.MethodGet,
 			target:       "/api/v1/admin/plans?limit=10",

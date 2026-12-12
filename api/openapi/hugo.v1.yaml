@@ -1145,6 +1145,101 @@ components:
         active:
           type: boolean
       additionalProperties: true
+    ScimGroupMember:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group member reference entry.
+      required:
+        - value
+      properties:
+        value:
+          type: string
+          description: Canonical user ULID of the group member.
+        $ref:
+          type: string
+          description: Canonical SCIM User resource URI (`/scim/v2/Users/{id}`).
+        display:
+          type: string
+          description: Optional human-readable display name of the member.
+        type:
+          type: string
+          description: Optional SCIM member resource type (`User`).
+      additionalProperties: true
+    ScimGroup:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group resource whose membership changes sync to `grants` via `grants.Apply` (AUTH-SCIM-GROUPS).
+      required:
+        - schemas
+        - id
+        - displayName
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:Group`).
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical group ULID.
+        externalId:
+          type: string
+          description: Optional external IdP group identifier.
+        displayName:
+          type: string
+          description: Human-readable SCIM group name matched against `sso_group_mappings.idp_group`.
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroupMember'
+        meta:
+          $ref: '#/components/schemas/ScimMeta'
+      additionalProperties: true
+    ScimGroupListResponse:
+      type: object
+      description: RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Groups.
+      required:
+        - schemas
+        - totalResults
+        - startIndex
+        - itemsPerPage
+        - Resources
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+          description: SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`).
+        totalResults:
+          type: integer
+          minimum: 0
+        startIndex:
+          type: integer
+          minimum: 1
+        itemsPerPage:
+          type: integer
+          minimum: 0
+        Resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroup'
+      additionalProperties: true
+    ScimGroupCreateRequest:
+      type: object
+      description: RFC 7643 §4.2 SCIM 2.0 Group creation payload accepted by `POST /scim/v2/Groups`.
+      properties:
+        schemas:
+          type: array
+          items:
+            type: string
+        externalId:
+          type: string
+        displayName:
+          type: string
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScimGroupMember'
+      additionalProperties: true
     ScimPatchOperation:
       type: object
       description: Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive).

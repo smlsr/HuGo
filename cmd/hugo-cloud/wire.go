@@ -8,8 +8,9 @@ import (
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
-	authweb "github.com/hugo-ai/hugo/internal/auth/web"
+	scimgroups "github.com/hugo-ai/hugo/internal/auth/scim/groups"
 	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
+	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
@@ -108,4 +109,5 @@ func init() {
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
 	register(scimusers.WireApp)
+	register(scimgroups.WireApp)
 }

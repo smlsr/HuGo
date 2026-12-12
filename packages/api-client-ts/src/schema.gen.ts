@@ -3850,6 +3850,54 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description RFC 7643 §4.2 SCIM 2.0 Group member reference entry. */
+        ScimGroupMember: {
+            /** @description Canonical user ULID of the group member. */
+            value: string;
+            /** @description Canonical SCIM User resource URI (`/scim/v2/Users/{id}`). */
+            $ref?: string;
+            /** @description Optional human-readable display name of the member. */
+            display?: string;
+            /** @description Optional SCIM member resource type (`User`). */
+            type?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7643 §4.2 SCIM 2.0 Group resource whose membership changes sync to `grants` via `grants.Apply` (AUTH-SCIM-GROUPS). */
+        ScimGroup: {
+            /** @description SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:Group`). */
+            schemas: string[];
+            /** @description Canonical group ULID. */
+            id: string;
+            /** @description Optional external IdP group identifier. */
+            externalId?: string;
+            /** @description Human-readable SCIM group name matched against `sso_group_mappings.idp_group`. */
+            displayName: string;
+            members?: components["schemas"]["ScimGroupMember"][];
+            meta?: components["schemas"]["ScimMeta"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Groups. */
+        ScimGroupListResponse: {
+            /** @description SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`). */
+            schemas: string[];
+            totalResults: number;
+            startIndex: number;
+            itemsPerPage: number;
+            Resources: components["schemas"]["ScimGroup"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7643 §4.2 SCIM 2.0 Group creation payload accepted by `POST /scim/v2/Groups`. */
+        ScimGroupCreateRequest: {
+            schemas?: string[];
+            externalId?: string;
+            displayName?: string;
+            members?: components["schemas"]["ScimGroupMember"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** @description Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive). */
         ScimPatchOperation: {
             /** @description Operation verb (`add`, `replace`, or `remove`, case-insensitive). */
@@ -15887,7 +15935,23 @@ export interface operations {
     };
     scimListGroups: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Optional RFC 7644 §3.4.2.2 `eq` filter expression (e.g. `displayName eq "hugo-admins"`), parsed with `ssokit/scim.ParseEq`.
+                 * @example displayName eq "hugo-admins"
+                 */
+                filter?: string;
+                /**
+                 * @description 1-based RFC 7644 pagination index.
+                 * @example 1
+                 */
+                startIndex?: number;
+                /**
+                 * @description Maximum number of Group resources to return per page (0 returns only `totalResults`).
+                 * @example 50
+                 */
+                count?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15902,15 +15966,81 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *           ],
+                     *           "id": "01J00000000000000000000020",
+                     *           "displayName": "hugo-admins",
+                     *           "members": [
+                     *             {
+                     *               "value": "01J00000000000000000000010",
+                     *               "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *               "display": "Dana Example",
+                     *               "type": "User"
+                     *             }
+                     *           ],
+                     *           "meta": {
+                     *             "resourceType": "Group",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimGroupListResponse"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *           ],
+                     *           "id": "01J00000000000000000000020",
+                     *           "displayName": "hugo-admins",
+                     *           "members": [
+                     *             {
+                     *               "value": "01J00000000000000000000010",
+                     *               "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *               "display": "Dana Example",
+                     *               "type": "User"
+                     *             }
+                     *           ],
+                     *           "meta": {
+                     *             "resourceType": "Group",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimGroupListResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15928,10 +16058,34 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                 *       ],
+                 *       "displayName": "hugo-admins",
+                 *       "members": [
+                 *         {
+                 *           "value": "01J00000000000000000000010"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimGroupCreateRequest"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                 *       ],
+                 *       "displayName": "hugo-admins",
+                 *       "members": [
+                 *         {
+                 *           "value": "01J00000000000000000000010"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimGroupCreateRequest"];
             };
         };
         responses: {
@@ -15943,15 +16097,121 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimGroup"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimGroup"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /** @description Created */
+            201: {
+                headers: {
+                    /** @description Canonical SCIM location of the newly created Group resource. */
+                    Location?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimGroup"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimGroup"];
+                };
+            };
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15965,6 +16225,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000020 */
                 id: string;
             };
             cookie?: never;
@@ -15978,11 +16239,11 @@ export interface operations {
                 };
                 content?: never;
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15996,16 +16257,51 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000020 */
                 id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "add",
+                 *           "path": "members",
+                 *           "value": [
+                 *             {
+                 *               "value": "01J00000000000000000000010"
+                 *             }
+                 *           ]
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimPatchOp"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "add",
+                 *           "path": "members",
+                 *           "value": [
+                 *             {
+                 *               "value": "01J00000000000000000000010"
+                 *             }
+                 *           ]
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimPatchOp"];
             };
         };
         responses: {
@@ -16017,15 +16313,61 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimGroup"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:Group"
+                     *       ],
+                     *       "id": "01J00000000000000000000020",
+                     *       "displayName": "hugo-admins",
+                     *       "members": [
+                     *         {
+                     *           "value": "01J00000000000000000000010",
+                     *           "$ref": "/scim/v2/Users/01J00000000000000000000010",
+                     *           "display": "Dana Example",
+                     *           "type": "User"
+                     *         }
+                     *       ],
+                     *       "meta": {
+                     *         "resourceType": "Group",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Groups/01J00000000000000000000020"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimGroup"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

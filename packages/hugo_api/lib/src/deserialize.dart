@@ -118,6 +118,10 @@ import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:hugo_api/src/model/run_usage_receipt.dart';
 import 'package:hugo_api/src/model/scim_email.dart';
 import 'package:hugo_api/src/model/scim_error.dart';
+import 'package:hugo_api/src/model/scim_group.dart';
+import 'package:hugo_api/src/model/scim_group_create_request.dart';
+import 'package:hugo_api/src/model/scim_group_list_response.dart';
+import 'package:hugo_api/src/model/scim_group_member.dart';
 import 'package:hugo_api/src/model/scim_meta.dart';
 import 'package:hugo_api/src/model/scim_name.dart';
 import 'package:hugo_api/src/model/scim_patch_op.dart';
@@ -434,6 +438,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ScimEmail.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ScimError':
           return ScimError.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimGroup':
+          return ScimGroup.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimGroupCreateRequest':
+          return ScimGroupCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimGroupListResponse':
+          return ScimGroupListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimGroupMember':
+          return ScimGroupMember.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ScimMeta':
           return ScimMeta.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ScimName':

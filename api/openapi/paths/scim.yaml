@@ -535,13 +535,42 @@
     - scim
     summary: Scim list groups
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-SCIM-GROUPS
     security:
     - scimBearer: []
+    - apiKey: []
+    - session: []
     x-authz:
       obj: scim
       act: admin
+    parameters:
+    - name: filter
+      in: query
+      required: false
+      description: Optional RFC 7644 §3.4.2.2 `eq` filter expression (e.g. `displayName eq "hugo-admins"`), parsed with `ssokit/scim.ParseEq`.
+      schema:
+        type: string
+      example: displayName eq "hugo-admins"
+    - name: startIndex
+      in: query
+      required: false
+      description: 1-based RFC 7644 pagination index.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+      example: 1
+    - name: count
+      in: query
+      required: false
+      description: Maximum number of Group resources to return per page (0 returns only `totalResults`).
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 200
+        default: 50
+      example: 50
     responses:
       '200':
         description: OK
@@ -551,20 +580,64 @@
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
+          application/scim+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroupListResponse'
+            example:
+              schemas:
+              - urn:ietf:params:scim:api:messages:2.0:ListResponse
+              totalResults: 1
+              startIndex: 1
+              itemsPerPage: 1
+              Resources:
+              - schemas:
+                - urn:ietf:params:scim:schemas:core:2.0:Group
+                id: 01J00000000000000000000020
+                displayName: hugo-admins
+                members:
+                - value: 01J00000000000000000000010
+                  $ref: /scim/v2/Users/01J00000000000000000000010
+                  display: Dana Example
+                  type: User
+                meta:
+                  resourceType: Group
+                  created: '2026-12-10T00:00:00Z'
+                  lastModified: '2026-12-10T00:00:00Z'
+                  location: /scim/v2/Groups/01J00000000000000000000020
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroupListResponse'
+            example:
+              schemas:
+              - urn:ietf:params:scim:api:messages:2.0:ListResponse
+              totalResults: 1
+              startIndex: 1
+              itemsPerPage: 1
+              Resources:
+              - schemas:
+                - urn:ietf:params:scim:schemas:core:2.0:Group
+                id: 01J00000000000000000000020
+                displayName: hugo-admins
+                members:
+                - value: 01J00000000000000000000010
+                  $ref: /scim/v2/Users/01J00000000000000000000010
+                  display: Dana Example
+                  type: User
+                meta:
+                  resourceType: Group
+                  created: '2026-12-10T00:00:00Z'
+                  lastModified: '2026-12-10T00:00:00Z'
+                  location: /scim/v2/Groups/01J00000000000000000000020
       '400':
-        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimBadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
-        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimNotFound'
       '409':
-        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimConflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -579,10 +652,12 @@
     - scim
     summary: Scim create group
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-SCIM-GROUPS
     security:
     - scimBearer: []
+    - apiKey: []
+    - session: []
     x-authz:
       obj: scim
       act: admin
@@ -591,11 +666,24 @@
     requestBody:
       required: true
       content:
+        application/scim+json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ScimGroupCreateRequest'
+          example:
+            schemas:
+            - urn:ietf:params:scim:schemas:core:2.0:Group
+            displayName: hugo-admins
+            members:
+            - value: 01J00000000000000000000010
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/ScimGroupCreateRequest'
+          example:
+            schemas:
+            - urn:ietf:params:scim:schemas:core:2.0:Group
+            displayName: hugo-admins
+            members:
+            - value: 01J00000000000000000000010
     responses:
       '200':
         description: OK
@@ -605,20 +693,100 @@
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
+          application/scim+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
+      '201':
+        description: Created
+        headers:
+          Location:
+            description: Canonical SCIM location of the newly created Group resource.
+            schema:
+              type: string
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/scim+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
       '400':
-        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimBadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
-        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimNotFound'
       '409':
-        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimConflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -634,10 +802,12 @@
     - scim
     summary: Scim patch group
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-SCIM-GROUPS
     security:
     - scimBearer: []
+    - apiKey: []
+    - session: []
     x-authz:
       obj: scim
       act: admin
@@ -647,15 +817,33 @@
       required: true
       schema:
         type: string
+      example: 01J00000000000000000000020
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
+        application/scim+json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ScimPatchOp'
+          example:
+            schemas:
+            - urn:ietf:params:scim:api:messages:2.0:PatchOp
+            Operations:
+            - op: add
+              path: members
+              value:
+              - value: 01J00000000000000000000010
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/ScimPatchOp'
+          example:
+            schemas:
+            - urn:ietf:params:scim:api:messages:2.0:PatchOp
+            Operations:
+            - op: add
+              path: members
+              value:
+              - value: 01J00000000000000000000010
     responses:
       '200':
         description: OK
@@ -665,20 +853,52 @@
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
+          application/scim+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimGroup'
+            example:
+              schemas:
+              - urn:ietf:params:scim:schemas:core:2.0:Group
+              id: 01J00000000000000000000020
+              displayName: hugo-admins
+              members:
+              - value: 01J00000000000000000000010
+                $ref: /scim/v2/Users/01J00000000000000000000010
+                display: Dana Example
+                type: User
+              meta:
+                resourceType: Group
+                created: '2026-12-10T00:00:00Z'
+                lastModified: '2026-12-10T00:00:00Z'
+                location: /scim/v2/Groups/01J00000000000000000000020
       '400':
-        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimBadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
-        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimNotFound'
       '409':
-        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimConflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -693,10 +913,12 @@
     - scim
     summary: Scim delete group
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-SCIM-GROUPS
     security:
     - scimBearer: []
+    - apiKey: []
+    - session: []
     x-authz:
       obj: scim
       act: admin
@@ -706,20 +928,21 @@
       required: true
       schema:
         type: string
+      example: 01J00000000000000000000020
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '204':
         description: Deleted
       '400':
-        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimBadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
-        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimNotFound'
       '409':
-        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+        $ref: '../hugo.v1.yaml#/components/responses/ScimConflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
