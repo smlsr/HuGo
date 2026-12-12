@@ -623,8 +623,101 @@ components:
             $ref: '#/components/schemas/FleetServiceRow'
     Session:
       type: object
-      description: 'Session: fields are completed by the owning ticket before code (rule 18).'
+      description: Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token.
       additionalProperties: true
+      properties:
+        session_id:
+          type: string
+          description: Canonical session ULID (`sid` claim in the access JWT).
+        access_token:
+          type: string
+          description: Signed 15-minute EdDSA access JWT (`Bearer` credential).
+        refresh_token:
+          type: string
+          description: Rotating opaque refresh token stored SHA-256 hashed in `sessions`.
+        token_type:
+          type: string
+          description: HTTP Authorization scheme (`Bearer`).
+        expires_in:
+          type: integer
+          format: int64
+          description: Access token lifetime in seconds (`900`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `access_token` expires.
+        account_id:
+          type: string
+          description: Canonical active tenant account ULID (`acct` claim in the access JWT).
+        account_slug:
+          type: string
+          description: Active tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+    ChooserAccount:
+      type: object
+      description: Candidate tenant account returned when an SSO identity matches multiple active accounts.
+      required:
+        - account_id
+        - user_id
+      properties:
+        account_id:
+          type: string
+          description: Canonical tenant account ULID.
+        account_slug:
+          type: string
+          description: Tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+    ChooserChallenge:
+      type: object
+      description: Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts.
+      required:
+        - chooser_ticket
+        - expires_in
+        - expires_at
+        - accounts
+      properties:
+        chooser_ticket:
+          type: string
+          description: Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`.
+        expires_in:
+          type: integer
+          format: int64
+          description: Chooser ticket lifetime in seconds (`300`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `chooser_ticket` expires.
+        accounts:
+          type: array
+          description: Active tenant accounts the signed-in user may choose from.
+          items:
+            $ref: '#/components/schemas/ChooserAccount'
+    RefreshSessionRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie.
+      additionalProperties: true
+      properties:
+        refresh_token:
+          type: string
+          description: Opaque rotating refresh token issued by a prior login or refresh response.
     OidcProvider:
       type: object
       description: Projection of table `oidc_providers` (secret and tenant columns never returned).

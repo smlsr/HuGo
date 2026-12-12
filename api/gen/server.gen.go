@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -108,6 +109,39 @@ type Channel struct {
 	Name         *string `json:"name,omitempty"`
 	Routing      *string `json:"routing,omitempty"`
 	Version      *int64  `json:"version,omitempty"`
+}
+
+// ChooserAccount Candidate tenant account returned when an SSO identity matches multiple active accounts.
+type ChooserAccount struct {
+	// AccountId Canonical tenant account ULID.
+	AccountId string `json:"account_id"`
+
+	// AccountSlug Tenant account slug (e.g. `acme`).
+	AccountSlug *string `json:"account_slug,omitempty"`
+
+	// DisplayName Optional human-readable display name.
+	DisplayName *string `json:"display_name,omitempty"`
+
+	// Email Authenticated user e-mail address.
+	Email *openapi_types.Email `json:"email,omitempty"`
+
+	// UserId Canonical user ULID.
+	UserId string `json:"user_id"`
+}
+
+// ChooserChallenge Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts.
+type ChooserChallenge struct {
+	// Accounts Active tenant accounts the signed-in user may choose from.
+	Accounts []ChooserAccount `json:"accounts"`
+
+	// ChooserTicket Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`.
+	ChooserTicket string `json:"chooser_ticket"`
+
+	// ExpiresAt UTC RFC 3339 timestamp when `chooser_ticket` expires.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// ExpiresIn Chooser ticket lifetime in seconds (`300`).
+	ExpiresIn int64 `json:"expires_in"`
 }
 
 // Computer Projection of table `computers` (secret and tenant columns never returned).
@@ -353,6 +387,13 @@ type PushToken struct {
 	UserId    *string    `json:"user_id,omitempty"`
 }
 
+// RefreshSessionRequest Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie.
+type RefreshSessionRequest struct {
+	// RefreshToken Opaque rotating refresh token issued by a prior login or refresh response.
+	RefreshToken         *string        `json:"refresh_token,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
 // RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
 type RegistryPlugin struct {
 	Description *string `json:"description,omitempty"`
@@ -392,8 +433,42 @@ type Run struct {
 // ScimResource ScimResource: fields are completed by the owning ticket before code (rule 18).
 type ScimResource map[string]any
 
-// Session Session: fields are completed by the owning ticket before code (rule 18).
-type Session map[string]any
+// Session Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token.
+type Session struct {
+	// AccessToken Signed 15-minute EdDSA access JWT (`Bearer` credential).
+	AccessToken *string `json:"access_token,omitempty"`
+
+	// AccountId Canonical active tenant account ULID (`acct` claim in the access JWT).
+	AccountId *string `json:"account_id,omitempty"`
+
+	// AccountSlug Active tenant account slug (e.g. `acme`).
+	AccountSlug *string `json:"account_slug,omitempty"`
+
+	// DisplayName Optional human-readable display name.
+	DisplayName *string `json:"display_name,omitempty"`
+
+	// Email Authenticated user e-mail address.
+	Email *openapi_types.Email `json:"email,omitempty"`
+
+	// ExpiresAt UTC RFC 3339 timestamp when `access_token` expires.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExpiresIn Access token lifetime in seconds (`900`).
+	ExpiresIn *int64 `json:"expires_in,omitempty"`
+
+	// RefreshToken Rotating opaque refresh token stored SHA-256 hashed in `sessions`.
+	RefreshToken *string `json:"refresh_token,omitempty"`
+
+	// SessionId Canonical session ULID (`sid` claim in the access JWT).
+	SessionId *string `json:"session_id,omitempty"`
+
+	// TokenType HTTP Authorization scheme (`Bearer`).
+	TokenType *string `json:"token_type,omitempty"`
+
+	// UserId Canonical user ULID.
+	UserId               *string        `json:"user_id,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
 
 // SignInRequest Projection of table `sign_in_requests` (secret and tenant columns never returned).
 type SignInRequest struct {
@@ -600,12 +675,36 @@ type LogoutParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// RefreshSessionJSONBody defines body for RefreshSession for application/json ContentType.
-type RefreshSessionJSONBody map[string]any
-
 // RefreshSessionParams defines parameters for RefreshSession.
 type RefreshSessionParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// SsoCallbackParams defines parameters for SsoCallback.
+type SsoCallbackParams struct {
+	// Code OAuth 2.0 authorization code issued by the identity provider.
+	Code *string `form:"code,omitempty" json:"code,omitempty"`
+
+	// State Single-use opaque state token issued by `ssoStart`.
+	State *string `form:"state,omitempty" json:"state,omitempty"`
+
+	// Error Optional OAuth 2.0 error code returned by the identity provider.
+	Error *string `form:"error,omitempty" json:"error,omitempty"`
+
+	// ErrorDescription Optional OAuth 2.0 error description returned by the identity provider.
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
+}
+
+// SsoStartParams defines parameters for SsoStart.
+type SsoStartParams struct {
+	// Idp Configured OIDC identity provider slug (e.g. `fake`, `okta`, `entra`).
+	Idp *string `form:"idp,omitempty" json:"idp,omitempty"`
+
+	// ReturnTo Allowlisted redirect URI or post-login URL registered in the provider's `redirect_uris`.
+	ReturnTo *string `form:"return_to,omitempty" json:"return_to,omitempty"`
+
+	// LoginHint Optional OIDC `login_hint` (such as user e-mail) forwarded to the IdP authorization endpoint.
+	LoginHint *string `form:"login_hint,omitempty" json:"login_hint,omitempty"`
 }
 
 // CreateCheckoutJSONBody defines body for CreateCheckout for application/json ContentType.
@@ -1432,7 +1531,7 @@ type LoginJSONRequestBody LoginJSONBody
 type LogoutJSONRequestBody LogoutJSONBody
 
 // RefreshSessionJSONRequestBody defines body for RefreshSession for application/json ContentType.
-type RefreshSessionJSONRequestBody RefreshSessionJSONBody
+type RefreshSessionJSONRequestBody = RefreshSessionRequest
 
 // CreateCheckoutJSONRequestBody defines body for CreateCheckout for application/json ContentType.
 type CreateCheckoutJSONRequestBody CreateCheckoutJSONBody
@@ -1655,6 +1754,292 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for RefreshSessionRequest. Returns the specified
+// element and whether it was found
+func (a RefreshSessionRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for RefreshSessionRequest
+func (a *RefreshSessionRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for RefreshSessionRequest to handle AdditionalProperties
+func (a *RefreshSessionRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["refresh_token"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RefreshToken)
+		if err != nil {
+			return fmt.Errorf("error reading 'refresh_token': %w", err)
+		}
+		delete(object, "refresh_token")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for RefreshSessionRequest to handle AdditionalProperties
+func (a RefreshSessionRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.RefreshToken != nil {
+		object["refresh_token"], err = runtime.JSONMarshal(a.RefreshToken)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'refresh_token': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for Session. Returns the specified
+// element and whether it was found
+func (a Session) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for Session
+func (a *Session) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for Session to handle AdditionalProperties
+func (a *Session) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["access_token"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.AccessToken)
+		if err != nil {
+			return fmt.Errorf("error reading 'access_token': %w", err)
+		}
+		delete(object, "access_token")
+	}
+
+	if raw, found := object["account_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.AccountId)
+		if err != nil {
+			return fmt.Errorf("error reading 'account_id': %w", err)
+		}
+		delete(object, "account_id")
+	}
+
+	if raw, found := object["account_slug"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.AccountSlug)
+		if err != nil {
+			return fmt.Errorf("error reading 'account_slug': %w", err)
+		}
+		delete(object, "account_slug")
+	}
+
+	if raw, found := object["display_name"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DisplayName)
+		if err != nil {
+			return fmt.Errorf("error reading 'display_name': %w", err)
+		}
+		delete(object, "display_name")
+	}
+
+	if raw, found := object["email"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Email)
+		if err != nil {
+			return fmt.Errorf("error reading 'email': %w", err)
+		}
+		delete(object, "email")
+	}
+
+	if raw, found := object["expires_at"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("error reading 'expires_at': %w", err)
+		}
+		delete(object, "expires_at")
+	}
+
+	if raw, found := object["expires_in"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ExpiresIn)
+		if err != nil {
+			return fmt.Errorf("error reading 'expires_in': %w", err)
+		}
+		delete(object, "expires_in")
+	}
+
+	if raw, found := object["refresh_token"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RefreshToken)
+		if err != nil {
+			return fmt.Errorf("error reading 'refresh_token': %w", err)
+		}
+		delete(object, "refresh_token")
+	}
+
+	if raw, found := object["session_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SessionId)
+		if err != nil {
+			return fmt.Errorf("error reading 'session_id': %w", err)
+		}
+		delete(object, "session_id")
+	}
+
+	if raw, found := object["token_type"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.TokenType)
+		if err != nil {
+			return fmt.Errorf("error reading 'token_type': %w", err)
+		}
+		delete(object, "token_type")
+	}
+
+	if raw, found := object["user_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.UserId)
+		if err != nil {
+			return fmt.Errorf("error reading 'user_id': %w", err)
+		}
+		delete(object, "user_id")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for Session to handle AdditionalProperties
+func (a Session) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.AccessToken != nil {
+		object["access_token"], err = runtime.JSONMarshal(a.AccessToken)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'access_token': %w", err)
+		}
+	}
+
+	if a.AccountId != nil {
+		object["account_id"], err = runtime.JSONMarshal(a.AccountId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'account_id': %w", err)
+		}
+	}
+
+	if a.AccountSlug != nil {
+		object["account_slug"], err = runtime.JSONMarshal(a.AccountSlug)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'account_slug': %w", err)
+		}
+	}
+
+	if a.DisplayName != nil {
+		object["display_name"], err = runtime.JSONMarshal(a.DisplayName)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'display_name': %w", err)
+		}
+	}
+
+	if a.Email != nil {
+		object["email"], err = runtime.JSONMarshal(a.Email)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'email': %w", err)
+		}
+	}
+
+	if a.ExpiresAt != nil {
+		object["expires_at"], err = runtime.JSONMarshal(a.ExpiresAt)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expires_at': %w", err)
+		}
+	}
+
+	if a.ExpiresIn != nil {
+		object["expires_in"], err = runtime.JSONMarshal(a.ExpiresIn)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'expires_in': %w", err)
+		}
+	}
+
+	if a.RefreshToken != nil {
+		object["refresh_token"], err = runtime.JSONMarshal(a.RefreshToken)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'refresh_token': %w", err)
+		}
+	}
+
+	if a.SessionId != nil {
+		object["session_id"], err = runtime.JSONMarshal(a.SessionId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'session_id': %w", err)
+		}
+	}
+
+	if a.TokenType != nil {
+		object["token_type"], err = runtime.JSONMarshal(a.TokenType)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'token_type': %w", err)
+		}
+	}
+
+	if a.UserId != nil {
+		object["user_id"], err = runtime.JSONMarshal(a.UserId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'user_id': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -1927,12 +2312,30 @@ type ClientInterface interface {
 
 	// RefreshSessionWithBody Refresh session
 	//
+	// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+	// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+	// access JWT and a newly rotated refresh token.
+	//
+	// - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+	//   atomically on every use.
+	// - Replaying an already-rotated or revoked refresh token revokes the
+	//   user's active sessions in that account and returns `401 invalid_credentials`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/auth/refresh (the `RefreshSession` operationId).
 	RefreshSessionWithBody(ctx context.Context, params *RefreshSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RefreshSession Refresh session
+	//
+	// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+	// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+	// access JWT and a newly rotated refresh token.
+	//
+	// - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+	//   atomically on every use.
+	// - Replaying an already-rotated or revoked refresh token revokes the
+	//   user's active sessions in that account and returns `401 invalid_credentials`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1941,13 +2344,38 @@ type ClientInterface interface {
 
 	// SsoCallback Sso callback
 	//
+	// Completes an OIDC browser sign-in flow through `ssokit`
+	// (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+	//
+	// - Consumes single-use state atomically; missing, expired, or reused state
+	//   returns `401 invalid_state`.
+	// - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+	//   `invalid_token`) answers with the same `401 invalid_credentials` body
+	//   and never logs tokens or e-mail addresses.
+	// - Matching a single active account issues a 15-minute EdDSA access JWT and
+	//   rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+	//   the validated `return_to` URL with an `HttpOnly` refresh cookie).
+	// - Matching multiple active accounts returns `202` with a signed 5-minute
+	//   chooser ticket (`ChooserChallenge`).
+	//
 	// Corresponds with GET /api/v1/auth/sso/callback (the `SsoCallback` operationId).
-	SsoCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	SsoCallback(ctx context.Context, params *SsoCallbackParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SsoStart Sso start
 	//
+	// Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+	// validating `return_to` strictly against the configured provider's
+	// `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+	// `sso_states`, and responding with `302 Found` to the identity provider's
+	// authorization endpoint.
+	//
+	// - `return_to` values not present on the provider allowlist return
+	//   `422 validation_failed` with `pointer: "/return_to"`.
+	// - Unknown or disabled providers, or discovery failures, return
+	//   `503 upstream_unavailable`.
+	//
 	// Corresponds with GET /api/v1/auth/sso/start (the `SsoStart` operationId).
-	SsoStart(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	SsoStart(ctx context.Context, params *SsoStartParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetBalance Get balance
 	//
@@ -3861,6 +4289,15 @@ func (c *Client) Logout(ctx context.Context, params *LogoutParams, body LogoutJS
 
 // RefreshSessionWithBody Refresh session
 //
+// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+// access JWT and a newly rotated refresh token.
+//
+//   - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+//     atomically on every use.
+//   - Replaying an already-rotated or revoked refresh token revokes the
+//     user's active sessions in that account and returns `401 invalid_credentials`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/auth/refresh (the `RefreshSession` operationId).
@@ -3877,6 +4314,15 @@ func (c *Client) RefreshSessionWithBody(ctx context.Context, params *RefreshSess
 }
 
 // RefreshSession Refresh session
+//
+// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+// access JWT and a newly rotated refresh token.
+//
+//   - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+//     atomically on every use.
+//   - Replaying an already-rotated or revoked refresh token revokes the
+//     user's active sessions in that account and returns `401 invalid_credentials`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3895,9 +4341,23 @@ func (c *Client) RefreshSession(ctx context.Context, params *RefreshSessionParam
 
 // SsoCallback Sso callback
 //
+// Completes an OIDC browser sign-in flow through `ssokit`
+// (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+//
+//   - Consumes single-use state atomically; missing, expired, or reused state
+//     returns `401 invalid_state`.
+//   - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+//     `invalid_token`) answers with the same `401 invalid_credentials` body
+//     and never logs tokens or e-mail addresses.
+//   - Matching a single active account issues a 15-minute EdDSA access JWT and
+//     rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+//     the validated `return_to` URL with an `HttpOnly` refresh cookie).
+//   - Matching multiple active accounts returns `202` with a signed 5-minute
+//     chooser ticket (`ChooserChallenge`).
+//
 // Corresponds with GET /api/v1/auth/sso/callback (the `SsoCallback` operationId).
-func (c *Client) SsoCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSsoCallbackRequest(c.Server)
+func (c *Client) SsoCallback(ctx context.Context, params *SsoCallbackParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSsoCallbackRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3910,9 +4370,20 @@ func (c *Client) SsoCallback(ctx context.Context, reqEditors ...RequestEditorFn)
 
 // SsoStart Sso start
 //
+// Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+// validating `return_to` strictly against the configured provider's
+// `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+// `sso_states`, and responding with `302 Found` to the identity provider's
+// authorization endpoint.
+//
+//   - `return_to` values not present on the provider allowlist return
+//     `422 validation_failed` with `pointer: "/return_to"`.
+//   - Unknown or disabled providers, or discovery failures, return
+//     `503 upstream_unavailable`.
+//
 // Corresponds with GET /api/v1/auth/sso/start (the `SsoStart` operationId).
-func (c *Client) SsoStart(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewSsoStartRequest(c.Server)
+func (c *Client) SsoStart(ctx context.Context, params *SsoStartParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSsoStartRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -8725,7 +9196,7 @@ func NewRefreshSessionRequestWithBody(server string, params *RefreshSessionParam
 }
 
 // NewSsoCallbackRequest constructs an http.Request for the SsoCallback method
-func NewSsoCallbackRequest(server string) (*http.Request, error) {
+func NewSsoCallbackRequest(server string, params *SsoCallbackParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -8743,6 +9214,69 @@ func NewSsoCallbackRequest(server string) (*http.Request, error) {
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Code != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "code", *params.Code, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.State != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "state", *params.State, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Error != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "error", *params.Error, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "error_description", *params.ErrorDescription, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -8752,7 +9286,7 @@ func NewSsoCallbackRequest(server string) (*http.Request, error) {
 }
 
 // NewSsoStartRequest constructs an http.Request for the SsoStart method
-func NewSsoStartRequest(server string) (*http.Request, error) {
+func NewSsoStartRequest(server string, params *SsoStartParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -8768,6 +9302,57 @@ func NewSsoStartRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Idp != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "idp", *params.Idp, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ReturnTo != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "return_to", *params.ReturnTo, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uri"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.LoginHint != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "login_hint", *params.LoginHint, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -16646,12 +17231,30 @@ type ClientWithResponsesInterface interface {
 
 	// RefreshSessionWithBodyWithResponse Refresh session
 	//
+	// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+	// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+	// access JWT and a newly rotated refresh token.
+	//
+	// - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+	//   atomically on every use.
+	// - Replaying an already-rotated or revoked refresh token revokes the
+	//   user's active sessions in that account and returns `401 invalid_credentials`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/auth/refresh (the `RefreshSession` operationId).
 	RefreshSessionWithBodyWithResponse(ctx context.Context, params *RefreshSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RefreshSessionResponse, error)
 
 	// RefreshSessionWithResponse Refresh session
+	//
+	// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+	// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+	// access JWT and a newly rotated refresh token.
+	//
+	// - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+	//   atomically on every use.
+	// - Replaying an already-rotated or revoked refresh token revokes the
+	//   user's active sessions in that account and returns `401 invalid_credentials`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16660,17 +17263,42 @@ type ClientWithResponsesInterface interface {
 
 	// SsoCallbackWithResponse Sso callback
 	//
+	// Completes an OIDC browser sign-in flow through `ssokit`
+	// (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+	//
+	// - Consumes single-use state atomically; missing, expired, or reused state
+	//   returns `401 invalid_state`.
+	// - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+	//   `invalid_token`) answers with the same `401 invalid_credentials` body
+	//   and never logs tokens or e-mail addresses.
+	// - Matching a single active account issues a 15-minute EdDSA access JWT and
+	//   rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+	//   the validated `return_to` URL with an `HttpOnly` refresh cookie).
+	// - Matching multiple active accounts returns `202` with a signed 5-minute
+	//   chooser ticket (`ChooserChallenge`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/auth/sso/callback (the `SsoCallback` operationId).
-	SsoCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*SsoCallbackResponse, error)
+	SsoCallbackWithResponse(ctx context.Context, params *SsoCallbackParams, reqEditors ...RequestEditorFn) (*SsoCallbackResponse, error)
 
 	// SsoStartWithResponse Sso start
+	//
+	// Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+	// validating `return_to` strictly against the configured provider's
+	// `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+	// `sso_states`, and responding with `302 Found` to the identity provider's
+	// authorization endpoint.
+	//
+	// - `return_to` values not present on the provider allowlist return
+	//   `422 validation_failed` with `pointer: "/return_to"`.
+	// - Unknown or disabled providers, or discovery failures, return
+	//   `503 upstream_unavailable`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/auth/sso/start (the `SsoStart` operationId).
-	SsoStartWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*SsoStartResponse, error)
+	SsoStartWithResponse(ctx context.Context, params *SsoStartParams, reqEditors ...RequestEditorFn) (*SsoStartResponse, error)
 
 	// GetBalanceWithResponse Get balance
 	//
@@ -20549,6 +21177,9 @@ func (r LogoutResponse) ContentType() string {
 
 // RefreshSessionResponse200Headers the declared response headers of an HTTP 200 response for RefreshSession
 type RefreshSessionResponse200Headers struct {
+	CacheControl        *string
+	SetCookie           *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -20654,8 +21285,28 @@ func (r RefreshSessionResponse) ContentType() string {
 
 // SsoCallbackResponse200Headers the declared response headers of an HTTP 200 response for SsoCallback
 type SsoCallbackResponse200Headers struct {
+	CacheControl        *string
+	SetCookie           *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
+}
+
+// SsoCallbackResponse202Headers the declared response headers of an HTTP 202 response for SsoCallback
+type SsoCallbackResponse202Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+// SsoCallbackResponse302Headers the declared response headers of an HTTP 302 response for SsoCallback
+type SsoCallbackResponse302Headers struct {
+	CacheControl *string
+	Location     *string
+	SetCookie    *string
+	XHugoCommit  *string
+	XHugoVersion *string
 }
 
 type SsoCallbackResponse struct {
@@ -20663,6 +21314,8 @@ type SsoCallbackResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Session
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *ChooserChallenge
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -20681,11 +21334,20 @@ type SsoCallbackResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *SsoCallbackResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *SsoCallbackResponse202Headers
+	// Headers302 the parsed response headers for an HTTP 302 response
+	Headers302 *SsoCallbackResponse302Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r SsoCallbackResponse) GetJSON200() *Session {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r SsoCallbackResponse) GetJSON202() *ChooserChallenge {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -20759,8 +21421,18 @@ func (r SsoCallbackResponse) ContentType() string {
 
 // SsoStartResponse200Headers the declared response headers of an HTTP 200 response for SsoStart
 type SsoStartResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
+}
+
+// SsoStartResponse302Headers the declared response headers of an HTTP 302 response for SsoStart
+type SsoStartResponse302Headers struct {
+	CacheControl *string
+	Location     *string
+	XHugoCommit  *string
+	XHugoVersion *string
 }
 
 type SsoStartResponse struct {
@@ -20786,6 +21458,8 @@ type SsoStartResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *SsoStartResponse200Headers
+	// Headers302 the parsed response headers for an HTTP 302 response
+	Headers302 *SsoStartResponse302Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -36866,6 +37540,15 @@ func (c *ClientWithResponses) LogoutWithResponse(ctx context.Context, params *Lo
 
 // RefreshSessionWithBodyWithResponse Refresh session
 //
+// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+// access JWT and a newly rotated refresh token.
+//
+//   - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+//     atomically on every use.
+//   - Replaying an already-rotated or revoked refresh token revokes the
+//     user's active sessions in that account and returns `401 invalid_credentials`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/auth/refresh (the `RefreshSession` operationId).
@@ -36878,6 +37561,15 @@ func (c *ClientWithResponses) RefreshSessionWithBodyWithResponse(ctx context.Con
 }
 
 // RefreshSessionWithResponse Refresh session
+//
+// Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+// or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+// access JWT and a newly rotated refresh token.
+//
+//   - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+//     atomically on every use.
+//   - Replaying an already-rotated or revoked refresh token revokes the
+//     user's active sessions in that account and returns `401 invalid_credentials`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -36892,11 +37584,25 @@ func (c *ClientWithResponses) RefreshSessionWithResponse(ctx context.Context, pa
 
 // SsoCallbackWithResponse Sso callback
 //
+// Completes an OIDC browser sign-in flow through `ssokit`
+// (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+//
+//   - Consumes single-use state atomically; missing, expired, or reused state
+//     returns `401 invalid_state`.
+//   - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+//     `invalid_token`) answers with the same `401 invalid_credentials` body
+//     and never logs tokens or e-mail addresses.
+//   - Matching a single active account issues a 15-minute EdDSA access JWT and
+//     rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+//     the validated `return_to` URL with an `HttpOnly` refresh cookie).
+//   - Matching multiple active accounts returns `202` with a signed 5-minute
+//     chooser ticket (`ChooserChallenge`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/auth/sso/callback (the `SsoCallback` operationId).
-func (c *ClientWithResponses) SsoCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*SsoCallbackResponse, error) {
-	rsp, err := c.SsoCallback(ctx, reqEditors...)
+func (c *ClientWithResponses) SsoCallbackWithResponse(ctx context.Context, params *SsoCallbackParams, reqEditors ...RequestEditorFn) (*SsoCallbackResponse, error) {
+	rsp, err := c.SsoCallback(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -36905,11 +37611,22 @@ func (c *ClientWithResponses) SsoCallbackWithResponse(ctx context.Context, reqEd
 
 // SsoStartWithResponse Sso start
 //
+// Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+// validating `return_to` strictly against the configured provider's
+// `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+// `sso_states`, and responding with `302 Found` to the identity provider's
+// authorization endpoint.
+//
+//   - `return_to` values not present on the provider allowlist return
+//     `422 validation_failed` with `pointer: "/return_to"`.
+//   - Unknown or disabled providers, or discovery failures, return
+//     `503 upstream_unavailable`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/auth/sso/start (the `SsoStart` operationId).
-func (c *ClientWithResponses) SsoStartWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*SsoStartResponse, error) {
-	rsp, err := c.SsoStart(ctx, reqEditors...)
+func (c *ClientWithResponses) SsoStartWithResponse(ctx context.Context, params *SsoStartParams, reqEditors ...RequestEditorFn) (*SsoStartResponse, error) {
+	rsp, err := c.SsoStart(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -42060,6 +42777,27 @@ func ParseRefreshSessionResponse(rsp *http.Response) (*RefreshSessionResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers RefreshSessionResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Set-Cookie"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Set-Cookie", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.SetCookie = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -42100,6 +42838,16 @@ func ParseSsoCallbackResponse(rsp *http.Response) (*SsoCallbackResponse, error) 
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest ChooserChallenge
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
+	case rsp.StatusCode == 302:
+		break // No content-type
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -42162,6 +42910,27 @@ func ParseSsoCallbackResponse(rsp *http.Response) (*SsoCallbackResponse, error) 
 	switch {
 	case rsp.StatusCode == 200:
 		var headers SsoCallbackResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Set-Cookie"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Set-Cookie", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.SetCookie = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -42177,6 +42946,75 @@ func ParseSsoCallbackResponse(rsp *http.Response) (*SsoCallbackResponse, error) 
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers SsoCallbackResponse202Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
+	case rsp.StatusCode == 302:
+		var headers SsoCallbackResponse302Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		if values := rsp.Header.Values("Set-Cookie"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Set-Cookie", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.SetCookie = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		response.Headers302 = &headers
 	}
 
 	return response, nil
@@ -42202,6 +43040,9 @@ func ParseSsoStartResponse(rsp *http.Response) (*SsoStartResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case rsp.StatusCode == 302:
+		break // No content-type
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -42264,6 +43105,20 @@ func ParseSsoStartResponse(rsp *http.Response) (*SsoStartResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers SsoStartResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -42279,6 +43134,37 @@ func ParseSsoStartResponse(rsp *http.Response) (*SsoStartResponse, error) {
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 302:
+		var headers SsoStartResponse302Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		response.Headers302 = &headers
 	}
 
 	return response, nil
@@ -57422,10 +58308,10 @@ type ServerInterface interface {
 	RefreshSession(w http.ResponseWriter, r *http.Request, params RefreshSessionParams)
 	// SsoCallback Sso callback
 	// (GET /api/v1/auth/sso/callback)
-	SsoCallback(w http.ResponseWriter, r *http.Request)
+	SsoCallback(w http.ResponseWriter, r *http.Request, params SsoCallbackParams)
 	// SsoStart Sso start
 	// (GET /api/v1/auth/sso/start)
-	SsoStart(w http.ResponseWriter, r *http.Request)
+	SsoStart(w http.ResponseWriter, r *http.Request, params SsoStartParams)
 	// GetBalance Get balance
 	// (GET /api/v1/billing/balance)
 	GetBalance(w http.ResponseWriter, r *http.Request)
@@ -57985,13 +58871,13 @@ func (_ Unimplemented) RefreshSession(w http.ResponseWriter, r *http.Request, pa
 
 // SsoCallback Sso callback
 // (GET /api/v1/auth/sso/callback)
-func (_ Unimplemented) SsoCallback(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) SsoCallback(w http.ResponseWriter, r *http.Request, params SsoCallbackParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
 // SsoStart Sso start
 // (GET /api/v1/auth/sso/start)
-func (_ Unimplemented) SsoStart(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) SsoStart(w http.ResponseWriter, r *http.Request, params SsoStartParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -59821,8 +60707,66 @@ func (siw *ServerInterfaceWrapper) RefreshSession(w http.ResponseWriter, r *http
 // SsoCallback operation middleware
 func (siw *ServerInterfaceWrapper) SsoCallback(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SsoCallbackParams
+
+	// ------------- Optional query parameter "code" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "code", r.URL.Query(), &params.Code, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "code"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "code", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "error" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "error", r.URL.Query(), &params.Error, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "error"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "error", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "error_description" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "error_description", r.URL.Query(), &params.ErrorDescription, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "error_description"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "error_description", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SsoCallback(w, r)
+		siw.Handler.SsoCallback(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -59835,8 +60779,53 @@ func (siw *ServerInterfaceWrapper) SsoCallback(w http.ResponseWriter, r *http.Re
 // SsoStart operation middleware
 func (siw *ServerInterfaceWrapper) SsoStart(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SsoStartParams
+
+	// ------------- Optional query parameter "idp" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "idp", r.URL.Query(), &params.Idp, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "idp"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "idp", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "return_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "return_to", r.URL.Query(), &params.ReturnTo, runtime.BindQueryParameterOptions{Type: "string", Format: "uri"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "return_to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "return_to", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "login_hint" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "login_hint", r.URL.Query(), &params.LoginHint, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "login_hint"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "login_hint", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SsoStart(w, r)
+		siw.Handler.SsoStart(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -70327,6 +71316,9 @@ type RefreshSessionResponseObject interface {
 }
 
 type RefreshSession200ResponseHeaders struct {
+	CacheControl        *string
+	SetCookie           *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -70343,6 +71335,33 @@ func (response RefreshSession200JSONResponse) VisitRefreshSessionResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -70495,6 +71514,7 @@ func (response RefreshSession503ApplicationProblemPlusJSONResponse) VisitRefresh
 }
 
 type SsoCallbackRequestObject struct {
+	Params SsoCallbackParams
 }
 
 type SsoCallbackResponseObject interface {
@@ -70502,6 +71522,9 @@ type SsoCallbackResponseObject interface {
 }
 
 type SsoCallback200ResponseHeaders struct {
+	CacheControl        *string
+	SetCookie           *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -70518,6 +71541,33 @@ func (response SsoCallback200JSONResponse) VisitSsoCallbackResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -70539,6 +71589,128 @@ func (response SsoCallback200JSONResponse) VisitSsoCallbackResponse(w http.Respo
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+type SsoCallback202ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type SsoCallback202JSONResponse struct {
+	Body    ChooserChallenge
+	Headers SsoCallback202ResponseHeaders
+}
+
+func (response SsoCallback202JSONResponse) VisitSsoCallbackResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SsoCallback302ResponseHeaders struct {
+	CacheControl *string
+	Location     *string
+	SetCookie    *string
+	XHugoCommit  *string
+	XHugoVersion *string
+}
+
+type SsoCallback302Response struct {
+	Headers SsoCallback302ResponseHeaders
+}
+
+func (response SsoCallback302Response) VisitSsoCallbackResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri"})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	if response.Headers.SetCookie != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Set-Cookie", *response.Headers.SetCookie, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Set-Cookie: %w", err)
+			}
+			w.Header().Set("Set-Cookie", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
 }
 
 type SsoCallback400ApplicationProblemPlusJSONResponse struct {
@@ -70670,6 +71842,7 @@ func (response SsoCallback503ApplicationProblemPlusJSONResponse) VisitSsoCallbac
 }
 
 type SsoStartRequestObject struct {
+	Params SsoStartParams
 }
 
 type SsoStartResponseObject interface {
@@ -70677,6 +71850,8 @@ type SsoStartResponseObject interface {
 }
 
 type SsoStart200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -70693,6 +71868,24 @@ func (response SsoStart200JSONResponse) VisitSsoStartResponse(w http.ResponseWri
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -70714,6 +71907,58 @@ func (response SsoStart200JSONResponse) VisitSsoStartResponse(w http.ResponseWri
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+type SsoStart302ResponseHeaders struct {
+	CacheControl *string
+	Location     *string
+	XHugoCommit  *string
+	XHugoVersion *string
+}
+
+type SsoStart302Response struct {
+	Headers SsoStart302ResponseHeaders
+}
+
+func (response SsoStart302Response) VisitSsoStartResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Location != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri"})
+			if err != nil {
+				return fmt.Errorf("error styling response header Location: %w", err)
+			}
+			w.Header().Set("Location", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
 }
 
 type SsoStart400ApplicationProblemPlusJSONResponse struct {
@@ -98728,8 +99973,10 @@ func (sh *strictHandler) RefreshSession(w http.ResponseWriter, r *http.Request, 
 }
 
 // SsoCallback operation middleware
-func (sh *strictHandler) SsoCallback(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) SsoCallback(w http.ResponseWriter, r *http.Request, params SsoCallbackParams) {
 	var request SsoCallbackRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.SsoCallback(ctx, request.(SsoCallbackRequestObject))
@@ -98752,8 +99999,10 @@ func (sh *strictHandler) SsoCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // SsoStart operation middleware
-func (sh *strictHandler) SsoStart(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) SsoStart(w http.ResponseWriter, r *http.Request, params SsoStartParams) {
 	var request SsoStartRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.SsoStart(ctx, request.(SsoStartRequestObject))
@@ -102984,220 +104233,261 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

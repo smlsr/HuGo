@@ -11,7 +11,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Sso start */
+        /**
+         * Sso start
+         * @description Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+         *     validating `return_to` strictly against the configured provider's
+         *     `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+         *     `sso_states`, and responding with `302 Found` to the identity provider's
+         *     authorization endpoint.
+         *
+         *     - `return_to` values not present on the provider allowlist return
+         *       `422 validation_failed` with `pointer: "/return_to"`.
+         *     - Unknown or disabled providers, or discovery failures, return
+         *       `503 upstream_unavailable`.
+         */
         get: operations["ssoStart"];
         put?: never;
         post?: never;
@@ -28,7 +40,22 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Sso callback */
+        /**
+         * Sso callback
+         * @description Completes an OIDC browser sign-in flow through `ssokit`
+         *     (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+         *
+         *     - Consumes single-use state atomically; missing, expired, or reused state
+         *       returns `401 invalid_state`.
+         *     - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+         *       `invalid_token`) answers with the same `401 invalid_credentials` body
+         *       and never logs tokens or e-mail addresses.
+         *     - Matching a single active account issues a 15-minute EdDSA access JWT and
+         *       rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+         *       the validated `return_to` URL with an `HttpOnly` refresh cookie).
+         *     - Matching multiple active accounts returns `202` with a signed 5-minute
+         *       chooser ticket (`ChooserChallenge`).
+         */
         get: operations["ssoCallback"];
         put?: never;
         post?: never;
@@ -81,7 +108,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Refresh session */
+        /**
+         * Refresh session
+         * @description Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+         *     or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+         *     access JWT and a newly rotated refresh token.
+         *
+         *     - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+         *       atomically on every use.
+         *     - Replaying an already-rotated or revoked refresh token revokes the
+         *       user's active sessions in that account and returns `401 invalid_credentials`.
+         */
         post: operations["refreshSession"];
         delete?: never;
         options?: never;
@@ -2345,8 +2382,80 @@ export interface components {
             services: components["schemas"]["FleetServiceRow"][];
             runnerd: components["schemas"]["FleetServiceRow"][];
         };
-        /** @description Session: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token. */
         Session: {
+            /** @description Canonical session ULID (`sid` claim in the access JWT). */
+            session_id?: string;
+            /** @description Signed 15-minute EdDSA access JWT (`Bearer` credential). */
+            access_token?: string;
+            /** @description Rotating opaque refresh token stored SHA-256 hashed in `sessions`. */
+            refresh_token?: string;
+            /** @description HTTP Authorization scheme (`Bearer`). */
+            token_type?: string;
+            /**
+             * Format: int64
+             * @description Access token lifetime in seconds (`900`).
+             */
+            expires_in?: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when `access_token` expires.
+             */
+            expires_at?: string;
+            /** @description Canonical active tenant account ULID (`acct` claim in the access JWT). */
+            account_id?: string;
+            /** @description Active tenant account slug (e.g. `acme`). */
+            account_slug?: string;
+            /** @description Canonical user ULID. */
+            user_id?: string;
+            /**
+             * Format: email
+             * @description Authenticated user e-mail address.
+             */
+            email?: string;
+            /** @description Optional human-readable display name. */
+            display_name?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Candidate tenant account returned when an SSO identity matches multiple active accounts. */
+        ChooserAccount: {
+            /** @description Canonical tenant account ULID. */
+            account_id: string;
+            /** @description Tenant account slug (e.g. `acme`). */
+            account_slug?: string;
+            /** @description Canonical user ULID. */
+            user_id: string;
+            /**
+             * Format: email
+             * @description Authenticated user e-mail address.
+             */
+            email?: string;
+            /** @description Optional human-readable display name. */
+            display_name?: string;
+        };
+        /** @description Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts. */
+        ChooserChallenge: {
+            /** @description Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`. */
+            chooser_ticket: string;
+            /**
+             * Format: int64
+             * @description Chooser ticket lifetime in seconds (`300`).
+             */
+            expires_in: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when `chooser_ticket` expires.
+             */
+            expires_at: string;
+            /** @description Active tenant accounts the signed-in user may choose from. */
+            accounts: components["schemas"]["ChooserAccount"][];
+        };
+        /** @description Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie. */
+        RefreshSessionRequest: {
+            /** @description Opaque rotating refresh token issued by a prior login or refresh response. */
+            refresh_token?: string;
+        } & {
             [key: string]: unknown;
         };
         /** @description Projection of table `oidc_providers` (secret and tenant columns never returned). */
@@ -2885,24 +2994,57 @@ export type $defs = Record<string, never>;
 export interface operations {
     ssoStart: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Configured OIDC identity provider slug (e.g. `fake`, `okta`, `entra`).
+                 * @example fake
+                 */
+                idp?: string;
+                /**
+                 * @description Allowlisted redirect URI or post-login URL registered in the provider's `redirect_uris`.
+                 * @example https://hugo.localtest.me/
+                 */
+                return_to?: string;
+                /**
+                 * @description Optional OIDC `login_hint` (such as user e-mail) forwarded to the IdP authorization endpoint.
+                 * @example owner@acme.test
+                 */
+                login_hint?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description OK (retained for non-breaking schema compatibility; live browser flows redirect via `302`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache SSO redirects or session tokens. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
+            };
+            /** @description Redirect to the identity provider's OIDC authorization endpoint with PKCE S256, state, and nonce. */
+            302: {
+                headers: {
+                    /** @description Identity provider authorization URL. */
+                    Location?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -2916,24 +3058,75 @@ export interface operations {
     };
     ssoCallback: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description OAuth 2.0 authorization code issued by the identity provider.
+                 * @example auth_code_example
+                 */
+                code?: string;
+                /**
+                 * @description Single-use opaque state token issued by `ssoStart`.
+                 * @example state_token_example
+                 */
+                state?: string;
+                /** @description Optional OAuth 2.0 error code returned by the identity provider. */
+                error?: string;
+                /** @description Optional OAuth 2.0 error description returned by the identity provider. */
+                error_description?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Single-account SSO sign-in succeeded; returns the issued 15-minute access JWT and rotating refresh token. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description HttpOnly rotating refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
+            };
+            /** @description Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChooserChallenge"];
+                };
+            };
+            /** @description Browser redirect to the validated post-login `return_to` URL after setting the HttpOnly refresh cookie. */
+            302: {
+                headers: {
+                    /** @description Validated post-login destination URL. */
+                    Location?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description HttpOnly rotating refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -3036,22 +3229,24 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RefreshSessionRequest"];
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Refresh token rotated; returns a fresh 15-minute EdDSA access JWT and new refresh token. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description Rotated HttpOnly refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
             };
