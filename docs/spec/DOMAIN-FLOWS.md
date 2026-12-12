@@ -38,6 +38,8 @@ Event log (bot writer; per-device `seq`; batches of 500 or 1 MB; idempotent on `
 | Send message, answer approval | Forward, else command | 202 queued |
 | Live streams (run events while running, screen, terminal, teach, MCP test) | Forward | 503 `bot_offline` |
 
+- **Push token API (`internal/cloud/api/push/`, `API-PUSH`):** Implements `POST /api/v1/push/tokens` (`registerPushToken`) and `DELETE /api/v1/push/tokens/{tokenId}` (`deletePushToken`) (`x-status: implemented` in `api/openapi/paths/push.yaml`, wired into `hugo-cloud` via `cmd/hugo-cloud/wire.go`) over tenant-scoped `push_tokens` (`ports.PushTokenRepo`) with Casbin `x-authz: {obj: self, act: write}` enforcement (`owner`/`admin`/`member`/`viewer`/`approver` allow, `operator` 403 deny, cross-tenant or non-owner 404 with hash-chained refusal audit omitting target names), `Idempotency-Key` deduplication, write-only secret token hygiene (never returned in `PushToken`, logged in `api.api_push`, or written to command payloads), optional durable bot sync commands (`push.token.register`, `push.token.delete` via `ports.Commands.Enqueue`, or 503 `bot_offline` when forwarding without a connected bot), and bot-side command appliers + `hugod` local HTTP handlers (`appliers.go`). Contract cases live in `tests/plan/cases/api/push.yaml`.
+
 ## F5 Computers and failover (DESIGN §9)
 Computer states: `creating → running ↔ (stopped | paused) → gone`. Lazy desktop; idle sleep at 15 min unless `always_on`; one controller lease (bot, takeover or teach) with a fence. Placement: `host | companion | host_with_failover`. Lease: renew 15 s, expire 45 s, takeover sets `fence+1` and sends `bot.activate`; host does not grab back; stale-fence events rejected and runs marked `interrupted`.
 

@@ -90,6 +90,7 @@ export 'package:hugo_api/src/model/plugin_install.dart';
 export 'package:hugo_api/src/model/policy_rule.dart';
 export 'package:hugo_api/src/model/problem.dart';
 export 'package:hugo_api/src/model/push_token.dart';
+export 'package:hugo_api/src/model/register_push_token_request.dart';
 export 'package:hugo_api/src/model/registry_plugin.dart';
 export 'package:hugo_api/src/model/routine.dart';
 export 'package:hugo_api/src/model/run.dart';

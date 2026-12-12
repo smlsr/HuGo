@@ -43,6 +43,7 @@ import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/register_push_token_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
@@ -172,6 +173,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RegisterPushTokenRequest':
+          return RegisterPushTokenRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':

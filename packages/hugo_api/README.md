@@ -279,6 +279,7 @@ Class | Method | HTTP request | Description
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)

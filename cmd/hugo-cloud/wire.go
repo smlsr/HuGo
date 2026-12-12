@@ -6,6 +6,7 @@ import (
 
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/seed"
@@ -56,4 +57,5 @@ func init() {
 	register(vault.WireCloud)
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
+	register(apipush.WireApp)
 }

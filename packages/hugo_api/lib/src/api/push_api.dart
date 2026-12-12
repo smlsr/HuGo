@@ -11,6 +11,7 @@ import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/register_push_token_request.dart';
 
 class PushApi {
 
@@ -19,10 +20,10 @@ class PushApi {
   const PushApi(this._dio);
 
   /// Delete push token
-  /// 
+  /// Deletes a registered push notification token belonging to the authenticated caller in their active tenant account.  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: self, act: write}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - Addressing a token belonging to another tenant account (or another user)   returns &#x60;404 not_found&#x60; with zero existence leak and records a cross-tenant   refusal audit row omitting the target name. - Supports &#x60;Idempotency-Key&#x60; for safe retry replay. 
   ///
   /// Parameters:
-  /// * [tokenId] 
+  /// * [tokenId] - Push token record ULID to delete.
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -79,10 +80,10 @@ class PushApi {
   }
 
   /// Register push token
-  /// 
+  /// Registers a device push notification token (&#x60;apns&#x60;, &#x60;fcm&#x60;, or &#x60;web&#x60;) for the authenticated caller in their active tenant account (&#x60;push_tokens&#x60;).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: self, act: write}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - The secret &#x60;token&#x60; value is write-only: it is stored in &#x60;push_tokens&#x60;,   never returned in &#x60;PushToken&#x60;, and never logged or written to command or   event logs. - Re-registering the same token for the same &#x60;(account_id, user_id)&#x60; is   idempotent and returns the existing record; &#x60;Idempotency-Key&#x60; replays   the first non-5xx response for 24 hours. - When &#x60;device_id&#x60; is supplied, the cloud persists the token and enqueues   a durable &#x60;push.token.register&#x60; command for the paired bot device so   offline bots sync on reconnect. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [registerPushTokenRequest] - Push notification platform and device registration token.
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -94,7 +95,7 @@ class PushApi {
   /// Returns a [Future] containing a [Response] with a [PushToken] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<PushToken>> registerPushToken({ 
-    required Map<String, Object?> requestBody,
+    required RegisterPushTokenRequest registerPushTokenRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -131,7 +132,7 @@ class PushApi {
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(registerPushTokenRequest);
 
     } catch(error, stackTrace) {
       throw DioException(

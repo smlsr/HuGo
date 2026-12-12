@@ -1234,19 +1234,46 @@ components:
           format: date-time
     PushToken:
       type: object
-      description: Projection of table `push_tokens` (secret and tenant columns never returned).
+      description: Projection of table `push_tokens` (secret registration token and tenant `account_id` columns are never returned).
+      required:
+        - id
+        - user_id
+        - platform
+        - created_at
       properties:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical push token record ULID.
         user_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owner user ULID.
         platform:
           type: string
+          enum:
+            - apns
+            - fcm
+            - web
+          description: Push notification transport platform (`apns`, `fcm`, or `web`).
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the push token was registered.
+    RegisterPushTokenRequest:
+      type: object
+      description: Request payload for `POST /api/v1/push/tokens` registering a device push notification token for the authenticated caller.
+      properties:
+        platform:
+          type: string
+          description: Push notification transport platform (`apns`, `fcm`, or `web`).
+        token:
+          type: string
+          description: Device push notification token issued by APNs, FCM, or Web Push (write-only; never returned in API responses or logged).
+        device_id:
+          type: string
+          description: Optional paired bot device ULID to notify via the durable command log (`push.token.register`).
+      additionalProperties: true
     Plan:
       type: object
       description: Projection of table `plans` (secret and tenant columns never returned).

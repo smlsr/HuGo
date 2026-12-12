@@ -2070,7 +2070,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Register push token */
+        /**
+         * Register push token
+         * @description Registers a device push notification token (`apns`, `fcm`, or `web`) for
+         *     the authenticated caller in their active tenant account (`push_tokens`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: write}`)
+         *       in domain `acct:<account_id>`.
+         *     - The secret `token` value is write-only: it is stored in `push_tokens`,
+         *       never returned in `PushToken`, and never logged or written to command or
+         *       event logs.
+         *     - Re-registering the same token for the same `(account_id, user_id)` is
+         *       idempotent and returns the existing record; `Idempotency-Key` replays
+         *       the first non-5xx response for 24 hours.
+         *     - When `device_id` is supplied, the cloud persists the token and enqueues
+         *       a durable `push.token.register` command for the paired bot device so
+         *       offline bots sync on reconnect.
+         */
         post: operations["registerPushToken"];
         delete?: never;
         options?: never;
@@ -2088,7 +2104,18 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete push token */
+        /**
+         * Delete push token
+         * @description Deletes a registered push notification token belonging to the authenticated
+         *     caller in their active tenant account.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: write}`)
+         *       in domain `acct:<account_id>`.
+         *     - Addressing a token belonging to another tenant account (or another user)
+         *       returns `404 not_found` with zero existence leak and records a cross-tenant
+         *       refusal audit row omitting the target name.
+         *     - Supports `Idempotency-Key` for safe retry replay.
+         */
         delete: operations["deletePushToken"];
         options?: never;
         head?: never;
@@ -2694,13 +2721,33 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description Projection of table `push_tokens` (secret and tenant columns never returned). */
+        /** @description Projection of table `push_tokens` (secret registration token and tenant `account_id` columns are never returned). */
         PushToken: {
-            id?: string;
-            user_id?: string;
+            /** @description Canonical push token record ULID. */
+            id: string;
+            /** @description Owner user ULID. */
+            user_id: string;
+            /**
+             * @description Push notification transport platform (`apns`, `fcm`, or `web`).
+             * @enum {string}
+             */
+            platform: "apns" | "fcm" | "web";
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the push token was registered.
+             */
+            created_at: string;
+        };
+        /** @description Request payload for `POST /api/v1/push/tokens` registering a device push notification token for the authenticated caller. */
+        RegisterPushTokenRequest: {
+            /** @description Push notification transport platform (`apns`, `fcm`, or `web`). */
             platform?: string;
-            /** Format: date-time */
-            created_at?: string;
+            /** @description Device push notification token issued by APNs, FCM, or Web Push (write-only; never returned in API responses or logged). */
+            token?: string;
+            /** @description Optional paired bot device ULID to notify via the durable command log (`push.token.register`). */
+            device_id?: string;
+        } & {
+            [key: string]: unknown;
         };
         /** @description Projection of table `plans` (secret and tenant columns never returned). */
         Plan: {
@@ -8764,24 +8811,25 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Push notification platform and device registration token. */
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RegisterPushTokenRequest"];
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Push token registered */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache push registration metadata. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["PushToken"];
                 };
             };
@@ -8803,15 +8851,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Push token record ULID to delete.
+                 * @example 01J00000000000000000000101
+                 */
                 tokenId: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Deleted */
+            /** @description Push token deleted */
             204: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;

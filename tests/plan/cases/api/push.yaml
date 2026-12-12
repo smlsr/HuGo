@@ -1,0 +1,284 @@
+# API-PUSH contract cases for registerPushToken and deletePushToken
+# (api/openapi/paths/push.yaml, x-authz: {obj: self, act: write}).
+cases:
+  - id: push-register-allow-owner
+    name: Register push token allowed for acme owner (API-PUSH AC-1, AC-4)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-push-register-owner-1
+    body:
+      platform: web
+      token: seed-web-push-token-owner-acme-01
+    expected_status: 200
+    expected_json:
+      platform: web
+    validate_schema: true
+
+  - id: push-register-allow-admin
+    name: Register push token allowed for acme admin (API-PUSH AC-1)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: admin@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-push-register-admin-1
+    body:
+      platform: apns
+      token: seed-apns-push-token-admin-acme-01
+    expected_status: 200
+    expected_json:
+      platform: apns
+    validate_schema: true
+
+  - id: push-register-allow-member
+    name: Register push token allowed for acme member (API-PUSH AC-1)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: member@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-push-register-member-1
+    body:
+      platform: fcm
+      token: seed-fcm-push-token-member-acme-01
+    expected_status: 200
+    expected_json:
+      platform: fcm
+    validate_schema: true
+
+  - id: push-register-allow-viewer
+    name: Register push token allowed for acme viewer (API-PUSH AC-1)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: viewer@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-push-register-viewer-1
+    body:
+      platform: web
+      token: seed-web-push-token-viewer-acme-01
+    expected_status: 200
+    expected_json:
+      platform: web
+    validate_schema: true
+
+  - id: push-register-allow-approver
+    name: Register push token allowed for acme approver (API-PUSH AC-1)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: approver@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: api-push-register-approver-1
+    body:
+      platform: apns
+      token: seed-apns-push-token-approver-acme-01
+    expected_status: 200
+    expected_json:
+      platform: apns
+    validate_schema: true
+
+  - id: push-register-deny-operator
+    name: Register push token denied for platform operator without self:write (API-PUSH AC-4)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: operator
+    body:
+      platform: web
+      token: seed-web-push-token-operator-01
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: push-register-deny-anonymous
+    name: Register push token rejected for anonymous caller
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: anonymous
+    body:
+      platform: web
+      token: seed-web-push-token-anon-01
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+    validate_schema: true
+
+  - id: push-register-validation-error
+    name: Register push token returns 422 problem+json with JSON pointer on invalid platform (API-PUSH AC-2)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: owner@acme.test
+    account: acme
+    body:
+      platform: sms
+      token: seed-invalid-platform-token-01
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /platform
+    validate_schema: true
+
+  - id: push-register-cross-tenant-404
+    name: Register push token returns 404 when globex owner addresses acme tenant (API-PUSH AC-5)
+    operationId: registerPushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: POST
+    path: /api/v1/push/tokens
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    body:
+      platform: web
+      token: seed-cross-tenant-token-01
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: push-delete-allow-owner
+    name: Delete push token allowed for acme owner (API-PUSH AC-1, AC-4)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      tokenId: 01J00000000000000000000101
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: push-delete-allow-admin
+    name: Delete push token allowed for acme admin (API-PUSH AC-1)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      tokenId: 01J00000000000000000000102
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: push-delete-allow-member
+    name: Delete push token allowed for acme member (API-PUSH AC-1)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: member@acme.test
+    account: acme
+    path_params:
+      tokenId: 01J00000000000000000000103
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: push-delete-allow-viewer
+    name: Delete push token allowed for acme viewer (API-PUSH AC-1)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      tokenId: 01J00000000000000000000104
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: push-delete-allow-approver
+    name: Delete push token allowed for acme approver (API-PUSH AC-1)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: approver@acme.test
+    account: acme
+    path_params:
+      tokenId: 01J00000000000000000000105
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: push-delete-deny-operator
+    name: Delete push token denied for platform operator without self:write (API-PUSH AC-4)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: operator
+    path_params:
+      tokenId: 01J00000000000000000000101
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: push-delete-deny-anonymous
+    name: Delete push token rejected for anonymous caller
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: anonymous
+    path_params:
+      tokenId: 01J00000000000000000000101
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+    validate_schema: true
+
+  - id: push-delete-cross-tenant-404
+    name: Delete push token returns 404 when globex owner addresses acme tenant (API-PUSH AC-5)
+    operationId: deletePushToken
+    area: push
+    tags: [push, API-PUSH]
+    method: DELETE
+    path: /api/v1/push/tokens/{tokenId}
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    path_params:
+      tokenId: 01J00000000000000000000101
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
