@@ -28,6 +28,10 @@ const (
 
 	// DefaultWellKnownTTL bounds how long a .well-known discovery stays cached.
 	DefaultWellKnownTTL = 15 * time.Minute
+
+	// MaxWellKnownCandidatesPerProbe bounds how many endpoints a single untrusted
+	// .well-known document or Link header can force the detector to validate.
+	MaxWellKnownCandidatesPerProbe = 32
 )
 
 // WellKnownProbePaths enumerates the canonical well-known paths probed in order.
@@ -147,8 +151,11 @@ func (w *WellKnownDetector) DetectDetailed(ctx context.Context, domain string) (
 		return nil, nil, err
 	}
 	if !w.cfg.AllowPrivateForTest {
-		if err := CheckHostSSRF(ctx, normDomain, w.cfg.IPResolver); err != nil {
-			return nil, nil, err
+		targetCtx, targetCancel := context.WithTimeout(ctx, w.cfg.Timeout)
+		ssrfErr := CheckHostSSRF(targetCtx, normDomain, w.cfg.IPResolver)
+		targetCancel()
+		if ssrfErr != nil {
+			return nil, nil, ssrfErr
 		}
 	}
 
@@ -257,17 +264,24 @@ func (w *WellKnownDetector) clientForDomain(domain string) *http.Client {
 				return fmt.Errorf("%w: redirect path %q escaped domain %q", ErrCrossOriginRejected, req.URL.Path, domain)
 			}
 			// Any redirect away from the local test double is subjected to full
-			// production HTTPS + SSRF + origin-binding checks!
-			if _, err := ValidateEndpointURL(req.Context(), req.URL.String(), URLValidationOptions{
+			// production HTTPS + literal SSRF + origin-binding checks BEFORE any
+			// DNS lookup so cross-origin redirects never trigger outbound DNS queries.
+			parsed, err := ValidateEndpointURL(req.Context(), req.URL.String(), URLValidationOptions{
 				AllowInsecureHTTP:   false,
 				AllowPrivateForTest: false,
-				IPResolver:          w.cfg.IPResolver,
-			}); err != nil {
+				IPResolver:          nil,
+			})
+			if err != nil {
 				return err
 			}
-			bound, _ := IsOriginBound(domain, req.URL.String())
-			if !bound && (w.cfg.OriginOracle == nil || !w.cfg.OriginOracle.IsSignedEndpointForDomain(req.Context(), domain, req.URL.String())) {
+			bound, _ := IsOriginBound(domain, parsed.String())
+			if !bound && (w.cfg.OriginOracle == nil || !w.cfg.OriginOracle.IsSignedEndpointForDomain(req.Context(), domain, parsed.String())) {
 				return fmt.Errorf("%w: redirect to %q violates origin %q", ErrCrossOriginRejected, sanitizeURLForLog(req.URL.String()), domain)
+			}
+			if w.cfg.IPResolver != nil {
+				if err := CheckHostSSRF(req.Context(), parsed.Hostname(), w.cfg.IPResolver); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -309,7 +323,7 @@ func (w *WellKnownDetector) probeDocument(
 	// Also inspect RFC 8288 Link headers on well-known responses.
 	if links := resp.Header.Values("Link"); len(links) > 0 {
 		w.recordUntrustedMetadataTaint(ctx, domain+path+":link")
-		lc, lr := w.extractLinkCandidates(ctx, domain, path, links)
+		lc, lr := w.extractLinkCandidates(probeCtx, domain, path, links)
 		accepted = append(accepted, lc...)
 		rejected = append(rejected, lr...)
 	}
@@ -343,8 +357,14 @@ func (w *WellKnownDetector) probeDocument(
 	}
 
 	parsedSpecs := parseWellKnownDocument(domain, protocol, doc)
+	if len(parsedSpecs) > MaxWellKnownCandidatesPerProbe {
+		parsedSpecs = parsedSpecs[:MaxWellKnownCandidatesPerProbe]
+	}
 	for _, spec := range parsedSpecs {
-		cand, rej := w.validateWellKnownCandidate(ctx, domain, path, protocol, spec)
+		if probeCtx.Err() != nil {
+			break
+		}
+		cand, rej := w.validateWellKnownCandidate(probeCtx, domain, path, protocol, spec)
 		if rej != nil {
 			rejected = append(rejected, *rej)
 			w.notifyRejection(ctx, *rej)
@@ -387,7 +407,7 @@ func (w *WellKnownDetector) probeHTTPLink(
 		return nil, nil, nil
 	}
 	w.recordUntrustedMetadataTaint(ctx, domain+"/:link")
-	cands, rejs := w.extractLinkCandidates(ctx, domain, "/", links)
+	cands, rejs := w.extractLinkCandidates(probeCtx, domain, "/", links)
 	return cands, rejs, nil
 }
 
@@ -532,14 +552,19 @@ func (w *WellKnownDetector) extractLinkCandidates(
 	headerValues []string,
 ) ([]prodcap.DiscoveredCandidate, []RejectedCandidate) {
 	var (
-		accepted []prodcap.DiscoveredCandidate
-		rejected []RejectedCandidate
+		accepted  []prodcap.DiscoveredCandidate
+		rejected  []RejectedCandidate
+		processed int
 	)
 	for _, hv := range headerValues {
 		for _, link := range parseHTTPLinkHeader(hv) {
 			if !linkHasRel(link.params["rel"], "mcp") {
 				continue
 			}
+			if ctx.Err() != nil || processed >= MaxWellKnownCandidatesPerProbe {
+				return accepted, rejected
+			}
+			processed++
 			resolved := resolveRelativeEndpoint(domain, link.target)
 			spec := parsedWellKnownEndpoint{
 				endpointURL: resolved,
@@ -570,6 +595,16 @@ func (w *WellKnownDetector) validateWellKnownCandidate(
 	protocol prodcap.DiscoveryProtocol,
 	spec parsedWellKnownEndpoint,
 ) (*prodcap.DiscoveredCandidate, *RejectedCandidate) {
+	valCtx := ctx
+	if valCtx == nil {
+		valCtx = context.Background()
+	}
+	if _, hasDeadline := valCtx.Deadline(); !hasDeadline && w.cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		valCtx, cancel = context.WithTimeout(valCtx, w.cfg.Timeout)
+		defer cancel()
+	}
+
 	meta := map[string]any{
 		"untrusted":   true,
 		"source_path": sourcePath,
@@ -591,13 +626,49 @@ func (w *WellKnownDetector) validateWellKnownCandidate(
 		TTL:            DefaultWellKnownTTL,
 	}
 
-	// Discovered endpoint URLs are ALWAYS validated strictly (HTTPS-only + SSRF blocked)
-	// unless explicitly overridden in EndpointURLOptions.
+	// Step 1: Pure URL syntax and scheme validation (no DNS / no SSRF oracle).
+	syntaxOpts := w.cfg.EndpointURLOptions
+	syntaxOpts.AllowPrivateForTest = true
+	syntaxOpts.IPResolver = nil
+	parsedSyntax, err := ValidateEndpointURL(valCtx, spec.endpointURL, syntaxOpts)
+	if err != nil {
+		reason := classifyURLRejection(err)
+		base.Metadata["rejection_reason"] = reason
+		return nil, &RejectedCandidate{
+			Candidate: base,
+			Reason:    reason,
+			Err:       err,
+		}
+	}
+	normalizedURL := parsedSyntax.String()
+
+	// Step 2: Enforce same-origin binding (or signed Cloud Directory attestation)
+	// BEFORE running SSRF / DNS resolution so untrusted .well-known documents or
+	// Link headers cannot trigger outbound DNS queries for arbitrary cross-origin
+	// or internal hostnames or leak "ssrf_blocked" vs "cross_origin_rejected".
+	bound, host := IsOriginBound(domain, normalizedURL)
+	attested := false
+	if !bound {
+		if w.cfg.OriginOracle != nil && w.cfg.OriginOracle.IsSignedEndpointForDomain(valCtx, domain, normalizedURL) {
+			attested = true
+		} else {
+			base.Metadata["rejection_reason"] = "cross_origin_rejected"
+			base.Metadata["rejected_host"] = host
+			return nil, &RejectedCandidate{
+				Candidate: base,
+				Reason:    "cross_origin_rejected",
+				Err:       fmt.Errorf("%w: endpoint host %q is not bound to domain %q", ErrCrossOriginRejected, host, domain),
+			}
+		}
+	}
+
+	// Step 3: Full HTTPS + SSRF + timeout-bounded DNS validation on origin-bound
+	// (or attested) endpoints.
 	urlOpts := w.cfg.EndpointURLOptions
 	if urlOpts.IPResolver == nil && !urlOpts.AllowPrivateForTest {
 		urlOpts.IPResolver = w.cfg.IPResolver
 	}
-	parsed, err := ValidateEndpointURL(ctx, spec.endpointURL, urlOpts)
+	parsed, err := ValidateEndpointURL(valCtx, normalizedURL, urlOpts)
 	if err != nil {
 		reason := classifyURLRejection(err)
 		base.Metadata["rejection_reason"] = reason
@@ -608,24 +679,10 @@ func (w *WellKnownDetector) validateWellKnownCandidate(
 		}
 	}
 	base.EndpointURL = parsed.String()
-
-	bound, host := IsOriginBound(domain, parsed.String())
-	if !bound {
-		if w.cfg.OriginOracle != nil && w.cfg.OriginOracle.IsSignedEndpointForDomain(ctx, domain, parsed.String()) {
-			base.OriginVerified = true
-			base.Metadata["origin_attested_by"] = "cloud_directory"
-			return &base, nil
-		}
-		base.Metadata["rejection_reason"] = "cross_origin_rejected"
-		base.Metadata["rejected_host"] = host
-		return nil, &RejectedCandidate{
-			Candidate: base,
-			Reason:    "cross_origin_rejected",
-			Err:       fmt.Errorf("%w: endpoint host %q is not bound to domain %q", ErrCrossOriginRejected, host, domain),
-		}
-	}
-
 	base.OriginVerified = true
+	if attested {
+		base.Metadata["origin_attested_by"] = "cloud_directory"
+	}
 	return &base, nil
 }
 

@@ -586,20 +586,28 @@ func NewSafeHTTPClient(cfg SafeHTTPConfig) *http.Client {
 			req.Header.Del("Authorization")
 			req.Header.Del("Cookie")
 
-			valOpts := URLValidationOptions{
+			// Validate syntax, scheme, and literal-IP/blocked-host SSRF before DNS,
+			// then enforce origin-binding BEFORE performing any DNS resolution so
+			// cross-origin redirects never trigger outbound DNS queries.
+			parsed, err := ValidateEndpointURL(req.Context(), req.URL.String(), URLValidationOptions{
 				AllowInsecureHTTP:   cfg.AllowInsecureHTTP,
 				AllowPrivateForTest: cfg.AllowPrivateForTest,
-				IPResolver:          redirectResolver,
-			}
-			if _, err := ValidateEndpointURL(req.Context(), req.URL.String(), valOpts); err != nil {
+				IPResolver:          nil,
+			})
+			if err != nil {
 				return err
 			}
 			if cfg.OriginDomain != "" && !cfg.AllowPrivateForTest {
-				bound, _ := IsOriginBound(cfg.OriginDomain, req.URL.String())
+				bound, _ := IsOriginBound(cfg.OriginDomain, parsed.String())
 				if !bound {
-					if cfg.OriginOracle == nil || !cfg.OriginOracle.IsSignedEndpointForDomain(req.Context(), cfg.OriginDomain, req.URL.String()) {
+					if cfg.OriginOracle == nil || !cfg.OriginOracle.IsSignedEndpointForDomain(req.Context(), cfg.OriginDomain, parsed.String()) {
 						return fmt.Errorf("%w: redirect to %q violates origin %q", ErrCrossOriginRejected, sanitizeURLForLog(req.URL.String()), cfg.OriginDomain)
 					}
+				}
+			}
+			if !cfg.AllowPrivateForTest && redirectResolver != nil {
+				if err := CheckHostSSRF(req.Context(), parsed.Hostname(), redirectResolver); err != nil {
+					return err
 				}
 			}
 			return nil

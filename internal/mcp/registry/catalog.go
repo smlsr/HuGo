@@ -931,28 +931,65 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	for _, scopeAcct := range []string{req.AccountID, ""} {
+	scopes := policyScopes(req.AccountID)
+	effectiveModes := make(map[string]DomainPolicyMode, len(domains))
+	digitalOnlyDomain := ""
+	for _, domain := range domains {
+		if mode, ok := r.effectiveDomainModeLocked(req.AccountID, domain); ok {
+			effectiveModes[domain] = mode
+			if mode == DomainModeDigitalOnly && digitalOnlyDomain == "" {
+				digitalOnlyDomain = domain
+			}
+		}
+	}
+
+	denyConnectorDecision := func(blockedName, domain, policyDomain string, effectiveMode DomainPolicyMode) RouteCheckDecision {
+		if effectiveMode == DomainModeDigitalOnly {
+			dom := firstNonEmpty(domain, digitalOnlyDomain)
+			polDom := firstNonEmpty(policyDomain, dom)
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "denied_connector",
+				Domain:        dom,
+				FallbackRoute: "",
+				NoFallback:    true,
+				Message:       fmt.Sprintf("connector %q is denied for digital_only domain %q; browser fallback is disabled", blockedName, polDom),
+			}
+		}
+		if policyDomain != "" {
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "denied_connector",
+				Domain:        domain,
+				FallbackRoute: FallbackRouteBrowserMCP,
+				Message:       fmt.Sprintf("connector %q is denied for domain %q; use Browser MCP fallback", blockedName, policyDomain),
+			}
+		}
+		return RouteCheckDecision{
+			Allowed:       false,
+			Reason:        "denied_connector",
+			Domain:        domain,
+			FallbackRoute: FallbackRouteBrowserMCP,
+			Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", blockedName),
+		}
+	}
+
+	for _, scopeAcct := range scopes {
 		if denied := r.deniedConnectors[scopeAcct]; denied != nil {
 			if connectorID != "" {
 				if _, blocked := denied[connectorID]; blocked {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "denied_connector",
-						Domain:        firstSliceValue(domains),
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", connectorID),
-					}, nil
+					if digitalOnlyDomain != "" {
+						return denyConnectorDecision(connectorID, digitalOnlyDomain, digitalOnlyDomain, DomainModeDigitalOnly), nil
+					}
+					return denyConnectorDecision(connectorID, firstSliceValue(domains), "", ""), nil
 				}
 			}
 			if serverName != "" {
 				if _, blocked := denied[serverName]; blocked {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "denied_connector",
-						Domain:        firstSliceValue(domains),
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", serverName),
-					}, nil
+					if digitalOnlyDomain != "" {
+						return denyConnectorDecision(serverName, digitalOnlyDomain, digitalOnlyDomain, DomainModeDigitalOnly), nil
+					}
+					return denyConnectorDecision(serverName, firstSliceValue(domains), "", ""), nil
 				}
 			}
 		}
@@ -970,23 +1007,14 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 				}
 				for _, deniedID := range pol.DeniedConnectors {
 					if deniedID == "*" || (connectorID != "" && deniedID == connectorID) || (serverName != "" && deniedID == serverName) {
-						if pol.Mode == DomainModeDigitalOnly {
-							return RouteCheckDecision{
-								Allowed:       false,
-								Reason:        "denied_connector",
-								Domain:        domain,
-								FallbackRoute: "",
-								NoFallback:    true,
-								Message:       fmt.Sprintf("connector %q is denied for digital_only domain %q; browser fallback is disabled", firstNonEmpty(connectorID, serverName), pol.Domain),
-							}, nil
+						effMode := effectiveModes[domain]
+						if effMode == "" {
+							effMode = pol.Mode
 						}
-						return RouteCheckDecision{
-							Allowed:       false,
-							Reason:        "denied_connector",
-							Domain:        domain,
-							FallbackRoute: FallbackRouteBrowserMCP,
-							Message:       fmt.Sprintf("connector %q is denied for domain %q; use Browser MCP fallback", firstNonEmpty(connectorID, serverName), pol.Domain),
-						}, nil
+						if effMode != DomainModeDigitalOnly && digitalOnlyDomain != "" {
+							effMode = DomainModeDigitalOnly
+						}
+						return denyConnectorDecision(firstNonEmpty(connectorID, serverName), domain, pol.Domain, effMode), nil
 					}
 				}
 			}
@@ -994,6 +1022,22 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	}
 
 	return RouteCheckDecision{Allowed: true}, nil
+}
+
+func (r *DomainPolicyRouter) effectiveDomainModeLocked(accountID, domain string) (DomainPolicyMode, bool) {
+	for _, scopeAcct := range policyScopes(accountID) {
+		if pol, matched := matchDomainPolicy(r.policies[scopeAcct], domain); matched && pol.Mode != "" {
+			return pol.Mode, true
+		}
+	}
+	return "", false
+}
+
+func policyScopes(accountID string) []string {
+	if accountID == "" {
+		return []string{""}
+	}
+	return []string{accountID, ""}
 }
 
 func isVerifiedBuiltinBrowserPreset(source string, domains []string) bool {

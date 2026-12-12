@@ -2201,3 +2201,274 @@ func TestBugbotR2_5_NestedPublicSuffixPolicyInheritance(t *testing.T) {
 		t.Fatalf("ResolveRoute(tenant-a.s3.amazonaws.com) = %+v, %v; MUST NOT inherit approval from public suffix s3.amazonaws.com or amazonaws.com", resNoLeak, err)
 	}
 }
+
+type recordingIPResolver struct {
+	mu           sync.Mutex
+	hosts        []string
+	hadDeadlines []bool
+	fn           func(ctx context.Context, host string) ([]net.IPAddr, error)
+}
+
+func (r *recordingIPResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	_, hasDeadline := ctx.Deadline()
+	r.mu.Lock()
+	r.hosts = append(r.hosts, host)
+	r.hadDeadlines = append(r.hadDeadlines, hasDeadline)
+	r.mu.Unlock()
+	if r.fn != nil {
+		return r.fn(ctx, host)
+	}
+	return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+}
+
+func (r *recordingIPResolver) snapshot() ([]string, []bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := append([]string(nil), r.hosts...)
+	d := append([]bool(nil), r.hadDeadlines...)
+	return h, d
+}
+
+// TestBugbotR3_2_WellKnownOriginCheckBeforeDNSAndTimeoutBounded verifies that:
+//  1. Cross-origin and internal candidate endpoints in .well-known JSON and Link
+//     headers are rejected with cross_origin_rejected BEFORE any DNS resolution
+//     (zero outbound DNS queries and no ssrf_blocked vs cross_origin_rejected leak).
+//  2. Cross-origin redirects also reject before DNS resolution.
+//  3. Target-origin and same-origin candidate DNS lookups always receive a
+//     w.cfg.Timeout-bounded context and cap candidates per probe so untrusted
+//     documents cannot stall discovery past w.cfg.Timeout.
+func TestBugbotR3_2_WellKnownOriginCheckBeforeDNSAndTimeoutBounded(t *testing.T) {
+	// 1. Cross-origin / internal candidates in .well-known JSON and Link headers
+	// must NEVER trigger DNS lookups and must all report cross_origin_rejected.
+	t.Run("cross_origin_rejected_before_dns", func(t *testing.T) {
+		crossSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/.well-known/mcp.json":
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Add("Link", `<https://link-internal.other.example/mcp>; rel="mcp"`)
+				_, _ = w.Write([]byte(`{
+					"servers": [
+						{"endpoint_url": "https://evil.other.example/mcp"},
+						{"endpoint_url": "https://internal-secret.corp.local/mcp"},
+						{"endpoint_url": "https://metadata.google.internal/latest/meta-data"},
+						{"endpoint_url": "https://private-cross.other.example/mcp"},
+						{"endpoint_url": "https://169.254.169.254/latest/meta-data"}
+					]
+				}`))
+			case "/":
+				w.Header().Add("Link", `<https://root-cross.other.example/mcp>; rel="mcp"`)
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer crossSrv.Close()
+
+		rec := &recordingIPResolver{
+			fn: func(_ context.Context, host string) ([]net.IPAddr, error) {
+				if host == "private-cross.other.example" {
+					return []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}, nil
+				}
+				return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+			},
+		}
+		wk := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+			Timeout:             200 * time.Millisecond,
+			AllowPrivateForTest: true,
+			ProbeURLRewrite:     func(_, path string) string { return crossSrv.URL + path },
+			IPResolver:          rec,
+		})
+
+		acc, rej, err := wk.DetectDetailed(context.Background(), "origin-first.example.test")
+		if err != nil {
+			t.Fatalf("DetectDetailed: %v", err)
+		}
+		if len(acc) != 0 {
+			t.Fatalf("expected 0 accepted candidates, got %+v", acc)
+		}
+		if len(rej) != 7 {
+			t.Fatalf("expected 7 rejected candidates (5 JSON + 2 Link), got %d: %+v", len(rej), rej)
+		}
+		for _, r := range rej {
+			if r.Reason != "cross_origin_rejected" || !errors.Is(r.Err, discovery.ErrCrossOriginRejected) || r.Candidate.OriginVerified {
+				t.Errorf("candidate %q rejected as (%q, %v), want cross_origin_rejected (no ssrf_blocked leak)", r.Candidate.EndpointURL, r.Reason, r.Err)
+			}
+		}
+		hosts, _ := rec.snapshot()
+		if len(hosts) != 0 {
+			t.Fatalf("cross-origin candidates triggered outbound DNS lookups: %v", hosts)
+		}
+	})
+
+	// 2. Cross-origin HTTP redirect must reject before DNS resolution.
+	t.Run("cross_origin_redirect_rejected_before_dns", func(t *testing.T) {
+		redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/.well-known/mcp.json" {
+				http.Redirect(w, r, "https://secret-internal.other.example/.well-known/mcp.json", http.StatusFound)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer redirSrv.Close()
+
+		rec := &recordingIPResolver{
+			fn: func(_ context.Context, _ string) ([]net.IPAddr, error) {
+				return []net.IPAddr{{IP: net.ParseIP("10.0.0.5")}}, nil
+			},
+		}
+		wk := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+			Timeout:             200 * time.Millisecond,
+			AllowPrivateForTest: true,
+			ProbeURLRewrite:     func(_, path string) string { return redirSrv.URL + path },
+			IPResolver:          rec,
+		})
+
+		acc, rej, err := wk.DetectDetailed(context.Background(), "redir-origin.example.test")
+		if err != nil || len(acc) != 0 || len(rej) != 1 || !errors.Is(rej[0].Err, discovery.ErrCrossOriginRejected) {
+			t.Fatalf("DetectDetailed(cross-origin redirect) = (%+v, %+v, %v), want 1 ErrCrossOriginRejected", acc, rej, err)
+		}
+		hosts, _ := rec.snapshot()
+		if len(hosts) != 0 {
+			t.Fatalf("cross-origin redirect triggered outbound DNS lookups: %v", hosts)
+		}
+	})
+
+	// 3. Same-origin candidate DNS lookups must use the timeout-bounded probeCtx
+	// (even when caller passes context.Background()) and stop once probeCtx expires.
+	t.Run("candidate_dns_strictly_bounded_by_probe_timeout", func(t *testing.T) {
+		var servers []map[string]string
+		for i := 0; i < 40; i++ {
+			servers = append(servers, map[string]string{
+				"endpoint_url": "https://ep" + string(rune('a'+i%26)) + string(rune('0'+i/26)) + ".slowdns.example.test/mcp",
+			})
+		}
+		bodyBytes, err := json.Marshal(map[string]any{"servers": servers})
+		if err != nil {
+			t.Fatalf("marshal servers: %v", err)
+		}
+
+		slowDNSSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/.well-known/mcp.json" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(bodyBytes)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer slowDNSSrv.Close()
+
+		blocking := &recordingIPResolver{
+			fn: func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		wk := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+			Timeout:             60 * time.Millisecond,
+			AllowPrivateForTest: true,
+			ProbeURLRewrite:     func(_, path string) string { return slowDNSSrv.URL + path },
+			IPResolver:          blocking,
+		})
+
+		start := time.Now()
+		acc, rej, detErr := wk.DetectDetailed(context.Background(), "slowdns.example.test")
+		elapsed := time.Since(start)
+		if detErr != nil {
+			t.Fatalf("DetectDetailed(slowdns): %v", detErr)
+		}
+		if len(acc) != 0 {
+			t.Fatalf("expected 0 accepted candidates on DNS timeout, got %+v", acc)
+		}
+		if len(rej) == 0 {
+			t.Fatal("expected at least 1 rejection when same-origin DNS times out")
+		}
+		if elapsed > 600*time.Millisecond {
+			t.Fatalf("DetectDetailed took %v, expected prompt completion bounded by 60ms probe timeout", elapsed)
+		}
+		hosts, deadlines := blocking.snapshot()
+		if len(hosts) != 1 {
+			t.Fatalf("expected DNS resolution to stop after probe timeout on first candidate, got %d lookups: %v", len(hosts), hosts)
+		}
+		for i, had := range deadlines {
+			if !had {
+				t.Fatalf("DNS lookup %d (%q) received context without deadline", i, hosts[i])
+			}
+		}
+	})
+
+	// 4. Candidate count per probe is capped at MaxWellKnownCandidatesPerProbe.
+	t.Run("candidate_count_capped_per_probe", func(t *testing.T) {
+		var servers []map[string]string
+		for i := 0; i < discovery.MaxWellKnownCandidatesPerProbe+20; i++ {
+			servers = append(servers, map[string]string{
+				"endpoint_url": "https://ep" + string(rune('a'+i%26)) + string(rune('0'+i/26)) + ".captest.example.test/mcp",
+			})
+		}
+		bodyBytes, err := json.Marshal(map[string]any{"servers": servers})
+		if err != nil {
+			t.Fatalf("marshal servers: %v", err)
+		}
+		capSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/.well-known/mcp.json" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(bodyBytes)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer capSrv.Close()
+
+		rec := &recordingIPResolver{}
+		wk := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+			Timeout:             2 * time.Second,
+			AllowPrivateForTest: true,
+			ProbeURLRewrite:     func(_, path string) string { return capSrv.URL + path },
+			IPResolver:          rec,
+		})
+
+		acc, _, detErr := wk.DetectDetailed(context.Background(), "captest.example.test")
+		if detErr != nil {
+			t.Fatalf("DetectDetailed(captest): %v", detErr)
+		}
+		hosts, deadlines := rec.snapshot()
+		if len(hosts) != discovery.MaxWellKnownCandidatesPerProbe {
+			t.Fatalf("DNS lookups = %d, want capped at MaxWellKnownCandidatesPerProbe (%d)", len(hosts), discovery.MaxWellKnownCandidatesPerProbe)
+		}
+		if len(acc) != discovery.MaxWellKnownCandidatesPerProbe {
+			t.Fatalf("accepted candidates = %d, want %d", len(acc), discovery.MaxWellKnownCandidatesPerProbe)
+		}
+		for i, had := range deadlines {
+			if !had {
+				t.Fatalf("DNS lookup %d (%q) received context without deadline", i, hosts[i])
+			}
+		}
+	})
+
+	// 5. Initial target-origin DNS check in production DetectDetailed is also timeout-bounded.
+	t.Run("target_origin_dns_bounded_by_timeout", func(t *testing.T) {
+		blocking := &recordingIPResolver{
+			fn: func(ctx context.Context, _ string) ([]net.IPAddr, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		prodWK := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+			Timeout:    60 * time.Millisecond,
+			IPResolver: blocking,
+		})
+
+		start := time.Now()
+		_, _, err := prodWK.DetectDetailed(context.Background(), "slow-target.example.test")
+		elapsed := time.Since(start)
+		if !errors.Is(err, discovery.ErrSSRFBlocked) {
+			t.Fatalf("DetectDetailed(slow target) err = %v, want ErrSSRFBlocked", err)
+		}
+		if elapsed > 600*time.Millisecond {
+			t.Fatalf("DetectDetailed(slow target) took %v, expected bounded by 60ms timeout", elapsed)
+		}
+		hosts, deadlines := blocking.snapshot()
+		if len(hosts) != 1 || hosts[0] != "slow-target.example.test" || !deadlines[0] {
+			t.Fatalf("target DNS lookup = (hosts=%v, deadlines=%v), want 1 deadline-bounded lookup for slow-target.example.test", hosts, deadlines)
+		}
+	})
+}
