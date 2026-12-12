@@ -55,6 +55,10 @@ Rules: ULID primary keys generated where the row is born; every tenant table car
 | `policy_rules` | tenant + bot | `id` ulid pk, `account_id` ulid nn, `scope` text nn, `rule_id` text nn, `when_cel` text nn, `then` text nn, `reason` text, `granted_on_kind_card` bool nn, `version` bigint nn |
 | `audit_events` | tenant + bot | `id` ulid pk, `account_id` ulid nn/ix, `at` ts nn/ix, `actor` text nn, `bot_id` ulid, `run_id` ulid, `action` text nn, `kind` text, `target` text, `rule_id` text, `outcome` text nn, `hash_prev` text nn, `hash` text nn |
 
+Composite indexes (`DB-APPROVALS`, `db/migrations/0004_approvals_audit.sql`): `idx_approvals_account_status (account_id, status)`, `idx_policy_rules_account_scope (account_id, scope)`, and `idx_audit_events_account_id_id (account_id, id)` for tenant-scoped list filtering and hash-chain tip/walk queries.
+
+Audit hash-chain invariant (`internal/store/approvals/audit_chain.go`, `DB-APPROVALS`): each account maintains an independent linear SHA-256 chain ordered by ascending ULID `id`. The first row for an account uses `GenesisHash` (64 `'0'` hex chars) as `hash_prev`. Every `AuditChain.Append` runs in one transaction (serialized per account via `pg_advisory_xact_lock(hashtextextended('hugo:audit_chain:' || account_id, 0))` on Postgres and a per-store write mutex on SQLite), assigns a strictly monotonic ULID when `id` is empty, and computes lowercase hex `hash = sha256(hash_prev || canonical_row)` where `canonical_row` is deterministic UTF-8 JSON `{v:1, id, account_id, at, actor, bot_id, run_id, action, kind, target, rule_id, outcome}` with `at` normalized to UTC microsecond precision (`2006-01-02T15:04:05.000000Z`). `AuditChain.Verify(ctx, accountID)` walks rows in ascending `id` order and fails with `ErrAuditChainBroken` (`*ChainVerifyError`) on any modification, deletion, insertion, or reorder.
+
 ## 0005_routines
 
 | Table | Scope | Columns (type, flags) |

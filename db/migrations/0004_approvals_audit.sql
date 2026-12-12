@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals (status);
 CREATE INDEX IF NOT EXISTS idx_approvals_account ON approvals (account_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_account_status ON approvals (account_id, status);
 ALTER TABLE approvals ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS policy_rules (
   id char(26),
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS policy_rules (
   PRIMARY KEY (id)
 );
 CREATE INDEX IF NOT EXISTS idx_policy_rules_account ON policy_rules (account_id);
+CREATE INDEX IF NOT EXISTS idx_policy_rules_account_scope ON policy_rules (account_id, scope);
 ALTER TABLE policy_rules ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS audit_events (
   id char(26),
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
 CREATE INDEX IF NOT EXISTS idx_audit_events_account_id ON audit_events (account_id);
 CREATE INDEX IF NOT EXISTS idx_audit_events_at ON audit_events (at);
 CREATE INDEX IF NOT EXISTS idx_audit_events_account ON audit_events (account_id);
+CREATE INDEX IF NOT EXISTS idx_audit_events_account_id_id ON audit_events (account_id, id);
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 -- +goose Down
 DROP TABLE IF EXISTS audit_events;
