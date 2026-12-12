@@ -42,6 +42,23 @@ type fixedClock struct {
 func (c fixedClock) Now() time.Time                         { return c.t }
 func (c fixedClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type syncTestEnv struct {
 	name          string
 	core          *corestore.Store
@@ -51,7 +68,7 @@ type syncTestEnv struct {
 	syncer        *grants.Syncer
 	dir           *directory.Directory
 	linker        *link.Linker
-	logs          *bytes.Buffer
+	logs          *lockedBuffer
 	clock         fixedClock
 	notifyCount   *atomic.Int64
 	notifyChannel string
@@ -193,7 +210,7 @@ func buildTestEnv(t *testing.T, name string, store *corestore.Store, clk fixedCl
 		t.Fatalf("authzload.LoadDefaultGORM: %v", err)
 	}
 
-	var logBuf bytes.Buffer
+	var logBuf lockedBuffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	var (
