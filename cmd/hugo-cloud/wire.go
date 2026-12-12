@@ -38,6 +38,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
@@ -107,5 +108,6 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(platformadmin.WireCloud)
 	register(platformapi.WireApp)
 }

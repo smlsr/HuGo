@@ -3639,6 +3639,11 @@ components:
           - api_key
           - oidc
           - none
+          x-enum-varnames:
+          - KnownDirectoryEntryAuthMethodOauth21
+          - KnownDirectoryEntryAuthMethodApiKey
+          - KnownDirectoryEntryAuthMethodOidc
+          - KnownDirectoryEntryAuthMethodNone
         trust_tier:
           type: string
           enum:
@@ -3716,6 +3721,16 @@ components:
           - mcp
           - routine
           - storage
+          x-enum-varnames:
+          - PriceListEntrySkuKindLlm
+          - PriceListEntrySkuKindRouter
+          - PriceListEntrySkuKindEmbedding
+          - PriceListEntrySkuKindMultimodal
+          - PriceListEntrySkuKindComputer
+          - PriceListEntrySkuKindBrowser
+          - PriceListEntrySkuKindMcp
+          - PriceListEntrySkuKindRoutine
+          - PriceListEntrySkuKindStorage
         provider:
           type: string
         upstream_model:
@@ -4290,37 +4305,167 @@ components:
           maxLength: 500
     PlatformMaintenanceState:
       type: object
+      description: Global platform maintenance, drain, and cache control-plane state (`platform_maintenance`).
       properties:
         maintenance_mode:
           type: boolean
         drain_state:
           type: string
+          description: Drain workflow state (`idle`, `draining`, `drained`).
         cache_state:
           type: string
+          description: Fleet cache state (`warm`, `reconciling`, `cold`).
         fleet_version:
           type: string
         fleet_health:
           type: string
+          description: Fleet health summary (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          description: Optional operator reason for the latest maintenance state transition.
+        updated_by:
+          type: string
+          description: Actor subject who last updated platform maintenance state.
+        version:
+          type: integer
+          format: int64
+          description: Monotonically increasing optimistic concurrency version.
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier recorded prior to the state change.
         updated_at:
           type: string
           format: date-time
+    PutPlatformMaintenanceRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload for updating platform maintenance, drain, and cache state.
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_action:
+          type: string
+          description: Optional drain transition action (`start`, `stop`, `reset`, `complete`).
+        drain_state:
+          type: string
+          description: Optional explicit drain state (`idle`, `draining`, `drained`).
+        cache_action:
+          type: string
+          description: Optional cache action (`reconcile`, `warm`, `invalidate`).
+        cache_state:
+          type: string
+          description: Optional explicit cache state (`warm`, `reconciling`, `cold`).
+        fleet_health:
+          type: string
+          description: Optional fleet health override (`ok`, `degraded`, `maintenance`).
+        reason:
+          type: string
+          maxLength: 500
+        expected_version:
+          type: integer
+          format: int64
+          description: Optional optimistic concurrency check; returns 409 Conflict on version mismatch.
     PlatformAdminRecord:
       type: object
+      description: Platform Admin control-plane record backed by canonical `operator` grant in domain `*`.
       properties:
         id:
           type: string
+        user_id:
+          type: string
+          description: Canonical `users.id` bound to the platform `operator` grant.
         email:
           type: string
           format: email
+        canonical_role:
+          type: string
+          description: Canonical Casbin role name (`operator`).
         role_label:
+          type: string
+          description: User-facing product label (`Platform Admin` when active, `revoked` when removed).
+        status:
+          type: string
+          description: Lifecycle status (`active` or `revoked`).
+        alias_of:
+          type: string
+          description: Optional compatibility persona email this record aliases (e.g. `operator@hugo.test`).
+        note:
           type: string
         last_active_at:
           type: string
           format: date-time
         is_last_active_admin:
           type: boolean
+          description: True when this record is the sole active Platform Admin protected against removal.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformAdminListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformAdminRecord'
+        active_count:
+          type: integer
+          description: Total active Platform Admins in the platform control plane.
+        next_cursor:
+          type: string
+    CreatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to create or promote a Platform Admin (canonical `operator` grant in domain `*`).
+      properties:
+        email:
+          type: string
+          format: email
+        user_id:
+          type: string
+        display_name:
+          type: string
+          maxLength: 256
+        mode:
+          type: string
+          description: Provisioning mode (`promote` or `create`; defaults to `promote`).
+        role_label:
+          type: string
+          maxLength: 128
+        note:
+          type: string
+          maxLength: 500
+        reason:
+          type: string
+          maxLength: 500
+    UpdatePlatformAdminRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload to update Platform Admin metadata.
+      properties:
+        note:
+          type: string
+          maxLength: 500
+        role_label:
+          type: string
+          maxLength: 128
+        status:
+          type: string
+          description: Optional lifecycle status transition (`active` or `revoked`; revoking the last active admin fails with 409).
+        reason:
+          type: string
+          maxLength: 500
     PlatformSecretMetadata:
       type: object
+      description: Metadata-only view of a platform-managed secret (`platform_secrets`). Plaintext secret material, ciphertext, and wrapped DEKs are never returned.
       properties:
         id:
           type: string
@@ -4328,17 +4473,96 @@ components:
           type: string
         plane:
           type: string
+          description: Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`.
         provider:
           type: string
+        service:
+          type: string
+          description: Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`).
+        secret_ref:
+          type: string
+          description: Non-sensitive external secret manager reference when reference-backed (never plaintext).
         fingerprint:
           type: string
+          description: One-way SHA-256 metadata fingerprint (`sha256:<hex>`).
         version:
           type: string
+          description: Active monotonic version number string or `revoked`.
+        kms_key_version:
+          type: string
+          description: KMS KEK version that wrapped the per-secret DEK.
         rotated_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
           type: string
           format: date-time
         health:
           type: string
+          description: Secret readiness status (`ok`, `pending_ref`, `revoked`).
+        audit_id:
+          type: string
+          description: Immutable platform admin audit row identifier for the latest mutation.
+    PlatformSecretListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformSecretMetadata'
+        next_cursor:
+          type: string
+    CreatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to create or replace a `platform_managed` secret or reference. Plaintext `secret_value` is envelope-encrypted immediately via KMS and never echoed, logged, or stored in audit metadata.
+      properties:
+        name:
+          type: string
+          maxLength: 128
+        plane:
+          type: string
+          description: Must be `platform_managed` (defaults to `platform_managed`). Tenant BYOK values are rejected with 422.
+        provider:
+          type: string
+          maxLength: 128
+        service:
+          type: string
+          maxLength: 128
+        secret_value:
+          type: string
+          writeOnly: true
+          description: Write-only plaintext secret sealed immediately with a fresh AES-256-GCM DEK wrapped by KMS (`KMS_KEY_DATA`) under platform AAD.
+        secret_ref:
+          type: string
+          maxLength: 512
+          description: Optional external GSM/env secret reference (`gsm:...` or `env:...`).
+        reason:
+          type: string
+          maxLength: 500
+    RotatePlatformSecretRequest:
+      type: object
+      additionalProperties: true
+      description: Write-only request payload to rotate a `platform_managed` secret with a fresh per-version KMS-wrapped DEK.
+      properties:
+        plane:
+          type: string
+          description: Optional guard; if provided must be `platform_managed`.
+        secret_value:
+          type: string
+          writeOnly: true
+        secret_ref:
+          type: string
+          maxLength: 512
+        reason:
+          type: string
+          maxLength: 500
     PlatformConfigValidationResult:
       type: object
       properties:

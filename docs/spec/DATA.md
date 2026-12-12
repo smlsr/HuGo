@@ -24,3 +24,9 @@
 - Tenant BYOK screens never list platform-managed refs; Platform Admin screens never expose tenant-scoped credential rows.
 - Cross-plane moves are forbidden: a tenant credential cannot be promoted into a platform pool by mutation, and a platform secret cannot be attached to a tenant bot as a BYOK credential row.
 - Billing, usage receipts, and structured logs must always carry enough metadata (`hosted_by`, `credential_source`, provider/model refs) to prove which plane funded the execution.
+
+### 4. Implementation (`CAP-PLAT-ADMIN-STORE-API`)
+
+- **Vault & storage isolation:** `internal/platform.Service` seals `platform_managed` secret values via `internal/store/vault.EnvelopeCipher` (backed by `KMS_KEY_DATA`) using fixed AAD scope `PlatformVaultAADScope = "platform_managed"` — cryptographically distinct from tenant `acct:<id>` AAD scopes so ciphertext can never be transplanted across planes.
+- **Plane validation & fail-closed refusal:** `POST /api/v1/platform/secrets`, `POST /api/v1/platform/secrets/{secretId}/rotate`, and `POST /api/v1/platform/secrets/{secretId}/revoke` reject `plane != "platform_managed"` and cross-plane tenant fields (`account_id`, `tenant_id`, `credential_id`, `byok`) with `422 validation_failed` and record an immutable refusal row in `platform_admin_audit` before returning.
+- **Zero-leak handling:** plaintext byte buffers are zeroed via `clear()` immediately after sealing; `PlatformSecret` and `PlatformSecretVersion` mark `Ciphertext`/`DEKWrapped` with `json:"-"` and implement `slog.LogValuer` redaction; HTTP responses return metadata/fingerprint/version/timestamps only with `Cache-Control: no-store`; `revokePlatformSecret` scrubs `ciphertext` and `dek_wrapped` at rest across the secret and all its versions.
