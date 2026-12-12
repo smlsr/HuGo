@@ -54,7 +54,7 @@ Every secret key in the table above is declared in the append-only manifest `scr
 
 ## Planned browser backend configuration & secret keys (`CR-007`, `CAP-BRW-CLOUD-MCP`, `D-046`)
 
-Added to `scripts/secrets/manifest.yaml` and `config/local.env.example` when Wave 11 `CAP-BRW-CLOUD-MCP` lands (kept separate from the Wave 0..7 baseline table above until wired):
+`BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, and `KERNEL_API_KEY` are wired as optional `provided` keys (`required_in: []`) in `scripts/secrets/manifest.yaml` and `config/local.env.example` by `CAP-BRW-CLOUD-MCP` (`internal/browser/cloudmcp`). The remaining non-secret browser runtime keys stay separate from the Wave 0..7 baseline table until their owning tickets wire them:
 
 | Key | Default | Scope | Secret | Notes |
 | --- | --- | --- | --- | --- |
