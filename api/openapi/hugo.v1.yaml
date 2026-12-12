@@ -1197,6 +1197,34 @@ components:
           type: string
         hash:
           type: string
+    AuditEventExport:
+      type: object
+      description: 'Structured JSON export payload returned by `GET /api/v1/audit/export` when `format=json` or `Accept: application/json` is requested.'
+      required:
+      - items
+      - count
+      - exported_at
+      - chain_valid
+      properties:
+        items:
+          type: array
+          description: Ordered list of tenant-scoped audit events matching the export filters.
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        count:
+          type: integer
+          minimum: 0
+          description: Number of audit events included in `items`.
+        exported_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the export was generated.
+        chain_valid:
+          type: boolean
+          description: Whether the tenant's hash-chained audit trail verified cleanly at export time.
+        next_cursor:
+          type: string
+          description: Opaque pagination cursor for the next page when more events match.
     PolicyRule:
       type: object
       description: Projection of table `policy_rules` (secret and tenant columns never returned).

@@ -198,14 +198,14 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	}
 
 	// Still-planned operations continue returning 501 problem+json with x-ticket.
-	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/audit/events", nil)
+	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/policies", nil)
 	if err != nil {
-		t.Fatalf("NewRequest GET /api/v1/audit/events: %v", err)
+		t.Fatalf("NewRequest GET /api/v1/policies: %v", err)
 	}
 	plannedReq.Header.Set("Authorization", "Bearer "+token)
 	plannedResp, err := client.Do(plannedReq)
 	if err != nil {
-		t.Fatalf("GET /api/v1/audit/events over Unix socket: %v", err)
+		t.Fatalf("GET /api/v1/policies over Unix socket: %v", err)
 	}
 	plannedBody, _ := io.ReadAll(plannedResp.Body)
 	_ = plannedResp.Body.Close()
@@ -222,11 +222,11 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	if problem["code"] != gen.CodeNotImplemented {
 		t.Fatalf("problem.code = %v, want %q", problem["code"], gen.CodeNotImplemented)
 	}
-	if problem["x-ticket"] != "API-AUDIT" {
-		t.Fatalf("problem.x-ticket = %v, want API-AUDIT (body=%s)", problem["x-ticket"], string(plannedBody))
+	if problem["x-ticket"] != "API-POLICIES" {
+		t.Fatalf("problem.x-ticket = %v, want API-POLICIES (body=%s)", problem["x-ticket"], string(plannedBody))
 	}
-	if xt := plannedResp.Header.Get("X-Ticket"); xt != "API-AUDIT" {
-		t.Fatalf("X-Ticket header = %q, want API-AUDIT", xt)
+	if xt := plannedResp.Header.Get("X-Ticket"); xt != "API-POLICIES" {
+		t.Fatalf("X-Ticket header = %q, want API-POLICIES", xt)
 	}
 }
 

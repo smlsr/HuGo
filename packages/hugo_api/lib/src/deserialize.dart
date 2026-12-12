@@ -2,6 +2,7 @@ import 'package:hugo_api/src/model/account.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/approval.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
+import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
@@ -90,6 +91,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Approval.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AuditEvent':
           return AuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AuditEventExport':
+          return AuditEventExport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Blob':
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':

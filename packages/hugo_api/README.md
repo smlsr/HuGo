@@ -238,6 +238,7 @@ Class | Method | HTTP request | Description
  - [ApiKey](doc/ApiKey.md)
  - [Approval](doc/Approval.md)
  - [AuditEvent](doc/AuditEvent.md)
+ - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)

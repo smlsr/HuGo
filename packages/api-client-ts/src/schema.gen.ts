@@ -1999,7 +1999,20 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List audit events */
+        /**
+         * List audit events
+         * @description Returns a tenant-scoped, cursor-paginated list of hash-chained audit events
+         *     from `audit_events` for the caller's active account (`acct:<account_id>`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: audit, act: read}`).
+         *     - Only `owner` and `admin` roles are permitted; `member`, `viewer`, and
+         *       `approver` receive `403 forbidden`.
+         *     - Addressing another tenant's account returns `404 not_found` with a
+         *       refusal audit row omitting the target name.
+         *     - Supports optional filtering by `actor`, `bot_id`, `run_id`, `action`,
+         *       `kind`, `target`, `rule_id`, `outcome`, `since`, and `until`.
+         *     - Secret and internal tenant columns are never returned in `AuditEvent`.
+         */
         get: operations["listAuditEvents"];
         put?: never;
         post?: never;
@@ -2016,7 +2029,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Export audit events */
+        /**
+         * Export audit events
+         * @description Exports tenant-scoped hash-chained audit events for the caller's active
+         *     account (`acct:<account_id>`) with the same filter set as `listAuditEvents`.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: audit, act: read}`).
+         *     - Supports RFC 4180 CSV (`format=csv` or default / `Accept: text/csv`),
+         *       newline-delimited JSON (`format=ndjson` or `Accept: application/x-ndjson`),
+         *       and structured JSON (`format=json` or `Accept: application/json`).
+         *     - Unsupported `format` or invalid filter values return `422 validation_failed`
+         *       with an RFC 9457 `pointer`.
+         */
         get: operations["exportAuditEvents"];
         put?: never;
         post?: never;
@@ -2674,6 +2698,22 @@ export interface components {
             outcome?: string;
             hash_prev?: string;
             hash?: string;
+        };
+        /** @description Structured JSON export payload returned by `GET /api/v1/audit/export` when `format=json` or `Accept: application/json` is requested. */
+        AuditEventExport: {
+            /** @description Ordered list of tenant-scoped audit events matching the export filters. */
+            items: components["schemas"]["AuditEvent"][];
+            /** @description Number of audit events included in `items`. */
+            count: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the export was generated.
+             */
+            exported_at: string;
+            /** @description Whether the tenant's hash-chained audit trail verified cleanly at export time. */
+            chain_valid: boolean;
+            /** @description Opaque pagination cursor for the next page when more events match. */
+            next_cursor?: string;
         };
         /** @description Projection of table `policy_rules` (secret and tenant columns never returned). */
         PolicyRule: {
@@ -8559,6 +8599,26 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Filter events by exact actor identifier (e.g. `user:<ulid>`, `bot:<ulid>`, `system`). */
+                actor?: string;
+                /** @description Filter events by 26-character Crockford ULID of the acting bot. */
+                bot_id?: string;
+                /** @description Filter events by 26-character Crockford ULID of the agent run. */
+                run_id?: string;
+                /** @description Filter events by exact action verb or tool name. */
+                action?: string;
+                /** @description Filter events by capability or event kind. */
+                kind?: string;
+                /** @description Filter events by target resource or path. */
+                target?: string;
+                /** @description Filter events by policy rule identifier. */
+                rule_id?: string;
+                /** @description Filter events by decision outcome (e.g. `allow`, `deny`, `ask`, `ok`, `error`). */
+                outcome?: string;
+                /** @description Inclusive RFC 3339 lower bound on event timestamp (`at >= since`). */
+                since?: string;
+                /** @description Inclusive RFC 3339 upper bound on event timestamp (`at <= until`). */
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -8570,15 +8630,16 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache audit records. */
+                    "Cache-Control"?: string;
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["AuditEvent"][];
                         next_cursor?: string;
@@ -8601,6 +8662,28 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Export serialization format (`csv`, `json`, or `ndjson`). Defaults to `csv` unless `Accept: application/json` or `Accept: application/x-ndjson` is requested. */
+                format?: "csv" | "json" | "ndjson";
+                /** @description Filter events by exact actor identifier. */
+                actor?: string;
+                /** @description Filter events by 26-character Crockford ULID of the acting bot. */
+                bot_id?: string;
+                /** @description Filter events by 26-character Crockford ULID of the agent run. */
+                run_id?: string;
+                /** @description Filter events by exact action verb or tool name. */
+                action?: string;
+                /** @description Filter events by capability or event kind. */
+                kind?: string;
+                /** @description Filter events by target resource or path. */
+                target?: string;
+                /** @description Filter events by policy rule identifier. */
+                rule_id?: string;
+                /** @description Filter events by decision outcome. */
+                outcome?: string;
+                /** @description Inclusive RFC 3339 lower bound on event timestamp (`at >= since`). */
+                since?: string;
+                /** @description Inclusive RFC 3339 upper bound on event timestamp (`at <= until`). */
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -8612,12 +8695,21 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache exported audit data. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename hint for downloadable CSV/NDJSON/JSON exports. */
+                    "Content-Disposition"?: string;
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["AuditEvent"];
+                    "text/csv": string;
+                    "application/x-ndjson": string;
+                    "application/json": components["schemas"]["AuditEventExport"];
                 };
             };
             400: components["responses"]["BadRequest"];

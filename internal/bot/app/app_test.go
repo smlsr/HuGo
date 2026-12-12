@@ -235,7 +235,7 @@ func TestAC1_AC2_RouterAuthAndPlannedResponses(t *testing.T) {
 
 	// AC1: planned route over Unix socket with install token returns 501 problem+json not_implemented.
 	t.Run("AC1_SocketWithInstallTokenReturns501NotImplemented", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/audit/events", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/policies", nil)
 		req = req.WithContext(WithTransport(req.Context(), TransportSocket))
 		req.Header.Set("Authorization", "Bearer "+token)
 
@@ -259,11 +259,11 @@ func TestAC1_AC2_RouterAuthAndPlannedResponses(t *testing.T) {
 		if body["code"] != gen.CodeNotImplemented {
 			t.Fatalf("problem code = %v, want %q", body["code"], gen.CodeNotImplemented)
 		}
-		if body["x-ticket"] != "API-AUDIT" {
-			t.Fatalf("problem x-ticket = %v, want API-AUDIT (body=%v)", body["x-ticket"], body)
+		if body["x-ticket"] != "API-POLICIES" {
+			t.Fatalf("problem x-ticket = %v, want API-POLICIES (body=%v)", body["x-ticket"], body)
 		}
-		if xt := rec.Header().Get("X-Ticket"); xt != "API-AUDIT" {
-			t.Fatalf("X-Ticket header = %q, want API-AUDIT", xt)
+		if xt := rec.Header().Get("X-Ticket"); xt != "API-POLICIES" {
+			t.Fatalf("X-Ticket header = %q, want API-POLICIES", xt)
 		}
 	})
 

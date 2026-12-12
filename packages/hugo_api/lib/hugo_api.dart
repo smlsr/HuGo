@@ -49,6 +49,7 @@ export 'package:hugo_api/src/model/account.dart';
 export 'package:hugo_api/src/model/api_key.dart';
 export 'package:hugo_api/src/model/approval.dart';
 export 'package:hugo_api/src/model/audit_event.dart';
+export 'package:hugo_api/src/model/audit_event_export.dart';
 export 'package:hugo_api/src/model/blob.dart';
 export 'package:hugo_api/src/model/bot.dart';
 export 'package:hugo_api/src/model/channel.dart';
