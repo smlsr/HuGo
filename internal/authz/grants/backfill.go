@@ -221,7 +221,6 @@ func backfillInTx(ctx context.Context, tx *gorm.DB, syncer *Syncer) (BackfillRep
 	var existingRows []corestore.CasbinRule
 	if err := tx.WithContext(ctx).
 		Table((corestore.CasbinRule{}).TableName()).
-		Where("TRIM(ptype) = ?", casbinGroupingPType).
 		Order("id ASC").
 		Find(&existingRows).Error; err != nil {
 		syncer.logEvent(ctx, slog.LevelError, "", "backfill_failed")
@@ -232,6 +231,9 @@ func backfillInTx(ctx context.Context, tx *gorm.DB, syncer *Syncer) (BackfillRep
 	var deleteIDs []int64
 	for i := range existingRows {
 		row := existingRows[i]
+		if strings.TrimSpace(row.PType) != casbinGroupingPType {
+			continue
+		}
 		rule, ok := casbinRowToGroupingRule(row)
 		if !ok {
 			deleteIDs = append(deleteIDs, row.ID)

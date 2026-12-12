@@ -1171,13 +1171,14 @@ func TestAC3_ConcurrencyBackfillIdempotencyAndContracts(t *testing.T) {
 			}
 
 			strPtr := func(s string) *string { return &s }
+			initialPCount := countPolicyRows(t, env.core.DB())
 			malformed := []corestore.CasbinRule{
 				// Leading/trailing whitespace in V0.
 				{PType: "g", V0: strPtr(" user:" + u.ID + " "), V1: strPtr("role:owner"), V2: strPtr("acct:" + acme.ID)},
 				// Whitespace-only text in V3.
 				{PType: "g", V0: strPtr("user:" + u.ID), V1: strPtr("role:admin"), V2: strPtr("acct:" + acme.ID), V3: strPtr("   ")},
-				// Whitespace-padded PType, V1, and V2.
-				{PType: " g ", V0: strPtr("user:" + u.ID), V1: strPtr(" role:member "), V2: strPtr("acct:" + acme.ID + "\t")},
+				// Tab/newline-padded PType plus padded V1 and V2.
+				{PType: "\tg\n", V0: strPtr("user:" + u.ID), V1: strPtr(" role:member "), V2: strPtr("acct:" + acme.ID + "\t")},
 			}
 			for i := range malformed {
 				if err := env.core.DB().Create(&malformed[i]).Error; err != nil {
@@ -1192,13 +1193,20 @@ func TestAC3_ConcurrencyBackfillIdempotencyAndContracts(t *testing.T) {
 			if rep.Deleted != 3 || rep.Inserted != 3 || rep.Unchanged != 0 || rep.Changed != 6 {
 				t.Fatalf("Backfill report = %+v, want Deleted=3 Inserted=3 Unchanged=0 Changed=6", rep)
 			}
+			if gotP := countPolicyRows(t, env.core.DB()); gotP != initialPCount {
+				t.Fatalf("p row count changed by whitespace Backfill: got %d, want %d", gotP, initialPCount)
+			}
 
 			// Verify every persisted g row is strictly untrimmed and canonical.
+			var allRows []corestore.CasbinRule
+			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).Find(&allRows).Error; err != nil {
+				t.Fatalf("query raw casbin_rule rows: %v", err)
+			}
 			var rawRows []corestore.CasbinRule
-			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).
-				Where("TRIM(ptype) = ?", "g").
-				Find(&rawRows).Error; err != nil {
-				t.Fatalf("query raw g rows: %v", err)
+			for _, r := range allRows {
+				if strings.TrimSpace(r.PType) == "g" {
+					rawRows = append(rawRows, r)
+				}
 			}
 			if len(rawRows) != 3 {
 				t.Fatalf("raw g rows after Backfill = %d, want 3", len(rawRows))
@@ -1225,11 +1233,15 @@ func TestAC3_ConcurrencyBackfillIdempotencyAndContracts(t *testing.T) {
 				}
 			}
 
-			var remaining int64
-			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).
-				Where("TRIM(ptype) = ?", "g").
-				Count(&remaining).Error; err != nil {
-				t.Fatalf("count remaining g rows: %v", err)
+			var afterRows []corestore.CasbinRule
+			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).Find(&afterRows).Error; err != nil {
+				t.Fatalf("query casbin_rule after revoke: %v", err)
+			}
+			remaining := 0
+			for _, r := range afterRows {
+				if strings.TrimSpace(r.PType) == "g" {
+					remaining++
+				}
 			}
 			if remaining != 0 {
 				t.Fatalf("remaining g rows after revoking repaired grants = %d, want 0", remaining)
