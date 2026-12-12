@@ -2084,12 +2084,13 @@ routines:
 
 ### Channels
 
-A channel is a conversation with several bots and people, its own instructions and its own transcript (OpenMausBot channels and rooms).
+A channel is a conversation with several bots and people, its own instructions and its own transcript (OpenMausBot channels and rooms), implemented in `internal/roster/channels` (`ROS-CHANNELS`) over `pkg/ports` repositories (`ChannelRepo`, `ChannelMember` repo, `BotRepo`, `ConversationRepo`, `MessageRepo`, `Tx`, `Clock`, `Bus`, `Push`, `Driver`) and `LoopBotRunner` adapting `internal/agent/loop.Executor`.
 
-- **Routing.** A message with an @mention goes to that bot. Without one, the channel's **lead** bot decides who answers, or **Auto** routing picks by a cheap model call over the bots' descriptions (OpenMausBot Room Lead and Auto; `server/ask-routing.ts`).
-- **Turn limits.** Bot-to-bot exchanges in a channel are capped: 2 to 6 bots, at most 3 rounds per person message and 10 bot messages, with a loop guard that stops repeats (the limits Hermes Agent's Bot Mode uses, also GrokBot's 2 to 6 bots per group chat).
-- **Escalation.** A bot that needs a person writes `@user`; that raises a notification.
-- **Shared files.** Each channel has a folder mounted read-write for its members.
+- **Routing (`routing.go`).** A message with an `@mention` goes to that bot (explicit mentions override `lead` and `auto`, ignore email addresses, and exclude the sending bot during bot-to-bot handoffs). Without one, the channel's **lead** bot (`routing = "lead"`) answers, or **Auto** routing (`routing = "auto"`) picks via a cheap `ports.Driver` call over the candidate bots' descriptions (wrapping the incoming message with `contextasm.WrapUntrusted`, validating the returned bot strictly against channel members, and falling back to deterministic lexical description matching if the model errors or hallucinates).
+- **Turn limits (`limits.go`).** Bot-to-bot exchanges in a channel are strictly capped by `Limits` and `ExchangeTracker`: 2 to 6 bots (`MinBots = 2`, `MaxBots = 6`), at most 3 rounds per person message (`MaxRoundsPerPersonMessage = 3`) and 10 bot messages (`MaxBotMessagesPerPersonMessage = 10`), with a normalized loop guard that stops repeated replies and persists a system stop notice.
+- **Escalation (`limits.go`, `channels.go`).** A bot that needs a person writes `@user`; `ExchangeTracker` immediately stops the exchange with an escalation notice and `Service` emits notifications via `EscalationNotifier`, `ports.Bus` (`channel.escalation`), and `ports.Push`.
+- **Shared files (`channels.go`).** Each channel has a folder confined with `os.OpenRoot` (`<SharedRoot>/<account_id>/<channel_id>/shared`) mounted read-write for verified channel members only, with path traversal/symlink protection and file-size bounds (`DefaultMaxSharedFileBytes = 16 MiB`).
+- **Safety & observability.** Text from other bots in the channel transcript is passed in `History` with `Untrusted: true` (`Source: "bot:<id>"`) so `contextasm.Assemble` wraps it in `<untrusted_content>` and taints the run; `LoopBotRunner` enforces the strictest policy mode between conversation and bot (fail-closed to `ask`); OTel spans (`roster.channel.route`, `roster.channel.post_message`) and structured log events (`ros.ros_channels`) record `account_id`, `bot_id`, `run_id`, and `outcome` without message content or secrets.
 
 ### Delegation
 
