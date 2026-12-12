@@ -17,7 +17,8 @@ The fast path is the merge-blocking GitHub Actions pipeline defined in `.github/
 2. **`plan`**: Runs `scripts/ci/affected.sh` against `scripts/ci/segments.yaml` to compute the affected segment list and expands each affected segment into its shard matrix:
    - Go segments (`go-core`, `go-cloud`, `go-bot`, `go-box`): **8 shards** by deterministic SHA-256 package hash (`scripts/ci/shard.sh go N/8 <dirs...>`).
    - Web segment (`web`): **4 shards** by deterministic Vitest test-file hash (`scripts/ci/shard.sh vitest N/4 --relative apps/web`).
-   - All other segments (`extension`, `flutter`, `openapi`, `infra`, `spec`): **1 shard** (`1/1`).
+   - Infra segment (`infra`): **4 shards** by deterministic non-Docker shell test-file hash (`scripts/ci/shard.sh infra N/4 tests/infra`, honored by `scripts/ci/infra-segment.sh unit` via `SHARD_INDEX`/`SHARD_TOTAL`; shard 1 also runs `lint`, `tests/harness`, compile checks, and `contract`; CR-001).
+   - All other segments (`extension`, `flutter`, `openapi`, `spec`): **1 shard** (`1/1`).
    - Also detects `HUGO_SKIP_CI=1` skip signals (workflow env/input, commit message trailer `HUGO_SKIP_CI=1` / `Local-CI: skipped` / `[skip-local-ci]`, PR body line, or `skip-local-ci` / `hugo-skip-ci` PR label).
 3. **`skip-ci-notice`** (conditional): Runs when `plan` detected `HUGO_SKIP_CI=1`. Emits a workflow `::notice` annotation, writes the notice to the run summary, and idempotently posts/updates one `<!-- hugo-skip-ci-notice -->` comment on non-fork pull requests.
 4. **`segment`** (reusable workflow `.github/workflows/_segment.yml`): Matrix job running each planned `{segment, kind, shard, total_shards}`:
@@ -31,7 +32,8 @@ The fast path is the merge-blocking GitHub Actions pipeline defined in `.github/
 
 - `version`: `timeout-minutes: 5` (typically <20 s).
 - `plan`: `timeout-minutes: 5` (typically <20 s).
-- Each `segment` shard: `timeout-minutes: 9`.
+- Each non-`infra` `segment` shard: `timeout-minutes: 9`.
+- Each sharded `infra` `segment` job: `timeout-minutes: 15` headroom (CR-001; 4 shards keep typical wall-clock runtime well under 10 minutes).
 - **No client binary builds on the fast path:** Flutter desktop/mobile binary builds are never run in `fast.yml`. They live in `slow-clients.yml` (`INF-CI-SLOW`) and run only on label `build:clients`, on `workflow_dispatch`, or in the scheduled `slow-full.yml` run.
 - **No full Docker Compose stack on the fast path:** `infra` runs non-Docker unit tests (`HUGO_CI_DOCKER_TESTS=0` default); live compose stack suites run in `slow-full.yml`.
 - **Sharding (`scripts/ci/shard.sh`):** Uses stable SHA-256 hashing (`int.from_bytes(sha256(item)[:8], "big") % M + 1`) so adding or removing a package or test file does not reshuffle unrelated shards and preserves per-shard build/test caches. Empty shards emit a valid 0-test JUnit XML report and exit `0` immediately.
@@ -47,6 +49,9 @@ bash scripts/ci/shard.sh go 3/8 cmd/hugod internal/mcp internal/tools
 
 # Discover and shard Vitest test files under apps/web (shard 2 of 4)
 bash scripts/ci/shard.sh vitest 2/4 --relative apps/web
+
+# Discover and shard non-Docker infra test scripts under tests/infra (shard 1 of 4)
+bash scripts/ci/shard.sh infra 1/4 tests/infra
 ```
 
 ## 3. Merge queue
@@ -66,7 +71,7 @@ bash scripts/ci/shard.sh vitest 2/4 --relative apps/web
    - `paths`: list of repo-relative path globs.
    - `commands`: `lint`, `unit`, and `contract` shell commands.
 2. Add fixture cases covering the new segment's path globs in `tests/infra/affected_test.sh`.
-3. If the new segment introduces a new `kind` requiring extra toolchains or caches, add a conditional setup block to `.github/workflows/_segment.yml`. Existing kinds (`go` → 8 shards, `web` → 4 shards, all others → 1 shard) are picked up automatically by `fast.yml`'s `plan` job with no workflow edits required.
+3. If the new segment introduces a new `kind` requiring extra toolchains or caches, add a conditional setup block to `.github/workflows/_segment.yml`. Existing kinds (`go` → 8 shards, `web` → 4 shards, `infra` → 4 shards, all others → 1 shard) are picked up automatically by `fast.yml`'s `plan` job with no workflow edits required.
 4. Update `docs/spec/CICD.md` and `docs/ci/FAST-PATH.md` in the same PR.
 5. Verify locally before pushing:
    ```bash

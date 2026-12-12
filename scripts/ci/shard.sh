@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Deterministic test sharding for HUGO Cloud CI (Go packages by hash, Vitest files, or stdin streams).
+# Deterministic test sharding for HUGO Cloud CI (Go packages by hash, Vitest files, infra shell suites, or stdin streams).
 #
 # Usage:
 #   go list ./... | scripts/ci/shard.sh <N/M> [--strategy hash|round-robin] [--json] [--count]
 #   scripts/ci/shard.sh [--shard] <N/M> [--strategy hash|round-robin] [--json] [--count]
 #   scripts/ci/shard.sh go <N/M> [dir...]
 #   scripts/ci/shard.sh vitest <N/M> [--relative] [dir...]
+#   scripts/ci/shard.sh infra <N/M> [--include-docker] [dir...]
 #
 # Shard N/M is 1-indexed (1 <= N <= M). Default strategy is stable SHA-256 hash partitioning
 # so adding or removing a single test package does not reshuffle unrelated shards.
@@ -17,11 +18,13 @@ Usage:
   go list ./... | scripts/ci/shard.sh <N/M> [--strategy hash|round-robin] [--json] [--count]
   scripts/ci/shard.sh go <N/M> [--strategy hash|round-robin] [--json] [--count] [dir...]
   scripts/ci/shard.sh vitest <N/M> [--relative] [--strategy hash|round-robin] [--json] [--count] [dir...]
+  scripts/ci/shard.sh infra <N/M> [--include-docker] [--strategy hash|round-robin] [--json] [--count] [dir...]
 
 Options:
   <N/M>                    1-indexed shard spec (e.g. 1/8, 3/4)
   --strategy <mode>        hash (default, SHA-256 mod M) or round-robin
   --relative               (vitest) print paths relative to the first directory argument
+  --include-docker         (infra) include Docker/live-stack tests normally skipped by default
   --json                   output selected items as a JSON array
   --count                  output only the number of selected items
   -h, --help               show this help
@@ -43,6 +46,10 @@ case "${1:-}" in
     MODE="vitest"
     shift
     ;;
+  infra)
+    MODE="infra"
+    shift
+    ;;
   -h|--help)
     usage
     exit 0
@@ -54,6 +61,7 @@ STRATEGY="hash"
 JSON_OUT=0
 COUNT_ONLY=0
 RELATIVE_OUT=0
+INCLUDE_DOCKER=0
 DIRS=()
 
 while [ $# -gt 0 ]; do
@@ -76,6 +84,10 @@ while [ $# -gt 0 ]; do
       ;;
     --relative)
       RELATIVE_OUT=1
+      shift
+      ;;
+    --include-docker)
+      INCLUDE_DOCKER=1
       shift
       ;;
     -h|--help)
@@ -215,6 +227,59 @@ for root_dir in search_dirs:
                 else:
                     rel = os.path.normpath(rel)
                 found.append(rel.replace(os.sep, "/"))
+
+for item in sorted(set(found)):
+    print(item)
+PYEOF
+)"
+    printf '%s\n' "$files_out" | partition_stream
+    ;;
+
+  infra)
+    if [ "${#DIRS[@]}" -eq 0 ]; then
+      DIRS=("tests/infra")
+    fi
+    files_out="$(python3 - "$INCLUDE_DOCKER" "${DIRS[@]}" <<'PYEOF'
+import os
+import re
+import sys
+
+include_docker = sys.argv[1] == "1"
+search_dirs = sys.argv[2:]
+DOCKER_LINE_RE = re.compile(
+    r"(^|[ \t\f\v])(make([ \t\f\v]+[^;|&]+)?[ \t\f\v]+up([ \t\f\v]|$)|docker[ \t\f\v]+(compose|build|run|ps|exec|stop|rm))"
+)
+
+def is_docker_infra_test(path: str) -> bool:
+    base = os.path.basename(path)
+    if (
+        (base.startswith("stack_") and base.endswith("_test.sh"))
+        or base == "computer_image_test.sh"
+        or base.endswith("_local_test.sh")
+    ):
+        return True
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                if DOCKER_LINE_RE.search(raw_line.rstrip("\r\n")):
+                    return True
+    except OSError:
+        return False
+    return False
+
+found = []
+for root_dir in search_dirs:
+    if not os.path.isdir(root_dir):
+        continue
+    for name in sorted(os.listdir(root_dir)):
+        if not name.endswith("_test.sh"):
+            continue
+        full = os.path.join(root_dir, name)
+        if not os.path.isfile(full):
+            continue
+        if not include_docker and is_docker_infra_test(full):
+            continue
+        found.append(os.path.normpath(full).replace(os.sep, "/"))
 
 for item in sorted(set(found)):
     print(item)

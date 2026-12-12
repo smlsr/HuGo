@@ -4,6 +4,7 @@
 set -euo pipefail
 
 phase="${1:?usage: infra-segment.sh <lint|unit|contract>}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 run_go_dirs_if_present() {
   local go_phase="$1"
@@ -68,12 +69,16 @@ PYEOF
 
     sh_dirs=()
     for d in scripts install deploy/compose make/core tests/infra tests/drills; do
-      [ -d "$d" ] && sh_dirs+=("$d")
+      if [ -d "$d" ]; then
+        sh_dirs+=("$d")
+      fi
     done
     if [ "${#sh_dirs[@]}" -gt 0 ]; then
       sh_files="$(find "${sh_dirs[@]}" -type f -name '*.sh' | LC_ALL=C sort)"
       while IFS= read -r script; do
-        [ -n "$script" ] && bash -n "$script"
+        if [ -n "$script" ]; then
+          bash -n "$script"
+        fi
       done <<< "$sh_files"
     fi
     echo "[infra-segment:lint] shell syntax checks passed"
@@ -86,44 +91,89 @@ PYEOF
       echo "[infra-segment:unit] skipping nested infra tests (HUGO_CI_SKIP_INFRA_TESTS=1)"
       exit 0
     fi
-    ran=0
-    for t in tests/infra/*_test.sh; do
-      [ -f "$t" ] || continue
-      base="$(basename "$t")"
-      # Docker / live-stack tests invoke `make up` or `docker` (tearing down containers or binding host ports);
-      # run them only when opted in via HUGO_CI_DOCKER_TESTS=1.
-      is_docker_test=0
-      case "$base" in
-        stack_*_test.sh|computer_image_test.sh|*_local_test.sh)
-          is_docker_test=1
-          ;;
-      esac
-      if [ "$is_docker_test" -eq 0 ] && grep -Eq '(^|[[:space:]])(make([[:space:]]+[^;|&]+)?[[:space:]]+up([[:space:]]|$)|docker[[:space:]]+(compose|build|run|ps|exec|stop|rm))' "$t"; then
-        is_docker_test=1
-      fi
-      if [ "$is_docker_test" -eq 1 ] && [ "${HUGO_CI_DOCKER_TESTS:-0}" != "1" ]; then
-        printf '[infra-segment:unit] skipping Docker stack test %s (set HUGO_CI_DOCKER_TESTS=1 to run)\n' "$t"
-        continue
-      fi
-      ran=1
-      HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t"
-    done
-    if [ "$ran" -eq 0 ]; then
-      echo "[infra-segment:unit] no non-Docker tests/infra/*_test.sh present yet"
+
+    shard_index=""
+    shard_total=""
+    if [ -z "${SHARD_INDEX:-}" ] && [ -z "${SHARD_TOTAL:-}" ]; then
+      shard_index=1
+      shard_total=1
+    elif [ -n "${SHARD_INDEX:-}" ] && [ -n "${SHARD_TOTAL:-}" ]; then
+      shard_index="${SHARD_INDEX}"
+      shard_total="${SHARD_TOTAL}"
+    else
+      printf 'infra-segment.sh: SHARD_INDEX (%q) and SHARD_TOTAL (%q) must both be set or both unset\n' \
+        "${SHARD_INDEX:-}" "${SHARD_TOTAL:-}" >&2
+      exit 2
     fi
 
-    run_go_dirs_if_present unit tests/harness
+    if ! [[ "$shard_index" =~ ^[1-9][0-9]*$ ]] || ! [[ "$shard_total" =~ ^[1-9][0-9]*$ ]] || [ "$shard_index" -gt "$shard_total" ]; then
+      printf 'infra-segment.sh: invalid shard %q/%q (require positive integers with 1 <= SHARD_INDEX <= SHARD_TOTAL)\n' \
+        "$shard_index" "$shard_total" >&2
+      exit 2
+    fi
 
-    go_bin="${GO:-go}"
-    compile_patterns=()
-    for d in tests/security tests/e2e; do
-      if [ -d "$d" ] && [ -n "$(find "$d" -type f -name '*.go' -print -quit 2>/dev/null)" ]; then
-        compile_patterns+=("./${d}/...")
+    if [ "${HUGO_CI_DOCKER_TESTS:-0}" != "1" ] && [ "$shard_index" -eq 1 ]; then
+      all_infra_tests="$(bash "${SCRIPT_DIR}/shard.sh" infra 1/1 --include-docker tests/infra)"
+      non_docker_tests="$(bash "${SCRIPT_DIR}/shard.sh" infra 1/1 tests/infra)"
+      skipped_docker_tests="$(python3 -c '
+import sys
+all_t = [l.strip() for l in sys.argv[1].splitlines() if l.strip()]
+non_d = {l.strip() for l in sys.argv[2].splitlines() if l.strip()}
+for t in all_t:
+    if t not in non_d:
+        print(t)
+' "$all_infra_tests" "$non_docker_tests")"
+      while IFS= read -r dt; do
+        if [ -n "$dt" ]; then
+          printf '[infra-segment:unit] skipping Docker stack test %s (set HUGO_CI_DOCKER_TESTS=1 to run)\n' "$dt"
+        fi
+      done <<< "$skipped_docker_tests"
+    fi
+
+    shard_args=(infra "${shard_index}/${shard_total}")
+    if [ "${HUGO_CI_DOCKER_TESTS:-0}" = "1" ]; then
+      shard_args+=(--include-docker)
+    fi
+    shard_args+=(tests/infra)
+
+    shard_tests_raw="$(bash "${SCRIPT_DIR}/shard.sh" "${shard_args[@]}")"
+    shard_tests=()
+    while IFS= read -r t; do
+      if [ -n "$t" ]; then
+        shard_tests+=("$t")
       fi
-    done
-    if [ "${#compile_patterns[@]}" -gt 0 ]; then
-      GO="$go_bin" bash make/core/check-go.sh
-      GO="$go_bin" "$go_bin" test -run '^$' "${compile_patterns[@]}"
+    done <<< "$shard_tests_raw"
+
+    if [ "${#shard_tests[@]}" -eq 0 ]; then
+      if [ "$shard_total" -gt 1 ]; then
+        printf '[infra-segment:unit shard %s/%s] 0 tests assigned to this shard; skipping\n' "$shard_index" "$shard_total"
+      else
+        echo "[infra-segment:unit] no non-Docker tests/infra/*_test.sh present yet"
+      fi
+    else
+      if [ "$shard_total" -gt 1 ]; then
+        printf '=== [infra-segment:unit shard %s/%s] running %d test(s) ===\n' "$shard_index" "$shard_total" "${#shard_tests[@]}"
+      fi
+      for t in "${shard_tests[@]}"; do
+        printf '=== [infra-segment:unit] %s ===\n' "$t"
+        env -u SHARD_INDEX -u SHARD_TOTAL HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t"
+      done
+    fi
+
+    if [ "$shard_index" -eq 1 ]; then
+      run_go_dirs_if_present unit tests/harness
+
+      go_bin="${GO:-go}"
+      compile_patterns=()
+      for d in tests/security tests/e2e; do
+        if [ -d "$d" ] && [ -n "$(find "$d" -type f -name '*.go' -print -quit 2>/dev/null)" ]; then
+          compile_patterns+=("./${d}/...")
+        fi
+      done
+      if [ "${#compile_patterns[@]}" -gt 0 ]; then
+        GO="$go_bin" bash make/core/check-go.sh
+        GO="$go_bin" "$go_bin" test -run '^$' "${compile_patterns[@]}"
+      fi
     fi
     ;;
 
