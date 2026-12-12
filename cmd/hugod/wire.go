@@ -1,6 +1,7 @@
 package main
 
 import (
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/service"
@@ -34,4 +35,5 @@ func init() {
 	register(func(a *app.App) error {
 		return service.WireApp(a.Config.DataDir, a.AddCloseHook, a.Logger)
 	})
+	register(localapi.Wire)
 }

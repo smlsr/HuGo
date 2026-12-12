@@ -5,7 +5,7 @@
     - runs
     summary: Get run
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-RUNS
     security:
     - session: []
@@ -57,7 +57,7 @@
     - runs
     summary: Cancel run
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-RUNS
     security:
     - session: []
@@ -118,7 +118,7 @@
     - runs
     summary: Stream run events
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-RUNS
     security:
     - session: []

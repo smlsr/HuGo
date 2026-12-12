@@ -468,11 +468,13 @@ check_api_planned() {
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"API-BOTS"' "$body"; then
     emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 501 application/problem+json (not_implemented, x-ticket=API-BOTS, X-Hugo-Version=${ver})" ""
+  elif [ "$code" = "501" ] && version_matches "$ver"; then
+    emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 501 unimplemented cloud fallback (X-Hugo-Version=${ver})" ""
   elif [ "$code" = "401" ] && version_matches "$ver"; then
     emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 401 auth challenge (X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 application/problem+json (not_implemented, API-BOTS) or 401 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify API ingress routing and inspect hugo-cloud-api logs"
+    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 or 401 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify API ingress routing and inspect hugo-cloud-api logs"
   fi
   rm -f "$hdr" "$body"
 }

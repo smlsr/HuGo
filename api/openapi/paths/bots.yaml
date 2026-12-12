@@ -5,7 +5,7 @@
     - bots
     summary: List bots
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -63,7 +63,7 @@
     - bots
     summary: Create bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -119,7 +119,7 @@
     - bots
     summary: Import bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -175,7 +175,7 @@
     - bots
     summary: Get bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -226,7 +226,7 @@
     - bots
     summary: Update bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -286,7 +286,7 @@
     - bots
     summary: Delete bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -329,7 +329,7 @@
     - bots
     summary: Put bot instructions
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -390,7 +390,7 @@
     - bots
     summary: Get bot grants
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -441,7 +441,7 @@
     - bots
     summary: Put bot grants
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -502,7 +502,7 @@
     - bots
     summary: Set bot placement
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []
@@ -563,7 +563,7 @@
     - bots
     summary: Export bot
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-BOTS
     security:
     - session: []

@@ -289,8 +289,8 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 		}
 	}
 
-	// Verify GET /api/v1/bots returns 501 application/problem+json with x-ticket: API-BOTS.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	// Verify planned GET /api/v1/audit/events returns 501 application/problem+json with x-ticket: API-AUDIT.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit/events", nil)
 	rec := httptest.NewRecorder()
 	application.Router.ServeHTTP(rec, req)
 
@@ -298,7 +298,7 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 		t.Errorf("expected APIMiddlewares registered via wire callback to execute")
 	}
 	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/bots status = %d, want 501 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/v1/audit/events status = %d, want 501 (body=%s)", rec.Code, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -309,15 +309,15 @@ func TestRouterMatchesOpenAPISpecAndStrictHandler(t *testing.T) {
 	if got := rec.Header().Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := rec.Header().Get("X-Ticket"); got != "API-BOTS" {
-		t.Errorf("X-Ticket = %q, want API-BOTS", got)
+	if got := rec.Header().Get("X-Ticket"); got != "API-AUDIT" {
+		t.Errorf("X-Ticket = %q, want API-AUDIT", got)
 	}
 	var problem map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil {
 		t.Fatalf("unmarshal 501 problem: %v", err)
 	}
-	if problem["code"] != "not_implemented" || problem["x-ticket"] != "API-BOTS" {
-		t.Errorf("problem payload = %#v, want code=not_implemented x-ticket=API-BOTS", problem)
+	if problem["code"] != "not_implemented" || problem["x-ticket"] != "API-AUDIT" {
+		t.Errorf("problem payload = %#v, want code=not_implemented x-ticket=API-AUDIT", problem)
 	}
 
 	// Verify custom 404 returns RFC 9457 application/problem+json.

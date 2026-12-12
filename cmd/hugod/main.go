@@ -348,7 +348,8 @@ func runHealthcheck(ctx context.Context, listenFlag, socketFlag, dataDirFlag str
 
 // runProbe verifies hugod's full local readiness contract over both socket and
 // loopback: /healthz version headers, /readyz schema, 401 invalid_credentials
-// without/wrong token, and 501 not_implemented with the keychain install token.
+// without/wrong token, 200 on local /api/v1/bots with the keychain install token,
+// and 501 not_implemented on a still-planned route.
 // Secret token material is never written to stdout or stderr.
 func runProbe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("hugod probe", flag.ContinueOnError)
@@ -419,12 +420,16 @@ func runProbe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 1
 	}
 
-	if err := checkPlanned(ctx, sockClient, "http://hugod/api/v1/bots", token); err != nil {
+	if err := checkBotsOK(ctx, sockClient, "http://hugod/api/v1/bots", token, expectedVersion); err != nil {
 		fmt.Fprintf(stderr, "probe socket authorized /api/v1/bots failed: %v\n", err)
 		return 1
 	}
-	if err := checkPlanned(ctx, tcpClient, "http://"+listenAddr+"/api/v1/bots", token); err != nil {
+	if err := checkBotsOK(ctx, tcpClient, "http://"+listenAddr+"/api/v1/bots", token, expectedVersion); err != nil {
 		fmt.Fprintf(stderr, "probe loopback authorized /api/v1/bots failed: %v\n", err)
+		return 1
+	}
+	if err := checkPlanned(ctx, sockClient, "http://hugod/api/v1/audit/events", token); err != nil {
+		fmt.Fprintf(stderr, "probe socket authorized planned /api/v1/audit/events failed: %v\n", err)
 		return 1
 	}
 
@@ -538,6 +543,42 @@ func checkUnauthorized(ctx context.Context, client *http.Client, url, bearer str
 		return httpx.Problem{}, fmt.Errorf("problem.code=%q want %q", prob.Code, httpx.CodeInvalidCredentials)
 	}
 	return prob, nil
+}
+
+func checkBotsOK(ctx context.Context, client *http.Client, url, bearer, expectedVersion string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status=%d want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get(buildinfo.HeaderVersion); expectedVersion != "" && got != expectedVersion {
+		return fmt.Errorf("%s=%q want %q", buildinfo.HeaderVersion, got, expectedVersion)
+	}
+	if strings.TrimSpace(resp.Header.Get(buildinfo.HeaderCommit)) == "" {
+		return fmt.Errorf("missing %s header", buildinfo.HeaderCommit)
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		return fmt.Errorf("Content-Type=%q want application/json", resp.Header.Get("Content-Type"))
+	}
+	var payload struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return fmt.Errorf("decode bots response: %w", err)
+	}
+	if payload.Items == nil {
+		return errors.New("bots response missing items array")
+	}
+	return nil
 }
 
 func checkPlanned(ctx context.Context, client *http.Client, url, bearer string) error {

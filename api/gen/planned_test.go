@@ -76,32 +76,32 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 		wantTicketID string
 	}{
 		{
-			name:         "listBots",
+			name:         "listComputers",
 			method:       http.MethodGet,
-			target:       "/api/v1/bots",
-			wantOpID:     "ListBots",
-			wantTicketID: "API-BOTS",
+			target:       "/api/v1/computers",
+			wantOpID:     "ListComputers",
+			wantTicketID: "API-COMPUTERS",
 		},
 		{
-			name:         "createBot_empty_body",
+			name:         "createComputer_empty_body",
 			method:       http.MethodPost,
-			target:       "/api/v1/bots",
-			wantOpID:     "CreateBot",
-			wantTicketID: "API-BOTS",
+			target:       "/api/v1/computers",
+			wantOpID:     "CreateComputer",
+			wantTicketID: "API-COMPUTERS",
 		},
 		{
-			name:         "getBot_with_path_param",
+			name:         "getComputer_with_path_param",
 			method:       http.MethodGet,
-			target:       "/api/v1/bots/01J00000000000000000000000",
-			wantOpID:     "GetBot",
-			wantTicketID: "API-BOTS",
+			target:       "/api/v1/computers/01J00000000000000000000000",
+			wantOpID:     "GetComputer",
+			wantTicketID: "API-COMPUTERS",
 		},
 		{
-			name:         "deleteBot",
+			name:         "deleteComputer",
 			method:       http.MethodDelete,
-			target:       "/api/v1/bots/01J00000000000000000000000",
-			wantOpID:     "DeleteBot",
-			wantTicketID: "API-BOTS",
+			target:       "/api/v1/computers/01J00000000000000000000000",
+			wantOpID:     "DeleteComputer",
+			wantTicketID: "API-COMPUTERS",
 		},
 		{
 			name:         "colon_action_oidc_test",
@@ -190,12 +190,13 @@ func TestPlannedRouterDispatchesImplementedOperation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSpec() error: %v", err)
 	}
-	// Mark only GET /api/v1/bots as implemented on this fresh copy of the spec.
+	// Mark only GET /api/v1/bots as implemented and pin POST /api/v1/bots as planned on this fresh copy of the spec.
 	botsPath := spec.Paths.Find("/api/v1/bots")
-	if botsPath == nil || botsPath.Get == nil {
-		t.Fatalf("missing GET /api/v1/bots in embedded spec")
+	if botsPath == nil || botsPath.Get == nil || botsPath.Post == nil {
+		t.Fatalf("missing GET/POST /api/v1/bots in embedded spec")
 	}
 	botsPath.Get.Extensions["x-status"] = "implemented"
+	botsPath.Post.Extensions["x-status"] = StatusPlanned
 
 	r := chi.NewRouter()
 	MountPlanned(r, partialBotsServer{}, WithPlannedSpec(spec))
@@ -228,7 +229,7 @@ func TestPlannedRouterMountedSubrouterAndMiddlewareOrder(t *testing.T) {
 	parent.Mount("/", NewPlannedRouter())
 
 	rec := httptest.NewRecorder()
-	parent.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil))
+	parent.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/computers", nil))
 	if !mwRan {
 		t.Fatalf("expected outer router middleware to run before planned fallback")
 	}
@@ -243,9 +244,9 @@ func TestPlannedRouterMountedSubrouterAndMiddlewareOrder(t *testing.T) {
 	prefixed := chi.NewRouter()
 	prefixed.Mount("/edge", NewPlannedRouter())
 	recPrefixed := httptest.NewRecorder()
-	prefixed.ServeHTTP(recPrefixed, httptest.NewRequest(http.MethodGet, "/edge/api/v1/bots", nil))
+	prefixed.ServeHTTP(recPrefixed, httptest.NewRequest(http.MethodGet, "/edge/api/v1/computers", nil))
 	if recPrefixed.Code != http.StatusNotImplemented {
-		t.Fatalf("mounted /edge/api/v1/bots status = %d, want 501; body=%s", recPrefixed.Code, recPrefixed.Body.String())
+		t.Fatalf("mounted /edge/api/v1/computers status = %d, want 501; body=%s", recPrefixed.Code, recPrefixed.Body.String())
 	}
 }
 
@@ -375,7 +376,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 
 		// Unauthenticated request to a planned route must also hit auth middleware (401) before 501 PlannedMiddleware.
 		recPlannedUnauth := httptest.NewRecorder()
-		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/bots", nil))
+		r.ServeHTTP(recPlannedUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/computers", nil))
 		if recPlannedUnauth.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated planned route status = %d, want 401; body=%s", recPlannedUnauth.Code, recPlannedUnauth.Body.String())
 		}
@@ -393,7 +394,7 @@ func TestPlannedRouterMiddlewaresRunInOrderBeforeParamBinding(t *testing.T) {
 	t.Run("planned_middleware_runs_before_param_binding_on_planned_route", func(t *testing.T) {
 		r := NewPlannedRouter()
 		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots?limit=not-an-integer", nil))
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/computers?limit=not-an-integer", nil))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("planned route with bad query status = %d, want 501; body=%s", rec.Code, rec.Body.String())
 		}
