@@ -1,11 +1,13 @@
 // Package storage implements HUGO's CR-009 Storage REST API Chi strict
 // handlers (`getStorageSummary`, `listStorageObjects`, `putStoragePolicy`,
 // `pinStorageObject`, `unpinStorageObject`, `clearLocalCache`) with Casbin
-// authorization (`storage:read|write|admin`) and tenant isolation (CAP-STORAGE-CORE).
+// authorization (`storage:read|write|admin`), Idempotency-Key enforcement,
+// and tenant isolation (CAP-STORAGE-CORE).
 package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
@@ -33,36 +36,36 @@ const (
 	// LogEvent is the canonical structured log component for CAP-STORAGE-CORE API calls.
 	LogEvent = "cap.cap_storage_core"
 
-	// DefaultLocalAccountID is used by local-only hugod Unix socket requests
-	// when no cloud session principal is present on the context.
-	DefaultLocalAccountID = "01J0ACME000000000000000001"
-
-	// DefaultLocalDeviceID is the fallback ULID when a tenant has no persisted
-	// storage policy or objects yet and omits device_id.
-	DefaultLocalDeviceID = "01J0DEV0000000000000000001"
+	defaultMaxIdempotencyEntries = 4096
+	crockfordBase32Alphabet      = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 )
 
-// DeviceLookup optionally checks whether a device_id exists in the devices
-// table for another tenant (satisfied by *devices.Store or a test double).
+// DeviceLookup optionally inspects the relational devices table for cross-tenant
+// ownership checks and per-account default device resolution.
 type DeviceLookup interface {
 	DeviceOwnedByOtherTenant(ctx context.Context, accountID, deviceID string) (bool, error)
+	DefaultDeviceForAccount(ctx context.Context, accountID string) (string, error)
 }
 
 // Config configures the Storage API Handler.
 type Config struct {
-	Manager      *cachemanager.Manager
-	DeviceLookup DeviceLookup
-	Logger       *slog.Logger
+	Manager         *cachemanager.Manager
+	DeviceLookup    DeviceLookup
+	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	Clock           ports.Clock
+	Logger          *slog.Logger
 }
 
 // Handler implements the 6 Storage API operations matching gen.StrictServerInterface.
 type Handler struct {
 	manager      *cachemanager.Manager
 	deviceLookup DeviceLookup
+	idempotency  *httpx.IdempotencyMiddleware
 	logger       *slog.Logger
 }
 
-// NewHandler constructs a Storage API Handler.
+// NewHandler constructs a Storage API Handler with Idempotency-Key enforcement
+// on all mutating endpoints.
 func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Manager == nil {
 		return nil, fmt.Errorf("storage api: cache manager is required")
@@ -71,9 +74,22 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = newMemoryIdempotencyRepo(defaultMaxIdempotencyEntries)
+	}
+	idemMW := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:  idemRepo,
+		Clock: clk,
+	})
 	return &Handler{
 		manager:      cfg.Manager,
 		deviceLookup: cfg.DeviceLookup,
+		idempotency:  idemMW,
 		logger:       logger,
 	}, nil
 }
@@ -83,14 +99,38 @@ func (h *Handler) Manager() *cachemanager.Manager { return h.manager }
 
 // StorageOperationKeys returns the 6 HTTP route keys owned by this package.
 func StorageOperationKeys() map[gen.OperationKey]struct{} {
-	return map[gen.OperationKey]struct{}{
-		{Method: http.MethodGet, Path: "/api/v1/storage/summary"}:              {},
-		{Method: http.MethodGet, Path: "/api/v1/storage/objects"}:              {},
-		{Method: http.MethodPut, Path: "/api/v1/storage/policy"}:               {},
-		{Method: http.MethodPost, Path: "/api/v1/storage/objects/{sha}/pin"}:   {},
-		{Method: http.MethodPost, Path: "/api/v1/storage/objects/{sha}/unpin"}: {},
-		{Method: http.MethodPost, Path: "/api/v1/storage/cache/clear"}:         {},
+	authzMap := storageOperationAuthz()
+	out := make(map[gen.OperationKey]struct{}, len(authzMap))
+	for k := range authzMap {
+		out[k] = struct{}{}
 	}
+	return out
+}
+
+func storageOperationAuthz() map[gen.OperationKey]string {
+	return map[gen.OperationKey]string{
+		{Method: http.MethodGet, Path: "/api/v1/storage/summary"}:              "read",
+		{Method: http.MethodGet, Path: "/api/v1/storage/objects"}:              "read",
+		{Method: http.MethodPut, Path: "/api/v1/storage/policy"}:               "admin",
+		{Method: http.MethodPost, Path: "/api/v1/storage/objects/{sha}/pin"}:   "write",
+		{Method: http.MethodPost, Path: "/api/v1/storage/objects/{sha}/unpin"}: "write",
+		{Method: http.MethodPost, Path: "/api/v1/storage/cache/clear"}:         "write",
+	}
+}
+
+// DefaultDeviceIDForAccount deterministically derives a valid 26-character
+// Crockford Base32 ULID scoped exclusively to accountID for tenants that have
+// not yet registered a device row, storage policy, or tracked object.
+// Different accounts never collide on a shared hardcoded device ULID.
+func DefaultDeviceIDForAccount(accountID string) string {
+	sum := sha256.Sum256([]byte("hugo:default-storage-device:" + strings.TrimSpace(accountID)))
+	var buf [26]byte
+	// First character in Crockford ULID must be 0..7 (3 bits).
+	buf[0] = crockfordBase32Alphabet[sum[0]&0x07]
+	for i := 1; i < 26; i++ {
+		buf[i] = crockfordBase32Alphabet[sum[i]&0x1F]
+	}
+	return string(buf[:])
 }
 
 func responseHeaders() (version, commit, cacheControl string) {
@@ -180,6 +220,53 @@ func (h *Handler) isDeviceOwnedByOtherTenant(ctx context.Context, accountID, dev
 	return false, nil
 }
 
+// resolveDefaultDeviceID resolves the caller tenant's default device in strict
+// precedence order:
+//  1. Tenant's first storage_policies / storage_object_tiers device_id.
+//  2. Tenant's first row in the relational devices table (account_id = acct).
+//  3. Tenant-unique deterministic fallback ULID (never colliding across tenants).
+func (h *Handler) resolveDefaultDeviceID(ctx context.Context, accountID string) (string, error) {
+	resolved, err := h.manager.ResolveDefaultDeviceID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if resolved != "" {
+		return resolved, nil
+	}
+	if h.deviceLookup != nil {
+		devID, devErr := h.deviceLookup.DefaultDeviceForAccount(ctx, accountID)
+		if devErr != nil {
+			return "", devErr
+		}
+		if devID != "" {
+			return devID, nil
+		}
+	}
+	return DefaultDeviceIDForAccount(accountID), nil
+}
+
+// findObjectForPinOrUnpin locates the target object by SHA-256 digest.
+// When explicitDeviceID is omitted, it checks the tenant's consistent default
+// device first (matching GetStorageSummary and ClearLocalCache) and only falls
+// back across the tenant's other devices if absent on the default device.
+func (h *Handler) findObjectForPinOrUnpin(ctx context.Context, accountID, explicitDeviceID, sha string) (prodcap.StorageObject, error) {
+	if explicitDeviceID != "" {
+		return h.manager.FindObjectBySHA(ctx, explicitDeviceID, sha)
+	}
+	defaultDev, err := h.resolveDefaultDeviceID(ctx, accountID)
+	if err != nil {
+		return prodcap.StorageObject{}, err
+	}
+	obj, err := h.manager.FindObjectBySHA(ctx, defaultDev, sha)
+	if err == nil {
+		return obj, nil
+	}
+	if !errors.Is(err, ports.ErrNotFound) {
+		return prodcap.StorageObject{}, err
+	}
+	return h.manager.FindObjectBySHA(ctx, "", sha)
+}
+
 // GetStorageSummary implements GET /api/v1/storage/summary.
 func (h *Handler) GetStorageSummary(ctx context.Context, req gen.GetStorageSummaryRequestObject) (gen.GetStorageSummaryResponseObject, error) {
 	ctx, acct, err := resolveAccountContext(ctx)
@@ -217,16 +304,13 @@ func (h *Handler) GetStorageSummary(ctx context.Context, req gen.GetStorageSumma
 			}, nil
 		}
 	} else {
-		resolved, err := h.manager.ResolveDefaultDeviceID(ctx)
+		resolved, err := h.resolveDefaultDeviceID(ctx, acct)
 		if err != nil {
 			return gen.GetStorageSummary500ApplicationProblemPlusJSONResponse{
 				InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
 					newProblem(ctx, http.StatusInternalServerError, httpx.CodeInternal, "storage lookup failed", ""),
 				),
 			}, nil
-		}
-		if resolved == "" {
-			resolved = DefaultLocalDeviceID
 		}
 		deviceID = resolved
 	}
@@ -344,7 +428,7 @@ func (h *Handler) ListStorageObjects(ctx context.Context, req gen.ListStorageObj
 		if !tier.Valid() {
 			return gen.ListStorageObjects422ApplicationProblemPlusJSONResponse{
 				ValidationApplicationProblemPlusJSONResponse: gen.ValidationApplicationProblemPlusJSONResponse(
-					newProblem(ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fmt.Sprintf("invalid tier %q", tier), "/query/tier"),
+					newProblem(ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "invalid tier (must be cloud, host, or local_cache)", "/query/tier"),
 				),
 			}, nil
 		}
@@ -570,7 +654,7 @@ func (h *Handler) PinStorageObject(ctx context.Context, req gen.PinStorageObject
 		}
 	}
 
-	obj, err := h.manager.FindObjectBySHA(ctx, deviceID, sha)
+	obj, err := h.findObjectForPinOrUnpin(ctx, acct, deviceID, sha)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return gen.PinStorageObject404ApplicationProblemPlusJSONResponse{
@@ -659,7 +743,7 @@ func (h *Handler) UnpinStorageObject(ctx context.Context, req gen.UnpinStorageOb
 		}
 	}
 
-	obj, err := h.manager.FindObjectBySHA(ctx, deviceID, sha)
+	obj, err := h.findObjectForPinOrUnpin(ctx, acct, deviceID, sha)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return gen.UnpinStorageObject404ApplicationProblemPlusJSONResponse{
@@ -758,16 +842,13 @@ func (h *Handler) ClearLocalCache(ctx context.Context, req gen.ClearLocalCacheRe
 			}, nil
 		}
 	} else {
-		resolved, err := h.manager.ResolveDefaultDeviceID(ctx)
+		resolved, err := h.resolveDefaultDeviceID(ctx, acct)
 		if err != nil {
 			return gen.ClearLocalCache500ApplicationProblemPlusJSONResponse{
 				InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
 					newProblem(ctx, http.StatusInternalServerError, httpx.CodeInternal, "storage lookup failed", ""),
 				),
 			}, nil
-		}
-		if resolved == "" {
-			resolved = DefaultLocalDeviceID
 		}
 		deviceID = resolved
 	}
@@ -854,14 +935,16 @@ func (s *strictAdapter) ClearLocalCache(ctx context.Context, req gen.ClearLocalC
 
 type storageServer struct {
 	gen.ServerInterface
-	strict gen.ServerInterface
-	base   gen.ServerInterface
-	app    *cloudapp.App
-	once   sync.Once
+	handler *Handler
+	strict  gen.ServerInterface
+	base    gen.ServerInterface
+	app     *cloudapp.App
+	once    sync.Once
 }
 
 // WrapServer composes the 6 Storage API Chi strict handlers over base,
-// preserving all other operations served by base (such as blobs).
+// preserving all other operations served by base (such as blobs) and enforcing
+// Idempotency-Key on mutating storage operations.
 func WrapServer(base gen.ServerInterface, h *Handler) gen.ServerInterface {
 	s := newStorageServer(base, h, nil)
 	s.resolve()
@@ -883,7 +966,17 @@ func newStorageServer(base gen.ServerInterface, h *Handler, a *cloudapp.App) *st
 			httpx.FromError(w, r, err)
 		},
 	})
-	return &storageServer{strict: strict, base: base, app: a}
+	initial := base
+	if initial == nil {
+		initial = gen.Unimplemented{}
+	}
+	return &storageServer{
+		ServerInterface: initial,
+		handler:         h,
+		strict:          strict,
+		base:            base,
+		app:             a,
+	}
 }
 
 func (s *storageServer) resolve() {
@@ -900,10 +993,26 @@ func (s *storageServer) resolve() {
 					httpx.FromError(w, r, err)
 				},
 			})
-		default:
-			s.ServerInterface = gen.Unimplemented{}
 		}
 	})
+}
+
+func (s *storageServer) resolveMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.resolve()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *storageServer) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
+	if s.handler == nil || s.handler.idempotency == nil {
+		fn(w, r)
+		return
+	}
+	if ctx, _, err := resolveAccountContext(r.Context()); err == nil {
+		r = r.WithContext(ctx)
+	}
+	s.handler.idempotency.Middleware(fn).ServeHTTP(w, r)
 }
 
 func (s *storageServer) GetStorageSummary(w http.ResponseWriter, r *http.Request, params gen.GetStorageSummaryParams) {
@@ -915,25 +1024,119 @@ func (s *storageServer) ListStorageObjects(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *storageServer) PutStoragePolicy(w http.ResponseWriter, r *http.Request, params gen.PutStoragePolicyParams) {
-	s.strict.PutStoragePolicy(w, r, params)
+	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.PutStoragePolicy(w, r, params)
+	})
 }
 
 func (s *storageServer) PinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params gen.PinStorageObjectParams) {
-	s.strict.PinStorageObject(w, r, sha, params)
+	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.PinStorageObject(w, r, sha, params)
+	})
 }
 
 func (s *storageServer) UnpinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params gen.UnpinStorageObjectParams) {
-	s.strict.UnpinStorageObject(w, r, sha, params)
+	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.UnpinStorageObject(w, r, sha, params)
+	})
 }
 
 func (s *storageServer) ClearLocalCache(w http.ResponseWriter, r *http.Request, params gen.ClearLocalCacheParams) {
-	s.strict.ClearLocalCache(w, r, params)
+	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.ClearLocalCache(w, r, params)
+	})
+}
+
+// --- Bounded in-memory fallback idempotency repository ---
+
+type memoryIdempotencyRepo struct {
+	mu         sync.Mutex
+	maxEntries int
+	order      []string
+	byKey      map[string]httpx.IdempotencyRecord
+}
+
+func newMemoryIdempotencyRepo(maxEntries int) *memoryIdempotencyRepo {
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxIdempotencyEntries
+	}
+	return &memoryIdempotencyRepo{
+		maxEntries: maxEntries,
+		byKey:      make(map[string]httpx.IdempotencyRecord),
+	}
+}
+
+func (r *memoryIdempotencyRepo) Get(ctx context.Context, id string) (httpx.IdempotencyRecord, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return httpx.IdempotencyRecord{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.byKey[acct+"\x00"+id]
+	if !ok {
+		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+	}
+	return httpx.CloneIdempotencyRecord(rec), nil
+}
+
+func (r *memoryIdempotencyRepo) List(ctx context.Context, _ ports.ListOpts) (ports.Page[httpx.IdempotencyRecord], error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Page[httpx.IdempotencyRecord]{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var items []httpx.IdempotencyRecord
+	prefix := acct + "\x00"
+	for k, v := range r.byKey {
+		if strings.HasPrefix(k, prefix) {
+			items = append(items, httpx.CloneIdempotencyRecord(v))
+		}
+	}
+	return ports.Page[httpx.IdempotencyRecord]{Items: items}, nil
+}
+
+func (r *memoryIdempotencyRepo) Put(ctx context.Context, rec httpx.IdempotencyRecord) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	k := acct + "\x00" + rec.ID
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.byKey[k]; !exists {
+		for len(r.byKey) >= r.maxEntries && len(r.order) > 0 {
+			oldest := r.order[0]
+			r.order = r.order[1:]
+			delete(r.byKey, oldest)
+		}
+		r.order = append(r.order, k)
+	}
+	r.byKey[k] = httpx.CloneIdempotencyRecord(rec)
+	return nil
+}
+
+func (r *memoryIdempotencyRepo) Delete(ctx context.Context, id string) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	k := acct + "\x00" + id
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byKey[k]; !ok {
+		return ports.ErrNotFound
+	}
+	delete(r.byKey, k)
+	return nil
 }
 
 // --- Cloud & hugod wiring ---
 
 type sqlDeviceLookup struct {
-	db *gorm.DB
+	db      *gorm.DB
+	dialect storeprodcap.Dialect
 }
 
 func (l *sqlDeviceLookup) DeviceOwnedByOtherTenant(ctx context.Context, accountID, deviceID string) (bool, error) {
@@ -950,8 +1153,41 @@ func (l *sqlDeviceLookup) DeviceOwnedByOtherTenant(ctx context.Context, accountI
 	return count > 0, nil
 }
 
+func (l *sqlDeviceLookup) DefaultDeviceForAccount(ctx context.Context, accountID string) (string, error) {
+	if l == nil || l.db == nil || strings.TrimSpace(accountID) == "" {
+		return "", nil
+	}
+	var row struct {
+		ID string `gorm:"column:id"`
+	}
+	query := func(tx *gorm.DB) error {
+		return tx.Table("devices").
+			Select("id").
+			Where("account_id = ? AND revoked_at IS NULL", accountID).
+			Order("id ASC").
+			Limit(1).
+			Take(&row).Error
+	}
+	var err error
+	if l.dialect == storeprodcap.DialectPostgres {
+		err = l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if setErr := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; setErr != nil {
+				return setErr
+			}
+			return query(tx)
+		})
+	} else {
+		err = query(l.db.WithContext(ctx))
+	}
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(row.ID), nil
+}
+
 // WireApp attaches the Storage API strict handlers to hugo-cloud's App,
-// composing cleanly over any previously wired ServerInterface (such as blobs).
+// composing cleanly over any previously wired ServerInterface (such as blobs)
+// and guaranteeing the embedded ServerInterface is never nil.
 func WireApp(a *cloudapp.App) {
 	if a == nil || a.Config.Role != cloudapp.RoleAPI || a.Repos == nil {
 		return
@@ -981,7 +1217,7 @@ func WireApp(a *cloudapp.App) {
 		return
 	}
 
-	devLookup := &sqlDeviceLookup{db: core.DB()}
+	devLookup := &sqlDeviceLookup{db: core.DB(), dialect: prodDialect}
 
 	mgr, err := cachemanager.New(cachemanager.Config{
 		Store:  prodStore,
@@ -996,19 +1232,29 @@ func WireApp(a *cloudapp.App) {
 		return
 	}
 	h, err := NewHandler(Config{
-		Manager:      mgr,
-		DeviceLookup: devLookup,
-		Logger:       a.Logger,
+		Manager:         mgr,
+		DeviceLookup:    devLookup,
+		IdempotencyRepo: a.Repos.Idempotency,
+		Clock:           a.Clock,
+		Logger:          a.Logger,
 	})
 	if err != nil {
 		return
 	}
 
-	a.Server = newStorageServer(a.Server, h, a)
+	srv := newStorageServer(a.Server, h, a)
+	if a.Server != nil || a.StrictServer != nil {
+		srv.resolve()
+	} else {
+		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
+	}
+	a.Server = srv
 }
 
 // WireHugod mounts the 6 Storage API operations onto a hugod App using the
-// CacheManager registered by cachemanager.WireApp.
+// CacheManager registered by cachemanager.WireApp, enforcing localapi.Authorize
+// (`storage:read`, `storage:write`, `storage:admin`) on tunnel and local
+// requests without overwriting authenticated tenant contexts.
 func WireHugod(a *botapp.App) error {
 	if a == nil {
 		return nil
@@ -1017,33 +1263,31 @@ func WireHugod(a *botapp.App) error {
 	if mgr == nil {
 		return nil
 	}
+	var devLookup DeviceLookup
+	if mgr.Store() != nil && mgr.Store().DB() != nil {
+		devLookup = &sqlDeviceLookup{db: mgr.Store().DB(), dialect: storeprodcap.DialectSQLite}
+	}
 	h, err := NewHandler(Config{
-		Manager: mgr,
-		Logger:  a.Logger,
+		Manager:      mgr,
+		DeviceLookup: devLookup,
+		Clock:        a.Clock,
+		Logger:       a.Logger,
 	})
 	if err != nil {
 		return err
 	}
 
 	sub := chi.NewRouter()
-	sub.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
-				r = r.WithContext(ports.WithAccount(r.Context(), DefaultLocalAccountID))
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
 	gen.HandlerFromMux(WrapServer(gen.Unimplemented{}, h), sub)
 
-	implemented := StorageOperationKeys()
+	opAuthz := storageOperationAuthz()
 	if a.Config.OpenAPISpec != nil {
 		planned := gen.PlannedOperationsFromSpec(a.Config.OpenAPISpec)
 		for k := range planned {
-			delete(implemented, k)
+			delete(opAuthz, k)
 		}
 	}
-	if len(implemented) > 0 {
+	if len(opAuthz) > 0 {
 		a.AddAPIMiddleware(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rctx := chi.RouteContext(r.Context())
@@ -1052,8 +1296,12 @@ func WireHugod(a *botapp.App) error {
 						Method: strings.ToUpper(r.Method),
 						Path:   rctx.RoutePattern(),
 					}
-					if _, ok := implemented[key]; ok {
-						sub.ServeHTTP(w, r)
+					if act, ok := opAuthz[key]; ok {
+						req := authorizeHugodStorageRequest(a, w, r, act)
+						if req == nil {
+							return
+						}
+						sub.ServeHTTP(w, req)
 						return
 					}
 				}
@@ -1062,4 +1310,56 @@ func WireHugod(a *botapp.App) error {
 		})
 	}
 	return nil
+}
+
+func authorizeHugodStorageRequest(a *botapp.App, w http.ResponseWriter, r *http.Request, act string) *http.Request {
+	localSrv := localapi.FromApp(a)
+	if localSrv != nil {
+		ident, err := localSrv.Authorize(r.Context(), "storage", act)
+		if err != nil {
+			writeHugodAuthError(w, r, err)
+			return nil
+		}
+		if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
+			r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
+		}
+		return r
+	}
+
+	// No localapi.Server wired: fail closed on tunnel transport so unauthenticated
+	// or spoofed tunnel headers are never trusted.
+	if botapp.TransportFromContext(r.Context()) == botapp.TransportTunnel {
+		writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
+		return nil
+	}
+	if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
+		r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
+	}
+	return r
+}
+
+func writeHugodAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, localapi.ErrUnauthenticated):
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusUnauthorized),
+			Status:  http.StatusUnauthorized,
+			Code:    httpx.CodeInvalidCredentials,
+			Detail:  "authentication required",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	case errors.Is(err, localapi.ErrForbidden):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusForbidden),
+			Status:  http.StatusForbidden,
+			Code:    httpx.CodeForbidden,
+			Detail:  "insufficient permissions",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	default:
+		httpx.FromError(w, r, err)
+	}
 }

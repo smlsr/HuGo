@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -571,5 +573,238 @@ func TestCrossTenantIsolationAndProtectAuthPolicyInvariant(t *testing.T) {
 		Tier:     prodcap.StorageTierLocalCache,
 	}); !errors.Is(err, prodcap.ErrProtectedCategory) {
 		t.Fatalf("TrackObject(browser_auth_profiles) err = %v, want ErrProtectedCategory", err)
+	}
+}
+
+func TestWriteLocalObject_ValidatesBeforeFilesystemMutation(t *testing.T) {
+	mgr, cacheDir, _ := openTestManager(t)
+	acmeCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	validSHA := shaOf("invalid-write-must-not-touch-disk")
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		obj  prodcap.StorageObject
+		want error
+	}{
+		{
+			name: "missing_account",
+			ctx:  context.Background(),
+			obj: prodcap.StorageObject{
+				DeviceID: testDeviceAcme1,
+				BlobSHA:  validSHA,
+				Category: prodcap.CategoryArtifacts,
+				Tier:     prodcap.StorageTierLocalCache,
+			},
+			want: ports.ErrMissingAccount,
+		},
+		{
+			name: "invalid_device_id",
+			ctx:  acmeCtx,
+			obj: prodcap.StorageObject{
+				DeviceID: "not-a-ulid",
+				BlobSHA:  validSHA,
+				Category: prodcap.CategoryArtifacts,
+				Tier:     prodcap.StorageTierLocalCache,
+			},
+			want: ports.ErrInvalidInput,
+		},
+		{
+			name: "invalid_tier",
+			ctx:  acmeCtx,
+			obj: prodcap.StorageObject{
+				DeviceID: testDeviceAcme1,
+				BlobSHA:  validSHA,
+				Category: prodcap.CategoryArtifacts,
+				Tier:     prodcap.StorageTier("invalid_tier"),
+			},
+			want: ports.ErrInvalidInput,
+		},
+		{
+			name: "negative_size",
+			ctx:  acmeCtx,
+			obj: prodcap.StorageObject{
+				DeviceID:  testDeviceAcme1,
+				BlobSHA:   validSHA,
+				Category:  prodcap.CategoryArtifacts,
+				Tier:      prodcap.StorageTierLocalCache,
+				SizeBytes: -1,
+			},
+			want: ports.ErrInvalidInput,
+		},
+		{
+			name: "protected_category",
+			ctx:  acmeCtx,
+			obj: prodcap.StorageObject{
+				DeviceID: testDeviceAcme1,
+				BlobSHA:  validSHA,
+				Category: prodcap.ProtectedAuthProfilesCategory,
+				Tier:     prodcap.StorageTierLocalCache,
+			},
+			want: prodcap.ErrProtectedCategory,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := mgr.WriteLocalObject(tc.ctx, tc.obj, []byte("must-not-be-written")); !errors.Is(err, tc.want) {
+				t.Fatalf("WriteLocalObject err = %v, want %v", err, tc.want)
+			}
+			p := filepath.Join(cacheDir, string(prodcap.CategoryArtifacts), validSHA)
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no file written on validation error, stat err = %v", err)
+			}
+		})
+	}
+}
+
+func TestWriteLocalObject_RollsBackFileOnDBFailure(t *testing.T) {
+	mgr, cacheDir, _ := openTestManager(t)
+	acmeCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+
+	// Seed one existing file before closing the DB so we verify overwrite rollback too.
+	existingSHA := shaOf("existing-before-db-failure")
+	if _, err := mgr.WriteLocalObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    testDeviceAcme1,
+		BlobSHA:     existingSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		CloudSynced: true,
+	}, []byte("original-payload")); err != nil {
+		t.Fatalf("seed WriteLocalObject: %v", err)
+	}
+
+	// Close the underlying SQLite handle to force TrackObject persistence to fail.
+	sqlDB, err := mgr.Store().DB().DB()
+	if err != nil {
+		t.Fatalf("mgr.Store().DB().DB(): %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("sqlDB.Close: %v", err)
+	}
+
+	// 1. New object write fails DB persistence -> confined file must be removed (no orphan).
+	newSHA := shaOf("orphan-must-be-cleaned-up")
+	if _, err := mgr.WriteLocalObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    testDeviceAcme1,
+		BlobSHA:     newSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		CloudSynced: true,
+	}, []byte("new-payload")); err == nil {
+		t.Fatalf("expected DB failure error, got nil")
+	}
+	newPath := filepath.Join(cacheDir, string(prodcap.CategoryArtifacts), newSHA)
+	if _, err := os.Stat(newPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphan file %s to be removed after DB failure, stat err = %v", newPath, err)
+	}
+
+	// 2. Overwrite of existing object fails DB persistence -> original bytes must be restored.
+	if _, err := mgr.WriteLocalObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    testDeviceAcme1,
+		BlobSHA:     existingSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		CloudSynced: true,
+	}, []byte("corrupted-partial-overwrite")); err == nil {
+		t.Fatalf("expected DB failure error on overwrite, got nil")
+	}
+	existingPath := filepath.Join(cacheDir, string(prodcap.CategoryArtifacts), existingSHA)
+	got, err := os.ReadFile(existingPath)
+	if err != nil || string(got) != "original-payload" {
+		t.Fatalf("expected original file payload restored after DB failure, got %q (err=%v)", string(got), err)
+	}
+}
+
+func TestWriteLocalObject_ConcurrentWithEvictionAndClearRace(t *testing.T) {
+	mgr, cacheDir, _ := openTestManager(t)
+	acmeCtx := ports.WithAccount(context.Background(), testAcmeAccountID)
+
+	if _, err := mgr.PutPolicy(acmeCtx, PolicyUpdate{
+		DeviceID:      testDeviceAcme1,
+		DefaultTier:   prodcap.StorageTierCloud,
+		CacheCapBytes: 256,
+	}); err != nil {
+		t.Fatalf("PutPolicy: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 6; i++ {
+				sha := shaOf(fmt.Sprintf("race-obj-%d-%d", worker, i))
+				if _, err := mgr.WriteLocalObject(acmeCtx, prodcap.StorageObject{
+					DeviceID:    testDeviceAcme1,
+					BlobSHA:     sha,
+					Category:    prodcap.CategoryArtifacts,
+					Tier:        prodcap.StorageTierLocalCache,
+					SizeBytes:   64,
+					CloudSynced: true,
+				}, make([]byte, 64)); err != nil {
+					errCh <- fmt.Errorf("WriteLocalObject(%d,%d): %w", worker, i, err)
+					return
+				}
+			}
+		}(g)
+	}
+
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 6; i++ {
+				if _, err := mgr.RunEviction(acmeCtx, testDeviceAcme1); err != nil {
+					errCh <- fmt.Errorf("RunEviction: %w", err)
+					return
+				}
+			}
+		}()
+	}
+
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				if _, err := mgr.ClearCache(acmeCtx, testDeviceAcme1, nil); err != nil {
+					errCh <- fmt.Errorf("ClearCache: %w", err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	// Verify final disk vs DB consistency: every local_cache DB row exists on disk,
+	// and every on-disk file in artifacts corresponds to a tracked local_cache row.
+	objs, err := mgr.ListObjects(acmeCtx, testDeviceAcme1, prodcap.ListObjectsFilter{Tier: prodcap.StorageTierLocalCache})
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	tracked := make(map[string]struct{}, len(objs))
+	for _, o := range objs {
+		tracked[o.BlobSHA] = struct{}{}
+		p := filepath.Join(cacheDir, string(o.Category), o.BlobSHA)
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("tracked local_cache object %s missing on disk: %v", o.BlobSHA, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(cacheDir, string(prodcap.CategoryArtifacts)))
+	if err != nil {
+		t.Fatalf("ReadDir artifacts: %v", err)
+	}
+	for _, ent := range entries {
+		if _, ok := tracked[ent.Name()]; !ok {
+			t.Fatalf("orphan file %s left on disk without local_cache DB row", ent.Name())
+		}
 	}
 }

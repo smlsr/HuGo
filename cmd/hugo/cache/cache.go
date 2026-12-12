@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
 )
 
@@ -124,7 +126,10 @@ func newClearCommand(deps *core.Deps) *cobra.Command {
 			for _, raw := range categories {
 				cat := prodcap.StorageCategory(strings.TrimSpace(raw))
 				if err := cachemanager.ValidateCategory(cat); err != nil {
-					return &core.UsageError{Msg: fmt.Sprintf("hugo cache clear: %v", err)}
+					if errors.Is(err, prodcap.ErrProtectedCategory) {
+						return &core.UsageError{Msg: "hugo cache clear: browser_auth_profiles is strictly protected and cannot be cleared"}
+					}
+					return &core.UsageError{Msg: telemetry.ScrubString("hugo cache clear: invalid --category (valid: artifacts, recordings, browser_cache, skill_venvs, offline_db, logs_temp)", true)}
 				}
 				normalizedCats = append(normalizedCats, string(cat))
 			}
@@ -308,12 +313,12 @@ func newSetCapCommand(deps *core.Deps) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			capBytes, err := cachemanager.ParseByteSize(args[0])
 			if err != nil {
-				return &core.UsageError{Msg: fmt.Sprintf("hugo cache set-cap: %v", err)}
+				return &core.UsageError{Msg: telemetry.ScrubString("hugo cache set-cap: invalid size (expected positive byte count or human size such as 2GB, 10GB, 512MB)", true)}
 			}
 			var tierPtr *gen.StorageTier
 			if t := strings.ToLower(strings.TrimSpace(defaultTier)); t != "" {
 				if !prodcap.StorageTier(t).ValidDefault() {
-					return &core.UsageError{Msg: fmt.Sprintf("hugo cache set-cap: invalid --default-tier %q (must be cloud or host)", t)}
+					return &core.UsageError{Msg: telemetry.ScrubString("hugo cache set-cap: invalid --default-tier (must be cloud or host)", true)}
 				}
 				gt := gen.StorageTier(t)
 				tierPtr = &gt

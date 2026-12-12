@@ -317,38 +317,51 @@ func (m *Manager) ListPolicies(ctx context.Context) ([]storeprodcap.StoragePolic
 	return all, nil
 }
 
-// TrackObject records or updates a tiered storage object in storage_object_tiers.
-// It rejects browser_auth_profiles with prodcap.ErrProtectedCategory.
-func (m *Manager) TrackObject(ctx context.Context, obj prodcap.StorageObject) (prodcap.StorageObject, error) {
-	acct, err := ports.RequireAccount(ctx)
+func (m *Manager) validateTrackObject(ctx context.Context, obj prodcap.StorageObject) (acct, sha, deviceID string, err error) {
+	acct, err = ports.RequireAccount(ctx)
 	if err != nil {
-		return prodcap.StorageObject{}, err
+		return "", "", "", err
 	}
 	if err := ValidateCategory(obj.Category); err != nil {
 		if errors.Is(err, prodcap.ErrProtectedCategory) {
-			return prodcap.StorageObject{}, err
+			return "", "", "", err
 		}
-		return prodcap.StorageObject{}, fmt.Errorf("%w: %v", ports.ErrInvalidInput, err)
+		return "", "", "", fmt.Errorf("%w: %v", ports.ErrInvalidInput, err)
 	}
 	if !obj.Tier.Valid() {
-		return prodcap.StorageObject{}, fmt.Errorf("%w: invalid storage tier %q", ports.ErrInvalidInput, obj.Tier)
+		return "", "", "", fmt.Errorf("%w: invalid storage tier %q", ports.ErrInvalidInput, obj.Tier)
 	}
-	if len(strings.TrimSpace(obj.DeviceID)) != 26 {
-		return prodcap.StorageObject{}, fmt.Errorf("%w: device_id must be a 26-character ULID", ports.ErrInvalidInput)
+	deviceID = strings.TrimSpace(obj.DeviceID)
+	if len(deviceID) != 26 {
+		return "", "", "", fmt.Errorf("%w: device_id must be a 26-character ULID", ports.ErrInvalidInput)
 	}
-	sha := strings.ToLower(strings.TrimSpace(obj.BlobSHA))
+	sha = strings.ToLower(strings.TrimSpace(obj.BlobSHA))
 	if !isHexSHA256(sha) {
-		return prodcap.StorageObject{}, fmt.Errorf("%w: blob_sha must be 64 lowercase hex characters", ports.ErrInvalidInput)
+		return "", "", "", fmt.Errorf("%w: blob_sha must be 64 lowercase hex characters", ports.ErrInvalidInput)
 	}
 	if obj.SizeBytes < 0 {
-		return prodcap.StorageObject{}, fmt.Errorf("%w: size_bytes must be >= 0", ports.ErrInvalidInput)
+		return "", "", "", fmt.Errorf("%w: size_bytes must be >= 0", ports.ErrInvalidInput)
 	}
+	return acct, sha, deviceID, nil
+}
+
+// TrackObject records or updates a tiered storage object in storage_object_tiers.
+// It rejects browser_auth_profiles with prodcap.ErrProtectedCategory.
+func (m *Manager) TrackObject(ctx context.Context, obj prodcap.StorageObject) (prodcap.StorageObject, error) {
+	acct, sha, deviceID, err := m.validateTrackObject(ctx, obj)
+	if err != nil {
+		return prodcap.StorageObject{}, err
+	}
+	obj.DeviceID = deviceID
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.trackObjectLocked(ctx, acct, sha, obj)
+}
 
+func (m *Manager) trackObjectLocked(ctx context.Context, acct, sha string, obj prodcap.StorageObject) (prodcap.StorageObject, error) {
 	var row storeprodcap.StorageObjectTier
-	err = m.store.InTx(ctx, func(txCtx context.Context) error {
+	err := m.store.InTx(ctx, func(txCtx context.Context) error {
 		id := strings.TrimSpace(obj.ID)
 		if id == "" {
 			// Check for existing row by (device_id, blob_sha, category) to upsert cleanly.
@@ -397,26 +410,12 @@ func (m *Manager) TrackObject(ctx context.Context, obj prodcap.StorageObject) (p
 
 // WriteLocalObject writes payload bytes into the confined local cache category
 // directory (<CacheDir>/<category>/<sha>) and records metadata in storage_object_tiers.
-// It rejects browser_auth_profiles and path-escaping SHAs.
+// Validation runs before any filesystem mutation, m.mu is held across disk and
+// DB persistence so concurrent eviction/clear passes cannot race, and any newly
+// written file is removed if DB persistence fails.
 func (m *Manager) WriteLocalObject(ctx context.Context, obj prodcap.StorageObject, data []byte) (prodcap.StorageObject, error) {
 	if m.cacheDir == "" {
 		return prodcap.StorageObject{}, fmt.Errorf("%w: local cache_dir is not configured", ports.ErrInvalidInput)
-	}
-	if err := ValidateCategory(obj.Category); err != nil {
-		if errors.Is(err, prodcap.ErrProtectedCategory) {
-			return prodcap.StorageObject{}, err
-		}
-		return prodcap.StorageObject{}, fmt.Errorf("%w: %v", ports.ErrInvalidInput, err)
-	}
-	sha := strings.ToLower(strings.TrimSpace(obj.BlobSHA))
-	if !isHexSHA256(sha) {
-		return prodcap.StorageObject{}, fmt.Errorf("%w: blob_sha must be 64 lowercase hex characters", ports.ErrInvalidInput)
-	}
-	if err := m.EnsureLayout(); err != nil {
-		return prodcap.StorageObject{}, err
-	}
-	if err := m.writeConfinedFile(obj.Category, sha, data); err != nil {
-		return prodcap.StorageObject{}, err
 	}
 	if obj.SizeBytes == 0 {
 		obj.SizeBytes = int64(len(data))
@@ -424,7 +423,35 @@ func (m *Manager) WriteLocalObject(ctx context.Context, obj prodcap.StorageObjec
 	if obj.Tier == "" {
 		obj.Tier = prodcap.StorageTierLocalCache
 	}
-	return m.TrackObject(ctx, obj)
+	acct, sha, deviceID, err := m.validateTrackObject(ctx, obj)
+	if err != nil {
+		return prodcap.StorageObject{}, err
+	}
+	obj.DeviceID = deviceID
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.EnsureLayout(); err != nil {
+		return prodcap.StorageObject{}, err
+	}
+	targetPath := filepath.Join(m.cacheDir, string(obj.Category), sha)
+	prevData, prevErr := os.ReadFile(targetPath)
+	existed := prevErr == nil
+
+	if err := m.writeConfinedFile(obj.Category, sha, data); err != nil {
+		return prodcap.StorageObject{}, err
+	}
+	tracked, err := m.trackObjectLocked(ctx, acct, sha, obj)
+	if err != nil {
+		if existed {
+			_ = m.writeConfinedFile(obj.Category, sha, prevData)
+		} else {
+			m.removeConfinedFile(obj.Category, sha)
+		}
+		return prodcap.StorageObject{}, err
+	}
+	return tracked, nil
 }
 
 // LocalObjectPath returns the expected on-disk path for a managed cache object.

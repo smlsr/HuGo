@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,8 +23,11 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	cachemanager "github.com/hugo-ai/hugo/internal/cache/manager"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
+	cloudapp "github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storeprodcap "github.com/hugo-ai/hugo/internal/store/prodcap"
@@ -499,5 +504,649 @@ func TestAC1_StorageSummaryPolicyPinUnpinAndObjectFiltering(t *testing.T) {
 	}
 	if unpinnedObj.Pinned {
 		t.Fatalf("expected pinned=false after unpin")
+	}
+}
+
+// --- Round 1 Bugbot Regression Tests (Findings #1, #2, #3, #4, #7) ---
+
+type stubBaseServer struct {
+	gen.Unimplemented
+	calledListBots bool
+}
+
+func (s *stubBaseServer) ListBots(w http.ResponseWriter, _ *http.Request, _ gen.ListBotsParams) {
+	s.calledListBots = true
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"items":[]}`))
+}
+
+func TestBugbot1_WireAppNeverLeavesEmbeddedServerInterfaceNil(t *testing.T) {
+	ctx := context.Background()
+
+	openCloudApp := func(t *testing.T, base gen.ServerInterface) *cloudapp.App {
+		t.Helper()
+		tmp := t.TempDir()
+		core, err := corestore.Open(ctx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     filepath.Join(tmp, "cloud.db"),
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		if err := core.Migrate(ctx); err != nil {
+			t.Fatalf("core.Migrate: %v", err)
+		}
+		sqlDB, err := core.DB().DB()
+		if err != nil {
+			t.Fatalf("core.DB().DB(): %v", err)
+		}
+		if err := storeprodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+			t.Fatalf("MigrateSQLite: %v", err)
+		}
+		repos := cloudapp.NewRepos()
+		repos.Register("core.store", core)
+		return &cloudapp.App{
+			Config: cloudapp.Config{Role: cloudapp.RoleAPI},
+			Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			Clock:  ports.RealClock{},
+			Repos:  repos,
+			Server: base,
+		}
+	}
+
+	t.Run("nil_base_server_direct_and_http_non_storage_route", func(t *testing.T) {
+		a := openCloudApp(t, nil)
+		storageapi.WireApp(a)
+		if a.Server == nil {
+			t.Fatalf("WireApp did not set a.Server")
+		}
+
+		// Direct invocation of a non-storage method must NOT nil-deref even before HTTP middlewares run.
+		directRec := httptest.NewRecorder()
+		directReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		a.Server.ListBots(directRec, directReq, gen.ListBotsParams{})
+		if directRec.Code != http.StatusNotImplemented {
+			t.Fatalf("direct non-storage route status = %d, want 501", directRec.Code)
+		}
+
+		// HTTP dispatch through registered APIMiddlewares + Chi router under concurrency (-race).
+		r := chi.NewRouter()
+		for _, mw := range a.APIMiddlewares {
+			r.Use(mw)
+		}
+		gen.HandlerFromMux(a.Server, r)
+
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+				r.ServeHTTP(rec, req)
+				if rec.Code != http.StatusNotImplemented {
+					t.Errorf("concurrent non-storage route status = %d, want 501", rec.Code)
+				}
+			}()
+		}
+		wg.Wait()
+	})
+
+	t.Run("existing_base_server_preserved_on_non_storage_route", func(t *testing.T) {
+		base := &stubBaseServer{}
+		a := openCloudApp(t, base)
+		storageapi.WireApp(a)
+
+		r := chi.NewRouter()
+		gen.HandlerFromMux(a.Server, r)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !base.calledListBots {
+			t.Fatalf("delegated base ListBots status=%d called=%v, want 200 & true", rec.Code, base.calledListBots)
+		}
+	})
+}
+
+func TestBugbot2_WireHugodEnforcesAuthorizationAndTenantContext(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("wired_with_localapi_enforces_tunnel_scopes_and_preserves_account", func(t *testing.T) {
+		a, err := botapp.New(ctx, botapp.Config{
+			DataDir:          t.TempDir(),
+			SQLiteDSN:        ":memory:",
+			DisableTelemetry: true,
+			Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			Registrars: []func(*botapp.App) error{
+				localapi.Wire,
+				cachemanager.WireApp,
+				storageapi.WireHugod,
+			},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(ctx) })
+
+		// 1. Tunnel request without X-Hugo-Actor fails closed with 401.
+		unauthReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/storage/summary", nil)
+		unauthReq = unauthReq.WithContext(botapp.WithTransport(unauthReq.Context(), botapp.TransportTunnel))
+		unauthRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(unauthRec, unauthReq)
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated tunnel GET /summary = %d, want 401; body=%s", unauthRec.Code, unauthRec.Body.String())
+		}
+
+		// 2. Tunnel caller with only storage:read gets 200 on GET /summary,
+		//    403 on storage:write (POST /cache/clear), and 403 on storage:admin (PUT /policy).
+		readReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/storage/summary", nil)
+		readReq = readReq.WithContext(botapp.WithTransport(readReq.Context(), botapp.TransportTunnel))
+		readReq.Header.Set(localapi.HeaderActor, "usr_reader")
+		readReq.Header.Set(localapi.HeaderAccount, globexAccountID)
+		readReq.Header.Set(localapi.HeaderScopes, "storage:read")
+		readRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(readRec, readReq)
+		if readRec.Code != http.StatusOK {
+			t.Fatalf("tunnel storage:read GET /summary = %d, want 200; body=%s", readRec.Code, readRec.Body.String())
+		}
+
+		clearDeniedReq := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/storage/cache/clear", bytes.NewBufferString(`{}`))
+		clearDeniedReq = clearDeniedReq.WithContext(botapp.WithTransport(clearDeniedReq.Context(), botapp.TransportTunnel))
+		clearDeniedReq.Header.Set("Content-Type", "application/json")
+		clearDeniedReq.Header.Set(localapi.HeaderActor, "usr_reader")
+		clearDeniedReq.Header.Set(localapi.HeaderAccount, globexAccountID)
+		clearDeniedReq.Header.Set(localapi.HeaderScopes, "storage:read")
+		clearDeniedRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(clearDeniedRec, clearDeniedReq)
+		if clearDeniedRec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel storage:read POST /cache/clear = %d, want 403; body=%s", clearDeniedRec.Code, clearDeniedRec.Body.String())
+		}
+
+		adminDeniedReq := httptest.NewRequest(http.MethodPut, "http://hugod.local/api/v1/storage/policy", bytes.NewBufferString(`{"device_id":"`+globexDevice1+`","cache_cap_bytes":1073741824}`))
+		adminDeniedReq = adminDeniedReq.WithContext(botapp.WithTransport(adminDeniedReq.Context(), botapp.TransportTunnel))
+		adminDeniedReq.Header.Set("Content-Type", "application/json")
+		adminDeniedReq.Header.Set(localapi.HeaderActor, "usr_writer")
+		adminDeniedReq.Header.Set(localapi.HeaderAccount, globexAccountID)
+		adminDeniedReq.Header.Set(localapi.HeaderScopes, "storage:read storage:write")
+		adminDeniedRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(adminDeniedRec, adminDeniedReq)
+		if adminDeniedRec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel storage:write PUT /policy = %d, want 403; body=%s", adminDeniedRec.Code, adminDeniedRec.Body.String())
+		}
+
+		// 3. Tunnel caller with storage:admin + X-Hugo-Account=globex persists policy
+		//    under globex (NOT overwritten to localapi.DefaultAccountID).
+		putReq := httptest.NewRequest(http.MethodPut, "http://hugod.local/api/v1/storage/policy", bytes.NewBufferString(`{"device_id":"`+globexDevice1+`","cache_cap_bytes":1073741824}`))
+		putReq = putReq.WithContext(botapp.WithTransport(putReq.Context(), botapp.TransportTunnel))
+		putReq.Header.Set("Content-Type", "application/json")
+		putReq.Header.Set(localapi.HeaderActor, "usr_admin")
+		putReq.Header.Set(localapi.HeaderAccount, globexAccountID)
+		putReq.Header.Set(localapi.HeaderScopes, "storage:admin")
+		putRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(putRec, putReq)
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("tunnel storage:admin PUT /policy = %d, want 200; body=%s", putRec.Code, putRec.Body.String())
+		}
+
+		// Local owner (default account) must receive 404 when probing globex's device,
+		// proving the tunnel PUT was stored under globexAccountID, not overwritten to default!
+		probeReq := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/storage/summary?device_id="+globexDevice1, nil)
+		probeReq = probeReq.WithContext(botapp.WithTransport(probeReq.Context(), botapp.TransportSocket))
+		probeReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
+		probeRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(probeRec, probeReq)
+		if probeRec.Code != http.StatusNotFound {
+			t.Fatalf("local owner probing globex device = %d, want 404; body=%s", probeRec.Code, probeRec.Body.String())
+		}
+
+		// 4. Local socket install owner succeeds on admin PUT for its own device.
+		localPutReq := httptest.NewRequest(http.MethodPut, "http://hugod.local/api/v1/storage/policy", bytes.NewBufferString(`{"device_id":"`+acmeDevice1+`","cache_cap_bytes":2147483648}`))
+		localPutReq = localPutReq.WithContext(botapp.WithTransport(localPutReq.Context(), botapp.TransportSocket))
+		localPutReq.Header.Set("Authorization", "Bearer "+a.InstallToken())
+		localPutReq.Header.Set("Content-Type", "application/json")
+		localPutRec := httptest.NewRecorder()
+		a.Router().ServeHTTP(localPutRec, localPutReq)
+		if localPutRec.Code != http.StatusOK {
+			t.Fatalf("local owner PUT /policy = %d, want 200; body=%s", localPutRec.Code, localPutRec.Body.String())
+		}
+	})
+
+	t.Run("unwired_localapi_fails_closed_on_tunnel_transport", func(t *testing.T) {
+		a, err := botapp.New(ctx, botapp.Config{
+			DataDir:          t.TempDir(),
+			SQLiteDSN:        ":memory:",
+			DisableTelemetry: true,
+			Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			Registrars: []func(*botapp.App) error{
+				cachemanager.WireApp,
+				storageapi.WireHugod,
+			},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(ctx) })
+
+		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/storage/summary", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		req.Header.Set(localapi.HeaderActor, "spoofed")
+		req.Header.Set(localapi.HeaderAccount, globexAccountID)
+		req.Header.Set(localapi.HeaderScopes, "storage:admin")
+		rec := httptest.NewRecorder()
+		a.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel request without localapi.Wire = %d, want 401; body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+type stubDeviceLookup struct {
+	ownedByOther map[string]map[string]bool
+	defaultByAcc map[string]string
+}
+
+func (l *stubDeviceLookup) DeviceOwnedByOtherTenant(_ context.Context, accountID, deviceID string) (bool, error) {
+	if m, ok := l.ownedByOther[accountID]; ok {
+		return m[deviceID], nil
+	}
+	return false, nil
+}
+
+func (l *stubDeviceLookup) DefaultDeviceForAccount(_ context.Context, accountID string) (string, error) {
+	return l.defaultByAcc[accountID], nil
+}
+
+func TestBugbot3_DefaultDeviceFallbackIsTenantScoped(t *testing.T) {
+	fx := newStorageFixture(t)
+	initechAccountID := "01J0INIT000000000000000003"
+	umbrellaAccountID := "01J0UMBR000000000000000004"
+
+	lookup := &stubDeviceLookup{
+		defaultByAcc: map[string]string{
+			globexAccountID: globexDevice1,
+		},
+	}
+	h, err := storageapi.NewHandler(storageapi.Config{
+		Manager:      fx.manager,
+		DeviceLookup: lookup,
+		Logger:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	// 1. Globex has a device in the relational devices table (no storage_policies yet) -> resolves globexDevice1.
+	globexCtx := ports.WithAccount(context.Background(), globexAccountID)
+	globexResp, err := h.GetStorageSummary(globexCtx, gen.GetStorageSummaryRequestObject{})
+	if err != nil {
+		t.Fatalf("globex GetStorageSummary: %v", err)
+	}
+	globex200, ok := globexResp.(gen.GetStorageSummary200JSONResponse)
+	if !ok {
+		t.Fatalf("globex response = %T, want 200", globexResp)
+	}
+	if globex200.Body.DeviceId != globexDevice1 {
+		t.Fatalf("globex default device = %q, want %q from devices table", globex200.Body.DeviceId, globexDevice1)
+	}
+
+	// 2. Tenants with NO devices, policies, or objects get distinct, valid, deterministic
+	//    tenant-scoped fallback ULIDs — NEVER colliding with Acme's 01J0DEV0000000000000000001 or each other.
+	initResp1, err := h.GetStorageSummary(ports.WithAccount(context.Background(), initechAccountID), gen.GetStorageSummaryRequestObject{})
+	if err != nil {
+		t.Fatalf("initech GetStorageSummary #1: %v", err)
+	}
+	initResp2, err := h.GetStorageSummary(ports.WithAccount(context.Background(), initechAccountID), gen.GetStorageSummaryRequestObject{})
+	if err != nil {
+		t.Fatalf("initech GetStorageSummary #2: %v", err)
+	}
+	umbResp, err := h.GetStorageSummary(ports.WithAccount(context.Background(), umbrellaAccountID), gen.GetStorageSummaryRequestObject{})
+	if err != nil {
+		t.Fatalf("umbrella GetStorageSummary: %v", err)
+	}
+
+	initDev1 := initResp1.(gen.GetStorageSummary200JSONResponse).Body.DeviceId
+	initDev2 := initResp2.(gen.GetStorageSummary200JSONResponse).Body.DeviceId
+	umbDev := umbResp.(gen.GetStorageSummary200JSONResponse).Body.DeviceId
+
+	if len(initDev1) != 26 || len(umbDev) != 26 {
+		t.Fatalf("fallback device IDs must be 26-char ULIDs, got %q and %q", initDev1, umbDev)
+	}
+	if initDev1 != initDev2 {
+		t.Fatalf("fallback device ID not deterministic for same tenant: %q vs %q", initDev1, initDev2)
+	}
+	if initDev1 == acmeDevice1 || umbDev == acmeDevice1 {
+		t.Fatalf("fallback device ID collided with Acme's hardcoded ULID: init=%q umb=%q", initDev1, umbDev)
+	}
+	if initDev1 == umbDev {
+		t.Fatalf("fallback device IDs collided across tenants: both got %q", initDev1)
+	}
+
+	// 3. Real SQLite `devices` table via WireApp: skips revoked device, selects caller tenant's active device.
+	t.Run("sql_devices_table_active_row_and_skips_revoked", func(t *testing.T) {
+		ctx := context.Background()
+		tmp := t.TempDir()
+		core, err := corestore.Open(ctx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     filepath.Join(tmp, "devices_lookup.db"),
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		if err := core.Migrate(ctx); err != nil {
+			t.Fatalf("core.Migrate: %v", err)
+		}
+		sqlDB, err := core.DB().DB()
+		if err != nil {
+			t.Fatalf("core.DB().DB(): %v", err)
+		}
+		if err := storeprodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+			t.Fatalf("MigrateSQLite: %v", err)
+		}
+		// Create devices table matching 0002_devices_sync.sql / 0001_bot.sql.
+		if err := core.DB().Exec(`CREATE TABLE IF NOT EXISTS devices (
+			id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			public_key BLOB NOT NULL,
+			revoked_at DATETIME,
+			created_at DATETIME NOT NULL
+		)`).Error; err != nil {
+			t.Fatalf("create devices table: %v", err)
+		}
+		revokedDev := "01J0DEV0000000000000000002"
+		activeDev := "01J0DEV0000000000000000008"
+		now := time.Now().UTC()
+		if err := core.DB().Exec(`INSERT INTO devices (id, account_id, name, kind, public_key, revoked_at, created_at) VALUES (?, ?, 'revoked', 'desktop', X'01', ?, ?)`,
+			revokedDev, globexAccountID, now, now).Error; err != nil {
+			t.Fatalf("insert revoked device: %v", err)
+		}
+		if err := core.DB().Exec(`INSERT INTO devices (id, account_id, name, kind, public_key, revoked_at, created_at) VALUES (?, ?, 'active', 'desktop', X'02', NULL, ?)`,
+			activeDev, globexAccountID, now).Error; err != nil {
+			t.Fatalf("insert active device: %v", err)
+		}
+
+		repos := cloudapp.NewRepos()
+		repos.Register("core.store", core)
+		a := &cloudapp.App{
+			Config: cloudapp.Config{Role: cloudapp.RoleAPI},
+			Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+			Clock:  ports.RealClock{},
+			Repos:  repos,
+		}
+		storageapi.WireApp(a)
+		r := chi.NewRouter()
+		for _, mw := range a.APIMiddlewares {
+			r.Use(mw)
+		}
+		gen.HandlerFromMux(a.Server, r)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/storage/summary", nil)
+		req = req.WithContext(ports.WithAccount(req.Context(), globexAccountID))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /summary = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		var sum gen.StorageSummary
+		if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+			t.Fatalf("unmarshal summary: %v", err)
+		}
+		if sum.DeviceId != activeDev {
+			t.Fatalf("sqlDeviceLookup selected %q, want active device %q (skipping revoked %q)", sum.DeviceId, activeDev, revokedDev)
+		}
+	})
+}
+
+func doReqWithHeaders(t *testing.T, router http.Handler, method, path, token string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestBugbot4_MutatingEndpointsHonorIdempotencyKey(t *testing.T) {
+	fx := newStorageFixture(t)
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	sha := shaOf("idem-target-object")
+	if _, err := fx.manager.WriteLocalObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    acmeDevice1,
+		BlobSHA:     sha,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		SizeBytes:   512,
+		CloudSynced: true,
+	}, make([]byte, 512)); err != nil {
+		t.Fatalf("WriteLocalObject: %v", err)
+	}
+
+	// 1. PUT /storage/policy: replay same key+payload -> 200 identical; reused key+different payload -> 409; invalid/oversized key -> 400.
+	policyPayload1 := map[string]any{"device_id": acmeDevice1, "default_tier": "cloud", "cache_cap_bytes": int64(2 << 30)}
+	policyPayload2 := map[string]any{"device_id": acmeDevice1, "default_tier": "host", "cache_cap_bytes": int64(4 << 30)}
+
+	rec1 := doReqWithHeaders(t, fx.router, http.MethodPut, "/api/v1/storage/policy", "acme-owner", policyPayload1, map[string]string{
+		httpx.HeaderIdempotencyKey: "storage-put-policy-key-1",
+	})
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("PUT #1 = %d, want 200; body=%s", rec1.Code, rec1.Body.String())
+	}
+	rec2 := doReqWithHeaders(t, fx.router, http.MethodPut, "/api/v1/storage/policy", "acme-owner", policyPayload1, map[string]string{
+		httpx.HeaderIdempotencyKey: "storage-put-policy-key-1",
+	})
+	if rec2.Code != http.StatusOK || rec2.Body.String() != rec1.Body.String() {
+		t.Fatalf("PUT replay mismatch: code=%d body=%s want=%s", rec2.Code, rec2.Body.String(), rec1.Body.String())
+	}
+	recConflict := doReqWithHeaders(t, fx.router, http.MethodPut, "/api/v1/storage/policy", "acme-owner", policyPayload2, map[string]string{
+		httpx.HeaderIdempotencyKey: "storage-put-policy-key-1",
+	})
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("PUT conflicting payload reuse = %d, want 409; body=%s", recConflict.Code, recConflict.Body.String())
+	}
+	recOversized := doReqWithHeaders(t, fx.router, http.MethodPut, "/api/v1/storage/policy", "acme-owner", policyPayload1, map[string]string{
+		httpx.HeaderIdempotencyKey: strings.Repeat("k", httpx.MaxIdempotencyKeyLength+1),
+	})
+	if recOversized.Code != http.StatusBadRequest {
+		t.Fatalf("PUT oversized Idempotency-Key = %d, want 400; body=%s", recOversized.Code, recOversized.Body.String())
+	}
+
+	// Cross-tenant isolation: globex using the exact same Idempotency-Key succeeds with its own payload.
+	recGlobex := doReqWithHeaders(t, fx.router, http.MethodPut, "/api/v1/storage/policy", "globex-owner",
+		map[string]any{"device_id": globexDevice1, "default_tier": "host", "cache_cap_bytes": int64(3 << 30)},
+		map[string]string{httpx.HeaderIdempotencyKey: "storage-put-policy-key-1"},
+	)
+	if recGlobex.Code != http.StatusOK {
+		t.Fatalf("globex independent Idempotency-Key = %d, want 200; body=%s", recGlobex.Code, recGlobex.Body.String())
+	}
+
+	// 2. POST /objects/{sha}/pin & /unpin: replay + 409 conflict on payload mismatch.
+	pinRec1 := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sha+"/pin", "acme-member",
+		map[string]any{"device_id": acmeDevice1}, map[string]string{httpx.HeaderIdempotencyKey: "pin-key-1"})
+	if pinRec1.Code != http.StatusOK {
+		t.Fatalf("POST /pin #1 = %d, want 200; body=%s", pinRec1.Code, pinRec1.Body.String())
+	}
+	pinRec2 := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sha+"/pin", "acme-member",
+		map[string]any{"device_id": acmeDevice1}, map[string]string{httpx.HeaderIdempotencyKey: "pin-key-1"})
+	if pinRec2.Code != http.StatusOK || pinRec2.Body.String() != pinRec1.Body.String() {
+		t.Fatalf("POST /pin replay mismatch: code=%d", pinRec2.Code)
+	}
+	pinConflict := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sha+"/pin", "acme-member",
+		map[string]any{"device_id": "01J0DEV0000000000000000002"}, map[string]string{httpx.HeaderIdempotencyKey: "pin-key-1"})
+	if pinConflict.Code != http.StatusConflict {
+		t.Fatalf("POST /pin key reuse conflict = %d, want 409; body=%s", pinConflict.Code, pinConflict.Body.String())
+	}
+
+	unpinRec1 := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sha+"/unpin", "acme-member",
+		map[string]any{"device_id": acmeDevice1}, map[string]string{httpx.HeaderIdempotencyKey: "unpin-key-1"})
+	if unpinRec1.Code != http.StatusOK {
+		t.Fatalf("POST /unpin #1 = %d, want 200; body=%s", unpinRec1.Code, unpinRec1.Body.String())
+	}
+	unpinConflict := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sha+"/unpin", "acme-member",
+		map[string]any{"device_id": "01J0DEV0000000000000000002"}, map[string]string{httpx.HeaderIdempotencyKey: "unpin-key-1"})
+	if unpinConflict.Code != http.StatusConflict {
+		t.Fatalf("POST /unpin key reuse conflict = %d, want 409; body=%s", unpinConflict.Code, unpinConflict.Body.String())
+	}
+
+	// 3. POST /cache/clear: second call with identical Idempotency-Key replays the
+	//    exact EvictedCount=1 & FreedBytes=512 response instead of returning 0!
+	clearBody := map[string]any{"device_id": acmeDevice1}
+	clearRec1 := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/cache/clear", "acme-member", clearBody,
+		map[string]string{httpx.HeaderIdempotencyKey: "clear-key-1"})
+	if clearRec1.Code != http.StatusOK {
+		t.Fatalf("POST /cache/clear #1 = %d, want 200; body=%s", clearRec1.Code, clearRec1.Body.String())
+	}
+	var clearRes1 gen.ClearLocalCacheResult
+	if err := json.Unmarshal(clearRec1.Body.Bytes(), &clearRes1); err != nil {
+		t.Fatalf("unmarshal clear #1: %v", err)
+	}
+	if clearRes1.EvictedCount != 1 || clearRes1.FreedBytes != 512 {
+		t.Fatalf("clear #1 unexpected: %+v", clearRes1)
+	}
+
+	clearRec2 := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/cache/clear", "acme-member", clearBody,
+		map[string]string{httpx.HeaderIdempotencyKey: "clear-key-1"})
+	if clearRec2.Code != http.StatusOK || clearRec2.Body.String() != clearRec1.Body.String() {
+		t.Fatalf("POST /cache/clear replay failed: code=%d body=%s want=%s", clearRec2.Code, clearRec2.Body.String(), clearRec1.Body.String())
+	}
+	clearConflict := doReqWithHeaders(t, fx.router, http.MethodPost, "/api/v1/storage/cache/clear", "acme-member",
+		map[string]any{"device_id": acmeDevice1, "categories": []string{"artifacts"}},
+		map[string]string{httpx.HeaderIdempotencyKey: "clear-key-1"})
+	if clearConflict.Code != http.StatusConflict {
+		t.Fatalf("POST /cache/clear key reuse conflict = %d, want 409; body=%s", clearConflict.Code, clearConflict.Body.String())
+	}
+}
+
+func TestBugbot7_PinAndUnpinUseConsistentDefaultDevice(t *testing.T) {
+	fx := newStorageFixture(t)
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	// Device B has a lexicographically SMALLER device_id and object ID than default device A,
+	// so an unconstrained FindObjectBySHA(ctx, "", sha) would pick device B first!
+	defaultDevA := "01J0DEV0000000000000000009"
+	secondaryDevB := "01J0DEV0000000000000000001"
+
+	// Give defaultDevA a persisted policy so ResolveDefaultDeviceID selects defaultDevA
+	// (the exact same default device used by GET /summary and POST /cache/clear).
+	if _, err := fx.manager.PutPolicy(acmeCtx, cachemanager.PolicyUpdate{
+		DeviceID:      defaultDevA,
+		DefaultTier:   prodcap.StorageTierCloud,
+		CacheCapBytes: cachemanager.DefaultCompanionCapBytes,
+	}); err != nil {
+		t.Fatalf("PutPolicy(defaultDevA): %v", err)
+	}
+
+	sharedSHA := shaOf("present-on-both-devices")
+	onlyOnBSHA := shaOf("present-only-on-secondary-device")
+
+	// Track on secondaryDevB FIRST so its ULID/row order precedes defaultDevA.
+	if _, err := fx.manager.TrackObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    secondaryDevB,
+		BlobSHA:     sharedSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		SizeBytes:   1024,
+		CloudSynced: true,
+	}); err != nil {
+		t.Fatalf("TrackObject(secondaryDevB, sharedSHA): %v", err)
+	}
+	if _, err := fx.manager.TrackObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    defaultDevA,
+		BlobSHA:     sharedSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		SizeBytes:   1024,
+		CloudSynced: true,
+	}); err != nil {
+		t.Fatalf("TrackObject(defaultDevA, sharedSHA): %v", err)
+	}
+	if _, err := fx.manager.TrackObject(acmeCtx, prodcap.StorageObject{
+		DeviceID:    secondaryDevB,
+		BlobSHA:     onlyOnBSHA,
+		Category:    prodcap.CategoryArtifacts,
+		Tier:        prodcap.StorageTierLocalCache,
+		SizeBytes:   2048,
+		CloudSynced: true,
+	}); err != nil {
+		t.Fatalf("TrackObject(secondaryDevB, onlyOnBSHA): %v", err)
+	}
+
+	// Verify GET /summary without device_id targets defaultDevA.
+	sumRec := doReq(t, fx.router, http.MethodGet, "/api/v1/storage/summary", "acme-viewer", nil)
+	if sumRec.Code != http.StatusOK {
+		t.Fatalf("GET /summary = %d, want 200", sumRec.Code)
+	}
+	var sum gen.StorageSummary
+	if err := json.Unmarshal(sumRec.Body.Bytes(), &sum); err != nil {
+		t.Fatalf("unmarshal summary: %v", err)
+	}
+	if sum.DeviceId != defaultDevA {
+		t.Fatalf("GET /summary default device = %q, want %q", sum.DeviceId, defaultDevA)
+	}
+
+	// 1. POST /objects/{sharedSHA}/pin with omitted device_id MUST pin defaultDevA (NOT secondaryDevB!).
+	pinRec := doReq(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sharedSHA+"/pin", "acme-member", map[string]any{})
+	if pinRec.Code != http.StatusOK {
+		t.Fatalf("POST /pin(sharedSHA) = %d, want 200; body=%s", pinRec.Code, pinRec.Body.String())
+	}
+	var pinned gen.StorageObject
+	if err := json.Unmarshal(pinRec.Body.Bytes(), &pinned); err != nil {
+		t.Fatalf("unmarshal pinned: %v", err)
+	}
+	if pinned.DeviceId != defaultDevA || !pinned.Pinned {
+		t.Fatalf("POST /pin targeted device %q (pinned=%v), want default device %q", pinned.DeviceId, pinned.Pinned, defaultDevA)
+	}
+
+	// Confirm secondaryDevB copy remains unpinned.
+	secObj, err := fx.manager.FindObjectBySHA(acmeCtx, secondaryDevB, sharedSHA)
+	if err != nil {
+		t.Fatalf("FindObjectBySHA(secondaryDevB): %v", err)
+	}
+	if secObj.Pinned {
+		t.Fatalf("expected secondaryDevB copy to remain unpinned when default device had object")
+	}
+
+	// 2. POST /objects/{sharedSHA}/unpin with omitted device_id MUST unpin defaultDevA.
+	unpinRec := doReq(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+sharedSHA+"/unpin", "acme-member", map[string]any{})
+	if unpinRec.Code != http.StatusOK {
+		t.Fatalf("POST /unpin(sharedSHA) = %d, want 200; body=%s", unpinRec.Code, unpinRec.Body.String())
+	}
+	var unpinned gen.StorageObject
+	if err := json.Unmarshal(unpinRec.Body.Bytes(), &unpinned); err != nil {
+		t.Fatalf("unmarshal unpinned: %v", err)
+	}
+	if unpinned.DeviceId != defaultDevA || unpinned.Pinned {
+		t.Fatalf("POST /unpin targeted device %q (pinned=%v), want default device %q", unpinned.DeviceId, unpinned.Pinned, defaultDevA)
+	}
+
+	// 3. Fallback: when SHA is absent on defaultDevA, omitted device_id falls back cleanly to secondaryDevB.
+	fbRec := doReq(t, fx.router, http.MethodPost, "/api/v1/storage/objects/"+onlyOnBSHA+"/pin", "acme-member", map[string]any{})
+	if fbRec.Code != http.StatusOK {
+		t.Fatalf("POST /pin(onlyOnBSHA) fallback = %d, want 200; body=%s", fbRec.Code, fbRec.Body.String())
+	}
+	var fbPinned gen.StorageObject
+	if err := json.Unmarshal(fbRec.Body.Bytes(), &fbPinned); err != nil {
+		t.Fatalf("unmarshal fallback pinned: %v", err)
+	}
+	if fbPinned.DeviceId != secondaryDevB || !fbPinned.Pinned {
+		t.Fatalf("fallback pin targeted device %q (pinned=%v), want %q", fbPinned.DeviceId, fbPinned.Pinned, secondaryDevB)
 	}
 }

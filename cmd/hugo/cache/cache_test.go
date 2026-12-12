@@ -323,3 +323,53 @@ func TestAC2_HugoCacheClearLeavesAuthProfilesIntact(t *testing.T) {
 		t.Fatalf("browser_auth_profiles modified by hugo cache clear: err=%v", err)
 	}
 }
+
+func TestCacheCLI_UsageErrorsNeverEchoSecrets(t *testing.T) {
+	secrets := []string{
+		"sk-live-super-secret-api-key-9876543210",
+		"ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+		"hugo_tok_secret_value_do_not_echo",
+	}
+
+	for _, secret := range secrets {
+		cases := []struct {
+			name string
+			args []string
+		}{
+			{name: "set-cap_size", args: []string{"set-cap", secret}},
+			{name: "set-cap_default_tier", args: []string{"set-cap", "2GB", "--default-tier", secret}},
+			{name: "clear_category", args: []string{"clear", "--category", secret}},
+			{name: "pin_sha", args: []string{"pin", secret}},
+			{name: "unpin_sha", args: []string{"unpin", secret}},
+			{name: "unknown_subcommand", args: []string{secret}},
+			{name: "unknown_flag", args: []string{"set-cap", "--" + secret}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name+"_"+secret[:8], func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				deps := &core.Deps{
+					Stdout: &stdout,
+					Stderr: &stderr,
+					Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+				}
+				cmd := cachecmd.NewCommand(deps)
+				cmd.SetOut(&stdout)
+				cmd.SetErr(&stderr)
+				cmd.SetArgs(tc.args)
+				err := cmd.Execute()
+				if err == nil {
+					t.Fatalf("expected UsageError for args %v, got nil", tc.args)
+				}
+				var usageErr *core.UsageError
+				if !strings.Contains(err.Error(), "hugo cache") && !strings.Contains(err.Error(), "usage:") {
+					t.Fatalf("expected usage error message, got %q", err.Error())
+				}
+				_ = usageErr
+				combined := stdout.String() + "\n" + stderr.String() + "\n" + err.Error()
+				if strings.Contains(combined, secret) {
+					t.Fatalf("CLI output/error leaked raw secret argument %q in:\n%s", secret, combined)
+				}
+			})
+		}
+	}
+}
