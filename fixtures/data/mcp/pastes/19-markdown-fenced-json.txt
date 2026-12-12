@@ -1,0 +1,12 @@
+```json
+{
+  "mcpServers": {
+    "stripe": {
+      "url": "https://mcp.stripe.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_API_KEY>"
+      }
+    }
+  }
+}
+```
