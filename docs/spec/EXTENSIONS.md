@@ -28,6 +28,12 @@ Runtime contract: nothing is enabled before consent on the install card; MCP ser
 
 Implemented in `internal/roster/create` (`ROS-CREATE`): `ParseTemplate` / `ValidateTemplate` / `InspectExport` enforce strict YAML schema validation (`KnownFields(true)`, single document, recursive forbidden secret/token/connection key check, secret/DSN/URL-userinfo/header/PEM/`${VAR}` rejection) and accept both `{engine, model, effort?}` mapping refs and `"hugo/smart"` scalar shorthands. `ExportBot` strips live computer IDs/`provider_ref`/`device_id`, webhook secrets/`secret_hash`, connection URLs, and raw secrets before verifying output through `InspectExport`. `ImportExportYAML`, `ImportTeamYAML`, and `ImportAgentFolder` (`os.OpenRoot`-confined `SOUL.md`, `MEMORY.md`, `memory/*.md`, `routines/*.yaml`, and `SKL-LOADER`-validated `skills/`) reject secret/credential files and symlinks and keep imported skill scripts unapproved in `skill_script_approvals` (`D-041`).
 
+## Credential planes (`CR-014`)
+
+Tenant / user BYOK and platform-managed inference credentials are separate extension surfaces and never share storage, authz, or billing paths:
+- **Tenant / user BYOK plane:** self-service org/user/provider keys remain tenant-scoped credentials in the account domain (`credential:*`, `acct:<id>`) and back bot, tool, or local `hugod` execution through the tenant vault only. BYOK exports and bot templates may reference symbolic credential names but never plaintext secrets, and usage is tagged `credential_source: tenant_byok` so HuGo platform provider markup is not applied.
+- **Platform managed inference plane:** HuGo-operated Bifrost upstream pools, OTel / maintenance secrets, and Google Gemini platform mode selection (`google_vertex` vs `google_ai_studio`) live only in the platform control plane (`platform_secret`, `platform_bifrost`, `platform_otel`, `platform_maintenance`, `platform_admin` in domain `*`). Platform-managed refs are never exposed through tenant credential CRUD, plugin bundles, or bot exports, and usage is tagged `credential_source: platform_managed`.
+
 ## Policy rule file
 `rules[{id, when: <CEL over action>, then: allow|ask|block, reason?}]`; `action` has `kind, tool, site, recipients, amount_usd, bot, origin, tainted, browser_backend, browser_tier, routing_mode`.
 

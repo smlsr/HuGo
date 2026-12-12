@@ -172,9 +172,35 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformOtelConfig**](doc/PlatformApi.md#reloadplatformotelconfig) | **POST** /api/v1/platform/otel/reload | Reload Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformBifrost**](doc/PlatformApi.md#restartplatformbifrost) | **POST** /api/v1/platform/bifrost/restart | Restart Platform Bifrost
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformOtel**](doc/PlatformApi.md#restartplatformotel) | **POST** /api/v1/platform/otel/restart | Restart Platform OTel Collector
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**installPlugin**](doc/PluginsApi.md#installplugin) | **POST** /api/v1/plugins/install | Install plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**listInstalledPlugins**](doc/PluginsApi.md#listinstalledplugins) | **GET** /api/v1/plugins | List installed plugins
@@ -263,6 +289,9 @@ Class | Method | HTTP request | Description
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
+ - [ListPlatformAdmins200Response](doc/ListPlatformAdmins200Response.md)
+ - [ListPlatformBifrostProviders200Response](doc/ListPlatformBifrostProviders200Response.md)
+ - [ListPlatformSecrets200Response](doc/ListPlatformSecrets200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
@@ -275,6 +304,15 @@ Class | Method | HTTP request | Description
  - [OidcProvider](doc/OidcProvider.md)
  - [PermissionPair](doc/PermissionPair.md)
  - [Plan](doc/Plan.md)
+ - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
+ - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
+ - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
+ - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
+ - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
+ - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
+ - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
+ - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)

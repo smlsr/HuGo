@@ -284,6 +284,10 @@
       "owner": "INF-COMPOSE-OTEL",
       "action": "Run make verify-otel and verify .local/otel/*.jsonl receives spans and metrics from local services."
     },
+    "clean-logs": {
+      "owner": "CAP-CLEAN-LOG-SWEEP",
+      "action": "Run python3 scripts/stack/clean_logs_check.py --env ${ENV:-local} and resolve every unexpected WARN / ERROR across docker-compose services, .local/otel/logs.jsonl, or Cloud Logging before re-running make ready."
+    },
     "otlp": {
       "local": {
         "owner": "INF-COMPOSE-OTEL",

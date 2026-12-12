@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Clean-log verification gate for local Docker logs and cloud Google Logging.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TARGET_ENV="${ENV:-${HUGO_ENV:-local}}"
+
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr '\n' ' '
+}
+
+emit_check() {
+  local id="$1" ok="$2" status="$3" detail="$4" fix="$5"
+  printf '{"id":"%s","ok":%s,"status":"%s","detail":"%s","fix":"%s"}\n' \
+    "$(json_escape "$id")" \
+    "$ok" \
+    "$(json_escape "$status")" \
+    "$(json_escape "$detail")" \
+    "$(json_escape "$fix")"
+}
+
+output="$(
+  ENV="$TARGET_ENV" HUGO_ENV="$TARGET_ENV" \
+    python3 "$REPO_ROOT/scripts/stack/clean_logs_check.py" --env "$TARGET_ENV" 2>&1
+)" || rc=$?
+rc="${rc:-0}"
+
+if [ "$rc" -eq 0 ]; then
+  emit_check "clean-logs" "true" "ok" "$output" ""
+else
+  emit_check "clean-logs" "false" "error" "$output" "Run 'python3 scripts/stack/clean_logs_check.py --env $TARGET_ENV' and resolve every unexpected WARN / ERROR before re-running make ready."
+fi
+
+[ "$rc" -eq 0 ]

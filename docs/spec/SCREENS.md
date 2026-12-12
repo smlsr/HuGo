@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; operators add Operator.
+Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; platform operators add Operator and Platform.
 
 ## Brand assets (`CR-006`, updated `CR-011`)
 
@@ -270,13 +270,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S17 Models and inference
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
-- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
+- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), choose Google Gemini backend mode for local `hugod` / bot-managed keys (`google_vertex` via ADC / linked Vertex credentials vs `google_ai_studio` via API key), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
 - Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `engine-add-key` | engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible providers) |
+| `engine-google-mode-pick` | switches local/provider-backed Gemini between `google_vertex` (ADC / linked Vertex credentials) and `google_ai_studio` (API key) with a visible status label |
 | `apikey-create` | key shown once |
 | `apikey-revoke` | key listed revoked |
 | `models-profiles-tab` | opens `S38` (`/models/profiles`) |
@@ -584,6 +585,79 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `policy-allow-local-toggle` | toggles `allow_local_byok` |
 | `policy-allow-custom-toggle` | toggles `allow_custom_profile_text` |
 | `policy-save` | saves `account_model_policies` via `putAccountModelPolicy` and updates effective status banner |
+
+## S39 Platform maintenance (`CR-014`, `D-075`, `D-076`)
+
+- Route: `/admin/platform/maintenance` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Toggle maintenance mode, run drain / reconciliation / cache controls, and inspect fleet version + health from the Platform Admin control plane.
+- Binds to: `getPlatformMaintenance`, `putPlatformMaintenance`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `maintenance-mode-toggle` | enables or disables maintenance mode with a visible status label |
+| `maintenance-drain-run` | starts a drain / quiesce action and shows the queued operation |
+| `maintenance-cache-reconcile` | triggers background reconciliation and cache refresh |
+| `maintenance-fleet-refresh` | refetches fleet health / version state |
+
+## S40 Platform Admins (`CR-014`, `D-075`)
+
+- Route: `/admin/platform/admins` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: List, add, promote, and revoke Platform Admins while preventing removal of the last active Platform Admin.
+- Binds to: `listPlatformAdmins`, `createPlatformAdmin`, `updatePlatformAdmin`, `removePlatformAdmin`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-admin-add` | opens the add / promote Platform Admin flow |
+| `platform-admin-promote` | grants Platform Admin access to the selected user |
+| `platform-admin-revoke` | revokes Platform Admin access unless it would remove the last active admin |
+| `platform-admin-audit-open` | opens immutable audit detail for the selected admin change |
+
+## S41 Platform secrets (`CR-014`, `D-076`)
+
+- Route: `/admin/platform/secrets` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Manage platform-owned secrets for Bifrost, OTel, and maintenance automation without ever returning plaintext secret material, and keep them distinct from tenant BYOK vault entries.
+- Binds to: `listPlatformSecrets`, `createPlatformSecret`, `rotatePlatformSecret`, `revokePlatformSecret`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `platform-secret-create` | opens a write-only create form and stores only a secret ref / fingerprint |
+| `platform-secret-rotate` | rotates the selected platform secret and updates rotation metadata |
+| `platform-secret-revoke` | revokes the selected platform secret version |
+| `platform-secret-filter` | filters secret metadata by service or provider |
+
+## S42 Platform OTel (`CR-014`)
+
+- Route: `/admin/platform/otel` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Inspect live OTel Collector health, edit + validate pipeline/exporter config, and reload or supervised-restart the collector with post-action `/healthz` verification and GCP exporter status.
+- Binds to: `getPlatformOtelStatus`, `getPlatformOtelConfig`, `putPlatformOtelConfig`, `validatePlatformOtelConfig`, `reloadPlatformOtelConfig`, `restartPlatformOtel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `otel-config-validate` | validates the edited collector config and shows inline errors or success |
+| `otel-config-save` | atomically writes collector config and shows the new revision metadata |
+| `otel-reload` | requests hot reload / `SIGHUP` and reports post-reload health |
+| `otel-restart` | performs supervised restart when hot reload is unavailable and reports post-restart health |
+
+## S43 Platform Bifrost (`CR-014`, `D-076`)
+
+- Route: `/admin/platform/bifrost` · Clients: W · Tickets: CAP-PLAT-ADMIN-WEB
+- Job: Inspect live Bifrost router health, provider pools, routing / fallback / circuit-breaker state, manage platform-owned upstream provider keys, and choose the platform Gemini backend mode (`google_vertex` vs `google_ai_studio`).
+- Binds to: `getPlatformBifrostStatus`, `getPlatformBifrostConfig`, `putPlatformBifrostConfig`, `validatePlatformBifrostConfig`, `reloadPlatformBifrostConfig`, `restartPlatformBifrost`, `listPlatformBifrostProviders`, `putPlatformBifrostProviderSecret`, `revokePlatformBifrostProviderSecret`, `testPlatformBifrostProvider`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `bifrost-provider-filter` | filters provider pool rows by provider, mode, or health |
+| `bifrost-google-mode-pick` | switches platform Gemini backend mode between `google_vertex` and `google_ai_studio` with a visible status label |
+| `bifrost-provider-secret-rotate` | rotates a platform-owned upstream provider secret without revealing plaintext |
+| `bifrost-provider-test` | runs a provider health / test-connection probe and shows the result |
+| `bifrost-config-validate` | validates Bifrost routing / fallback config before save |
+| `bifrost-reload` | requests Bifrost hot reload and shows post-reload health |
+| `bifrost-restart` | performs supervised restart when reload is unavailable and shows post-restart health |
 
 ## Additive Clickables on Existing Screens (planned — `CR-009`)
 

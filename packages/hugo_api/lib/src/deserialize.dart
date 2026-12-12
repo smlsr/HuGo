@@ -27,6 +27,9 @@ import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
 import 'package:hugo_api/src/model/list_oidc_providers200_response.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
+import 'package:hugo_api/src/model/list_platform_admins200_response.dart';
+import 'package:hugo_api/src/model/list_platform_bifrost_providers200_response.dart';
+import 'package:hugo_api/src/model/list_platform_secrets200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
@@ -39,6 +42,15 @@ import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
+import 'package:hugo_api/src/model/platform_admin_record.dart';
+import 'package:hugo_api/src/model/platform_bifrost_config.dart';
+import 'package:hugo_api/src/model/platform_bifrost_provider.dart';
+import 'package:hugo_api/src/model/platform_bifrost_status.dart';
+import 'package:hugo_api/src/model/platform_config_validation_result.dart';
+import 'package:hugo_api/src/model/platform_maintenance_state.dart';
+import 'package:hugo_api/src/model/platform_otel_config.dart';
+import 'package:hugo_api/src/model/platform_otel_status.dart';
+import 'package:hugo_api/src/model/platform_secret_metadata.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
@@ -140,6 +152,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListOidcProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlans200Response':
           return ListPlans200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListPlatformAdmins200Response':
+          return ListPlatformAdmins200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListPlatformBifrostProviders200Response':
+          return ListPlatformBifrostProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListPlatformSecrets200Response':
+          return ListPlatformSecrets200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPolicyRules200Response':
           return ListPolicyRules200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListRoutines200Response':
@@ -164,6 +182,24 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
           return Plan.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformAdminRecord':
+          return PlatformAdminRecord.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostConfig':
+          return PlatformBifrostConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostProvider':
+          return PlatformBifrostProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformBifrostStatus':
+          return PlatformBifrostStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformConfigValidationResult':
+          return PlatformConfigValidationResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformMaintenanceState':
+          return PlatformMaintenanceState.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOtelConfig':
+          return PlatformOtelConfig.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformOtelStatus':
+          return PlatformOtelStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PlatformSecretMetadata':
+          return PlatformSecretMetadata.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PluginInstall':
           return PluginInstall.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyRule':
