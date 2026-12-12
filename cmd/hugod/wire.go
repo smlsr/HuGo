@@ -10,6 +10,9 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
+	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
+	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
 // Registrar wires one feature module onto hugod's App during startup.
@@ -46,4 +49,7 @@ func init() {
 	register(xai.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
+	register(tunnelclient.Wire)
+	register(synccommands.WireBot)
+	register(syncconflict.WireBot)
 }
