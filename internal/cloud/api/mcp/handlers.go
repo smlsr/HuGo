@@ -32,6 +32,7 @@ import (
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/paste"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
+	mcpstdio "github.com/hugo-ai/hugo/internal/mcp/stdio"
 	"github.com/hugo-ai/hugo/internal/mcp/toolpolicy"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/devices"
@@ -40,6 +41,7 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 )
 
 const (
@@ -119,6 +121,8 @@ type Config struct {
 	Forwarder             ports.Forwarder
 	RegistryManager       *registry.Manager
 	ProbeDialer           registry.Dialer
+	ProbeDialers          map[registry.Transport]registry.Dialer
+	OAuthTokens           *mcpoauth.TokenManager
 	OAuthFlows            *mcpoauth.FlowManager
 	Secrets               ports.Secrets
 	Audit                 AuditRecorder
@@ -153,6 +157,8 @@ type Handler struct {
 	forwarder             ports.Forwarder
 	registryMgr           *registry.Manager
 	probeDialer           registry.Dialer
+	probeDialers          map[registry.Transport]registry.Dialer
+	oauthTokens           *mcpoauth.TokenManager
 	oauthFlows            *mcpoauth.FlowManager
 	secrets               ports.Secrets
 	audit                 AuditRecorder
@@ -224,23 +230,39 @@ func NewHandler(cfg Config) *Handler {
 	})
 
 	scopedSecrets := wrapTenantSecrets(cfg.Secrets, !cfg.LocalMode)
-	oauthFlows := cfg.OAuthFlows
-	if oauthFlows == nil && scopedSecrets != nil {
-		probeHTTP := NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
-		tm := mcpoauth.NewTokenManager(scopedSecrets,
+	oauthTokens := cfg.OAuthTokens
+	var oauthHTTP *http.Client
+	if oauthTokens == nil && scopedSecrets != nil {
+		oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+		oauthTokens = mcpoauth.NewTokenManager(scopedSecrets,
 			mcpoauth.WithTokenClock(clk),
 			mcpoauth.WithTokenLogger(logger),
-			mcpoauth.WithTokenHTTPClient(probeHTTP),
+			mcpoauth.WithTokenHTTPClient(oauthHTTP),
 			mcpoauth.WithTokenAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
 		)
-		oauthFlows = mcpoauth.NewFlowManager(tm,
+	}
+	oauthFlows := cfg.OAuthFlows
+	if oauthFlows == nil && oauthTokens != nil {
+		if oauthHTTP == nil {
+			oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+		}
+		oauthFlows = mcpoauth.NewFlowManager(oauthTokens,
 			mcpoauth.WithFlowClock(clk),
 			mcpoauth.WithFlowLogger(logger),
-			mcpoauth.WithFlowHTTPClient(probeHTTP),
+			mcpoauth.WithFlowHTTPClient(oauthHTTP),
 			mcpoauth.WithAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
 			mcpoauth.WithCloudCallbackURL(cbURL),
 			mcpoauth.WithFlowSecrets(scopedSecrets),
 		)
+	}
+	var probeDialers map[registry.Transport]registry.Dialer
+	if len(cfg.ProbeDialers) > 0 {
+		probeDialers = make(map[registry.Transport]registry.Dialer, len(cfg.ProbeDialers))
+		for tr, d := range cfg.ProbeDialers {
+			if d != nil {
+				probeDialers[tr] = d
+			}
+		}
 	}
 
 	return &Handler{
@@ -262,6 +284,8 @@ func NewHandler(cfg Config) *Handler {
 		forwarder:             cfg.Forwarder,
 		registryMgr:           cfg.RegistryManager,
 		probeDialer:           cfg.ProbeDialer,
+		probeDialers:          probeDialers,
+		oauthTokens:           oauthTokens,
 		oauthFlows:            oauthFlows,
 		secrets:               scopedSecrets,
 		audit:                 cfg.Audit,
@@ -469,9 +493,24 @@ func WireApp(a *app.App) {
 			cfg.RegistryManager = mgr
 		}
 	}
+	if raw, ok := a.Repos.Lookup("mcp.oauth.token_manager"); ok {
+		if tm, ok := raw.(*mcpoauth.TokenManager); ok {
+			cfg.OAuthTokens = tm
+		}
+	}
 	if raw, ok := a.Repos.Lookup("mcp.oauth.flow_manager"); ok {
 		if fm, ok := raw.(*mcpoauth.FlowManager); ok {
 			cfg.OAuthFlows = fm
+		}
+	}
+	if raw, ok := a.Repos.Lookup("mcp.probe.dialer"); ok {
+		if d, ok := raw.(registry.Dialer); ok {
+			cfg.ProbeDialer = d
+		}
+	}
+	if raw, ok := a.Repos.Lookup("mcp.probe.dialers"); ok {
+		if ds, ok := raw.(map[registry.Transport]registry.Dialer); ok {
+			cfg.ProbeDialers = ds
 		}
 	}
 	if cfg.Secrets == nil {
@@ -492,7 +531,7 @@ func WireApp(a *app.App) {
 		}
 	}
 	if len(cfg.OAuthStateSigningKey) == 0 && cfg.Secrets != nil {
-		cfg.OAuthStateSigningKey = deriveOAuthStateSigningKey(cfg.Secrets)
+		cfg.OAuthStateSigningKey = deriveOAuthStateSigningKey(cfg.Secrets, a.Config.SecretIDs)
 	}
 	if raw, ok := a.Repos.Lookup("audit.writer"); ok {
 		if aud, ok := raw.(AuditRecorder); ok {
@@ -1270,9 +1309,14 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 		okResult := false
 		detail := "mcp runtime unavailable"
 
-		canProbe := h.probeDialer != nil || cfg.Transport == registry.TransportStreamableHTTP || cfg.Transport == registry.TransportSSE
+		hasCustomTransport := h.probeDialers != nil && h.probeDialers[cfg.Transport] != nil
+		canProbe := h.probeDialer != nil ||
+			hasCustomTransport ||
+			cfg.Transport == registry.TransportStreamableHTTP ||
+			cfg.Transport == registry.TransportSSE ||
+			(h.localMode && cfg.Transport == registry.TransportStdio)
 		if canProbe {
-			probeCtx := r.Context()
+			probeCtx := ports.WithAccount(r.Context(), acct)
 			if testReq.TimeoutMS != nil {
 				var cancel context.CancelFunc
 				probeCtx, cancel = context.WithTimeout(probeCtx, time.Duration(*testReq.TimeoutMS)*time.Millisecond)
@@ -1280,20 +1324,23 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 			}
 			// Preserve validated tenant Env/Headers (translated to ports.SecretRef
 			// format, never permitting platform env: or cross-tenant refs) and
-			// probe inside a dedicated ephemeral registry.Manager wired with
-			// read-only secrets and the SSRF-safe HTTP client so the shared live
-			// h.registryMgr is never mutated, never suffers Name/Scope collisions,
-			// and never exposes probe tools to live bot runs.
+			// probe inside a dedicated ephemeral registry.Manager wired with an
+			// isolated no-op OTel meter, read-only env/header secrets, and
+			// OAuth-aware SSRF-safe HTTP / local stdio dialers so the shared live
+			// h.registryMgr and process-global hugo.mcp.server.health gauge are
+			// never mutated or clobbered.
 			probeCfg, tErr := translateServerConfigRefsForRegistry(acct, cfg, isBotHostedPlacement(cfg.RunsOn))
 			if tErr != nil {
 				okResult = false
 				health = string(registry.HealthUnhealthy)
 				detail = "invalid secret reference configuration"
 			} else {
+				probeCfg.AccountID = acct
 				probeCfg.Enabled = true
 				probeOpts := []registry.ManagerOption{
 					registry.WithClock(h.clock),
 					registry.WithLogger(h.logger),
+					registry.WithMeter(metricnoop.NewMeterProvider().Meter("mcp-probe")),
 				}
 				var roSecrets ports.Secrets
 				if h.secrets != nil {
@@ -1304,15 +1351,33 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 					probeOpts = append(probeOpts, registry.WithDialer(h.probeDialer))
 				} else {
 					probeHTTP := NewSSRFSafeHTTPClient(nil, h.allowPrivateEndpoints)
-					httpDialer := mcphttp.NewDialer(
+					httpOpts := []mcphttp.Option{
 						mcphttp.WithHTTPClient(probeHTTP),
 						mcphttp.WithSecrets(roSecrets),
 						mcphttp.WithLogger(h.logger),
-					)
+					}
+					var httpDialer registry.Dialer
+					if h.oauthTokens != nil {
+						httpDialer = h.oauthTokens.NewDialer(httpOpts...)
+					} else {
+						httpDialer = mcphttp.NewDialer(httpOpts...)
+					}
 					probeOpts = append(probeOpts,
 						registry.WithTransportDialer(registry.TransportStreamableHTTP, httpDialer),
 						registry.WithTransportDialer(registry.TransportSSE, httpDialer),
 					)
+					if h.localMode {
+						stdioDialer := mcpstdio.NewDialer(
+							mcpstdio.WithLogger(h.logger),
+							mcpstdio.WithClock(h.clock),
+						)
+						probeOpts = append(probeOpts, registry.WithTransportDialer(registry.TransportStdio, stdioDialer))
+					}
+				}
+				for tr, d := range h.probeDialers {
+					if d != nil {
+						probeOpts = append(probeOpts, registry.WithTransportDialer(tr, d))
+					}
 				}
 				probeMgr := registry.NewManager(probeOpts...)
 				defer func() {

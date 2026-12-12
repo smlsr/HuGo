@@ -1080,11 +1080,14 @@ func isBotHostedPlacement(runsOn registry.Placement) bool {
 // operations can NEVER access unscoped env:, platform gsm:, or cross-tenant
 // keychain: entries from the cloud process environment.
 //
-// When cloudMode is false (hugod / local mode), ONLY keychain:... candidates
-// are ever emitted so KeychainStore persists secrets rather than falling back
-// to volatile in-memory secretsenv on gsm: writes. When cloudMode is true,
-// gsm:tenants/... is tried first, falling back to keychain:... and
-// env:tenants/... on ports.ErrInvalidSecretRef.
+// When cloudMode is false (hugod / local mode), writes emit ONLY keychain:...
+// candidates so KeychainStore persists secrets rather than falling back to
+// volatile in-memory secretsenv on gsm: writes, while reads also permit
+// validated tenant-scoped gsm:<acct>/<name> refs (delegating through
+// WithSecretFallback) and resolve both singular keychain:tenant/... and plural
+// keychain:tenants/... prefixes. When cloudMode is true, gsm:tenants/... is
+// tried first, falling back to keychain:... and env:tenants/... on
+// ports.ErrInvalidSecretRef.
 type tenantScopedSecrets struct {
 	inner     ports.Secrets
 	cloudMode bool
@@ -1120,7 +1123,7 @@ func (s readOnlySecrets) Put(_ context.Context, _, _ string) error {
 	return fmt.Errorf("%w: secret store is read-only during connectivity probes", ports.ErrInvalidInput)
 }
 
-func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]string, bool) {
+func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string, forWrite bool) ([]string, bool) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return nil, false
@@ -1153,20 +1156,49 @@ func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]
 	// 2. Translated tenant-isolated keychain namespace:
 	//    "keychain:tenant/<acct>/(vault|secret)/<name>" or
 	//    "keychain:tenants/<acct>/(vault|secret)/<name>"
-	for _, pfx := range []string{"keychain:tenant/" + acct + "/", "keychain:tenants/" + acct + "/"} {
-		if strings.HasPrefix(trimmed, pfx) {
-			rest := strings.TrimPrefix(trimmed, pfx)
+	for _, entry := range []struct {
+		prefix string
+		plural bool
+	}{
+		{prefix: "keychain:tenant/" + acct + "/", plural: false},
+		{prefix: "keychain:tenants/" + acct + "/", plural: true},
+	} {
+		if strings.HasPrefix(trimmed, entry.prefix) {
+			rest := strings.TrimPrefix(trimmed, entry.prefix)
 			scheme, name, ok := strings.Cut(rest, "/")
 			if !ok || (scheme != "vault" && scheme != "secret") || validateSecretKeyPath(name) != nil {
 				return nil, false
 			}
-			kc := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			singularKC := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			pluralKC := "keychain:tenants/" + acct + "/" + scheme + "/" + name
 			if !s.cloudMode {
-				return []string{kc}, true
+				if forWrite {
+					return []string{singularKC}, true
+				}
+				if entry.plural {
+					return []string{pluralKC, singularKC}, true
+				}
+				return []string{singularKC, pluralKC}, true
+			}
+			if forWrite {
+				return []string{
+					"gsm:tenants/" + acct + "/" + scheme + "/" + name,
+					singularKC,
+					"env:tenants/" + acct + "/" + scheme + "/" + name,
+				}, true
+			}
+			if entry.plural {
+				return []string{
+					"gsm:tenants/" + acct + "/" + scheme + "/" + name,
+					pluralKC,
+					singularKC,
+					"env:tenants/" + acct + "/" + scheme + "/" + name,
+				}, true
 			}
 			return []string{
 				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
-				kc,
+				singularKC,
+				pluralKC,
 				"env:tenants/" + acct + "/" + scheme + "/" + name,
 			}, true
 		}
@@ -1180,20 +1212,38 @@ func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]
 		switch scheme {
 		case "vault", "secret":
 			name := strings.TrimPrefix(rest, acct+"/")
-			kc := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			singularKC := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			pluralKC := "keychain:tenants/" + acct + "/" + scheme + "/" + name
 			if !s.cloudMode {
-				return []string{kc}, true
+				if forWrite {
+					return []string{singularKC}, true
+				}
+				return []string{singularKC, pluralKC}, true
+			}
+			if forWrite {
+				return []string{
+					"gsm:tenants/" + acct + "/" + scheme + "/" + name,
+					singularKC,
+					"env:tenants/" + acct + "/" + scheme + "/" + name,
+				}, true
 			}
 			return []string{
 				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
-				kc,
+				singularKC,
+				pluralKC,
 				"env:tenants/" + acct + "/" + scheme + "/" + name,
 			}, true
 		case "gsm":
-			if !s.cloudMode {
-				return nil, false
-			}
 			name := strings.TrimPrefix(rest, acct+"/")
+			if !s.cloudMode {
+				if forWrite {
+					return nil, false
+				}
+				return []string{
+					"gsm:tenants/" + acct + "/" + name,
+					"gsm:" + acct + "/" + name,
+				}, true
+			}
 			return []string{
 				"gsm:tenants/" + acct + "/" + name,
 				"gsm:" + acct + "/" + name,
@@ -1212,22 +1262,26 @@ func (s *tenantScopedSecrets) Get(ctx context.Context, ref string) (string, erro
 	if s == nil || s.inner == nil {
 		return "", errSecretsUnavailable
 	}
-	candidates, ok := s.candidateRefs(ctx, ref)
+	candidates, ok := s.candidateRefs(ctx, ref, false)
 	if !ok {
 		return "", ports.ErrInvalidSecretRef
 	}
 	var lastErr error
+	sawNotFound := false
 	for _, cand := range candidates {
 		val, err := s.inner.Get(ctx, cand)
 		if err == nil {
 			return val, nil
+		}
+		if errors.Is(err, ports.ErrNotFound) {
+			sawNotFound = true
 		}
 		lastErr = err
 		if !errors.Is(err, ports.ErrNotFound) && !errors.Is(err, ports.ErrInvalidSecretRef) {
 			return "", err
 		}
 	}
-	if lastErr == nil {
+	if sawNotFound || lastErr == nil {
 		return "", ports.ErrNotFound
 	}
 	return "", lastErr
@@ -1236,6 +1290,8 @@ func (s *tenantScopedSecrets) Get(ctx context.Context, ref string) (string, erro
 const (
 	oauthStatePrefix             = "h1."
 	oauthStateKeyDerivationLabel = "hugo.mcp.oauth.state.v1"
+	oauthStateKeyTotalTimeout    = 2 * time.Second
+	oauthStateKeyPerCallTimeout  = 500 * time.Millisecond
 )
 
 func defaultOAuthStateKey(configured []byte) []byte {
@@ -1255,45 +1311,118 @@ func deriveOAuthStateKeyFromMaster(master string) []byte {
 	return mac.Sum(nil)
 }
 
+func isUnexpandedSecretPlaceholder(v string) bool {
+	return strings.HasPrefix(v, "__GENERATE")
+}
+
+func resolveBoundedSecretValue(secrets ports.Secrets, ref string, overallDeadline time.Time) (string, bool) {
+	rem := time.Until(overallDeadline)
+	if rem <= 0 {
+		return "", false
+	}
+	perCall := oauthStateKeyPerCallTimeout
+	if rem < perCall {
+		perCall = rem
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), perCall)
+	v, err := secrets.Get(ctx, ref)
+	cancel()
+	if err != nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" || isUnexpandedSecretPlaceholder(trimmed) {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), string(ports.SecretSchemeGSM)+":") {
+		// Dereference a gsm: pointer returned by an env: lookup (never hash a
+		// raw gsm:... pointer string verbatim, and never follow chained gsm:
+		// indirections).
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(ref)), string(ports.SecretSchemeEnv)+":") {
+			return "", false
+		}
+		gsmRef := string(ports.SecretSchemeGSM) + ":" + strings.TrimSpace(trimmed[len(string(ports.SecretSchemeGSM))+1:])
+		if gsmRef == string(ports.SecretSchemeGSM)+":" {
+			return "", false
+		}
+		rem = time.Until(overallDeadline)
+		if rem <= 0 {
+			return "", false
+		}
+		perCall = oauthStateKeyPerCallTimeout
+		if rem < perCall {
+			perCall = rem
+		}
+		dCtx, dCancel := context.WithTimeout(context.Background(), perCall)
+		resolved, dErr := secrets.Get(dCtx, gsmRef)
+		dCancel()
+		if dErr != nil {
+			return "", false
+		}
+		resolved = strings.TrimSpace(resolved)
+		if resolved == "" || isUnexpandedSecretPlaceholder(resolved) || strings.HasPrefix(strings.ToLower(resolved), string(ports.SecretSchemeGSM)+":") {
+			return "", false
+		}
+		return resolved, true
+	}
+	return trimmed, true
+}
+
 // deriveOAuthStateSigningKey resolves the shared multi-replica OAuth state
-// signing key from secrets under a bounded 2-second timeout:
-//  1. Explicit HUGO_MCP_OAUTH_STATE_KEY (env: / gsm:) when present (>=16 bytes).
-//  2. Deterministic HMAC-SHA256("hugo.mcp.oauth.state.v1") derived from an
-//     already-provisioned session secret (SESSION_HMAC_SECRET,
-//     HUGO_SESSION_SECRET, or SESSION_SIGNING_KEY) so multi-replica cloud pods
-//     share one key without requiring a new secret manifest entry.
-func deriveOAuthStateSigningKey(secrets ports.Secrets) []byte {
+// signing key from secrets under per-call bounded timeouts (capped overall at
+// 2 seconds):
+//  1. Explicit env:HUGO_MCP_OAUTH_STATE_KEY (>=16 bytes; dereferences gsm:
+//     pointers and rejects __GENERATE*__ placeholders).
+//  2. Deterministic HMAC-SHA256("hugo.mcp.oauth.state.v1") derived from the
+//     provisioned SESSION_SIGNING_KEY (env:SESSION_SIGNING_KEY, optional mapped
+//     SecretIDs["SESSION_SIGNING_KEY"], then gsm:SESSION_SIGNING_KEY) BEFORE
+//     unprovisioned fallback keys so startup never burns its budget on absent
+//     GSM entries first.
+//  3. Optional fallbacks: env:SESSION_HMAC_SECRET, env:HUGO_SESSION_SECRET,
+//     gsm:HUGO_MCP_OAUTH_STATE_KEY, gsm:SESSION_HMAC_SECRET, gsm:HUGO_SESSION_SECRET.
+func deriveOAuthStateSigningKey(secrets ports.Secrets, secretIDs map[string]string) []byte {
 	if secrets == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	overallDeadline := time.Now().Add(oauthStateKeyTotalTimeout)
 
-	for _, ref := range []string{"env:HUGO_MCP_OAUTH_STATE_KEY", "gsm:HUGO_MCP_OAUTH_STATE_KEY"} {
-		if ctx.Err() != nil {
-			return nil
+	// 1. Explicit env override first (with gsm: pointer dereferencing).
+	if v, ok := resolveBoundedSecretValue(secrets, "env:HUGO_MCP_OAUTH_STATE_KEY", overallDeadline); ok && len(v) >= 16 {
+		return []byte(v)
+	}
+
+	// 2. Provisioned SESSION_SIGNING_KEY (scripts/secrets/manifest.yaml) next.
+	sessionSigningRefs := []string{"env:SESSION_SIGNING_KEY"}
+	if mapped := strings.TrimSpace(secretIDs["SESSION_SIGNING_KEY"]); mapped != "" {
+		ref := mapped
+		if strings.HasPrefix(strings.ToLower(ref), string(ports.SecretSchemeGSM)+":") {
+			ref = string(ports.SecretSchemeGSM) + ":" + strings.TrimSpace(ref[len(string(ports.SecretSchemeGSM))+1:])
+		} else {
+			ref = string(ports.SecretSchemeGSM) + ":" + ref
 		}
-		if v, err := secrets.Get(ctx, ref); err == nil {
-			if trimmed := strings.TrimSpace(v); len(trimmed) >= 16 {
-				return []byte(trimmed)
-			}
+		if ref != string(ports.SecretSchemeGSM)+":" && !strings.EqualFold(ref, "gsm:SESSION_SIGNING_KEY") {
+			sessionSigningRefs = append(sessionSigningRefs, ref)
 		}
 	}
-	for _, ref := range []string{
-		"env:SESSION_HMAC_SECRET",
-		"gsm:SESSION_HMAC_SECRET",
-		"env:HUGO_SESSION_SECRET",
-		"gsm:HUGO_SESSION_SECRET",
-		"env:SESSION_SIGNING_KEY",
-		"gsm:SESSION_SIGNING_KEY",
-	} {
-		if ctx.Err() != nil {
-			return nil
+	sessionSigningRefs = append(sessionSigningRefs, "gsm:SESSION_SIGNING_KEY")
+	for _, ref := range sessionSigningRefs {
+		if v, ok := resolveBoundedSecretValue(secrets, ref, overallDeadline); ok {
+			return deriveOAuthStateKeyFromMaster(v)
 		}
-		if v, err := secrets.Get(ctx, ref); err == nil {
-			if trimmed := strings.TrimSpace(v); trimmed != "" {
-				return deriveOAuthStateKeyFromMaster(trimmed)
-			}
+	}
+
+	// 3. Optional fallback env session keys, then optional fallback GSM keys.
+	for _, ref := range []string{"env:SESSION_HMAC_SECRET", "env:HUGO_SESSION_SECRET"} {
+		if v, ok := resolveBoundedSecretValue(secrets, ref, overallDeadline); ok {
+			return deriveOAuthStateKeyFromMaster(v)
+		}
+	}
+	if v, ok := resolveBoundedSecretValue(secrets, "gsm:HUGO_MCP_OAUTH_STATE_KEY", overallDeadline); ok && len(v) >= 16 {
+		return []byte(v)
+	}
+	for _, ref := range []string{"gsm:SESSION_HMAC_SECRET", "gsm:HUGO_SESSION_SECRET"} {
+		if v, ok := resolveBoundedSecretValue(secrets, ref, overallDeadline); ok {
+			return deriveOAuthStateKeyFromMaster(v)
 		}
 	}
 	return nil
@@ -1436,7 +1565,7 @@ func (s *tenantScopedSecrets) Put(ctx context.Context, ref, value string) error 
 	}
 	// Strictly require a valid bound tenant account in ctx matching ref;
 	// never bypass tenant isolation on OAuth callback or unbound contexts.
-	candidates, ok := s.candidateRefs(ctx, ref)
+	candidates, ok := s.candidateRefs(ctx, ref, true)
 	if !ok {
 		return ports.ErrInvalidSecretRef
 	}
