@@ -56,11 +56,12 @@ const (
 	// assignee bot's active lease holder when an active assignment is cancelled.
 	CommandAssignmentCancelled = "assignment.cancelled"
 
-	defaultListLimit     = 50
-	maxListLimit         = 200
-	maxPayloadBytes      = 256 * 1024
-	maxIdempotencyCache  = 2048
-	cloudDeviceIDDefault = "cloud-api"
+	defaultListLimit       = 50
+	maxListLimit           = 200
+	maxPayloadBytes        = 256 * 1024
+	maxIdempotencyCache    = 2048
+	cloudDeviceIDDefault   = "cloud-api"
+	rollbackCleanupTimeout = 5 * time.Second
 )
 
 // PayloadStore persists and retrieves the 5 expand-only structured A2A handoff
@@ -175,6 +176,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Delegate == nil {
 		return nil, fmt.Errorf("%w: delegate service is required", ports.ErrInvalidInput)
 	}
+	if cfg.Cleaner == nil {
+		return nil, fmt.Errorf("%w: assignment cleaner is required", ports.ErrInvalidInput)
+	}
 	if cfg.PolicyAudit == nil && cfg.Auditor == nil {
 		return nil, fmt.Errorf("%w: audit recorder (PolicyAudit or Auditor) is required", ports.ErrInvalidInput)
 	}
@@ -249,7 +253,7 @@ func (h *Handler) checkAvailable(ctx context.Context) *gen.Problem {
 		p := newProblem(http.StatusServiceUnavailable, "Service Unavailable", httpx.CodeUnavailable, h.unavailableReason, "")
 		return &p
 	}
-	if h.enforcer == nil || h.delegate == nil || (h.policyAudit == nil && h.auditor == nil) {
+	if h.enforcer == nil || h.delegate == nil || h.cleaner == nil || (h.policyAudit == nil && h.auditor == nil) {
 		h.logOutcome(ctx, "", "", "", "service_unavailable")
 		p := newProblem(http.StatusServiceUnavailable, "Service Unavailable", httpx.CodeUnavailable, "required authorization or audit dependency unavailable", "")
 		return &p
@@ -590,11 +594,13 @@ func (h *Handler) CreateAssignment(ctx context.Context, req gen.CreateAssignment
 
 	// Persist expand-only structured payload & artifact handoff columns when wired.
 	// On error, compensate/clean up the newly inserted assignment row and bump the
-	// rollback generation so retries never hit a stale deleted row or leave orphans.
+	// rollback generation ONLY when deletion succeeded so retries neither hit a
+	// stale deleted row nor create duplicate rows when cleanup itself failed.
 	if h.payloads != nil {
 		if err := h.persistPayloadColumns(acctCtx, principal, delegatedByUserID, created, cleanPayload, artifactRefs); err != nil {
-			h.rollbackCreatedAssignment(acctCtx, principal.AccountID, assigneeBotID, created)
-			h.bumpIdempotencyRollback(fullIdemKey)
+			if h.rollbackCreatedAssignment(acctCtx, principal.AccountID, assigneeBotID, created) {
+				h.bumpIdempotencyRollback(fullIdemKey)
+			}
 			h.logOutcome(acctCtx, principal.AccountID, assigneeBotID, created.RootRunID, "payload_persist_error")
 			p := newProblem(http.StatusInternalServerError, "Internal Server Error", httpx.CodeInternal, "failed to persist assignment handoff metadata", "")
 			return createErrorResponse(&p), nil
@@ -606,8 +612,9 @@ func (h *Handler) CreateAssignment(ctx context.Context, req gen.CreateAssignment
 	// dropped delivery or reporting a false routed_device_id.
 	routedDeviceID, routedCommandID, activeFence, routeErr := h.routeCommand(acctCtx, CommandAssignmentCreated, created, cleanPayload, artifactRefs, "")
 	if routeErr != nil {
-		h.rollbackCreatedAssignment(acctCtx, principal.AccountID, assigneeBotID, created)
-		h.bumpIdempotencyRollback(fullIdemKey)
+		if h.rollbackCreatedAssignment(acctCtx, principal.AccountID, assigneeBotID, created) {
+			h.bumpIdempotencyRollback(fullIdemKey)
+		}
 		h.logOutcome(acctCtx, principal.AccountID, assigneeBotID, created.RootRunID, "route_command_error")
 		p := newProblem(http.StatusServiceUnavailable, "Service Unavailable", httpx.CodeUnavailable, "failed to route assignment command to active device", "")
 		return createErrorResponse(&p), nil
@@ -728,18 +735,31 @@ func (h *Handler) CancelAssignment(ctx context.Context, req gen.CancelAssignment
 		return cancelErrorResponse(&p), nil
 	}
 	previousStatus := current.Status
-
-	cancelled, err := h.delegate.CancelAssignment(acctCtx, id, reason)
-	if err != nil {
-		p := h.mapServiceError(acctCtx, principal, "cancelAssignment", current.Assignee.BotID, err)
+	if previousStatus != delegate.StatusCancelled && previousStatus.IsTerminal() {
+		p := h.mapServiceError(acctCtx, principal, "cancelAssignment", current.Assignee.BotID, delegate.ErrInvalidTransition)
 		return cancelErrorResponse(&p), nil
 	}
 
 	cleanReason := delegate.ScrubText(reason, h.secrets())
-	routedDeviceID, routedCommandID, activeFence, routeErr := h.routeCommand(acctCtx, CommandAssignmentCancelled, cancelled, nil, nil, cleanReason)
+	pendingCancel := current
+	pendingCancel.Status = delegate.StatusCancelled
+	if cleanReason != "" {
+		pendingCancel.Result = cleanReason
+	}
+
+	// Route CommandAssignmentCancelled BEFORE mutating storage so a failed
+	// command enqueue never leaves storage permanently cancelled when the device
+	// was never notified.
+	routedDeviceID, routedCommandID, activeFence, routeErr := h.routeCommand(acctCtx, CommandAssignmentCancelled, pendingCancel, nil, nil, cleanReason)
 	if routeErr != nil {
-		h.logOutcome(acctCtx, principal.AccountID, cancelled.Assignee.BotID, cancelled.RootRunID, "cancel_route_error")
+		h.logOutcome(acctCtx, principal.AccountID, current.Assignee.BotID, current.RootRunID, "cancel_route_error")
 		p := newProblem(http.StatusServiceUnavailable, "Service Unavailable", httpx.CodeUnavailable, "failed to route cancellation command to active device", "")
+		return cancelErrorResponse(&p), nil
+	}
+
+	cancelled, err := h.delegate.CancelAssignment(acctCtx, id, reason)
+	if err != nil {
+		p := h.mapServiceError(acctCtx, principal, "cancelAssignment", current.Assignee.BotID, err)
 		return cancelErrorResponse(&p), nil
 	}
 
@@ -939,21 +959,20 @@ func validateOptionalChar26(field, value string) error {
 	return nil
 }
 
-func (h *Handler) rollbackCreatedAssignment(ctx context.Context, accountID, assigneeBotID string, created delegate.Assignment) {
-	if strings.TrimSpace(created.ID) == "" {
-		return
+func (h *Handler) rollbackCreatedAssignment(ctx context.Context, accountID, assigneeBotID string, created delegate.Assignment) bool {
+	if strings.TrimSpace(created.ID) == "" || h.cleaner == nil {
+		return false
 	}
-	if h.cleaner != nil {
-		if err := h.cleaner.Delete(ctx, created.ID); err != nil {
-			h.logOutcome(ctx, accountID, assigneeBotID, created.RootRunID, "rollback_delete_error")
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackCleanupTimeout)
+	defer cancel()
+	if err := h.cleaner.Delete(cleanupCtx, created.ID); err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return true
 		}
-		return
+		h.logOutcome(cleanupCtx, accountID, assigneeBotID, created.RootRunID, "rollback_delete_error")
+		return false
 	}
-	if h.delegate != nil {
-		if _, err := h.delegate.CancelAssignment(ctx, created.ID, "rollback: assignment creation aborted"); err != nil {
-			h.logOutcome(ctx, accountID, assigneeBotID, created.RootRunID, "rollback_cancel_error")
-		}
-	}
+	return true
 }
 
 func (h *Handler) persistPayloadColumns(
@@ -1082,13 +1101,16 @@ func (h *Handler) cascadeCancelDescendants(ctx context.Context, accountID string
 			continue
 		}
 		prevStatus := node.Status
+		pendingNode := node
+		pendingNode.Status = delegate.StatusCancelled
+		devID, _, fence, cascadeRouteErr := h.routeCommand(ctx, CommandAssignmentCancelled, pendingNode, nil, nil, cleanReason)
+		if cascadeRouteErr != nil {
+			h.logOutcome(ctx, accountID, node.Assignee.BotID, node.RootRunID, "cancel_cascade_route_error")
+			continue
+		}
 		updated, err := h.delegate.CancelAssignment(ctx, node.ID, cleanReason)
 		if err != nil {
 			continue
-		}
-		devID, _, fence, cascadeRouteErr := h.routeCommand(ctx, CommandAssignmentCancelled, updated, nil, nil, cleanReason)
-		if cascadeRouteErr != nil {
-			h.logOutcome(ctx, accountID, updated.Assignee.BotID, updated.RootRunID, "cancel_cascade_route_error")
 		}
 		h.emitUpdatedEvent(ctx, accountID, updated, prevStatus, len(updated.Requester.ArtifactRefs), cleanReason, devID, fence)
 	}

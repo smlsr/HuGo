@@ -1319,12 +1319,20 @@ func (f staticPolicyFunc) Decide(ctx context.Context, req ports.PolicyRequest) (
 func TestBugbot2_WireAppWiresPolicyApprovalsAndFailsClosed503(t *testing.T) {
 	env := setupTestEnv(t)
 
-	// 1. NewHandler rejects nil PolicyAudit + nil Auditor.
+	// 1. NewHandler rejects nil PolicyAudit + nil Auditor and nil Cleaner.
 	if _, err := assignments.NewHandler(assignments.Config{
 		Enforcer: env.enforcer,
 		Delegate: env.delegateSvc,
+		Cleaner:  env.botStore.Assignments(),
 	}); err == nil {
 		t.Fatalf("expected NewHandler without PolicyAudit or Auditor to fail")
+	}
+	if _, err := assignments.NewHandler(assignments.Config{
+		Enforcer:    env.enforcer,
+		Delegate:    env.delegateSvc,
+		PolicyAudit: env.policyAudit,
+	}); err == nil {
+		t.Fatalf("expected NewHandler without Cleaner to fail")
 	}
 
 	ownerPrincipal := enforcer.Principal{
@@ -1711,6 +1719,20 @@ func TestBugbot5_FailedCommandEnqueueClearsRoutedDeviceRollbacksAndSkipsIdemCach
 	if _, ok := cancelFailResp.(gen.CancelAssignment503ApplicationProblemPlusJSONResponse); !ok {
 		t.Fatalf("expected 503 on cancel Enqueue failure, got %T", cancelFailResp)
 	}
+	// Storage MUST NOT have been mutated to StatusCancelled when Enqueue failed.
+	stillOpen, err := env.delegateSvc.GetAssignment(acmeCtx, created201.Body.Id)
+	if err != nil {
+		t.Fatalf("GetAssignment after cancel Enqueue fail: %v", err)
+	}
+	if stillOpen.Status != delegate.StatusOpen {
+		t.Fatalf("expected assignment status to remain %q after cancel Enqueue failure, got %q", delegate.StatusOpen, stillOpen.Status)
+	}
+	if stillOpen.Result != "" {
+		t.Fatalf("expected assignment result to remain empty after cancel Enqueue failure, got %q", stillOpen.Result)
+	}
+	if got := len(env.bus.Published(assignments.TopicAssignmentUpdated)); got != 0 {
+		t.Fatalf("expected 0 assignment.updated events after cancel Enqueue failure, got %d", got)
+	}
 
 	flakyCmds.failNext = false
 	cancelOkResp, err := h.CancelAssignment(ownerCtx, cancelReq)
@@ -1723,6 +1745,13 @@ func TestBugbot5_FailedCommandEnqueueClearsRoutedDeviceRollbacksAndSkipsIdemCach
 	}
 	if cancel200.Body.RoutedDeviceId == nil || *cancel200.Body.RoutedDeviceId != scoutDeviceID {
 		t.Fatalf("expected cancel routed_device_id=%s after recovery, got %v", scoutDeviceID, cancel200.Body.RoutedDeviceId)
+	}
+	nowCancelled, err := env.delegateSvc.GetAssignment(acmeCtx, created201.Body.Id)
+	if err != nil {
+		t.Fatalf("GetAssignment after cancel recovery: %v", err)
+	}
+	if nowCancelled.Status != delegate.StatusCancelled {
+		t.Fatalf("expected assignment status %q after cancel recovery, got %q", delegate.StatusCancelled, nowCancelled.Status)
 	}
 }
 
@@ -1812,5 +1841,219 @@ func TestBugbot6_ListAssignmentsCompositeCursorPaginationPreservesDeeperEarlierU
 	badCursorRec := env.doRequest(http.MethodGet, "/api/v1/assignments?cursor=notanint:abc", "owner@acme.test", nil, nil, true)
 	if badCursorRec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("malformed cursor status = %d, want 422: %s", badCursorRec.Code, badCursorRec.Body.String())
+	}
+}
+
+type spyCleaner struct {
+	delegate    assignments.AssignmentCleaner
+	failDelete  bool
+	deleteCalls int
+	lastCtxErr  error
+	hadDeadline bool
+}
+
+func (s *spyCleaner) Delete(ctx context.Context, id string) error {
+	s.deleteCalls++
+	s.lastCtxErr = ctx.Err()
+	_, s.hadDeadline = ctx.Deadline()
+	if s.failDelete {
+		return errors.New("injected cleaner delete error")
+	}
+	return s.delegate.Delete(ctx, id)
+}
+
+type cancelOnEnqueueCommands struct {
+	delegate    ports.Commands
+	cancelReq   context.CancelFunc
+	failNext    bool
+	enqueueSeen int
+}
+
+func (c *cancelOnEnqueueCommands) Enqueue(ctx context.Context, deviceID string, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	c.enqueueSeen++
+	if c.failNext {
+		if c.cancelReq != nil {
+			c.cancelReq()
+		}
+		return ports.Command{}, context.Canceled
+	}
+	return c.delegate.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+// TestBugbotRound2_CancelRouteOrderAndDetachedRollbackSemantics verifies both
+// Round 2 Bugbot rollback defects:
+//  1. CancelAssignment routes CommandAssignmentCancelled BEFORE committing
+//     StatusCancelled (and rejects terminal done/failed with 409 before
+//     touching Commands.Enqueue).
+//  2. rollbackCreatedAssignment detaches from a canceled request ctx with a 5s
+//     timeout, deletes ModeNotify (StatusDone) rows directly via required
+//     Cleaner, and only bumps idemRollbacks when deletion actually succeeded
+//     (preventing duplicate rows if cleanup itself failed).
+func TestBugbotRound2_CancelRouteOrderAndDetachedRollbackSemantics(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	ownerPrincipal := enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(acmeOwnerID),
+		UserID:      acmeOwnerID,
+		Email:       "owner@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+		AuthMethod:  "session",
+	}
+
+	// Subcase A: Detached cleanup ctx deletes even a ModeNotify (StatusDone) row
+	// when the request ctx is already canceled during commands.Enqueue.
+	reqCtx, cancelReq := context.WithCancel(enforcer.WithPrincipal(acmeCtx, ownerPrincipal))
+	defer cancelReq()
+
+	cleanerA := &spyCleaner{delegate: env.botStore.Assignments()}
+	cmdsA := &cancelOnEnqueueCommands{
+		delegate:  env.commands,
+		cancelReq: cancelReq,
+		failNext:  true,
+	}
+	hA, err := assignments.NewHandler(assignments.Config{
+		Enforcer:    env.enforcer,
+		Delegate:    env.delegateSvc,
+		Payloads:    env.capStore.AssignmentPayloads(),
+		Cleaner:     cleanerA,
+		Leases:      env.leaseMgr,
+		Commands:    cmdsA,
+		Bus:         env.bus,
+		PolicyAudit: env.policyAudit,
+		Clock:       env.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler A: %v", err)
+	}
+
+	notifyKey := "round2-notify-canceled-ctx"
+	notifyMode := gen.CreateAssignmentRequestMode("notify")
+	notifyReq := gen.CreateAssignmentRequestObject{
+		Params: gen.CreateAssignmentParams{IdempotencyKey: &notifyKey},
+		Body: &gen.CreateAssignmentRequest{
+			RequesterBotId: atlasBotID,
+			AssigneeBotId:  scoutBotID,
+			Brief:          "Notify row rolled back under canceled request ctx",
+			Mode:           notifyMode,
+		},
+	}
+	respA, err := hA.CreateAssignment(reqCtx, notifyReq)
+	if err != nil {
+		t.Fatalf("CreateAssignment A error: %v", err)
+	}
+	if _, ok := respA.(gen.CreateAssignment503ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 503 when Enqueue cancels ctx, got %T", respA)
+	}
+	if cleanerA.deleteCalls != 1 {
+		t.Fatalf("expected cleaner.Delete called once, got %d", cleanerA.deleteCalls)
+	}
+	if cleanerA.lastCtxErr != nil {
+		t.Fatalf("expected detached cleanup ctx with nil Err(), got %v", cleanerA.lastCtxErr)
+	}
+	if !cleanerA.hadDeadline {
+		t.Fatalf("expected detached cleanup ctx to carry a timeout deadline")
+	}
+	boardA, err := env.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: ownerPrincipal.Subject})
+	if err != nil {
+		t.Fatalf("QueryBoard A: %v", err)
+	}
+	if boardA.Total != 0 {
+		t.Fatalf("expected 0 orphaned ModeNotify rows after detached rollback, got %d", boardA.Total)
+	}
+
+	// Subcase B: Terminal StatusDone assignment refuses CancelAssignment with 409
+	// WITHOUT calling commands.Enqueue.
+	cmdsA.failNext = false
+	cmdsA.cancelReq = nil
+	okNotifyResp, err := hA.CreateAssignment(enforcer.WithPrincipal(acmeCtx, ownerPrincipal), notifyReq)
+	if err != nil {
+		t.Fatalf("retry notify CreateAssignment: %v", err)
+	}
+	notify201, ok := okNotifyResp.(gen.CreateAssignment201JSONResponse)
+	if !ok {
+		t.Fatalf("expected 201 on notify retry, got %T", okNotifyResp)
+	}
+	enqueuesBeforeCancel := cmdsA.enqueueSeen
+	cancelDoneResp, err := hA.CancelAssignment(enforcer.WithPrincipal(acmeCtx, ownerPrincipal), gen.CancelAssignmentRequestObject{
+		Id: notify201.Body.Id,
+	})
+	if err != nil {
+		t.Fatalf("CancelAssignment on done row: %v", err)
+	}
+	if _, ok := cancelDoneResp.(gen.CancelAssignment409ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 409 when cancelling terminal StatusDone assignment, got %T", cancelDoneResp)
+	}
+	if cmdsA.enqueueSeen != enqueuesBeforeCancel {
+		t.Fatalf("expected 0 commands.Enqueue calls when cancelling terminal StatusDone row, got +%d", cmdsA.enqueueSeen-enqueuesBeforeCancel)
+	}
+
+	// Subcase C: When cleaner.Delete itself fails (deleted == false), CreateAssignment
+	// must NOT bump idemRollbacks so a retry with the same Idempotency-Key reuses the
+	// existing row in delegate.Service instead of creating a duplicate assignment.
+	envC := setupTestEnv(t)
+	cleanerC := &spyCleaner{
+		delegate:   envC.botStore.Assignments(),
+		failDelete: true,
+	}
+	cmdsC := &toggleFailCommands{
+		delegate: envC.commands,
+		failNext: true,
+	}
+	hC, err := assignments.NewHandler(assignments.Config{
+		Enforcer:    envC.enforcer,
+		Delegate:    envC.delegateSvc,
+		Payloads:    envC.capStore.AssignmentPayloads(),
+		Cleaner:     cleanerC,
+		Leases:      envC.leaseMgr,
+		Commands:    cmdsC,
+		Bus:         envC.bus,
+		PolicyAudit: envC.policyAudit,
+		Clock:       envC.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler C: %v", err)
+	}
+
+	ownerCtxC := enforcer.WithPrincipal(acmeCtx, ownerPrincipal)
+	dupKey := "round2-failed-delete-no-dup"
+	workMode := gen.CreateAssignmentRequestMode("work")
+	workReq := gen.CreateAssignmentRequestObject{
+		Params: gen.CreateAssignmentParams{IdempotencyKey: &dupKey},
+		Body: &gen.CreateAssignmentRequest{
+			RequesterBotId: atlasBotID,
+			AssigneeBotId:  scoutBotID,
+			Brief:          "Failed delete must not duplicate on retry",
+			Mode:           workMode,
+		},
+	}
+	failRespC, err := hC.CreateAssignment(ownerCtxC, workReq)
+	if err != nil {
+		t.Fatalf("CreateAssignment C fail error: %v", err)
+	}
+	if _, ok := failRespC.(gen.CreateAssignment503ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 503 when Enqueue fails, got %T", failRespC)
+	}
+	if cleanerC.deleteCalls != 1 {
+		t.Fatalf("expected cleaner.Delete attempted once, got %d", cleanerC.deleteCalls)
+	}
+
+	// Recover commands & retry with the exact same Idempotency-Key -> must reuse the
+	// surviving row (total rows == 1, NOT 2).
+	cmdsC.failNext = false
+	retryRespC, err := hC.CreateAssignment(ownerCtxC, workReq)
+	if err != nil {
+		t.Fatalf("CreateAssignment C retry error: %v", err)
+	}
+	if _, ok := retryRespC.(gen.CreateAssignment201JSONResponse); !ok {
+		t.Fatalf("expected 201 on retry after Enqueue recovery, got %T", retryRespC)
+	}
+	boardC, err := envC.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: ownerPrincipal.Subject})
+	if err != nil {
+		t.Fatalf("QueryBoard C: %v", err)
+	}
+	if boardC.Total != 1 {
+		t.Fatalf("expected exactly 1 assignment row (no duplicates when rollback delete failed), got %d", boardC.Total)
 	}
 }
