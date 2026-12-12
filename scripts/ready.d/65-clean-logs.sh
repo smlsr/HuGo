@@ -4,7 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET_ENV="${ENV:-${HUGO_ENV:-local}}"
-TARGET_PROJECT="${OTEL_GCP_PROJECT_ID:-${PROJECT:-${GCP_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-${CLOUDSDK_CORE_PROJECT:-${PROJECT_ID:-${VERTEX_PROJECT_ID:-}}}}}}}"
+TARGET_PROJECT="${OTEL_GCP_PROJECT_ID:-${PROJECT:-${GCP_PROJECT:-${GCP_PROJECT_ID:-${GCP_CI_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-${CLOUDSDK_CORE_PROJECT:-${PROJECT_ID:-${VERTEX_PROJECT_ID:-}}}}}}}}}"
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr '\n' ' '
