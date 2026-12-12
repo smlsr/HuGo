@@ -691,7 +691,11 @@ run_phase_recorded() {
   # Redirect directly to a regular file (never `| tee`) so background child processes in tests
   # that inherit stdout/stderr FDs cannot hold a pipe open after the command exits.
   set +e
-  bash -o pipefail -c "$cmd" > "$log_file" 2>&1
+  if [ "${HUGO_NICE_HEAVY:-0}" = "1" ]; then
+    nice -n 5 bash -o pipefail -c "$cmd" > "$log_file" 2>&1
+  else
+    bash -o pipefail -c "$cmd" > "$log_file" 2>&1
+  fi
   rc=$?
   [ "$had_e" -eq 1 ] && set -e
   cat "$log_file"
@@ -881,16 +885,20 @@ run_one_segment() {
         local go_json_log="${LANE_DIR}/${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
         : > "$go_json_log"
         local unit_rc=0
+        local nice_cmd=()
+        if [ "${HUGO_NICE_HEAVY:-0}" = "1" ]; then
+          nice_cmd=(nice -n 5)
+        fi
         if [ "${#race_pkgs[@]}" -gt 0 ]; then
           set +e
-          go test -race -json "${race_pkgs[@]}" >> "$go_json_log"
+          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -race -json "${race_pkgs[@]}" >> "$go_json_log"
           unit_rc=$?
           set -e
         fi
         if [ "${#std_pkgs[@]}" -gt 0 ]; then
           local std_rc=0
           set +e
-          go test -json "${std_pkgs[@]}" >> "$go_json_log"
+          "${nice_cmd[@]+"${nice_cmd[@]}"}" go test -json "${std_pkgs[@]}" >> "$go_json_log"
           std_rc=$?
           set -e
           if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then
@@ -1152,6 +1160,15 @@ PYEOF
     set +e
     (
       set -euo pipefail
+      if [ "${CONCURRENT_LANES:-1}" -gt 1 ]; then
+        export GOMAXPROCS="${LANE_CPUS}"
+        export UV_THREADPOOL_SIZE="${LANE_CPUS}"
+        if [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
+          export HUGO_NICE_HEAVY="1"
+        else
+          unset HUGO_NICE_HEAVY
+        fi
+      fi
       run_one_segment "$lane_dir" "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$cmd_lint" "$cmd_unit" "$cmd_contract"
     ) >> "$lane_log" 2>&1
     seg_rc=$?
@@ -1173,7 +1190,35 @@ PYEOF
   return "$lane_rc"
 }
 
-# 4. Launch all planned lanes in parallel across available vCPUs.
+# 4. Launch all planned lanes in parallel across available vCPUs, budgeting CPUs per lane so
+# concurrent Go/OpenAPI/Infra lanes never oversubscribe all vCPUs and starve latency-sensitive tests.
+TOTAL_CPUS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
+  TOTAL_CPUS=4
+fi
+CONCURRENT_LANES="${PLAN_LANE_COUNT:-1}"
+if [ "$CONCURRENT_LANES" -gt "$MAX_PARALLEL" ]; then
+  CONCURRENT_LANES="$MAX_PARALLEL"
+fi
+if [ "$CONCURRENT_LANES" -lt 1 ]; then
+  CONCURRENT_LANES=1
+fi
+LANE_CPUS="$TOTAL_CPUS"
+if [ "$CONCURRENT_LANES" -gt 1 ]; then
+  budget_cpus="$TOTAL_CPUS"
+  if [ "$TOTAL_CPUS" -ge 16 ]; then
+    budget_cpus=$((TOTAL_CPUS - 4))
+  fi
+  LANE_CPUS=$((budget_cpus / CONCURRENT_LANES))
+  [ "$LANE_CPUS" -lt 2 ] && LANE_CPUS=2
+fi
+USE_NICE_FOR_HEAVY=0
+if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$NEED_FLUTTER" -eq 1 ] && command -v nice >/dev/null 2>&1 && nice -n 5 true 2>/dev/null; then
+  USE_NICE_FOR_HEAVY=1
+fi
+printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s lane_cpus=%s nice_heavy=%s\n' \
+  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$LANE_CPUS" "$USE_NICE_FOR_HEAVY"
+
 LANE_NAMES=()
 LANE_SLUGS=()
 LANE_PIDS=()

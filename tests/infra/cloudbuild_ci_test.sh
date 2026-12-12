@@ -832,15 +832,17 @@ EOF
 
   local out_pass="${work}/out-pass"
   local plog="${work}/parallel.log"
+  local worker_out=""
   : > "$plog"
-  (
+  worker_out="$(
     cd "$repo"
     GCLOUD_BIN="${fake_bin}/gcloud" \
     FAKE_GCLOUD_STATE="$state" \
     FAKE_PARALLEL_LOG="$plog" \
     CLOUDBUILD_SKIP_TOOL_SETUP=1 \
-      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_pass" --out-dir "$out_pass" >/dev/null
-  )
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_pass" --out-dir "$out_pass"
+  )"
+  assert_contains "$worker_out" "cpu_budget total_cpus=" "worker logs per-lane CPU budget"
 
   # Repo working tree stays 100% clean (all outputs written outside /workspace).
   assert_eq "$(git -C "$repo" status --porcelain)" "" "repo working tree clean after worker"
@@ -1063,13 +1065,20 @@ test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
   git -C "$repo" config "http.https://github.com/.extraheader" "AUTHORIZATION: basic Z2hzX3Rva2Vu"
   git -C "$repo" config "credential.helper" "store"
   git -C "$repo" config "url.https://x-access-token:ghs_urltok@github.com/.insteadOf" "https://github.com/"
+  # Seed a tracked packages/tokens/dist/tokens.css file to confirm staging tar preserves tracked token dist files.
+  mkdir -p "${repo}/packages/tokens/dist"
+  printf ':root { --brand: #111; }\n' > "${repo}/packages/tokens/dist/tokens.css"
+
   git -C "$repo" add -A
   git -C "$repo" commit -q -m "seed synthetic repo"
 
-  # Plant credential artifacts that google-github-actions/auth@v2 or local tooling might write in workspace.
+  # Plant credential artifacts AND concurrent-lane Flutter/worktree build caches that must never enter staging tar.
   printf '{"private_key":"SECRET-GHA-KEY"}\n' > "${repo}/gha-creds-deadbeef1234.json"
   printf '{"private_key":"SECRET-GCP-KEY"}\n' > "${repo}/my-gcp-creds.json"
   printf 'SUPER_SECRET=1\n' > "${repo}/.env"
+  mkdir -p "${repo}/packages/hugo_chat/build/test_cache" "${repo}/.git/worktrees/transient"
+  printf 'dill-cache\n' > "${repo}/packages/hugo_chat/build/test_cache/test.dill"
+  printf 'ref: refs/heads/main\n' > "${repo}/.git/worktrees/transient/HEAD"
 
   local matrix_json='[{"lane":"infra","lane_slug":"infra","segments_json":"[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]","segments_csv":",infra,","kinds_csv":",infra,","timeout_minutes":15}]'
 
@@ -1103,6 +1112,9 @@ test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
   [ ! -e "${extracted}/gha-creds-deadbeef1234.json" ] || fail "gha-creds-*.json leaked into staged tarball"
   [ ! -e "${extracted}/my-gcp-creds.json" ] || fail "*creds*.json leaked into staged tarball"
   [ ! -e "${extracted}/.env" ] || fail ".env leaked into staged tarball"
+  [ ! -e "${extracted}/packages/hugo_chat/build" ] || fail "packages/*/build leaked into staged tarball"
+  [ ! -e "${extracted}/.git/worktrees" ] || fail ".git/worktrees leaked into staged tarball"
+  [ -f "${extracted}/packages/tokens/dist/tokens.css" ] || fail "tracked packages/tokens/dist/tokens.css missing from staged tarball"
   local staged_git_cfg
   staged_git_cfg="$(cat "${extracted}/.git/config")"
   assert_not_contains "$staged_git_cfg" "extraheader" "extraheader scrubbed from staged .git/config"

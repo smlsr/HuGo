@@ -526,13 +526,21 @@ tar -C "$REPO_ROOT" \
   --exclude='*/node_modules' \
   --exclude='./.local' \
   --exclude='./dist' \
+  --exclude='./apps/web/dist' \
+  --exclude='./apps/extension/.wxt' \
+  --exclude='./apps/extension/.output' \
   --exclude='./test-results' \
   --exclude='./verification' \
   --exclude='./.dart_tool' \
   --exclude='*/.dart_tool' \
   --exclude='./.terraform' \
   --exclude='*/.terraform' \
-  --exclude='./apps/hugo_app/build' \
+  --exclude='./apps/*/build' \
+  --exclude='./packages/*/build' \
+  --exclude='./.git/worktrees' \
+  --exclude='*/.turbo' \
+  --exclude='*/.vite' \
+  --exclude='*/__pycache__' \
   --exclude='./RESULT.json' \
   --exclude='./.tmp' \
   "${extra_excludes[@]+"${extra_excludes[@]}"}" \
