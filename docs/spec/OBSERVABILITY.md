@@ -49,6 +49,8 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
+Catalog and lint enforcement (`OBS-DASH`): `internal/telemetry/catalog/catalog_test.go` parses the table above and verifies 1:1 parity (name, kind, unit, attributes, and `Metric*` constants) with `internal/telemetry/instruments.go` as well as GMP PromQL metric parity across the three Cloud Monitoring dashboards; `scripts/lint/telemetry.sh` rejects any vendor telemetry import (`statsd`, `dd-trace`, `datadog`, Prometheus client, `promhttp`, OTel Prometheus pull exporter) in Go files or `go.mod` and any `/metrics` HTTP handler registration.
+
 ## Spans
 
 One trace per run: spans per model call, tool call, policy decision, MCP call, provider API call, tunnel forward. Trace context crosses the tunnel, the box RPC and Bifrost.
@@ -63,6 +65,8 @@ Fleet drift (`hugo.fleet.version_match < 1` for 15 min outside an upgrade window
 
 Implemented in `deploy/terraform/modules/observability/` (`INF-TF-OTEL`, wired into `deploy/terraform/envs/dev/main.tf`):
 - `google_monitoring_alert_policy.fleet_version_drift` (`HUGO (<env>) Fleet Version Drift`): PromQL condition `min by (service) (hugo_fleet_version_match{upgrade_window!="true"}) < 1` with `duration = "900s"` (15 min), `evaluation_interval = "60s"`, and `disable_metric_validation = true` (so initial `terraform apply` succeeds before Helm deploys workloads), verified in cloud readiness by `scripts/ready.d/41-otel-cloud.sh`.
-- `google_monitoring_dashboard.hugo_overview` (`hugo-overview (<env>)`): PromQL mosaic dashboard covering the `overview` instruments (`hugo.fleet.version_match`, `hugo.http.server.duration`, `hugo.runs`, `hugo.run.duration`, `hugo.tool.calls`, `hugo.events.connections`).
+- `google_monitoring_dashboard.hugo_overview` (`hugo-overview (<env>)`, in `main.tf`): PromQL mosaic dashboard covering the `overview` instruments (`hugo.fleet.version_match`, `hugo.http.server.duration`, `hugo.runs`, `hugo.run.duration`, `hugo.tool.calls`, `hugo.events.connections`); kept in `main.tf` to preserve `INF-TF-OTEL` and `tests/infra/tf_otel_test.sh` compatibility.
+- `google_monitoring_dashboard.hugo_tunnel` (`hugo-tunnel (<env>)`, in `dashboards.tf`, `OBS-DASH`): PromQL mosaic dashboard covering the `tunnel` catalog instruments (`hugo.tunnel.sessions`, `hugo.tunnel.reconnects`, `hugo.tunnel.forward.latency`).
+- `google_monitoring_dashboard.hugo_inference` (`hugo-inference (<env>)`, in `dashboards.tf`, `OBS-DASH`): PromQL mosaic dashboard covering the `inference` catalog instruments (`hugo.inference.tokens`, `hugo.inference.cost_micros`).
 - `google_project_iam_member.otel_collector_roles`: least-privilege bindings (`roles/monitoring.metricWriter`, `roles/cloudtrace.agent`, `roles/logging.logWriter`) controlled by `manage_collector_iam` (defaults to `true` standalone; set `false` in `envs/dev` where `module.gke` already owns those exact bindings).
 - Fleet parity emitter (`internal/cloud/fleet/prober.go`, `INF-FLEET`, `D-036`): records `hugo.fleet.version_match` (`Int64Gauge`, unit `1`, datapoint attributes `service`, `upgrade_window`, zero entity IDs; resource attributes `service.name`, `service.version`, `deployment.environment` stamped by `internal/telemetry`) on each gateway/fleet health evaluation and logs structured `inf.inf_fleet` events.
