@@ -19,6 +19,18 @@ manifests:
   - file: 010-plans.yaml
     owner: API-ENTITLEMENTS
     description: Subscription plans (free, pro, team) with canonical entitlement defaults.
+  - file: 020-accounts.yaml
+    owner: SEED-CORE
+    description: Seeded accounts acme (Acme Robotics, pro), globex (Globex, free), and platform (HuGo Platform, team).
+  - file: 030-users.yaml
+    owner: SEED-CORE
+    description: Eleven active SSO personas and memberships across acme, globex, and platform.
+  - file: 040-grants.yaml
+    owner: SEED-CORE
+    description: Role grants for all eleven personas and fake IdP group mappings (hugo-owners..hugo-approvers).
+  - file: 050-oidc.yaml
+    owner: SEED-CORE
+    description: Public PKCE fake OIDC provider pointing at hugo-fakes /fake/idp.
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
