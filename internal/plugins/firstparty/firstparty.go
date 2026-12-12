@@ -325,6 +325,11 @@ func InstallAll(
 		return nil, fmt.Errorf("%w: explicit consenting actor is required", ports.ErrInvalidInput)
 	}
 
+	scope, effectiveBotID, err := normalizeInstallScope(req.Scope, req.BotID)
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := applyOptions(opts)
 	if cfg.accountID == "" {
 		if acct, err := ports.RequireAccount(ctx); err == nil {
@@ -332,7 +337,7 @@ func InstallAll(
 		}
 	}
 	if cfg.botID == "" {
-		cfg.botID = strings.TrimSpace(req.BotID)
+		cfg.botID = effectiveBotID
 	}
 	if cfg.runID == "" {
 		cfg.runID = strings.TrimSpace(req.RunID)
@@ -353,11 +358,6 @@ func InstallAll(
 		return nil, err
 	}
 
-	scope, err := normalizeInstallScope(req.Scope, req.BotID)
-	if err != nil {
-		return nil, err
-	}
-
 	results := make([]*install.InstallResult, 0, len(validated))
 	for _, vp := range validated {
 		sig, err := install.Sign(vp.Bundle, req.SigningKey)
@@ -374,7 +374,7 @@ func InstallAll(
 			PublicKey:      req.PublicKey,
 			Publisher:      Publisher,
 			Verified:       true,
-			BotID:          req.BotID,
+			BotID:          effectiveBotID,
 			Scope:          scope,
 			RunID:          req.RunID,
 			ConversationID: req.ConversationID,
@@ -472,19 +472,28 @@ func verifyDescriptorInvariants(desc Descriptor, b *bundle.Bundle, report *bundl
 	return nil
 }
 
-func normalizeInstallScope(rawScope, rawBotID string) (string, error) {
+func normalizeInstallScope(rawScope, rawBotID string) (string, string, error) {
 	scope := strings.TrimSpace(rawScope)
 	botID := strings.TrimSpace(rawBotID)
-	switch scope {
-	case "":
-		return registry.ScopeAccount, nil
-	case "bot":
+	switch {
+	case scope == "":
+		return registry.ScopeAccount, botID, nil
+	case scope == "bot":
 		if botID == "" {
-			return "", fmt.Errorf("%w: scope \"bot\" requires non-empty BotID", ports.ErrInvalidInput)
+			return "", "", fmt.Errorf("%w: scope \"bot\" requires non-empty BotID", ports.ErrInvalidInput)
 		}
-		return registry.ScopeBotPrefix + botID, nil
+		return registry.ScopeBotPrefix + botID, botID, nil
+	case strings.HasPrefix(scope, registry.ScopeBotPrefix):
+		scopedBot := strings.TrimSpace(strings.TrimPrefix(scope, registry.ScopeBotPrefix))
+		if scopedBot == "" {
+			return "", "", fmt.Errorf("%w: scope %q requires non-empty bot id", ports.ErrInvalidInput, scope)
+		}
+		if botID != "" && botID != scopedBot {
+			return "", "", fmt.Errorf("%w: scope bot_id %q does not match request BotID %q", ports.ErrInvalidInput, scopedBot, botID)
+		}
+		return registry.ScopeBotPrefix + scopedBot, scopedBot, nil
 	default:
-		return scope, nil
+		return scope, botID, nil
 	}
 }
 

@@ -1365,3 +1365,83 @@ func TestInstallAll_BotScopeNormalization(t *testing.T) {
 		}
 	})
 }
+
+func TestInstallAll_ExplicitBotPrefixScopeWithoutBotID(t *testing.T) {
+	t.Run("explicit_bot_prefix_extracts_bot_id_and_logs", func(t *testing.T) {
+		stack := newSeededPluginStack(t)
+		ctx := ports.WithAccount(context.Background(), seededAccountAcme)
+
+		// Installer has DefaultBotID=seededBotAtlas, so passing Scope="bot:scout"
+		// with BotID="" must extract "scout" rather than colliding with DefaultBotID.
+		results, err := firstparty.InstallAll(ctx, stack.installer, stack.repoRoot, firstparty.InstallAllRequest{
+			SigningKey:   stack.privKey,
+			PublicKey:    stack.pubKey,
+			Actor:        seededPersona,
+			BotID:        "",
+			Scope:        "bot:scout",
+			RunID:        seededRunID + "_bot_prefix",
+			ValidateOpts: []bundle.ValidateOption{bundle.WithResolver(offlinePublicResolver{})},
+		}, firstparty.WithLogger(stack.logger))
+		if err != nil {
+			t.Fatalf("InstallAll(Scope=bot:scout, BotID=\"\") failed: %v", err)
+		}
+		if len(results) != 5 {
+			t.Fatalf("expected 5 installed plugins, got %d", len(results))
+		}
+		for _, res := range results {
+			if res.State.Artifacts.Scope != "bot:scout" || res.State.Artifacts.BotID != "scout" {
+				t.Fatalf("plugin %s artifacts scope=%q bot_id=%q, want bot:scout / scout",
+					res.Plugin.Name, res.State.Artifacts.Scope, res.State.Artifacts.BotID)
+			}
+		}
+
+		servers, err := stack.mcpMgr.List(ctx)
+		if err != nil {
+			t.Fatalf("mcpMgr.List: %v", err)
+		}
+		for _, srv := range servers {
+			if srv.Scope != "bot:scout" {
+				t.Fatalf("MCP server %q scope = %q, want bot:scout", srv.Name, srv.Scope)
+			}
+		}
+
+		logText := stack.logBuf.String()
+		if !strings.Contains(logText, `"msg":"`+firstparty.LogEvent+`"`) || !strings.Contains(logText, `"bot_id":"scout"`) {
+			t.Fatalf("expected structured %q logs with bot_id=\"scout\", got: %s", firstparty.LogEvent, logText)
+		}
+	})
+
+	t.Run("explicit_bot_prefix_with_empty_id_rejected", func(t *testing.T) {
+		stack := newSeededPluginStack(t)
+		ctx := ports.WithAccount(context.Background(), seededAccountAcme)
+
+		_, err := firstparty.InstallAll(ctx, stack.installer, stack.repoRoot, firstparty.InstallAllRequest{
+			SigningKey:   stack.privKey,
+			PublicKey:    stack.pubKey,
+			Actor:        seededPersona,
+			BotID:        "",
+			Scope:        "bot:   ",
+			ValidateOpts: []bundle.ValidateOption{bundle.WithResolver(offlinePublicResolver{})},
+		})
+		if !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for empty bot:<id>, got %v", err)
+		}
+	})
+
+	t.Run("explicit_bot_prefix_mismatched_bot_id_rejected", func(t *testing.T) {
+		stack := newSeededPluginStack(t)
+		ctx := ports.WithAccount(context.Background(), seededAccountAcme)
+
+		_, err := firstparty.InstallAll(ctx, stack.installer, stack.repoRoot, firstparty.InstallAllRequest{
+			SigningKey:   stack.privKey,
+			PublicKey:    stack.pubKey,
+			Actor:        seededPersona,
+			BotID:        "atlas",
+			Scope:        "bot:scout",
+			ValidateOpts: []bundle.ValidateOption{bundle.WithResolver(offlinePublicResolver{})},
+		})
+		if !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for mismatched BotID vs bot:<id>, got %v", err)
+		}
+	})
+}
