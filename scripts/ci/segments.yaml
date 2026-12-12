@@ -44,7 +44,6 @@ segments:
       - "go.sum"
       - "cmd/hugo-cloud/**"
       - "internal/cloud/**"
-      - "internal/inference/**"
       - "internal/store/**"
       - "internal/auth/**"
       - "internal/authz/**"
@@ -55,8 +54,8 @@ segments:
       - "seed/**"
       - "fixtures/**"
     commands:
-      lint: "bash scripts/ci/go-segment.sh lint cmd/hugo-cloud internal/cloud internal/inference internal/store internal/auth internal/authz internal/sync internal/tunnel"
-      unit: "bash scripts/ci/go-segment.sh unit cmd/hugo-cloud internal/cloud internal/inference internal/store internal/auth internal/authz internal/sync internal/tunnel"
+      lint: "bash scripts/ci/go-segment.sh lint cmd/hugo-cloud internal/cloud internal/store internal/auth internal/authz internal/sync internal/tunnel"
+      unit: "bash scripts/ci/go-segment.sh unit cmd/hugo-cloud internal/cloud internal/store internal/auth internal/authz internal/sync internal/tunnel"
       contract: "bash scripts/ci/go-segment.sh contract cmd/hugo-cloud internal/authz"
 
   go-bot:
