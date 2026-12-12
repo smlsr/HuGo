@@ -49,6 +49,7 @@ const (
 	acmeViewerID   = "01J00000000000000000000003"
 	acmeApproverID = "01J00000000000000000000004"
 	globexOwnerID  = "01J00000000000000000000005"
+	acmeOwner2ID   = "01J00000000000000000000006"
 
 	testBaseURL = "https://hugo.localtest.me"
 )
@@ -138,6 +139,7 @@ func setupWiredApp(t *testing.T) *seededAppFixture {
 		id, email, name string
 	}{
 		{acmeOwnerID, "owner@acme.test", "Owner Acme"},
+		{acmeOwner2ID, "owner2@acme.test", "Owner Two Acme"},
 		{acmeMemberID, "member@acme.test", "Member Acme"},
 		{acmeViewerID, "viewer@acme.test", "Viewer Acme"},
 		{acmeApproverID, "approver@acme.test", "Approver Acme"},
@@ -162,7 +164,7 @@ func setupWiredApp(t *testing.T) *seededAppFixture {
 
 	cfg := app.Config{
 		Role:    app.RoleAPI,
-		Env:     "ci",
+		Env:     "local",
 		BaseURL: testBaseURL,
 	}
 
@@ -199,6 +201,7 @@ func setupWiredApp(t *testing.T) *seededAppFixture {
 
 	for _, grant := range [][3]string{
 		{enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)},
+		{enforcer.SubjectForUser(acmeOwner2ID), "role:owner", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(acmeMemberID), "role:member", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(acmeViewerID), "role:viewer", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(acmeApproverID), "role:approver", enforcer.DomainForAccount(acmeAccountID)},
@@ -247,7 +250,7 @@ func (f *seededAppFixture) mintToken(t *testing.T, email, accountSlug string) st
 		User:    email,
 		Account: accountSlug,
 		TTL:     15 * time.Minute,
-		Env:     "ci",
+		Env:     "local",
 		Issuer:  testBaseURL,
 		Now:     f.clock.Now,
 	})
@@ -1248,7 +1251,7 @@ func TestAC8_FakesPortsAndNFRCompliance(t *testing.T) {
 		Lookup:  lookup,
 		Bus:     bus,
 		Clock:   clk,
-		Env:     "ci",
+		Env:     "test",
 		BaseURL: testBaseURL,
 		AccountResolver: authdevices.AccountResolverFunc(func(_ context.Context, id string) (string, bool) {
 			if id == acmeAccountID {
@@ -1369,4 +1372,601 @@ func repoRoot(t *testing.T) string {
 		t.Fatalf("runtime.Caller failed")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+// TestBugbot1_DirectHandlerCasbinEnforcementAndFailClosed verifies Finding #1:
+// Protected handlers (ListDevices, ApproveDeviceLink, GetDevice, RevokeDevice)
+// enforce Casbin directly without relying solely on outer middleware, fail
+// closed (401/503) when Principal or Enforcer is missing, audit same-tenant
+// 403 denials and cross-tenant 404 rejections, and resolve the enforcer lazily
+// regardless of WireApp registration order.
+func TestBugbot1_DirectHandlerCasbinEnforcementAndFailClosed(t *testing.T) {
+	f := setupWiredApp(t)
+	ownerTok := f.mintToken(t, "owner@acme.test", "acme")
+	acmeDeviceID, _, _, _ := linkNewDevice(t, f, ownerTok, "Acme Direct Authz Box")
+
+	withAuth := func(req *http.Request, userID, accountID string) *http.Request {
+		ctx := ports.WithAccount(req.Context(), accountID)
+		ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(userID),
+			UserID:    userID,
+			AccountID: accountID,
+		})
+		return req.WithContext(ctx)
+	}
+
+	// 1. Missing Enforcer fails closed with 503 on all 4 protected handlers.
+	noEnfHandler, err := authdevices.NewHandler(authdevices.HandlerConfig{
+		Service: f.service,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(noEnf): %v", err)
+	}
+
+	t.Run("missing_enforcer_fails_closed_503", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		noEnfHandler.ListDevices(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil), acmeOwnerID, acmeAccountID), gen.ListDevicesParams{})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("ListDevices without enforcer status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+		}
+
+		rec = httptest.NewRecorder()
+		noEnfHandler.ApproveDeviceLink(rec, withAuth(httptest.NewRequest(http.MethodPost, "/api/v1/devices/link/approve", strings.NewReader(`{"user_code":"ABCD-EFGH"}`)), acmeOwnerID, acmeAccountID), gen.ApproveDeviceLinkParams{})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("ApproveDeviceLink without enforcer status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+		}
+
+		rec = httptest.NewRecorder()
+		noEnfHandler.GetDevice(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+acmeDeviceID, nil), acmeOwnerID, acmeAccountID), acmeDeviceID)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GetDevice without enforcer status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+		}
+
+		rec = httptest.NewRecorder()
+		noEnfHandler.RevokeDevice(rec, withAuth(httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+acmeDeviceID+"/revoke", strings.NewReader(`{}`)), acmeOwnerID, acmeAccountID), acmeDeviceID, gen.RevokeDeviceParams{})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("RevokeDevice without enforcer status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 2. Direct Handler with Enforcer + MemoryAuditRecorder (no outer middleware).
+	memAudit := enforcer.NewMemoryAuditRecorder()
+	directHandler, err := authdevices.NewHandler(authdevices.HandlerConfig{
+		Service:  f.service,
+		Enforcer: f.enforcer,
+		Auditor:  memAudit,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(direct): %v", err)
+	}
+
+	t.Run("missing_principal_fails_closed_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		directHandler.ListDevices(rec, httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil), gen.ListDevicesParams{})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("ListDevices without principal status=%d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("direct_casbin_allow_deny_and_cross_tenant_audit", func(t *testing.T) {
+		// approver lacks device:read -> 403 + audit row on ListDevices and GetDevice.
+		rec := httptest.NewRecorder()
+		directHandler.ListDevices(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil), acmeApproverID, acmeAccountID), gen.ListDevicesParams{})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("direct approver ListDevices status=%d, want 403", rec.Code)
+		}
+
+		rec = httptest.NewRecorder()
+		directHandler.GetDevice(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+acmeDeviceID, nil), acmeApproverID, acmeAccountID), acmeDeviceID)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("direct approver GetDevice status=%d, want 403", rec.Code)
+		}
+
+		// viewer lacks device:write -> 403 + audit row on ApproveDeviceLink.
+		rec = httptest.NewRecorder()
+		directHandler.ApproveDeviceLink(rec, withAuth(httptest.NewRequest(http.MethodPost, "/api/v1/devices/link/approve", strings.NewReader(`{"user_code":"ABCD-EFGH"}`)), acmeViewerID, acmeAccountID), gen.ApproveDeviceLinkParams{})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("direct viewer ApproveDeviceLink status=%d, want 403", rec.Code)
+		}
+
+		// member lacks device:admin -> 403 + audit row on RevokeDevice.
+		rec = httptest.NewRecorder()
+		directHandler.RevokeDevice(rec, withAuth(httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+acmeDeviceID+"/revoke", strings.NewReader(`{"reason":"blocked"}`)), acmeMemberID, acmeAccountID), acmeDeviceID, gen.RevokeDeviceParams{})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("direct member RevokeDevice status=%d, want 403", rec.Code)
+		}
+
+		// owner@globex.test addressing acme device -> 404 + cross-tenant audit row.
+		rec = httptest.NewRecorder()
+		directHandler.GetDevice(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+acmeDeviceID, nil), globexOwnerID, globexAccountID), acmeDeviceID)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("direct globex GetDevice status=%d, want 404", rec.Code)
+		}
+
+		rec = httptest.NewRecorder()
+		directHandler.RevokeDevice(rec, withAuth(httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+acmeDeviceID+"/revoke", strings.NewReader(`{}`)), globexOwnerID, globexAccountID), acmeDeviceID, gen.RevokeDeviceParams{})
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("direct globex RevokeDevice status=%d, want 404", rec.Code)
+		}
+
+		// owner@acme.test allowed on ListDevices and GetDevice -> 200.
+		rec = httptest.NewRecorder()
+		directHandler.ListDevices(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil), acmeOwnerID, acmeAccountID), gen.ListDevicesParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("direct owner ListDevices status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+		}
+		rec = httptest.NewRecorder()
+		directHandler.GetDevice(rec, withAuth(httptest.NewRequest(http.MethodGet, "/api/v1/devices/"+acmeDeviceID, nil), acmeOwnerID, acmeAccountID), acmeDeviceID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("direct owner GetDevice status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+		}
+
+		events := memAudit.Events()
+		if len(events) != 6 {
+			t.Fatalf("expected 6 refusal audit rows (4 forbidden + 2 cross-tenant), got %d: %+v", len(events), events)
+		}
+	})
+
+	// 3. WireApp lazy enforcer resolution works even when authdevices.WireApp runs BEFORE enforcer.WireApp.
+	t.Run("wireapp_lazy_enforcer_resolution_reversed_order", func(t *testing.T) {
+		ctx := context.Background()
+		reversedApp, err := app.New(
+			ctx,
+			app.Config{Role: app.RoleAPI, Env: "local", BaseURL: testBaseURL},
+			app.WithClock(f.clock),
+			app.WithTelemetryOptions(
+				telemetry.WithWarningWriter(io.Discard),
+				telemetry.WithSetGlobal(false),
+				telemetry.WithDisableRetry(),
+			),
+			app.WithRegistrations(
+				func(a *app.App) {
+					a.Bus = f.bus
+					a.Repos.Register("core.store", f.coreStore)
+				},
+				authdevices.WireApp,
+				enforcer.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New(reversed): %v", err)
+		}
+		t.Cleanup(func() { _ = reversedApp.Close(context.Background()) })
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		rec := httptest.NewRecorder()
+		reversedApp.Router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reversed WireApp owner ListDevices status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestBugbot2_CrossPrincipalIdempotencyIsolation verifies Finding #2:
+// Casbin authorization runs BEFORE idempotency lookup, and Idempotency-Key in
+// ApproveDeviceLink and RevokeDevice is scoped to
+// (accountID, principal.Subject, method, path, key) so principals within the
+// same tenant never replay or collide on one another's keys.
+func TestBugbot2_CrossPrincipalIdempotencyIsolation(t *testing.T) {
+	f := setupWiredApp(t)
+	owner1Tok := f.mintToken(t, "owner@acme.test", "acme")
+	owner2Tok := f.mintToken(t, "owner2@acme.test", "acme")
+	memberTok := f.mintToken(t, "member@acme.test", "acme")
+
+	// Start two pending links to approve with the exact same Idempotency-Key across owner1 and owner2.
+	startLink := func(name string) gen.DeviceLinkStartResponse {
+		pub, _ := generateKeypair(t)
+		rec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+			"public_key": base64.StdEncoding.EncodeToString(pub),
+			"name":       name,
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("startDeviceLink(%s) status=%d body=%s", name, rec.Code, rec.Body.String())
+		}
+		var resp gen.DeviceLinkStartResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp
+	}
+
+	link1 := startLink("Owner1 Laptop")
+	link2 := startLink("Owner2 Laptop")
+
+	const sharedApproveKey = "shared-approve-idem-key"
+
+	// owner1 approves link1 with sharedApproveKey.
+	rec1 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/approve", owner1Tok, gen.DeviceLinkApproveRequest{
+		UserCode: &link1.UserCode,
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedApproveKey})
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("owner1 approve status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var appResp1 gen.DeviceLinkApproveResponse
+	_ = json.Unmarshal(rec1.Body.Bytes(), &appResp1)
+	if appResp1.ApprovedBy != acmeOwnerID || appResp1.UserCode != link1.UserCode {
+		t.Fatalf("unexpected owner1 approve response: %+v", appResp1)
+	}
+
+	// owner2 in the SAME acme tenant uses the EXACT SAME sharedApproveKey to approve link2:
+	// MUST NOT replay owner1's response and MUST NOT fail with 409 idempotency_key_reuse!
+	rec2 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/approve", owner2Tok, gen.DeviceLinkApproveRequest{
+		UserCode: &link2.UserCode,
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedApproveKey})
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("owner2 approve with same key status=%d, want 200 body=%s", rec2.Code, rec2.Body.String())
+	}
+	var appResp2 gen.DeviceLinkApproveResponse
+	_ = json.Unmarshal(rec2.Body.Bytes(), &appResp2)
+	if appResp2.ApprovedBy != acmeOwner2ID || appResp2.UserCode != link2.UserCode {
+		t.Fatalf("owner2 approve replayed wrong principal/code: %+v", appResp2)
+	}
+
+	// Same principal (owner1) retrying identical request replays 200; different payload -> 409.
+	replayRec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/approve", owner1Tok, gen.DeviceLinkApproveRequest{
+		UserCode: &link1.UserCode,
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedApproveKey})
+	if replayRec.Code != http.StatusOK || replayRec.Body.String() != rec1.Body.String() {
+		t.Fatalf("owner1 idempotent replay mismatch: code=%d body=%s", replayRec.Code, replayRec.Body.String())
+	}
+	conflictRec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/approve", owner1Tok, gen.DeviceLinkApproveRequest{
+		UserCode: &link2.UserCode,
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedApproveKey})
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("owner1 different payload same key status=%d, want 409 body=%s", conflictRec.Code, conflictRec.Body.String())
+	}
+
+	// Now verify RevokeDevice cross-principal isolation and Casbin-before-idempotency.
+	devID, _, _, _ := linkNewDevice(t, f, owner1Tok, "Revoke Isolation Host")
+	const sharedRevokeKey = "shared-revoke-idem-key"
+
+	ownerRevoke := f.doJSON(t, http.MethodPost, "/api/v1/devices/"+devID+"/revoke", owner1Tok, map[string]any{
+		"reason": "owner1_reason",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedRevokeKey})
+	if ownerRevoke.Code != http.StatusOK {
+		t.Fatalf("owner1 revoke status=%d body=%s", ownerRevoke.Code, ownerRevoke.Body.String())
+	}
+
+	// Unauthorized member@acme.test reusing owner1's Idempotency-Key MUST get 403 (Casbin before idempotency),
+	// never replaying owner1's 200 response!
+	memberRevoke := f.doJSON(t, http.MethodPost, "/api/v1/devices/"+devID+"/revoke", memberTok, map[string]any{
+		"reason": "owner1_reason",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedRevokeKey})
+	if memberRevoke.Code != http.StatusForbidden {
+		t.Fatalf("member revoke reusing owner Idempotency-Key status=%d, want 403 body=%s", memberRevoke.Code, memberRevoke.Body.String())
+	}
+
+	// Authorized owner2 using the same Idempotency-Key with a DIFFERENT reason MUST NOT get 409 conflict.
+	owner2Revoke := f.doJSON(t, http.MethodPost, "/api/v1/devices/"+devID+"/revoke", owner2Tok, map[string]any{
+		"reason": "owner2_different_reason",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedRevokeKey})
+	if owner2Revoke.Code != http.StatusOK {
+		t.Fatalf("owner2 revoke with same key & different reason status=%d, want 200 body=%s", owner2Revoke.Code, owner2Revoke.Body.String())
+	}
+
+	// Direct Handler invocation (bypassing router middleware) also rejects member@acme.test BEFORE idempotency!
+	directHandler, err := authdevices.NewHandler(authdevices.HandlerConfig{
+		Service:         f.service,
+		Enforcer:        f.enforcer,
+		IdempotencyRepo: f.app.Repos.Idempotency,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	directReq := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+devID+"/revoke", strings.NewReader(`{"reason":"owner1_reason"}`))
+	directReq.Header.Set(httpx.HeaderIdempotencyKey, sharedRevokeKey)
+	ctx := ports.WithAccount(directReq.Context(), acmeAccountID)
+	ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
+		Subject:   enforcer.SubjectForUser(acmeMemberID),
+		UserID:    acmeMemberID,
+		AccountID: acmeAccountID,
+	})
+	directRec := httptest.NewRecorder()
+	directHandler.RevokeDevice(directRec, directReq.WithContext(ctx), devID, gen.RevokeDeviceParams{})
+	if directRec.Code != http.StatusForbidden {
+		t.Fatalf("direct handler member revoke reusing owner key status=%d, want 403 body=%s", directRec.Code, directRec.Body.String())
+	}
+}
+
+// TestBugbot3_StartDeviceLinkPublicIdempotencyScopeAndTTL verifies Finding #3:
+// StartDeviceLink idempotency is scoped by (ed25519_public_key_fingerprint, key)
+// with TTL <= DefaultLinkTTL (never by ClientIP alone, never polluting SQL
+// account_id columns), replays while active, rejects mismatched payloads with
+// 409, and invalidates/re-mints once consumed or expired.
+func TestBugbot3_StartDeviceLinkPublicIdempotencyScopeAndTTL(t *testing.T) {
+	f := setupWiredApp(t)
+	ownerTok := f.mintToken(t, "owner@acme.test", "acme")
+
+	pubA, privA := generateKeypair(t)
+	pubB, _ := generateKeypair(t)
+	pubAB64 := base64.StdEncoding.EncodeToString(pubA)
+	pubBB64 := base64.StdEncoding.EncodeToString(pubB)
+
+	const sharedNATKey = "boot-idempotency-key-1"
+
+	// 1. Device A and Device B behind the EXACT SAME client IP (198.51.100.10)
+	// sending the exact same Idempotency-Key MUST receive distinct codes (no NAT leakage!).
+	recA1 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+		"name":       "Device A",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recA1.Code != http.StatusOK {
+		t.Fatalf("Device A start status=%d body=%s", recA1.Code, recA1.Body.String())
+	}
+	var startA1 gen.DeviceLinkStartResponse
+	_ = json.Unmarshal(recA1.Body.Bytes(), &startA1)
+
+	recB1 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubBB64,
+		"name":       "Device B",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recB1.Code != http.StatusOK {
+		t.Fatalf("Device B start (same IP, same key) status=%d body=%s", recB1.Code, recB1.Body.String())
+	}
+	var startB1 gen.DeviceLinkStartResponse
+	_ = json.Unmarshal(recB1.Body.Bytes(), &startB1)
+
+	if startA1.DeviceCode == startB1.DeviceCode || startA1.UserCode == startB1.UserCode {
+		t.Fatalf("shared-NAT Idempotency-Key leaked codes across distinct Ed25519 keys: A=%+v B=%+v", startA1, startB1)
+	}
+
+	// 2. Device A retrying identical payload with same key replays exact response.
+	recA2 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+		"name":       "Device A",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recA2.Code != http.StatusOK || recA2.Body.String() != recA1.Body.String() {
+		t.Fatalf("Device A replay mismatch: code=%d body=%s", recA2.Code, recA2.Body.String())
+	}
+
+	// 3. Device A reusing same key with a DIFFERENT payload while active returns 409.
+	recAConflict := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+		"name":       "Device A Renamed",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recAConflict.Code != http.StatusConflict {
+		t.Fatalf("Device A mismatched payload status=%d, want 409 body=%s", recAConflict.Code, recAConflict.Body.String())
+	}
+
+	// 4. Consume Device A's link (approve + poll). Re-sending StartDeviceLink with
+	// the SAME Idempotency-Key MUST invalidate stale cache and re-mint a fresh link.
+	if rec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/approve", ownerTok, gen.DeviceLinkApproveRequest{
+		UserCode: &startA1.UserCode,
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("approve Device A status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	sigA1, _ := authdevices.SignPollProof(privA, startA1.DeviceCode)
+	if rec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/poll", "", gen.PollDeviceLinkJSONRequestBody{
+		"device_code": startA1.DeviceCode,
+		"signature":   sigA1,
+	}, nil); rec.Code != http.StatusOK {
+		t.Fatalf("poll Device A status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	recA3 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+		"name":       "Device A",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recA3.Code != http.StatusOK {
+		t.Fatalf("Device A re-mint after consumption status=%d body=%s", recA3.Code, recA3.Body.String())
+	}
+	var startA3 gen.DeviceLinkStartResponse
+	_ = json.Unmarshal(recA3.Body.Bytes(), &startA3)
+	if startA3.DeviceCode == startA1.DeviceCode || startA3.UserCode == startA1.UserCode {
+		t.Fatalf("expected fresh link after previous link consumed, got stale codes: %+v", startA3)
+	}
+
+	// 5. Expire the newly minted link (> DefaultLinkTTL = 10m). Same key MUST re-mint (TTL <= DefaultLinkTTL, NOT 24h!).
+	f.clock.Advance(authdevices.DefaultLinkTTL + time.Second)
+	recA4 := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+		"name":       "Device A",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedNATKey})
+	if recA4.Code != http.StatusOK {
+		t.Fatalf("Device A re-mint after TTL expiry status=%d body=%s", recA4.Code, recA4.Body.String())
+	}
+	var startA4 gen.DeviceLinkStartResponse
+	_ = json.Unmarshal(recA4.Body.Bytes(), &startA4)
+	if startA4.DeviceCode == startA3.DeviceCode || startA4.UserCode == startA3.UserCode {
+		t.Fatalf("expected fresh link after DefaultLinkTTL expiry, got stale codes: %+v", startA4)
+	}
+
+	// 6. Invalid Idempotency-Key header returns 400 with pointer /header/Idempotency-Key.
+	badKeyRec := f.doJSON(t, http.MethodPost, "/api/v1/devices/link/start", "", gen.StartDeviceLinkJSONRequestBody{
+		"public_key": pubAB64,
+	}, map[string]string{httpx.HeaderIdempotencyKey: "bad key with spaces"})
+	if badKeyRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid Idempotency-Key status=%d, want 400 body=%s", badKeyRec.Code, badKeyRec.Body.String())
+	}
+}
+
+// TestBugbot4_NewServiceSigningKeyFailClosed verifies Finding #4:
+// NewService fails closed when SigningKey and SigningKeyRaw are unset unless
+// cfg.Env is explicitly "local" or "test" (empty Env NEVER falls back to the
+// deterministic public DefaultLocalSigningKey).
+func TestBugbot4_NewServiceSigningKeyFailClosed(t *testing.T) {
+	devRepo := fakes.NewMemoryRepo(func(d storedevices.Device) string { return d.ID })
+	linkRepo := fakes.NewMemoryRepo(
+		func(l storedevices.DeviceLink) string { return l.DeviceCode },
+		fakes.WithGlobalScope[storedevices.DeviceLink](),
+	)
+
+	// Must fail closed for empty, whitespace, prod, staging, dev, and ci when no signing key is provided.
+	for _, env := range []string{"", "   ", "prod", "production", "staging", "dev", "ci"} {
+		t.Run("fail_closed_env_"+strings.TrimSpace(env), func(t *testing.T) {
+			_, err := authdevices.NewService(authdevices.ServiceConfig{
+				Devices: devRepo,
+				Links:   linkRepo,
+				Env:     env,
+			})
+			if !errors.Is(err, ports.ErrInvalidInput) {
+				t.Fatalf("NewService(Env=%q, no key) err=%v, want wrapped ports.ErrInvalidInput", env, err)
+			}
+		})
+	}
+
+	// Must succeed for explicit "local" and "test" (case/whitespace normalized).
+	for _, env := range []string{"local", "LOCAL", " test "} {
+		t.Run("allow_fallback_env_"+strings.TrimSpace(env), func(t *testing.T) {
+			svc, err := authdevices.NewService(authdevices.ServiceConfig{
+				Devices: devRepo,
+				Links:   linkRepo,
+				Env:     env,
+			})
+			if err != nil || svc == nil {
+				t.Fatalf("NewService(Env=%q) unexpected err=%v", env, err)
+			}
+		})
+	}
+
+	// Unreplaced template placeholder must also fail closed outside local/test.
+	if _, err := authdevices.NewService(authdevices.ServiceConfig{
+		Devices:       devRepo,
+		Links:         linkRepo,
+		SigningKeyRaw: "__GENERATE_HEX32__",
+		Env:           "prod",
+	}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewService(Env=prod, placeholder key) err=%v, want wrapped ports.ErrInvalidInput", err)
+	}
+
+	// Explicit SigningKey succeeds regardless of Env (including empty and prod).
+	_, explicitPriv := generateKeypair(t)
+	for _, env := range []string{"", "prod"} {
+		svc, err := authdevices.NewService(authdevices.ServiceConfig{
+			Devices:    devRepo,
+			Links:      linkRepo,
+			SigningKey: explicitPriv,
+			Env:        env,
+		})
+		if err != nil || svc == nil {
+			t.Fatalf("NewService(Env=%q, explicit key) unexpected err=%v", env, err)
+		}
+	}
+}
+
+// TestBugbot5_MultiReplicaLinkMetadataPersistence verifies Finding #5:
+// Device link metadata (name, kind, version) is persisted in shared DB link
+// state rather than a replica-local Service map, so StartDeviceLink on Replica
+// A, ApproveDeviceLink on Replica B, and PollDeviceLink on Replica C preserve
+// start and approved metadata and store only the pure 32-byte Ed25519 key in
+// devices.public_key.
+func TestBugbot5_MultiReplicaLinkMetadataPersistence(t *testing.T) {
+	f := setupWiredApp(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	newReplica := func(t *testing.T) *authdevices.Service {
+		t.Helper()
+		st, err := storedevices.NewStore(f.coreStore.DB(), storedevices.DialectSQLite, storedevices.WithClock(f.clock))
+		if err != nil {
+			t.Fatalf("storedevices.NewStore: %v", err)
+		}
+		svc, err := authdevices.NewService(authdevices.ServiceConfig{
+			Devices: st.Devices,
+			Links:   st.DeviceLinks,
+			Tx:      st.Tx,
+			Lookup:  authdevices.NewGORMDeviceLookup(f.coreStore.DB()),
+			Bus:     f.bus,
+			Clock:   f.clock,
+			Env:     "test",
+			BaseURL: testBaseURL,
+		})
+		if err != nil {
+			t.Fatalf("NewService(replica): %v", err)
+		}
+		return svc
+	}
+
+	replicaStart := newReplica(t)
+	replicaApprove := newReplica(t)
+	replicaPoll := newReplica(t)
+
+	t.Run("start_metadata_preserved_across_replicas", func(t *testing.T) {
+		pub, priv := generateKeypair(t)
+		started, err := replicaStart.StartDeviceLink(ctx, gen.StartDeviceLinkJSONRequestBody{
+			"public_key": base64.StdEncoding.EncodeToString(pub),
+			"name":       "Replica-A Build Server",
+			"kind":       storedevices.DeviceKindServer,
+			"version":    "1.2.3",
+		})
+		if err != nil {
+			t.Fatalf("replicaStart.StartDeviceLink: %v", err)
+		}
+
+		if _, err := replicaApprove.ApproveDeviceLink(acmeCtx, acmeOwnerID, gen.DeviceLinkApproveRequest{
+			UserCode: &started.UserCode,
+		}); err != nil {
+			t.Fatalf("replicaApprove.ApproveDeviceLink: %v", err)
+		}
+
+		sig, _ := authdevices.SignPollProof(priv, started.DeviceCode)
+		polled, err := replicaPoll.PollDeviceLink(ctx, gen.PollDeviceLinkJSONRequestBody{
+			"device_code": started.DeviceCode,
+			"signature":   sig,
+		})
+		if err != nil || polled.Status != gen.Linked || polled.DeviceId == nil {
+			t.Fatalf("replicaPoll.PollDeviceLink: resp=%+v err=%v", polled, err)
+		}
+
+		stored, err := f.devStore.Devices.Get(acmeCtx, *polled.DeviceId)
+		if err != nil {
+			t.Fatalf("Devices.Get: %v", err)
+		}
+		if stored.Name != "Replica-A Build Server" || stored.Kind != storedevices.DeviceKindServer || stored.Version == nil || *stored.Version != "1.2.3" {
+			t.Fatalf("multi-replica metadata lost: got name=%q kind=%q version=%v", stored.Name, stored.Kind, stored.Version)
+		}
+		if len(stored.PublicKey) != ed25519.PublicKeySize || !bytes.Equal(stored.PublicKey, pub) {
+			t.Fatalf("devices.public_key must store exact 32-byte Ed25519 key, got len=%d", len(stored.PublicKey))
+		}
+
+		// Tunnel challenge verification succeeds against stored 32-byte key.
+		nonce, _ := authdevices.GenerateNonce()
+		chSig, _ := authdevices.SignChallenge(priv, nonce, stored.ID, "hub.hugo.localtest.me")
+		if _, err := f.verifier.Verify(ctx, nonce, stored.ID, "hub.hugo.localtest.me", chSig); err != nil {
+			t.Fatalf("Verifier.Verify after multi-replica link: %v", err)
+		}
+	})
+
+	t.Run("approved_metadata_overrides_preserved_across_replicas", func(t *testing.T) {
+		pub, priv := generateKeypair(t)
+		started, err := replicaStart.StartDeviceLink(ctx, gen.StartDeviceLinkJSONRequestBody{
+			"public_key": base64.StdEncoding.EncodeToString(pub),
+			"name":       "Initial Raw Hostname",
+			"kind":       storedevices.DeviceKindDesktop,
+			"version":    "0.9.0",
+		})
+		if err != nil {
+			t.Fatalf("replicaStart.StartDeviceLink: %v", err)
+		}
+
+		if _, err := replicaApprove.ApproveDeviceLink(acmeCtx, acmeOwnerID, gen.DeviceLinkApproveRequest{
+			UserCode: &started.UserCode,
+			Name:     strPtr("Approved Production Gateway"),
+			Kind:     strPtr(storedevices.DeviceKindServer),
+			Version:  strPtr("2.0.0"),
+		}); err != nil {
+			t.Fatalf("replicaApprove.ApproveDeviceLink: %v", err)
+		}
+
+		// Even if Replica C polls with the original raw hostname, approved overrides win!
+		sig, _ := authdevices.SignPollProof(priv, started.DeviceCode)
+		polled, err := replicaPoll.PollDeviceLink(ctx, gen.PollDeviceLinkJSONRequestBody{
+			"device_code": started.DeviceCode,
+			"signature":   sig,
+			"name":        "Initial Raw Hostname",
+		})
+		if err != nil || polled.Status != gen.Linked || polled.DeviceId == nil {
+			t.Fatalf("replicaPoll.PollDeviceLink: resp=%+v err=%v", polled, err)
+		}
+
+		stored, err := f.devStore.Devices.Get(acmeCtx, *polled.DeviceId)
+		if err != nil {
+			t.Fatalf("Devices.Get: %v", err)
+		}
+		if stored.Name != "Approved Production Gateway" || stored.Kind != storedevices.DeviceKindServer || stored.Version == nil || *stored.Version != "2.0.0" {
+			t.Fatalf("approved metadata not preserved across replicas: name=%q kind=%q version=%v", stored.Name, stored.Kind, stored.Version)
+		}
+		if len(stored.PublicKey) != ed25519.PublicKeySize || !bytes.Equal(stored.PublicKey, pub) {
+			t.Fatalf("devices.public_key must store exact 32-byte Ed25519 key, got len=%d", len(stored.PublicKey))
+		}
+	})
 }

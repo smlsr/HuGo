@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -14,7 +15,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,13 +62,79 @@ const (
 
 	// Crockford Base32 32-character alphabet (no I/L/O/U) for 8-character human
 	// user codes formatted XXXX-XXXX (40 bits of entropy, uniform 5-bit indexing).
-	userCodeChars    = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	userCodeLen      = 8
-	maxNameLen       = 120
-	maxVersionLen    = 64
-	maxReasonLen     = 256
-	maxMetadataHints = 4096
+	userCodeChars = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	userCodeLen   = 8
+	maxNameLen    = 120
+	maxVersionLen = 64
+	maxReasonLen  = 256
 )
+
+// linkStateMagic prefixes a versioned binary payload stored in the shared
+// device_links.public_key column so device metadata (name, kind, version)
+// survives across API replicas without adding schema migrations.
+// Format: linkStateMagic (9 bytes) || ed25519.PublicKey (32 bytes) || JSON linkStateMetadata.
+// Legacy/plain rows with exact length 32 continue to decode as raw Ed25519 keys.
+var linkStateMagic = []byte("HUGOLINK1")
+
+type linkStateMetadata struct {
+	Name            string `json:"n,omitempty"`
+	Kind            string `json:"k,omitempty"`
+	Version         string `json:"v,omitempty"`
+	ApprovedName    string `json:"an,omitempty"`
+	ApprovedKind    string `json:"ak,omitempty"`
+	ApprovedVersion string `json:"av,omitempty"`
+}
+
+func (m linkStateMetadata) empty() bool {
+	return m.Name == "" &&
+		m.Kind == "" &&
+		m.Version == "" &&
+		m.ApprovedName == "" &&
+		m.ApprovedKind == "" &&
+		m.ApprovedVersion == ""
+}
+
+func encodeLinkState(pub ed25519.PublicKey, meta linkStateMetadata) ([]byte, error) {
+	if len(pub) != ed25519.PublicKeySize || isAllZero(pub) {
+		return nil, fmt.Errorf("%w: invalid Ed25519 public key", ports.ErrInvalidInput)
+	}
+	if meta.empty() {
+		return cloneBytes(pub), nil
+	}
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(linkStateMagic)+ed25519.PublicKeySize+len(metaJSON))
+	out = append(out, linkStateMagic...)
+	out = append(out, pub...)
+	out = append(out, metaJSON...)
+	return out, nil
+}
+
+func decodeLinkState(raw []byte) (ed25519.PublicKey, linkStateMetadata, bool) {
+	if len(raw) == ed25519.PublicKeySize {
+		if isAllZero(raw) {
+			return nil, linkStateMetadata{}, false
+		}
+		return ed25519.PublicKey(cloneBytes(raw)), linkStateMetadata{}, true
+	}
+	minLen := len(linkStateMagic) + ed25519.PublicKeySize
+	if len(raw) >= minLen && bytes.Equal(raw[:len(linkStateMagic)], linkStateMagic) {
+		pubBytes := raw[len(linkStateMagic):minLen]
+		if isAllZero(pubBytes) {
+			return nil, linkStateMetadata{}, false
+		}
+		var meta linkStateMetadata
+		if len(raw) > minLen {
+			if err := json.Unmarshal(raw[minLen:], &meta); err != nil {
+				return nil, linkStateMetadata{}, false
+			}
+		}
+		return ed25519.PublicKey(cloneBytes(pubBytes)), meta, true
+	}
+	return nil, linkStateMetadata{}, false
+}
 
 var (
 	// ErrLinkRefused is the single uniform refusal error returned for every
@@ -156,16 +222,17 @@ type ServiceConfig struct {
 	Clock ports.Clock
 
 	// SigningKey is the Ed25519 private key used to sign EdDSA device credential
-	// JWTs. When nil, SigningKeyRaw is parsed via dev.ParseSigningKey; in
-	// local/ci/dev environments with neither set, the deterministic local
-	// signing key is resolved via dev.ResolveSigningKey.
+	// JWTs. When nil, SigningKeyRaw is parsed via dev.ParseSigningKey. When
+	// neither SigningKey nor SigningKeyRaw is provided, NewService fails closed
+	// unless Env is explicitly "local" or "test".
 	SigningKey ed25519.PrivateKey
 
 	// SigningKeyRaw is an optional raw SESSION_SIGNING_KEY value parsed when
 	// SigningKey is nil.
 	SigningKeyRaw string
 
-	// Env is the active HUGO_ENV (e.g. "local", "ci", "dev", "prod").
+	// Env is the active HUGO_ENV (e.g. "local", "test", "ci", "dev", "prod").
+	// Empty Env NEVER defaults to "local" for signing key fallback.
 	Env string
 
 	// BaseURL is the public HUGO base URL used to build verification_url and the
@@ -189,10 +256,9 @@ type ServiceConfig struct {
 }
 
 type linkMetadata struct {
-	name      string
-	kind      string
-	version   *string
-	expiresAt time.Time
+	name    string
+	kind    string
+	version *string
 }
 
 // Service implements the business logic for device linking, Ed25519 credential
@@ -214,8 +280,6 @@ type Service struct {
 	accountResolver AccountResolver
 	logger          *slog.Logger
 
-	hintMu   sync.Mutex
-	hints    map[string]linkMetadata
 	eventSeq atomic.Int64
 }
 
@@ -229,26 +293,19 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 
 	env := strings.ToLower(strings.TrimSpace(cfg.Env))
-	if env == "" {
-		env = dev.DefaultEnv
-	}
 
 	priv := cfg.SigningKey
 	if len(priv) == 0 {
-		if raw := strings.TrimSpace(cfg.SigningKeyRaw); raw != "" {
+		if raw := strings.TrimSpace(cfg.SigningKeyRaw); raw != "" && raw != "__GENERATE_HEX32__" {
 			parsed, err := dev.ParseSigningKey(raw)
 			if err != nil {
 				return nil, fmt.Errorf("devices: parse signing key: %w", err)
 			}
 			priv = parsed
-		} else if dev.IsAllowedEnv(env) {
-			resolved, err := dev.ResolveSigningKey("", env, nil, "")
-			if err != nil {
-				return nil, fmt.Errorf("devices: resolve local signing key: %w", err)
-			}
-			priv = resolved
+		} else if env == "local" || env == "test" {
+			priv = dev.DefaultLocalSigningKey()
 		} else {
-			return nil, fmt.Errorf("%w: Ed25519 signing key is required outside local/ci/dev", ports.ErrInvalidInput)
+			return nil, fmt.Errorf("%w: Ed25519 signing key is required unless Env is explicitly \"local\" or \"test\"", ports.ErrInvalidInput)
 		}
 	}
 	if len(priv) != ed25519.PrivateKeySize {
@@ -305,7 +362,6 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		credentialTTL:   credTTL,
 		accountResolver: cfg.AccountResolver,
 		logger:          logger,
-		hints:           make(map[string]linkMetadata),
 	}, nil
 }
 
@@ -325,6 +381,23 @@ func (s *Service) Verifier() *Verifier {
 		return NewVerifier(nil, nil)
 	}
 	return NewVerifier(s.lookup, s.logger)
+}
+
+// IsLinkActive reports whether deviceCode currently exists in shared link
+// storage and has not yet expired.
+func (s *Service) IsLinkActive(ctx context.Context, deviceCode string) bool {
+	if s == nil || s.links == nil || strings.TrimSpace(deviceCode) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	link, err := s.links.Get(ctx, deviceCode)
+	if err != nil {
+		return false
+	}
+	now := s.clock.Now().UTC().Truncate(time.Microsecond)
+	return link.ExpiresAt.After(now)
 }
 
 // PollProofPayload returns the exact message bytes signed by a device's
@@ -442,8 +515,8 @@ func NormalizeUserCode(raw string) (string, bool) {
 }
 
 // StartDeviceLink registers a pending 10-minute device_links row bound to the
-// caller's Ed25519 public key and returns the device_code, user_code, and
-// verification_url.
+// caller's Ed25519 public key and persisted link metadata, returning the
+// device_code, user_code, and verification_url.
 func (s *Service) StartDeviceLink(ctx context.Context, req gen.StartDeviceLinkJSONRequestBody) (gen.DeviceLinkStartResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -465,9 +538,17 @@ func (s *Service) StartDeviceLink(ctx context.Context, req gen.StartDeviceLinkJS
 		return gen.DeviceLinkStartResponse{}, err
 	}
 
+	encodedPub, err := encodeLinkState(pub, linkStateMetadata{
+		Name:    meta.name,
+		Kind:    meta.kind,
+		Version: derefString(meta.version),
+	})
+	if err != nil {
+		return gen.DeviceLinkStartResponse{}, err
+	}
+
 	now := s.clock.Now().UTC().Truncate(time.Microsecond)
 	expiresAt := now.Add(s.linkTTL)
-	meta.expiresAt = expiresAt
 
 	var link storedevices.DeviceLink
 	var putErr error
@@ -483,7 +564,7 @@ func (s *Service) StartDeviceLink(ctx context.Context, req gen.StartDeviceLinkJS
 		link = storedevices.DeviceLink{
 			DeviceCode: deviceCode,
 			UserCode:   userCode,
-			PublicKey:  cloneBytes(pub),
+			PublicKey:  encodedPub,
 			ExpiresAt:  expiresAt,
 		}
 		putErr = s.links.Put(ctx, link)
@@ -498,8 +579,6 @@ func (s *Service) StartDeviceLink(ctx context.Context, req gen.StartDeviceLinkJS
 		return gen.DeviceLinkStartResponse{}, putErr
 	}
 
-	s.putHint(link.DeviceCode, meta, now)
-
 	s.logEvent(ctx, "", "link_started")
 	return gen.DeviceLinkStartResponse{
 		DeviceCode:      link.DeviceCode,
@@ -511,8 +590,9 @@ func (s *Service) StartDeviceLink(ctx context.Context, req gen.StartDeviceLinkJS
 	}, nil
 }
 
-// ApproveDeviceLink binds a pending, unexpired device_links row matching
-// user_code to the authenticated caller's active account and user ID.
+// ApproveDeviceLink atomically binds a pending, unexpired device_links row
+// matching user_code to the authenticated caller's active account and user ID,
+// persisting any approver-supplied device metadata into shared link storage.
 func (s *Service) ApproveDeviceLink(ctx context.Context, approvedBy string, req gen.DeviceLinkApproveRequest) (gen.DeviceLinkApproveResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -539,7 +619,38 @@ func (s *Service) ApproveDeviceLink(ctx context.Context, approvedBy string, req 
 	}
 
 	now := s.clock.Now().UTC().Truncate(time.Microsecond)
-	link, err := s.approveLink(ctx, normalizedCode, acct, approvedBy, now)
+	var link storedevices.DeviceLink
+	err = s.inTx(ctx, func(txCtx context.Context) error {
+		approved, approveErr := s.approveLink(txCtx, normalizedCode, acct, approvedBy, now)
+		if approveErr != nil {
+			return approveErr
+		}
+		if meta.name != "" || meta.kind != "" || meta.version != nil {
+			pub, stateMeta, valid := decodeLinkState(approved.PublicKey)
+			if !valid {
+				return fmt.Errorf("%w: stored link public_key is invalid", ports.ErrInvalidInput)
+			}
+			if meta.name != "" {
+				stateMeta.ApprovedName = meta.name
+			}
+			if meta.kind != "" {
+				stateMeta.ApprovedKind = meta.kind
+			}
+			if meta.version != nil {
+				stateMeta.ApprovedVersion = *meta.version
+			}
+			encoded, encErr := encodeLinkState(pub, stateMeta)
+			if encErr != nil {
+				return encErr
+			}
+			approved.PublicKey = encoded
+			if putErr := s.links.Put(txCtx, approved); putErr != nil {
+				return putErr
+			}
+		}
+		link = approved
+		return nil
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrLinkExpired):
@@ -550,11 +661,6 @@ func (s *Service) ApproveDeviceLink(ctx context.Context, approvedBy string, req 
 			s.logEvent(ctx, acct, "link_already_approved")
 		}
 		return gen.DeviceLinkApproveResponse{}, err
-	}
-
-	if meta.name != "" || meta.kind != "" || meta.version != nil {
-		meta.expiresAt = link.ExpiresAt
-		s.mergeHint(link.DeviceCode, meta, now)
 	}
 
 	s.logEvent(ctx, acct, "link_approved")
@@ -569,7 +675,8 @@ func (s *Service) ApproveDeviceLink(ctx context.Context, approvedBy string, req 
 
 // PollDeviceLink verifies the caller's Ed25519 signature over the device_code
 // and either reports pending status or atomically consumes an approved link,
-// persists the new devices record, and returns a signed EdDSA device
+// persists the new devices record (with pure 32-byte Ed25519 public key and
+// shared persisted link metadata), and returns a signed EdDSA device
 // credential JWT.
 //
 // Per docs/spec/AUTH-TENANCY.md §4 and AUTH-DEVICE-CRED AC-2, every failure to
@@ -599,7 +706,8 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 		return gen.DeviceLinkPollResponse{}, err
 	}
 
-	if !verifyPollSignature(link.PublicKey, deviceCode, sig) {
+	linkPub, _, keyOK := decodeLinkState(link.PublicKey)
+	if !keyOK || !verifyPollSignature(linkPub, deviceCode, sig) {
 		// Leave the pending link completely untouched (AC-2) and emit uniform refusal.
 		s.logEvent(ctx, "", "link_refused")
 		return gen.DeviceLinkPollResponse{}, ErrLinkRefused
@@ -630,14 +738,6 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 		return gen.DeviceLinkPollResponse{}, err
 	}
 
-	hint := s.getHint(deviceCode)
-	name := firstNonEmpty(reqMeta.name, hint.name, DefaultDeviceName)
-	kind := firstNonEmpty(reqMeta.kind, hint.kind, storedevices.DeviceKindDesktop)
-	version := reqMeta.version
-	if version == nil {
-		version = hint.version
-	}
-
 	var created storedevices.Device
 	var acctID string
 	err = s.inTx(ctx, func(txCtx context.Context) error {
@@ -654,7 +754,8 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 		if cur.AccountID == nil || strings.TrimSpace(*cur.AccountID) == "" {
 			return ErrLinkRefused
 		}
-		if subtle.ConstantTimeCompare(cur.PublicKey, link.PublicKey) != 1 {
+		curPub, stateMeta, curKeyOK := decodeLinkState(cur.PublicKey)
+		if !curKeyOK || subtle.ConstantTimeCompare(curPub, linkPub) != 1 {
 			return ErrLinkRefused
 		}
 		if delErr := s.links.Delete(txCtx, deviceCode); delErr != nil {
@@ -664,13 +765,21 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 			return delErr
 		}
 
+		name := firstNonEmpty(stateMeta.ApprovedName, reqMeta.name, stateMeta.Name, DefaultDeviceName)
+		kind := firstNonEmpty(stateMeta.ApprovedKind, reqMeta.kind, stateMeta.Kind, storedevices.DeviceKindDesktop)
+		var version *string
+		if ver := firstNonEmpty(stateMeta.ApprovedVersion, derefString(reqMeta.version), stateMeta.Version); ver != "" {
+			v := ver
+			version = &v
+		}
+
 		acctID = strings.TrimSpace(*cur.AccountID)
 		devRecord := storedevices.Device{
 			ID:        storedevices.NewULID(now),
 			AccountID: acctID,
 			Name:      name,
 			Kind:      kind,
-			PublicKey: cloneBytes(cur.PublicKey),
+			PublicKey: cloneBytes(curPub),
 			Version:   cloneStringPtr(version),
 			CreatedAt: now,
 		}
@@ -688,8 +797,6 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 		}
 		return gen.DeviceLinkPollResponse{}, err
 	}
-
-	s.deleteHint(deviceCode)
 
 	if memLookup, ok := s.lookup.(*MemoryDeviceLookup); ok {
 		memLookup.Put(created)
@@ -1039,58 +1146,6 @@ func (s *Service) inTx(ctx context.Context, fn func(context.Context) error) erro
 
 func (s *Service) verificationURL(userCode string) string {
 	return s.baseURL + "/link?code=" + url.QueryEscape(userCode)
-}
-
-func (s *Service) putHint(deviceCode string, meta linkMetadata, now time.Time) {
-	s.hintMu.Lock()
-	defer s.hintMu.Unlock()
-	s.pruneHintsLocked(now)
-	if len(s.hints) >= maxMetadataHints {
-		return
-	}
-	s.hints[deviceCode] = meta
-}
-
-func (s *Service) mergeHint(deviceCode string, meta linkMetadata, now time.Time) {
-	s.hintMu.Lock()
-	defer s.hintMu.Unlock()
-	s.pruneHintsLocked(now)
-	cur := s.hints[deviceCode]
-	if meta.name != "" {
-		cur.name = meta.name
-	}
-	if meta.kind != "" {
-		cur.kind = meta.kind
-	}
-	if meta.version != nil {
-		cur.version = cloneStringPtr(meta.version)
-	}
-	if !meta.expiresAt.IsZero() {
-		cur.expiresAt = meta.expiresAt
-	}
-	if len(s.hints) < maxMetadataHints || cur.name != "" || cur.kind != "" || cur.version != nil {
-		s.hints[deviceCode] = cur
-	}
-}
-
-func (s *Service) getHint(deviceCode string) linkMetadata {
-	s.hintMu.Lock()
-	defer s.hintMu.Unlock()
-	return s.hints[deviceCode]
-}
-
-func (s *Service) deleteHint(deviceCode string) {
-	s.hintMu.Lock()
-	defer s.hintMu.Unlock()
-	delete(s.hints, deviceCode)
-}
-
-func (s *Service) pruneHintsLocked(now time.Time) {
-	for k, v := range s.hints {
-		if !v.expiresAt.IsZero() && !v.expiresAt.After(now) {
-			delete(s.hints, k)
-		}
-	}
 }
 
 func (s *Service) logEvent(ctx context.Context, accountID, outcome string) {
