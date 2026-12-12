@@ -201,6 +201,43 @@ active_regions = [r for r in region_order if r in models_by_region]
 if not active_regions:
     sys.exit("error: no active regions with enabled models")
 
+# Build deterministic model ordering for fallback and router-fast target selection.
+all_enabled_models = sorted(
+    model_meta.keys(),
+    key=lambda m: (0 if model_meta[m]["publisher"] == "google" else 1, model_meta[m]["family"], m),
+)
+
+models_by_family = {}
+for m in all_enabled_models:
+    fam = model_meta[m]["family"]
+    models_by_family.setdefault(fam, []).append(m)
+
+primary_gemini_fallback = None
+chat_geminis = [m for m in models_by_family.get("gemini", []) if is_chat_capable_gemini(m)]
+for m in chat_geminis:
+    if "flash" in m.lower():
+        primary_gemini_fallback = m
+        break
+if primary_gemini_fallback is None and chat_geminis:
+    primary_gemini_fallback = chat_geminis[0]
+
+# Resolve logical fast-classifier alias target (`hugo/router-fast`, `router-fast`, D-066):
+# prefer the primary chat-capable Gemini Flash model, falling back to the first enabled chat model.
+router_fast_model = primary_gemini_fallback
+if router_fast_model is None:
+    for m in all_enabled_models:
+        if model_meta[m]["family"] not in NON_CHAT_FAMILIES:
+            router_fast_model = m
+            break
+
+# Register `hugo/router-fast` and `router-fast` aliases on every rendered regional
+# Vertex key that serves router_fast_model so template aliases survive cloud renders.
+if router_fast_model:
+    for r in active_regions:
+        if router_fast_model in models_by_region[r]:
+            aliases_by_region.setdefault(r, {})["hugo/router-fast"] = router_fast_model
+            aliases_by_region.setdefault(r, {})["router-fast"] = router_fast_model
+
 # Build Bifrost providers.vertex.keys (ADC / Workload Identity only — auth_credentials omitted).
 # Primary region gets weight 1.0; secondary regions decay deterministically (0.5, 0.25, ...).
 vertex_keys = []
@@ -222,26 +259,6 @@ for idx, r in enumerate(active_regions):
     if region_aliases:
         key_obj["aliases"] = dict(sorted(region_aliases.items()))
     vertex_keys.append(key_obj)
-
-# Build deterministic model ordering for fallback selection.
-all_enabled_models = sorted(
-    model_meta.keys(),
-    key=lambda m: (0 if model_meta[m]["publisher"] == "google" else 1, model_meta[m]["family"], m),
-)
-
-models_by_family = {}
-for m in all_enabled_models:
-    fam = model_meta[m]["family"]
-    models_by_family.setdefault(fam, []).append(m)
-
-primary_gemini_fallback = None
-chat_geminis = [m for m in models_by_family.get("gemini", []) if is_chat_capable_gemini(m)]
-for m in chat_geminis:
-    if "flash" in m.lower():
-        primary_gemini_fallback = m
-        break
-if primary_gemini_fallback is None and chat_geminis:
-    primary_gemini_fallback = chat_geminis[0]
 
 # Build governance.routing_rules with valid Bifrost v2.9.0 top-level CEL variables
 # (`provider`, `model`), target weights summing to 1.0, and regional + model fallbacks.
@@ -304,6 +321,42 @@ for priority_idx, m in enumerate(all_enabled_models, start=1):
     }
     routing_rules.append(rule)
 
+# Preserve logical fast-classifier routing rule (`hugo-router-fast`) bound to rendered
+# regional Vertex keys (D-066 / CAP-MDL-SELECTOR).
+if router_fast_model:
+    rf_regions = sorted(regions_by_model[router_fast_model], key=lambda r: region_rank.get(r, 999))
+    rf_primary_region = rf_regions[0]
+    rf_fallbacks = []
+    for sec_region in rf_regions[1:]:
+        rf_fallbacks.append({
+            "provider": "vertex",
+            "model": router_fast_model,
+            "provider_key_name": f"vertex-{sec_region}",
+        })
+    rf_fam = model_meta[router_fast_model]["family"]
+    for sibling in models_by_family.get(rf_fam, []):
+        if sibling != router_fast_model and (rf_fam != "gemini" or is_chat_capable_gemini(sibling)):
+            entry_str = f"vertex/{sibling}"
+            if entry_str not in rf_fallbacks:
+                rf_fallbacks.append(entry_str)
+    routing_rules.append({
+        "id": "hugo-router-fast",
+        "name": "HUGO fast model selector classifier alias",
+        "enabled": True,
+        "priority": len(routing_rules) + 1,
+        "scope": "global",
+        "cel_expression": 'model == "hugo/router-fast" || model == "router-fast"',
+        "targets": [
+            {
+                "provider": "vertex",
+                "model": router_fast_model,
+                "provider_key_name": f"vertex-{rf_primary_region}",
+                "weight": 1.0,
+            }
+        ],
+        "fallbacks": rf_fallbacks,
+    })
+
 rendered = copy.deepcopy(template)
 
 # Enforce Bifrost v2.9.0 security and governance invariants from D-021.
@@ -351,6 +404,7 @@ for k in parsed["providers"]["vertex"]["keys"]:
     if float(k.get("weight", 0)) <= 0:
         sys.exit("error: rendered Vertex key weight must be positive")
 
+rendered_key_names = {k["name"] for k in parsed["providers"]["vertex"]["keys"]}
 for rule in parsed["governance"].get("routing_rules") or []:
     cel_expr = str(rule.get("cel_expression") or "").strip()
     if not cel_expr:
@@ -360,9 +414,22 @@ for rule in parsed["governance"].get("routing_rules") or []:
             f"error: routing rule '{rule.get('id')}' uses invalid Bifrost v2.9.0 CEL field selection "
             f"on double variable `request`: {cel_expr}"
         )
-    if 'provider == "vertex"' not in cel_expr or "model ==" not in cel_expr:
+    if rule.get("id") == "hugo-router-fast":
+        if 'model == "hugo/router-fast"' not in cel_expr:
+            sys.exit(f"error: routing rule 'hugo-router-fast' cel_expression must match hugo/router-fast: {cel_expr}")
+    elif 'provider == "vertex"' not in cel_expr or "model ==" not in cel_expr:
         sys.exit(f"error: routing rule '{rule.get('id')}' cel_expression must match top-level provider and model: {cel_expr}")
-    total_w = round(sum(float(t.get("weight", 0)) for t in (rule.get("targets") or [])), 6)
+    targets = rule.get("targets") or []
+    for t in targets:
+        pk = t.get("provider_key_name")
+        if pk and pk not in rendered_key_names:
+            sys.exit(f"error: routing rule '{rule.get('id')}' references unknown provider_key_name '{pk}'")
+    for fb in rule.get("fallbacks") or []:
+        if isinstance(fb, dict):
+            pk = fb.get("provider_key_name")
+            if pk and pk not in rendered_key_names:
+                sys.exit(f"error: routing rule '{rule.get('id')}' fallback references unknown provider_key_name '{pk}'")
+    total_w = round(sum(float(t.get("weight", 0)) for t in targets), 6)
     if total_w != 1.0:
         sys.exit(f"error: routing rule '{rule.get('id')}' target weights sum to {total_w}, expected 1.0")
 

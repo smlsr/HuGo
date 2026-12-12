@@ -156,12 +156,18 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
+[*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
+[*McpApi*](doc/McpApi.md) | [**discoverDomainIntegrations**](doc/McpApi.md#discoverdomainintegrations) | **POST** /api/v1/integrations/discover | Discover integration candidates for a domain
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
+[*McpApi*](doc/McpApi.md) | [**listDomainPolicies**](doc/McpApi.md#listdomainpolicies) | **GET** /api/v1/integrations/domain-policies | List domain integration routing policies
+[*McpApi*](doc/McpApi.md) | [**listKnownDirectory**](doc/McpApi.md#listknowndirectory) | **GET** /api/v1/integrations/directory | List known connector directory entries
 [*McpApi*](doc/McpApi.md) | [**listMcpServers**](doc/McpApi.md#listmcpservers) | **GET** /api/v1/mcp/servers | List mcp servers
 [*McpApi*](doc/McpApi.md) | [**listMcpTools**](doc/McpApi.md#listmcptools) | **GET** /api/v1/mcp/servers/{serverId}/tools | List mcp tools
+[*McpApi*](doc/McpApi.md) | [**listTop20Integrations**](doc/McpApi.md#listtop20integrations) | **GET** /api/v1/integrations/top20 | List top-20 integration templates
 [*McpApi*](doc/McpApi.md) | [**mcpOAuthCallback**](doc/McpApi.md#mcpoauthcallback) | **GET** /api/v1/mcp/oauth/callback | Mcp oauth callback
 [*McpApi*](doc/McpApi.md) | [**parseMcpPaste**](doc/McpApi.md#parsemcppaste) | **POST** /api/v1/mcp/parse | Parse mcp paste
+[*McpApi*](doc/McpApi.md) | [**putDomainRoutingPolicy**](doc/McpApi.md#putdomainroutingpolicy) | **PUT** /api/v1/integrations/domain-policies | Put domain integration routing policy
 [*McpApi*](doc/McpApi.md) | [**putMcpToolPolicy**](doc/McpApi.md#putmcptoolpolicy) | **PUT** /api/v1/mcp/servers/{serverId}/tools/{tool}/policy | Put mcp tool policy
 [*McpApi*](doc/McpApi.md) | [**startMcpOAuth**](doc/McpApi.md#startmcpoauth) | **POST** /api/v1/mcp/servers/{serverId}/oauth/start | Start mcp oauth
 [*McpApi*](doc/McpApi.md) | [**testMcpServer**](doc/McpApi.md#testmcpserver) | **POST** /api/v1/mcp/servers/{serverId}/test | Test mcp server
@@ -274,6 +280,7 @@ Class | Method | HTTP request | Description
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
@@ -281,6 +288,14 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [InferenceModel](doc/InferenceModel.md)
+ - [IntegrationDecisionRequest](doc/IntegrationDecisionRequest.md)
+ - [IntegrationDecisionResponse](doc/IntegrationDecisionResponse.md)
+ - [IntegrationDiscoverRequest](doc/IntegrationDiscoverRequest.md)
+ - [IntegrationDiscoverResponse](doc/IntegrationDiscoverResponse.md)
+ - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
+ - [IntegrationTemplate](doc/IntegrationTemplate.md)
+ - [KnownConnectorDirectoryEntry](doc/KnownConnectorDirectoryEntry.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -289,9 +304,12 @@ Class | Method | HTTP request | Description
  - [ListComputers200Response](doc/ListComputers200Response.md)
  - [ListConversations200Response](doc/ListConversations200Response.md)
  - [ListDevices200Response](doc/ListDevices200Response.md)
+ - [ListDomainPolicies200Response](doc/ListDomainPolicies200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListKnownDirectory200Response](doc/ListKnownDirectory200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
+ - [ListMcpTools200Response](doc/ListMcpTools200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
@@ -302,8 +320,15 @@ Class | Method | HTTP request | Description
  - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
+ - [ListTop20Integrations200Response](doc/ListTop20Integrations200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [McpOAuthCallbackResult](doc/McpOAuthCallbackResult.md)
+ - [McpOAuthStartResponse](doc/McpOAuthStartResponse.md)
+ - [McpParseDraft](doc/McpParseDraft.md)
+ - [McpParseResponse](doc/McpParseResponse.md)
  - [McpServer](doc/McpServer.md)
+ - [McpTestResult](doc/McpTestResult.md)
+ - [McpTool](doc/McpTool.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
@@ -323,6 +348,7 @@ Class | Method | HTTP request | Description
  - [PushToken](doc/PushToken.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
@@ -331,6 +357,15 @@ Class | Method | HTTP request | Description
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
+ - [ScimEmail](doc/ScimEmail.md)
+ - [ScimError](doc/ScimError.md)
+ - [ScimMeta](doc/ScimMeta.md)
+ - [ScimName](doc/ScimName.md)
+ - [ScimPatchOp](doc/ScimPatchOp.md)
+ - [ScimPatchOperation](doc/ScimPatchOperation.md)
+ - [ScimUser](doc/ScimUser.md)
+ - [ScimUserCreateRequest](doc/ScimUserCreateRequest.md)
+ - [ScimUserListResponse](doc/ScimUserListResponse.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)

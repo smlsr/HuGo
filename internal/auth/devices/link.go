@@ -665,7 +665,7 @@ func (s *Service) ApproveDeviceLink(ctx context.Context, approvedBy string, req 
 
 	s.logEvent(ctx, acct, "link_approved")
 	return gen.DeviceLinkApproveResponse{
-		Status:     gen.Approved,
+		Status:     gen.DeviceLinkApproveResponseStatusApproved,
 		UserCode:   link.UserCode,
 		AccountId:  acct,
 		ApprovedBy: approvedBy,

@@ -47,6 +47,14 @@ class McpServer {
      this.health,
 
      this.version,
+
+     this.envKeys,
+
+     this.headerKeys,
+
+     this.oauthConnected,
+
+     this.queued,
   });
 
   @JsonKey(
@@ -217,6 +225,58 @@ class McpServer {
 
 
 
+      /// Environment variable names referenced by the server (values are never returned).
+  @JsonKey(
+    
+    name: r'env_keys',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? envKeys;
+
+
+
+      /// Header names referenced by the server (values are never returned).
+  @JsonKey(
+    
+    name: r'header_keys',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? headerKeys;
+
+
+
+      /// True when an OAuth token bundle is linked for this server (tokens are never returned).
+  @JsonKey(
+    
+    name: r'oauth_connected',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? oauthConnected;
+
+
+
+      /// True when a bot-side sync command was queued for this mutation.
+  @JsonKey(
+    
+    name: r'queued',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? queued;
+
+
+
 
 
     @override
@@ -234,7 +294,11 @@ class McpServer {
       other.sampling == sampling &&
       other.tools == tools &&
       other.health == health &&
-      other.version == version;
+      other.version == version &&
+      other.envKeys == envKeys &&
+      other.headerKeys == headerKeys &&
+      other.oauthConnected == oauthConnected &&
+      other.queued == queued;
 
     @override
     int get hashCode =>
@@ -251,7 +315,11 @@ class McpServer {
         sampling.hashCode +
         (tools == null ? 0 : tools.hashCode) +
         health.hashCode +
-        version.hashCode;
+        version.hashCode +
+        envKeys.hashCode +
+        headerKeys.hashCode +
+        oauthConnected.hashCode +
+        queued.hashCode;
 
   factory McpServer.fromJson(Map<String, dynamic> json) => _$McpServerFromJson(json);
 

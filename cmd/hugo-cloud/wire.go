@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
+	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
@@ -14,6 +15,7 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
@@ -22,6 +24,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
+	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -92,4 +96,8 @@ func init() {
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
+	register(selector.WireApp)
+	register(inferproxy.WireApp)
+	register(scimusers.WireApp)
+	register(apimcp.WireApp)
 }

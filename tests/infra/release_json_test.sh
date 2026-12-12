@@ -503,6 +503,7 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   assert_contains "$go_ignore" "!pkg/**" "go.Dockerfile.dockerignore allow-lists pkg/"
   assert_contains "$go_ignore" "!cmd/**" "go.Dockerfile.dockerignore allow-lists cmd/"
   assert_contains "$go_ignore" "!fixtures/data/**" "go.Dockerfile.dockerignore allow-lists fixtures/data/"
+  assert_contains "$go_ignore" "!HUGO/reference/ssokit/ssokit/**" "go.Dockerfile.dockerignore allow-lists HUGO/reference/ssokit/ssokit/"
   assert_contains "$go_df" "COPY . ." "go.Dockerfile copies allow-listed build context"
   assert_contains "$go_df" 'ln -s app "/out/usr/local/bin/${BIN}"' "go.Dockerfile creates /usr/local/bin/\${BIN} symlink"
   assert_contains "$go_df" "COPY --from=build /out/usr/local/bin/ /usr/local/bin/" "go.Dockerfile copies /usr/local/bin/ into runtime"
@@ -529,6 +530,10 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   cp -R "${ROOT}/api" "${ROOT}/db" "${ROOT}/internal" "${ROOT}/pkg" "${ROOT}/cmd" "$ctx/"
   cp -R "${ROOT}/config/casbin" "$ctx/config/casbin"
   cp -R "${ROOT}/fixtures/data" "$ctx/fixtures/data"
+  if [ -d "${ROOT}/HUGO/reference/ssokit/ssokit" ]; then
+    mkdir -p "$ctx/HUGO/reference/ssokit"
+    cp -R "${ROOT}/HUGO/reference/ssokit/ssokit" "$ctx/HUGO/reference/ssokit/ssokit"
+  fi
   if [ -d "${ROOT}/seed" ]; then
     cp -R "${ROOT}/seed" "$ctx/seed"
   fi

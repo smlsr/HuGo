@@ -5,7 +5,7 @@
     - mcp
     summary: List mcp servers
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -16,6 +16,52 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: name
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: transport
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - stdio
+        - streamable-http
+        - http
+        - sse
+    - name: runs_on
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - host
+        - computer
+        - cloud
+        - gateway
+        - bot
+    - name: scope
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: source
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: health
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: enabled
+      in: query
+      required: false
+      schema:
+        type: boolean
     responses:
       '200':
         description: OK
@@ -38,7 +84,20 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000001
+                name: fixture
+                transport: http
+                url: https://mcp.acme.test/v1
+                runs_on: cloud
+                scope: account
+                source: user
+                enabled: true
+                sampling: false
+                tools:
+                  echo: allow
+                health: connected
+                version: 1
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,7 +122,7 @@
     - mcp
     summary: Create mcp server
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -75,12 +134,22 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: MCP server definition (`name`, `transport` (`stdio|http|sse`), `command`/`args` or `url`, optional `runs_on`, `scope`, `source`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, `device_id`). Plaintext secret values are rejected with 422.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: acme-crm
+            transport: http
+            url: https://mcp.acme.test/v1
+            runs_on: cloud
+            scope: account
+            enabled: true
+            sampling: false
+            tools:
+              echo: allow
     responses:
       '200':
         description: OK
@@ -93,7 +162,20 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: acme-crm
+              transport: http
+              url: https://mcp.acme.test/v1
+              runs_on: cloud
+              scope: account
+              source: user
+              enabled: true
+              sampling: false
+              tools:
+                echo: allow
+              health: unknown
+              version: 1
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -119,7 +201,7 @@
     - mcp
     summary: Parse mcp paste
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -131,12 +213,14 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: "Pasted MCP server text (`input` or `text`: URL, `claude mcp add`, `claude mcp add-json`, CLI command, or `mcpServers` JSON). Any pasted secret values are stripped before returning drafts."
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            input: https://mcp.linear.app/sse
     responses:
       '200':
         description: OK
@@ -148,8 +232,17 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/McpParseResponse'
+            example:
+              kind: url
+              drafts:
+              - name: linear
+                transport: sse
+                url: https://mcp.linear.app/sse
+                runs_on: cloud
+                scope: account
+                missing_fields: []
+                warnings: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -175,7 +268,7 @@
     - mcp
     summary: Get mcp server
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -201,7 +294,20 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: fixture
+              transport: http
+              url: https://mcp.acme.test/v1
+              runs_on: cloud
+              scope: account
+              source: user
+              enabled: true
+              sampling: false
+              tools:
+                echo: allow
+              health: connected
+              version: 1
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -226,7 +332,7 @@
     - mcp
     summary: Update mcp server
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -243,12 +349,15 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Partial update fields for an MCP server (`name`, `transport`, `command`, `args`, `url`, `runs_on`, `scope`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, optional optimistic `base_version` / `version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            enabled: false
+            sampling: true
     responses:
       '200':
         description: OK
@@ -261,7 +370,20 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: fixture
+              transport: http
+              url: https://mcp.acme.test/v1
+              runs_on: cloud
+              scope: account
+              source: user
+              enabled: false
+              sampling: true
+              tools:
+                echo: allow
+              health: disabled
+              version: 2
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -286,7 +408,7 @@
     - mcp
     summary: Delete mcp server
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -329,7 +451,7 @@
     - mcp
     summary: Test mcp server
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -346,6 +468,7 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional live-test parameters (`device_id`, `bot_id`, `timeout_ms`). Bot-hosted servers forward over the live tunnel and return 503 `bot_offline` when the target bot is disconnected.
       content:
         application/json:
           schema:
@@ -363,8 +486,18 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/McpTestResult'
+            example:
+              server_id: 01J00000000000000000000001
+              ok: true
+              health: connected
+              latency_ms: 14
+              tool_count: 1
+              tools:
+              - name: echo
+                policy: allow
+                default_policy: allow
+                read_only: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -390,7 +523,7 @@
     - mcp
     summary: List mcp tools
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -424,11 +557,15 @@
                 items:
                   type: array
                   items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
+                    $ref: '../hugo.v1.yaml#/components/schemas/McpTool'
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - name: echo
+                policy: allow
+                default_policy: allow
+                read_only: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -454,7 +591,7 @@
     - mcp
     summary: Put mcp tool policy
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -476,12 +613,14 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: "Per-tool execution policy override (`policy`: `allow | ask | block`)."
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            policy: ask
     responses:
       '200':
         description: OK
@@ -494,7 +633,20 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: fixture
+              transport: http
+              url: https://mcp.acme.test/v1
+              runs_on: cloud
+              scope: account
+              source: user
+              enabled: true
+              sampling: false
+              tools:
+                echo: ask
+              health: connected
+              version: 2
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -520,7 +672,7 @@
     - mcp
     summary: Start mcp oauth
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security:
     - session: []
@@ -537,12 +689,15 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional OAuth start overrides (`redirect_uri`, `scopes`, `client_id`, `callback_mode`, `resource_metadata_url`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            scopes:
+            - mcp:tools
     responses:
       '200':
         description: OK
@@ -554,8 +709,18 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/McpOAuthStartResponse'
+            example:
+              server_id: 01J00000000000000000000001
+              authorization_url: https://auth.acme.test/authorize?client_id=hugo&state=st1
+              state: st1
+              redirect_uri: https://hugo.localtest.me/api/v1/mcp/oauth/callback
+              callback_mode: cloud
+              client_id: hugo
+              dynamic_client: false
+              scopes:
+              - mcp:tools
+              expires_at: '2026-12-12T16:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -581,10 +746,31 @@
     - mcp
     summary: Mcp oauth callback
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MCP
     security: []
     x-public-reason: OAuth redirect target; authenticated by single-use state
+    parameters:
+    - name: state
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: code
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: error
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: error_description
+      in: query
+      required: false
+      schema:
+        type: string
     responses:
       '200':
         description: OK
@@ -596,12 +782,450 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/McpServer'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/McpOAuthCallbackResult'
+            example:
+              status: connected
+              server_id: 01J00000000000000000000001
+              client_id: hugo
+              scopes:
+              - mcp:tools
+              expires_at: '2026-12-12T17:00:00Z'
+              has_refresh: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/integrations/top20:
+  get:
+    operationId: listTop20Integrations
+    tags:
+    - mcp
+    summary: List top-20 integration templates
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: read
+    parameters:
+    - name: category
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: connector_kind
+      in: query
+      required: false
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/IntegrationTemplate'
+            example:
+              items:
+              - id: github
+                vendor_name: GitHub
+                category: developer
+                connector_kind: mcp
+                domains:
+                - github.com
+                default_transport: http
+                default_url: https://api.githubcopilot.com/mcp/
+                default_runs_on: cloud
+                auth_method: oauth2
+                trust_tier: official
+                summary: GitHub issues, pull requests, and repositories.
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/integrations/directory:
+  get:
+    operationId: listKnownDirectory
+    tags:
+    - mcp
+    summary: List known connector directory entries
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: domain
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: connector_kind
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: trust_tier
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: vendor_name
+      in: query
+      required: false
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/KnownConnectorDirectoryEntry'
+                next_cursor:
+                  type: string
+            example:
+              items:
+              - id: dir-github
+                domain: github.com
+                vendor_name: GitHub
+                connector_kind: mcp
+                endpoint_url: https://api.githubcopilot.com/mcp/
+                trust_tier: official
+                auth_methods:
+                - oauth2
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/integrations/discover:
+  post:
+    operationId: discoverDomainIntegrations
+    tags:
+    - mcp
+    summary: Discover integration candidates for a domain
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDiscoverRequest'
+          example:
+            domain: github.com
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDiscoverResponse'
+            example:
+              domain: github.com
+              routing_mode: ask_on_discover
+              auto_install: false
+              items: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/integrations/discover/{id}:decide:
+  post:
+    operationId: decideDiscoveredIntegration
+    tags:
+    - mcp
+    summary: Record explicit decision for a discovered integration
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: write
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDecisionRequest'
+          example:
+            decision: approve
+            reason: Approved for engineering workflows
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDecisionResponse'
+            example:
+              integration:
+                id: 01J00000000000000000000002
+                domain: github.com
+                connector_kind: mcp
+                endpoint_url: https://api.githubcopilot.com/mcp/
+                trust_tier: official
+                status: approved
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/integrations/domain-policies:
+  get:
+    operationId: listDomainPolicies
+    tags:
+    - mcp
+    summary: List domain integration routing policies
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: domain
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      required: false
+      schema:
+        type: string
+    - name: routing_mode
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+        - digital_preferred
+        - ask_on_discover
+        - force_browser
+        - digital_only
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDomainPolicy'
+                next_cursor:
+                  type: string
+            example:
+              items:
+              - id: 01J00000000000000000000003
+                domain: portal.acme.test
+                routing_mode: force_browser
+                denied_connectors:
+                - mcp
+                reason: Always use authenticated browser session
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putDomainRoutingPolicy
+    tags:
+    - mcp
+    summary: Put domain integration routing policy
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MCP
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: integration_policy
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutIntegrationDomainPolicyRequest'
+          example:
+            domain: portal.acme.test
+            routing_mode: force_browser
+            denied_connectors:
+            - mcp
+            reason: Use browser UI only
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/IntegrationDomainPolicy'
+            example:
+              id: 01J00000000000000000000003
+              domain: portal.acme.test
+              routing_mode: force_browser
+              denied_connectors:
+              - mcp
+              reason: Use browser UI only
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':

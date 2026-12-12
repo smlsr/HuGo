@@ -691,4 +691,66 @@ func TestAC4_EvictTelemetryAndConformanceSuite(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("ExistsReflectsPutEvictConsumeExpiryAndTenantIsolation", func(t *testing.T) {
+		store, _, clk, _, _, _ := newTestStore(t, 8192, 60*time.Second)
+		acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+		globexCtx := ports.WithAccount(context.Background(), conformance.GlobexAccountID)
+
+		ok, err := store.Exists(acmeCtx, "sel-missing")
+		if err != nil || ok {
+			t.Fatalf("Exists(missing) = (%v, %v), want (false, nil)", ok, err)
+		}
+
+		e1 := sampleEntry("sel-exists-1", []byte(`{"p":1}`))
+		if _, err := store.Put(acmeCtx, e1, 60*time.Second); err != nil {
+			t.Fatalf("Put(e1): %v", err)
+		}
+		ok, err = store.Exists(acmeCtx, e1.SelectionID)
+		if err != nil || !ok {
+			t.Fatalf("Exists(active) = (%v, %v), want (true, nil)", ok, err)
+		}
+		// Cross-tenant check must return false without leaking presence.
+		ok, err = store.Exists(globexCtx, e1.SelectionID)
+		if err != nil || ok {
+			t.Fatalf("Exists(cross-tenant) = (%v, %v), want (false, nil)", ok, err)
+		}
+
+		// Evict flips Exists to false immediately.
+		if err := store.Evict(acmeCtx, e1.SelectionID); err != nil {
+			t.Fatalf("Evict: %v", err)
+		}
+		ok, err = store.Exists(acmeCtx, e1.SelectionID)
+		if err != nil || ok {
+			t.Fatalf("Exists(after Evict) = (%v, %v), want (false, nil)", ok, err)
+		}
+
+		// Expiry flips Exists to false.
+		e2 := sampleEntry("sel-exists-2", []byte(`{"p":2}`))
+		if _, err := store.Put(acmeCtx, e2, 60*time.Second); err != nil {
+			t.Fatalf("Put(e2): %v", err)
+		}
+		clk.Advance(61 * time.Second)
+		ok, err = store.Exists(acmeCtx, e2.SelectionID)
+		if err != nil || ok {
+			t.Fatalf("Exists(after expiry) = (%v, %v), want (false, nil)", ok, err)
+		}
+
+		// Consume flips Exists to false.
+		e3 := sampleEntry("sel-exists-3", []byte(`{"p":3}`))
+		if _, err := store.Put(acmeCtx, e3, 60*time.Second); err != nil {
+			t.Fatalf("Put(e3): %v", err)
+		}
+		if _, err := store.Consume(acmeCtx, modelselect.StageConsumeRequest{
+			SelectionID:    e3.SelectionID,
+			ConversationID: e3.ConversationID,
+			ActorUserID:    e3.ActorUserID,
+		}); err != nil {
+			t.Fatalf("Consume(e3): %v", err)
+		}
+		ok, err = store.Exists(acmeCtx, e3.SelectionID)
+		if err != nil || ok {
+			t.Fatalf("Exists(after Consume) = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
 }
