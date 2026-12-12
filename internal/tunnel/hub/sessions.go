@@ -137,10 +137,10 @@ type Session struct {
 	evicted       atomic.Bool
 	closeOnce     sync.Once
 
-	eventMu           sync.Mutex
-	announcedOnline   bool
-	announcedOffline  bool
-	onlinePredecessor *Session
+	eventMu          sync.Mutex
+	announcedOnline  bool
+	announcedOffline bool
+	predecessor      atomic.Pointer[Session]
 }
 
 type sessionParams struct {
@@ -418,42 +418,30 @@ func (s *Session) isEvicted() bool {
 	return s.evicted.Load()
 }
 
-// inheritOnlinePredecessor transfers ownership of any still-online session
-// whose offline announcement was suppressed by supersession. If s itself was
-// announced online and not yet announced offline, s becomes the predecessor;
-// otherwise any predecessor carried by s is forwarded.
-func (s *Session) inheritOnlinePredecessor() *Session {
-	if s == nil {
-		return nil
-	}
-	s.eventMu.Lock()
-	defer s.eventMu.Unlock()
-	if s.announcedOnline && !s.announcedOffline {
-		return s
-	}
-	pred := s.onlinePredecessor
-	s.onlinePredecessor = nil
-	return pred
-}
-
-func (s *Session) setOnlinePredecessor(pred *Session) {
-	if s == nil || pred == nil {
+// setPredecessor links prev onto s's predecessor chain. Called under
+// Registry.mu during Register so any concurrent eviction or subsequent
+// replacement observes the link atomically without lock nesting against eventMu.
+func (s *Session) setPredecessor(prev *Session) {
+	if s == nil || prev == nil || prev == s {
 		return
 	}
-	s.eventMu.Lock()
-	s.onlinePredecessor = pred
-	s.eventMu.Unlock()
+	s.predecessor.Store(prev)
 }
 
-func (s *Session) takeOnlinePredecessor() *Session {
+// detachPredecessor atomically claims and clears s's immediate predecessor
+// link so at most one goroutine ever walks or emits offline for that link.
+func (s *Session) detachPredecessor() *Session {
 	if s == nil {
 		return nil
 	}
-	s.eventMu.Lock()
-	pred := s.onlinePredecessor
-	s.onlinePredecessor = nil
-	s.eventMu.Unlock()
-	return pred
+	return s.predecessor.Swap(nil)
+}
+
+// clearPredecessorChain detaches every ancestor link once s itself has
+// announced online and assumed ownership of the device's online presence.
+func (s *Session) clearPredecessorChain() {
+	for cur := s.detachPredecessor(); cur != nil; cur = cur.detachPredecessor() {
+	}
 }
 
 type trackedStream struct {
@@ -595,6 +583,11 @@ func (r *Registry) Register(s *Session) (replaced *Session) {
 
 	if prev, ok := r.byDevice[s.deviceID]; ok && prev != nil {
 		replaced = prev
+		// Mark prev superseded and link it onto s's predecessor chain
+		// atomically under r.mu BEFORE any concurrent eviction, Hub.Close, or
+		// subsequent reconnect can observe s in r.byDevice.
+		prev.markSuperseded()
+		s.setPredecessor(prev)
 		r.deleteFromAccountLocked(prev.accountID, prev.deviceID)
 	}
 	r.byDevice[s.deviceID] = s

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1746,6 +1747,207 @@ func TestAC7_CloudAppWireAppRoleHubAndFailClosed(t *testing.T) {
 					t.Fatalf("challenge server_name = %q, want %q", ch.ServerName, tc.want)
 				}
 			})
+		}
+	})
+
+	t.Run("RoleHub_SecretsStoreDotenvIsolation", func(t *testing.T) {
+		// Host process env vars contain conflicting/hostile values that MUST NOT
+		// leak past an injected a.Secrets store loaded via --env-file.
+		t.Setenv("HUGO_TUNNEL_SERVER_NAME", "host-leak-tunnel.invalid")
+		t.Setenv("HUGO_API_BASE_URL", "https://host-leak-api.invalid")
+		t.Setenv("HUGO_API_URL", "https://host-leak-url.invalid")
+		t.Setenv("DATABASE_URL", "postgres://host:leak@127.0.0.1:1/invalid")
+		t.Setenv("HUGO_HUB_DATABASE_URL", "postgres://host:leak@127.0.0.1:1/invalid_hub")
+		t.Setenv("HUGO_ENFORCE_CLIENT_VERSION", "false")
+		t.Setenv("HOSTNAME", "host-leak-replica")
+
+		tmpDir := t.TempDir()
+		dbPath := filepath.Join(tmpDir, "dotenv_role_hub.db")
+		seedCtx := context.Background()
+		cStore, err := corestore.Open(seedCtx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		if err := cStore.Migrate(seedCtx); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("corestore.Migrate: %v", err)
+		}
+		sqlDB, err := cStore.DB().DB()
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("sql.DB: %v", err)
+		}
+		if err := storedevices.MigrateSQLiteCloudTables(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+		}
+		if err := prodcapstore.MigrateSQLite(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("prodcapstore.MigrateSQLite: %v", err)
+		}
+
+		now := time.Now().UTC()
+		const (
+			acctID = "01J0000000000000000000009D"
+			devID  = "01J00000000000000000000092"
+		)
+		if err := cStore.Accounts().Put(seedCtx, corestore.Account{
+			ID:        acctID,
+			Name:      "Dotenv Hub",
+			Slug:      "dotenv-hub",
+			PlanID:    "pro",
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed account: %v", err)
+		}
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		devStore, err := storedevices.NewStore(cStore.DB(), storedevices.DialectSQLite)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("storedevices.NewStore: %v", err)
+		}
+		if err := devStore.Devices.Put(ports.WithAccount(seedCtx, acctID), storedevices.Device{
+			ID:        devID,
+			AccountID: acctID,
+			Name:      "dotenv-host",
+			Kind:      "desktop",
+			PublicKey: pub,
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed device: %v", err)
+		}
+		pcStore, err := prodcapstore.NewFromGORM(cStore.DB(), prodcapstore.DialectSQLite)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("prodcapstore.NewFromGORM: %v", err)
+		}
+		if err := pcStore.ClientVersionPolicies().UpsertPolicy(seedCtx, prodcap.ClientVersionPolicy{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "0.3.0.0",
+			RecommendedVersion:  "0.3.1.0",
+			ForceUpdate:         true,
+			UpdateURL:           "https://dotenv-api.acme.test/downloads",
+			Message:             "Upgrade via dotenv policy",
+			UpdatedBy:           "01J00000000000000000000001",
+			UpdatedAt:           now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed client_version_policy: %v", err)
+		}
+		_ = cStore.Close()
+
+		envFile := filepath.Join(tmpDir, "hub.env")
+		dotenvBody := strings.Join([]string{
+			"HUGO_ENV=local",
+			"HUGO_BASE_URL=https://app.acme.test",
+			"HUGO_API_BASE_URL=https://dotenv-api.acme.test",
+			"HUGO_HUB_DATABASE_URL=" + dbPath,
+			"HUGO_ENFORCE_CLIENT_VERSION=true",
+			"HOSTNAME=hub-dotenv-replica",
+		}, "\n") + "\n"
+		if err := os.WriteFile(envFile, []byte(dotenvBody), 0o600); err != nil {
+			t.Fatalf("write env file: %v", err)
+		}
+
+		// Load config using an isolated lookupEnv (ignoring host process env),
+		// mirroring `hugo-cloud serve --role hub --env-file=...`.
+		isolatedLookup := func(string) (string, bool) { return "", false }
+		cfg, secStore, err := app.LoadConfigWithOptions(seedCtx, app.ConfigFlags{
+			Role:    "hub",
+			EnvName: "local",
+			EnvFile: envFile,
+		}, isolatedLookup)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.DatabaseURL != "" {
+			t.Fatalf("expected RoleHub Config.DatabaseURL empty, got %q", cfg.DatabaseURL)
+		}
+
+		dotenvApp, err := app.New(seedCtx, cfg, app.WithSecrets(secStore), noExportOpts, app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(dotenv RoleHub): %v", err)
+		}
+		defer func() { _ = dotenvApp.Close(context.Background()) }()
+
+		rawH, ok := dotenvApp.Repos.Lookup(tunnelhub.RepoNameHub)
+		if !ok {
+			t.Fatalf("missing %s registration", tunnelhub.RepoNameHub)
+		}
+		dotenvHub := rawH.(*tunnelhub.Hub)
+		if dotenvHub.Replica() != "hub-dotenv-replica" {
+			t.Fatalf("Replica = %q, want hub-dotenv-replica from --env-file (not host env)", dotenvHub.Replica())
+		}
+
+		dotenvSrv := httptest.NewServer(dotenvApp.Router)
+		defer dotenvSrv.Close()
+		wsURL := "ws" + strings.TrimPrefix(dotenvSrv.URL, "http") + "/api/v1/tunnel"
+
+		dCtx, dCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer dCancel()
+
+		// 1. HUGO_ENFORCE_CLIENT_VERSION=true from --env-file rejects outdated 0.2.0.0 with 426.
+		oldHdrs := http.Header{}
+		oldHdrs.Set(tunnelhub.HeaderClientVersion, "0.2.0.0.dev")
+		oldHdrs.Set(tunnelhub.HeaderClientPlatform, string(prodcap.PlatformHugod))
+		_, oldResp, err := websocket.Dial(dCtx, wsURL, &websocket.DialOptions{
+			Subprotocols: []string{tunnelhub.Subprotocol},
+			HTTPHeader:   oldHdrs,
+		})
+		if err == nil || oldResp == nil || oldResp.StatusCode != http.StatusUpgradeRequired {
+			t.Fatalf("dotenv RoleHub outdated client status=%v err=%v, want 426", oldResp, err)
+		}
+
+		// 2. Challenge ServerName comes from --env-file HUGO_API_BASE_URL (not host env),
+		// and device auth succeeds against the SQLite DB configured in --env-file.
+		ws, _, err := websocket.Dial(dCtx, wsURL, &websocket.DialOptions{
+			Subprotocols: []string{tunnelhub.Subprotocol},
+		})
+		if err != nil {
+			t.Fatalf("dial dotenv RoleHub: %v", err)
+		}
+		defer func() { _ = ws.CloseNow() }()
+
+		_, rawCh, err := ws.Read(dCtx)
+		if err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		var ch tunnelhub.ChallengeFrame
+		if err := json.Unmarshal(rawCh, &ch); err != nil {
+			t.Fatalf("unmarshal challenge: %v", err)
+		}
+		if ch.ServerName != "dotenv-api.acme.test" {
+			t.Fatalf("challenge server_name = %q, want dotenv-api.acme.test (from --env-file, not host env)", ch.ServerName)
+		}
+		nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
+		sig, err := authdevices.SignChallenge(priv, nonce, devID, ch.ServerName)
+		if err != nil {
+			t.Fatalf("SignChallenge: %v", err)
+		}
+		authBytes, _ := json.Marshal(tunnelhub.AuthFrame{
+			Type:      "auth",
+			DeviceID:  devID,
+			Signature: base64.StdEncoding.EncodeToString(sig),
+			Version:   "0.3.1.0.000000000",
+			Platform:  string(prodcap.PlatformHugod),
+		})
+		if err := ws.Write(dCtx, websocket.MessageText, authBytes); err != nil {
+			t.Fatalf("write auth: %v", err)
+		}
+		if _, _, err := ws.Read(dCtx); err != nil {
+			t.Fatalf("read ready: %v", err)
+		}
+		if _, err := dotenvHub.Sessions().GetForAccount(acctID, devID); err != nil {
+			t.Fatalf("dotenv RoleHub device not registered: %v", err)
 		}
 	})
 }

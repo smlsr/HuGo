@@ -501,14 +501,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if replaced != nil {
-		replaced.markSuperseded()
-		// Transfer ownership of the currently-online session before closing it
-		// so that if this replacement fails handshake/activation (or is evicted
-		// before announcing online), offline presence and OnSessionRemoved are
-		// still emitted exactly once instead of leaving stale online state.
-		if pred := replaced.inheritOnlinePredecessor(); pred != nil {
-			sess.setOnlinePredecessor(pred)
-		}
+		// Registry.Register already atomically marked replaced superseded and
+		// linked replaced onto sess's predecessor chain under Registry.mu.
 		_ = replaced.CloseWithCode(CloseCodeReplaced, "session_replaced")
 	}
 	h.recordSessionGauge(ctx)
@@ -527,12 +521,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err = writeJSONFrame(readyCtx, ws, ready)
 	cancelReady()
 	if err != nil {
-		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
 		h.logEvent(ctx, slog.LevelWarn, verified.AccountID, verified.DeviceID, "handshake_failed", "ready_write_failed")
 		_ = sess.CloseWithCode(CloseCodeUnauthorized, "handshake_failed")
-		if removed {
-			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "ready_write_failed")
+		if !sess.isSuperseded() {
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "ready_write_failed")
 		}
 		return
 	}
@@ -545,30 +539,30 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ymx, err := yamux.Client(netConn, h.yamuxConfig())
 	if err != nil {
 		cancelConn()
-		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
 		h.logEvent(ctx, slog.LevelError, verified.AccountID, verified.DeviceID, "yamux_failed", "yamux_init_failed")
 		_ = sess.CloseWithCode(websocket.StatusInternalError, "yamux_init_failed")
-		if removed {
-			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "yamux_init_failed")
+		if !sess.isSuperseded() {
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "yamux_init_failed")
 		}
 		return
 	}
 	if !sess.activate(ymx, cancelConn) {
-		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
-		if removed {
-			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "activation_aborted")
+		if !sess.isSuperseded() {
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "activation_aborted")
 		}
 		return
 	}
 
 	if !h.announceOnline(ctx, sess) {
-		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		_ = sess.Close()
 		h.recordSessionGauge(context.WithoutCancel(ctx))
-		if removed && !sess.isSuperseded() {
-			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "evicted_before_online")
+		if !sess.isSuperseded() {
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "evicted", "evicted_before_online")
 		}
 		return
 	}
@@ -578,6 +572,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = sess.Close()
 		if removed && !sess.isSuperseded() && !sess.isEvicted() {
 			bgCtx := context.WithoutCancel(ctx)
+			h.recordSessionGauge(bgCtx)
 			h.announceOfflineIfOnline(bgCtx, sess, "disconnected", "session_closed")
 		}
 	}()
@@ -883,7 +878,6 @@ func (h *Hub) finalizeEviction(ctx context.Context, sess *Session, code websocke
 	bgCtx := context.WithoutCancel(ctx)
 	h.recordSessionGauge(bgCtx)
 
-	var pred *Session
 	sess.eventMu.Lock()
 	if sess.announcedOnline && !sess.announcedOffline {
 		sess.announcedOffline = true
@@ -894,35 +888,29 @@ func (h *Hub) finalizeEviction(ctx context.Context, sess *Session, code websocke
 		return
 	}
 	// Session was evicted before announcing online: mark announcedOffline so a
-	// racing ServeHTTP goroutine skips online emission, and inherit any still-
-	// online predecessor to emit its offline transition once.
+	// racing ServeHTTP goroutine skips online emission, then walk its
+	// atomically-linked predecessor chain (if not superseded) to emit offline
+	// presence + OnSessionRemoved for any previously-online ancestor once.
 	sess.announcedOffline = true
-	pred = sess.onlinePredecessor
-	sess.onlinePredecessor = nil
 	sess.eventMu.Unlock()
 
-	if pred != nil {
-		h.announceOfflineIfOnline(bgCtx, pred, "evicted", reason)
+	if !sess.isSuperseded() {
+		h.releasePredecessorChainOffline(bgCtx, sess, "evicted", reason)
 	}
 }
 
 func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
-	var pred *Session
+	h.recordSessionGauge(ctx)
 	sess.eventMu.Lock()
 	if sess.closed.Load() || sess.isEvicted() || sess.isSuperseded() || sess.announcedOffline {
-		if !sess.isSuperseded() {
-			pred = sess.onlinePredecessor
-			sess.onlinePredecessor = nil
-		}
 		sess.eventMu.Unlock()
-		if pred != nil {
-			h.announceOfflineIfOnline(context.WithoutCancel(ctx), pred, "evicted", "evicted_before_online")
+		if !sess.isSuperseded() {
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "evicted", "evicted_before_online")
 		}
 		return false
 	}
 	sess.announcedOnline = true
-	sess.onlinePredecessor = nil
-	h.recordSessionGauge(ctx)
+	sess.clearPredecessorChain()
 	h.publishPresence(ctx, sess, true)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
 	h.invokeRegisteredHook(ctx, sess.Snapshot())
@@ -930,25 +918,34 @@ func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
 	return true
 }
 
-func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcome, reason string) {
+func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcome, reason string) bool {
 	if sess == nil {
-		return
+		return false
 	}
 	sess.eventMu.Lock()
 	defer sess.eventMu.Unlock()
 	if !sess.announcedOnline || sess.announcedOffline {
-		return
+		return false
 	}
 	sess.announcedOffline = true
-	h.recordSessionGauge(ctx)
 	h.publishPresence(ctx, sess, false)
 	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
 	h.invokeRemovedHook(ctx, sess.Snapshot())
+	return true
 }
 
-func (h *Hub) releasePredecessorOffline(ctx context.Context, sess *Session, reason string) {
-	if pred := sess.takeOnlinePredecessor(); pred != nil {
-		h.announceOfflineIfOnline(ctx, pred, "disconnected", reason)
+// releasePredecessorChainOffline walks sess's atomically-linked predecessor
+// chain, detaching each link via Swap(nil) so at most one goroutine ever
+// inspects any link, and emits offline presence + OnSessionRemoved once for
+// the newest ancestor that had previously announced online.
+func (h *Hub) releasePredecessorChainOffline(ctx context.Context, sess *Session, outcome, reason string) {
+	if sess == nil {
+		return
+	}
+	for cur := sess.detachPredecessor(); cur != nil; cur = cur.detachPredecessor() {
+		if h.announceOfflineIfOnline(ctx, cur, outcome, reason) {
+			return
+		}
 	}
 }
 
@@ -1199,22 +1196,24 @@ func WireApp(a *app.App) {
 	}
 
 	// Never bind the tunnel challenge server_name to web HUGO_BASE_URL
-	// (app.<zone>). Prefer an explicit tunnel/API host env override; when
+	// (app.<zone>). Prefer an explicit tunnel/API host override resolved from
+	// a.Secrets (including --env-file / HUGO_ENV_FILE / config/<env>.env); when
 	// unset, leave Config.ServerName empty so effectiveServerName uses the
 	// incoming HTTP request Host header (e.g. api.<zone> or hugo.localtest.me).
-	serverName := resolveHubServerName()
-	replica := strings.TrimSpace(os.Getenv("HOSTNAME"))
+	wireCtx := context.Background()
+	serverName := resolveHubServerName(wireCtx, a.Secrets)
+	replica := hubConfigValue(wireCtx, a.Secrets, "HOSTNAME")
 	if replica == "" {
 		replica = a.Config.ServiceName
 	}
 
 	// RoleHub.UsesPostgres() is false in app.Config so corestore.WireApp,
 	// prodcapstore.WireCloud, and authdevices.WireApp return early. When a
-	// plain DSN is supplied to RoleHub (via a.Config.DatabaseURL,
-	// HUGO_HUB_DATABASE_URL, or DATABASE_URL — never calling GSM from hub),
+	// plain DSN is supplied to RoleHub (via a.Config.DatabaseURL or a.Secrets
+	// HUGO_HUB_DATABASE_URL / DATABASE_URL — never calling GSM from hub),
 	// open a lazy store (zero eager DB I/O at startup) and register
 	// devices.verifier + client_version_policies on a.Repos.
-	wireHubLazyStores(a)
+	wireHubLazyStores(wireCtx, a)
 
 	var (
 		derivedMu       sync.Mutex
@@ -1274,7 +1273,7 @@ func WireApp(a *app.App) {
 						return g
 					}
 				}
-				if envBool("HUGO_ENFORCE_CLIENT_VERSION") {
+				if parseBoolConfig(hubConfigValue(context.Background(), a.Secrets, "HUGO_ENFORCE_CLIENT_VERSION")) {
 					for _, key := range []string{prodcapstore.RepoNameClientVersionPolicies, "prodcap.client_version_policies"} {
 						if raw, ok := a.Repos.Lookup(key); ok {
 							if store, ok := raw.(prodcap.VersionPolicyStore); ok && store != nil {
@@ -1321,16 +1320,37 @@ func WireApp(a *app.App) {
 	})
 }
 
-func resolveHubServerName() string {
+// hubConfigValue resolves a non-GSM configuration value for RoleHub through
+// a.Secrets (`env:<key>`, honoring --env-file, HUGO_ENV_FILE, config/<env>.env,
+// and injected lookupEnv stores without leaking host os.Getenv past an
+// injected store). It falls back to os.Getenv ONLY when secrets is nil.
+func hubConfigValue(ctx context.Context, secrets ports.Secrets, key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	if secrets != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if val, err := secrets.Get(ctx, string(ports.SecretSchemeEnv)+":"+key); err == nil {
+			return strings.TrimSpace(val)
+		}
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(key))
+}
+
+func resolveHubServerName(ctx context.Context, secrets ports.Secrets) string {
 	for _, key := range []string{"HUGO_TUNNEL_SERVER_NAME", "HUGO_API_BASE_URL", "HUGO_API_URL"} {
-		if v := normalizeServerName(os.Getenv(key)); v != "" {
+		if v := normalizeServerName(hubConfigValue(ctx, secrets, key)); v != "" {
 			return v
 		}
 	}
 	return ""
 }
 
-func wireHubLazyStores(a *app.App) {
+func wireHubLazyStores(ctx context.Context, a *app.App) {
 	if a == nil || a.Repos == nil {
 		return
 	}
@@ -1343,10 +1363,10 @@ func wireHubLazyStores(a *app.App) {
 
 	dsn := strings.TrimSpace(a.Config.DatabaseURL)
 	if dsn == "" {
-		dsn = strings.TrimSpace(os.Getenv("HUGO_HUB_DATABASE_URL"))
+		dsn = hubConfigValue(ctx, a.Secrets, "HUGO_HUB_DATABASE_URL")
 	}
 	if dsn == "" {
-		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+		dsn = hubConfigValue(ctx, a.Secrets, "DATABASE_URL")
 	}
 	if dsn == "" || strings.HasPrefix(strings.ToLower(dsn), "gsm:") {
 		return
@@ -1577,8 +1597,8 @@ func newSessionID() string {
 	return "ts_" + hex.EncodeToString(buf[:])
 }
 
-func envBool(key string) bool {
-	v := strings.TrimSpace(os.Getenv(key))
+func parseBoolConfig(raw string) bool {
+	v := strings.TrimSpace(raw)
 	if v == "" {
 		return false
 	}
