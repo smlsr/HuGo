@@ -10,7 +10,10 @@ import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
-import 'package:hugo_api/src/model/policy_rule.dart';
+import 'package:hugo_api/src/model/policy_rules_put_input.dart';
+import 'package:hugo_api/src/model/policy_rules_put_result.dart';
+import 'package:hugo_api/src/model/policy_test_input.dart';
+import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/problem.dart';
 
 class PoliciesApi {
@@ -20,11 +23,15 @@ class PoliciesApi {
   const PoliciesApi(this._dio);
 
   /// List policy rules
-  /// 
+  /// Returns cursor-paginated policy rules scoped to the authenticated caller&#39;s active tenant account from the cloud database copy (works offline while paired bots are disconnected).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: policy, act: read}&#x60;). - Supports optional filtering by &#x60;scope&#x60;, &#x60;rule_id&#x60;, &#x60;then&#x60;, and   &#x60;granted_on_kind_card&#x60;. 
   ///
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [scope] - Filter policy rules by canonical scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+  /// * [ruleId] - Filter policy rules by exact `rule_id`.
+  /// * [then] - Filter policy rules by decision outcome (`allow`, `ask`, `block`, or `deny`).
+  /// * [grantedOnKindCard] - Filter policy rules by whether they were granted on an always-ask action-kind card.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -37,6 +44,10 @@ class PoliciesApi {
   Future<Response<ListPolicyRules200Response>> listPolicyRules({ 
     String? cursor,
     int? limit = 50,
+    String? scope,
+    String? ruleId,
+    String? then,
+    bool? grantedOnKindCard,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -70,6 +81,10 @@ class PoliciesApi {
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (scope != null) r'scope': scope,
+      if (ruleId != null) r'rule_id': ruleId,
+      if (then != null) r'then': then,
+      if (grantedOnKindCard != null) r'granted_on_kind_card': grantedOnKindCard,
     };
 
     final _response = await _dio.request<Object>(
@@ -110,10 +125,10 @@ _responseData = rawData == null ? null : deserialize<ListPolicyRules200Response,
   }
 
   /// Put policy rules
-  /// 
+  /// Validates CEL expressions, persists one or more policy rules in the cloud database copy with optimistic version checks, records a hash-chained audit entry, and enqueues ordered &#x60;policy.put&#x60; commands to paired bot devices (queued when devices are offline, per &#x60;DOMAIN-FLOWS.md&#x60; F4).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: policy, act: admin}&#x60;). - Supports &#x60;Idempotency-Key&#x60; for safe retries. - Invalid scopes, outcomes, ULIDs, or CEL syntax return &#x60;422 application/problem+json&#x60;   with an RFC 6901 JSON &#x60;pointer&#x60; to the offending field. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [policyRulesPutInput] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -122,10 +137,10 @@ _responseData = rawData == null ? null : deserialize<ListPolicyRules200Response,
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [PolicyRule] as data
+  /// Returns a [Future] containing a [Response] with a [PolicyRulesPutResult] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<PolicyRule>> putPolicyRules({ 
-    required Map<String, Object?> requestBody,
+  Future<Response<PolicyRulesPutResult>> putPolicyRules({ 
+    required PolicyRulesPutInput policyRulesPutInput,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -162,7 +177,7 @@ _responseData = rawData == null ? null : deserialize<ListPolicyRules200Response,
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(policyRulesPutInput);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -185,11 +200,11 @@ _responseData = rawData == null ? null : deserialize<ListPolicyRules200Response,
       onReceiveProgress: onReceiveProgress,
     );
 
-    PolicyRule? _responseData;
+    PolicyRulesPutResult? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(rawData, 'PolicyRule', growable: true);
+_responseData = rawData == null ? null : deserialize<PolicyRulesPutResult, PolicyRulesPutResult>(rawData, 'PolicyRulesPutResult', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -201,7 +216,7 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
       );
     }
 
-    return Response<PolicyRule>(
+    return Response<PolicyRulesPutResult>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -214,10 +229,10 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
   }
 
   /// Test policy rules
-  /// 
+  /// Evaluates a sample action against the account&#39;s persisted policy rules and/or candidate draft rules through the five-step policy engine without mutating persisted rules. Optionally forwards live evaluation through the device tunnel when &#x60;forward: true&#x60; and &#x60;device_id&#x60; are supplied (returning &#x60;503 bot_offline&#x60; if the device is disconnected).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: policy, act: admin}&#x60;). - Invalid CEL expressions, scopes, outcomes, or action fields return   &#x60;422 application/problem+json&#x60; with a JSON &#x60;pointer&#x60; to the field. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [policyTestInput] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -226,10 +241,10 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [PolicyRule] as data
+  /// Returns a [Future] containing a [Response] with a [PolicyTestResult] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<PolicyRule>> testPolicyRules({ 
-    required Map<String, Object?> requestBody,
+  Future<Response<PolicyTestResult>> testPolicyRules({ 
+    required PolicyTestInput policyTestInput,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -266,7 +281,7 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(policyTestInput);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -289,11 +304,11 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
       onReceiveProgress: onReceiveProgress,
     );
 
-    PolicyRule? _responseData;
+    PolicyTestResult? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(rawData, 'PolicyRule', growable: true);
+_responseData = rawData == null ? null : deserialize<PolicyTestResult, PolicyTestResult>(rawData, 'PolicyTestResult', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -305,7 +320,7 @@ _responseData = rawData == null ? null : deserialize<PolicyRule, PolicyRule>(raw
       );
     }
 
-    return Response<PolicyRule>(
+    return Response<PolicyTestResult>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

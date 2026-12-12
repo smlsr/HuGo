@@ -39,6 +39,16 @@ class Run {
      this.startedAt,
 
      this.endedAt,
+
+     this.selectionId,
+
+     this.selectionMode,
+
+     this.profileId,
+
+     this.resolvedModel,
+
+     this.reasoningEffort,
   });
 
   @JsonKey(
@@ -161,6 +171,71 @@ class Run {
 
 
 
+      /// CR-010 pre-flight model selection receipt ULID attached to the run.
+  @JsonKey(
+    
+    name: r'selection_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? selectionId;
+
+
+
+      /// CR-010 model selection mode requested for the run (cloud, profile, or manual).
+  @JsonKey(
+    
+    name: r'selection_mode',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? selectionMode;
+
+
+
+      /// CR-010 model profile ULID when selection_mode is profile.
+  @JsonKey(
+    
+    name: r'profile_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? profileId;
+
+
+
+      /// CR-010 canonical namespaced model ref resolved for the run (cloud:<provider>/<model> or local:<engine>/<model>).
+  @JsonKey(
+    
+    name: r'resolved_model',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? resolvedModel;
+
+
+
+      /// CR-010 resolved reasoning effort applied to the run (auto, none, low, medium, high, or max).
+  @JsonKey(
+    
+    name: r'reasoning_effort',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reasoningEffort;
+
+
+
 
 
     @override
@@ -174,7 +249,12 @@ class Run {
       other.fence == fence &&
       other.usage == usage &&
       other.startedAt == startedAt &&
-      other.endedAt == endedAt;
+      other.endedAt == endedAt &&
+      other.selectionId == selectionId &&
+      other.selectionMode == selectionMode &&
+      other.profileId == profileId &&
+      other.resolvedModel == resolvedModel &&
+      other.reasoningEffort == reasoningEffort;
 
     @override
     int get hashCode =>
@@ -187,7 +267,12 @@ class Run {
         fence.hashCode +
         (usage == null ? 0 : usage.hashCode) +
         startedAt.hashCode +
-        endedAt.hashCode;
+        endedAt.hashCode +
+        selectionId.hashCode +
+        selectionMode.hashCode +
+        profileId.hashCode +
+        resolvedModel.hashCode +
+        reasoningEffort.hashCode;
 
   factory Run.fromJson(Map<String, dynamic> json) => _$RunFromJson(json);
 

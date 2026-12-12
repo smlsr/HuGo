@@ -418,7 +418,9 @@ class PushRepository {
   }) =>
       _guardApiCall(
         () => _api.registerPushToken(
-          requestBody: body,
+          registerPushTokenRequest: RegisterPushTokenRequest.fromJson(
+            Map<String, dynamic>.from(body),
+          ),
           idempotencyKey: resolveIdempotencyKey(idempotencyKey),
         ),
       );
