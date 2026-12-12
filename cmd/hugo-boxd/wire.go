@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/hugo-ai/hugo/internal/box/chrome"
 	boxexec "github.com/hugo-ai/hugo/internal/box/exec"
+	"github.com/hugo-ai/hugo/internal/box/files"
 	boxpty "github.com/hugo-ai/hugo/internal/box/pty"
 	"github.com/hugo-ai/hugo/internal/boxproto"
 )
@@ -38,5 +39,9 @@ func init() {
 		}
 		svc.Register(srv)
 		return nil
+	})
+	registerServerHandler(func(srv *boxproto.Server) error {
+		_, err := files.Register(srv, files.Config{})
+		return err
 	})
 }
