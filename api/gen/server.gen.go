@@ -313,13 +313,26 @@ type Plan struct {
 
 // PluginInstall Projection of table `plugins_installed` (secret and tenant columns never returned).
 type PluginInstall struct {
-	Consent     any        `json:"consent,omitempty"`
-	Digest      *string    `json:"digest,omitempty"`
+	// Consent Human consent record captured at install or update time (bound to `digest` and approved permissions/scripts).
+	Consent any `json:"consent,omitempty"`
+
+	// Digest Canonical SHA-256 bundle digest (`sha256:<64-hex>`).
+	Digest *string `json:"digest,omitempty"`
+
+	// InstalledAt UTC timestamp when this plugin version was installed or updated.
 	InstalledAt *time.Time `json:"installed_at,omitempty"`
-	Name        *string    `json:"name,omitempty"`
-	Publisher   *string    `json:"publisher,omitempty"`
-	SignatureOk *bool      `json:"signature_ok,omitempty"`
-	Version     *string    `json:"version,omitempty"`
+
+	// Name Canonical plugin package name (1-64 lowercase letters, digits, dots, or hyphens).
+	Name *string `json:"name,omitempty"`
+
+	// Publisher Verified publisher handle or identifier when known.
+	Publisher *string `json:"publisher,omitempty"`
+
+	// SignatureOk True when the bundle's Ed25519 signature verified against a trusted publisher key.
+	SignatureOk *bool `json:"signature_ok,omitempty"`
+
+	// Version Installed SemVer 2.0.0 version string.
+	Version *string `json:"version,omitempty"`
 }
 
 // PolicyRule Projection of table `policy_rules` (secret and tenant columns never returned).
@@ -2842,10 +2855,38 @@ type ClientInterface interface {
 
 	// ListInstalledPlugins List installed plugins
 	//
+	// Returns a cursor-paginated page of plugins installed in the caller's active
+	// tenant account (`plugins_installed`), ordered deterministically by plugin
+	// `name`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: plugin, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Secret values and tenant discriminator columns (`account_id`) are never
+	//   returned in the projection.
+	//
 	// Corresponds with GET /api/v1/plugins (the `ListInstalledPlugins` operationId).
 	ListInstalledPlugins(ctx context.Context, params *ListInstalledPluginsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// InstallPluginWithBody Install plugin
+	//
+	// Installs a signed, human-consented plugin into the caller's active tenant
+	// account and enqueues a durable `plugin.install` command to the target bot
+	// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+	// config writes persist cloud state and queue a command even when the bot is
+	// offline).
+	//
+	// Request body fields:
+	// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+	// - `version` (string, required): valid SemVer 2.0.0 string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+	// - `publisher` (string, optional): publisher handle (<= 128 chars).
+	// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+	// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+	// (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2854,6 +2895,25 @@ type ClientInterface interface {
 
 	// InstallPlugin Install plugin
 	//
+	// Installs a signed, human-consented plugin into the caller's active tenant
+	// account and enqueues a durable `plugin.install` command to the target bot
+	// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+	// config writes persist cloud state and queue a command even when the bot is
+	// offline).
+	//
+	// Request body fields:
+	// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+	// - `version` (string, required): valid SemVer 2.0.0 string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+	// - `publisher` (string, optional): publisher handle (<= 128 chars).
+	// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+	// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+	// (`x-authz: {obj: plugin, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/plugins/install (the `InstallPlugin` operationId).
@@ -2861,15 +2921,48 @@ type ClientInterface interface {
 
 	// UninstallPlugin Uninstall plugin
 	//
+	// Removes an installed plugin from the caller's active tenant account and
+	// enqueues a `plugin.uninstall` command when a target bot device is bound
+	// (optional `X-Hugo-Device-Id` header or bound device lookup). Addressing a
+	// plugin belonging to another tenant returns `404 not_found`.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+	//
 	// Corresponds with DELETE /api/v1/plugins/{name} (the `UninstallPlugin` operationId).
 	UninstallPlugin(ctx context.Context, name string, params *UninstallPluginParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetInstalledPlugin Get installed plugin
 	//
+	// Returns one installed plugin by canonical `name` within the caller's active
+	// tenant account. Addressing a plugin installed only in another tenant returns
+	// `404 not_found` without leaking its existence.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: read}`).
+	//
 	// Corresponds with GET /api/v1/plugins/{name} (the `GetInstalledPlugin` operationId).
 	GetInstalledPlugin(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdatePluginWithBody Update plugin
+	//
+	// Updates an already-installed plugin in the caller's active tenant account
+	// and enqueues a durable `plugin.update` command to the target bot device
+	// when a `device_id` is supplied. Updates that expand declared permissions or
+	// modify skill script SHA-256 digests require fresh human consent bound to
+	// the new bundle digest (returning `422` with a JSON pointer otherwise).
+	//
+	// Request body fields:
+	// - `version` (string, required): new SemVer 2.0.0 version string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+	// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+	// - `signature_ok` (boolean, required): must be `true`.
+	// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+	// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2877,6 +2970,25 @@ type ClientInterface interface {
 	UpdatePluginWithBody(ctx context.Context, name string, params *UpdatePluginParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdatePlugin Update plugin
+	//
+	// Updates an already-installed plugin in the caller's active tenant account
+	// and enqueues a durable `plugin.update` command to the target bot device
+	// when a `device_id` is supplied. Updates that expand declared permissions or
+	// modify skill script SHA-256 digests require fresh human consent bound to
+	// the new bundle digest (returning `422` with a JSON pointer otherwise).
+	//
+	// Request body fields:
+	// - `version` (string, required): new SemVer 2.0.0 version string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+	// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+	// - `signature_ok` (boolean, required): must be `true`.
+	// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+	// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6146,6 +6258,15 @@ func (c *Client) TestOidcProvider(ctx context.Context, providerId string, params
 
 // ListInstalledPlugins List installed plugins
 //
+// Returns a cursor-paginated page of plugins installed in the caller's active
+// tenant account (`plugins_installed`), ordered deterministically by plugin
+// `name`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: plugin, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Secret values and tenant discriminator columns (`account_id`) are never
+//     returned in the projection.
+//
 // Corresponds with GET /api/v1/plugins (the `ListInstalledPlugins` operationId).
 func (c *Client) ListInstalledPlugins(ctx context.Context, params *ListInstalledPluginsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListInstalledPluginsRequest(c.Server, params)
@@ -6160,6 +6281,25 @@ func (c *Client) ListInstalledPlugins(ctx context.Context, params *ListInstalled
 }
 
 // InstallPluginWithBody Install plugin
+//
+// Installs a signed, human-consented plugin into the caller's active tenant
+// account and enqueues a durable `plugin.install` command to the target bot
+// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+// config writes persist cloud state and queue a command even when the bot is
+// offline).
+//
+// Request body fields:
+// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+// - `version` (string, required): valid SemVer 2.0.0 string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+// - `publisher` (string, optional): publisher handle (<= 128 chars).
+// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+// (`x-authz: {obj: plugin, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6178,6 +6318,25 @@ func (c *Client) InstallPluginWithBody(ctx context.Context, params *InstallPlugi
 
 // InstallPlugin Install plugin
 //
+// Installs a signed, human-consented plugin into the caller's active tenant
+// account and enqueues a durable `plugin.install` command to the target bot
+// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+// config writes persist cloud state and queue a command even when the bot is
+// offline).
+//
+// Request body fields:
+// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+// - `version` (string, required): valid SemVer 2.0.0 string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+// - `publisher` (string, optional): publisher handle (<= 128 chars).
+// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+// (`x-authz: {obj: plugin, act: admin}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/plugins/install (the `InstallPlugin` operationId).
@@ -6195,6 +6354,14 @@ func (c *Client) InstallPlugin(ctx context.Context, params *InstallPluginParams,
 
 // UninstallPlugin Uninstall plugin
 //
+// Removes an installed plugin from the caller's active tenant account and
+// enqueues a `plugin.uninstall` command when a target bot device is bound
+// (optional `X-Hugo-Device-Id` header or bound device lookup). Addressing a
+// plugin belonging to another tenant returns `404 not_found`.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+//
 // Corresponds with DELETE /api/v1/plugins/{name} (the `UninstallPlugin` operationId).
 func (c *Client) UninstallPlugin(ctx context.Context, name string, params *UninstallPluginParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUninstallPluginRequest(c.Server, name, params)
@@ -6210,6 +6377,12 @@ func (c *Client) UninstallPlugin(ctx context.Context, name string, params *Unins
 
 // GetInstalledPlugin Get installed plugin
 //
+// Returns one installed plugin by canonical `name` within the caller's active
+// tenant account. Addressing a plugin installed only in another tenant returns
+// `404 not_found` without leaking its existence.
+//
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: read}`).
+//
 // Corresponds with GET /api/v1/plugins/{name} (the `GetInstalledPlugin` operationId).
 func (c *Client) GetInstalledPlugin(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetInstalledPluginRequest(c.Server, name)
@@ -6224,6 +6397,25 @@ func (c *Client) GetInstalledPlugin(ctx context.Context, name string, reqEditors
 }
 
 // UpdatePluginWithBody Update plugin
+//
+// Updates an already-installed plugin in the caller's active tenant account
+// and enqueues a durable `plugin.update` command to the target bot device
+// when a `device_id` is supplied. Updates that expand declared permissions or
+// modify skill script SHA-256 digests require fresh human consent bound to
+// the new bundle digest (returning `422` with a JSON pointer otherwise).
+//
+// Request body fields:
+// - `version` (string, required): new SemVer 2.0.0 version string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+// - `signature_ok` (boolean, required): must be `true`.
+// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6241,6 +6433,25 @@ func (c *Client) UpdatePluginWithBody(ctx context.Context, name string, params *
 }
 
 // UpdatePlugin Update plugin
+//
+// Updates an already-installed plugin in the caller's active tenant account
+// and enqueues a durable `plugin.update` command to the target bot device
+// when a `device_id` is supplied. Updates that expand declared permissions or
+// modify skill script SHA-256 digests require fresh human consent bound to
+// the new bundle digest (returning `422` with a JSON pointer otherwise).
+//
+// Request body fields:
+// - `version` (string, required): new SemVer 2.0.0 version string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+// - `signature_ok` (boolean, required): must be `true`.
+// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -17643,12 +17854,40 @@ type ClientWithResponsesInterface interface {
 
 	// ListInstalledPluginsWithResponse List installed plugins
 	//
+	// Returns a cursor-paginated page of plugins installed in the caller's active
+	// tenant account (`plugins_installed`), ordered deterministically by plugin
+	// `name`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: plugin, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Secret values and tenant discriminator columns (`account_id`) are never
+	//   returned in the projection.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/plugins (the `ListInstalledPlugins` operationId).
 	ListInstalledPluginsWithResponse(ctx context.Context, params *ListInstalledPluginsParams, reqEditors ...RequestEditorFn) (*ListInstalledPluginsResponse, error)
 
 	// InstallPluginWithBodyWithResponse Install plugin
+	//
+	// Installs a signed, human-consented plugin into the caller's active tenant
+	// account and enqueues a durable `plugin.install` command to the target bot
+	// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+	// config writes persist cloud state and queue a command even when the bot is
+	// offline).
+	//
+	// Request body fields:
+	// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+	// - `version` (string, required): valid SemVer 2.0.0 string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+	// - `publisher` (string, optional): publisher handle (<= 128 chars).
+	// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+	// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+	// (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17657,12 +17896,39 @@ type ClientWithResponsesInterface interface {
 
 	// InstallPluginWithResponse Install plugin
 	//
+	// Installs a signed, human-consented plugin into the caller's active tenant
+	// account and enqueues a durable `plugin.install` command to the target bot
+	// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+	// config writes persist cloud state and queue a command even when the bot is
+	// offline).
+	//
+	// Request body fields:
+	// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+	// - `version` (string, required): valid SemVer 2.0.0 string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+	// - `publisher` (string, optional): publisher handle (<= 128 chars).
+	// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+	// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+	// (`x-authz: {obj: plugin, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/plugins/install (the `InstallPlugin` operationId).
 	InstallPluginWithResponse(ctx context.Context, params *InstallPluginParams, body InstallPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*InstallPluginResponse, error)
 
 	// UninstallPluginWithResponse Uninstall plugin
+	//
+	// Removes an installed plugin from the caller's active tenant account and
+	// enqueues a `plugin.uninstall` command when a target bot device is bound
+	// (optional `X-Hugo-Device-Id` header or bound device lookup). Addressing a
+	// plugin belonging to another tenant returns `404 not_found`.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -17671,6 +17937,12 @@ type ClientWithResponsesInterface interface {
 
 	// GetInstalledPluginWithResponse Get installed plugin
 	//
+	// Returns one installed plugin by canonical `name` within the caller's active
+	// tenant account. Addressing a plugin installed only in another tenant returns
+	// `404 not_found` without leaking its existence.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: read}`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/plugins/{name} (the `GetInstalledPlugin` operationId).
@@ -17678,12 +17950,50 @@ type ClientWithResponsesInterface interface {
 
 	// UpdatePluginWithBodyWithResponse Update plugin
 	//
+	// Updates an already-installed plugin in the caller's active tenant account
+	// and enqueues a durable `plugin.update` command to the target bot device
+	// when a `device_id` is supplied. Updates that expand declared permissions or
+	// modify skill script SHA-256 digests require fresh human consent bound to
+	// the new bundle digest (returning `422` with a JSON pointer otherwise).
+	//
+	// Request body fields:
+	// - `version` (string, required): new SemVer 2.0.0 version string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+	// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+	// - `signature_ok` (boolean, required): must be `true`.
+	// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+	// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/plugins/{name}/update (the `UpdatePlugin` operationId).
 	UpdatePluginWithBodyWithResponse(ctx context.Context, name string, params *UpdatePluginParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePluginResponse, error)
 
 	// UpdatePluginWithResponse Update plugin
+	//
+	// Updates an already-installed plugin in the caller's active tenant account
+	// and enqueues a durable `plugin.update` command to the target bot device
+	// when a `device_id` is supplied. Updates that expand declared permissions or
+	// modify skill script SHA-256 digests require fresh human consent bound to
+	// the new bundle digest (returning `422` with a JSON pointer otherwise).
+	//
+	// Request body fields:
+	// - `version` (string, required): new SemVer 2.0.0 version string.
+	// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+	// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+	// - `signature_ok` (boolean, required): must be `true`.
+	// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+	// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+	// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+	// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+	//
+	// - Supports `Idempotency-Key` header for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -30479,6 +30789,8 @@ func (r TestOidcProviderResponse) ContentType() string {
 
 // ListInstalledPluginsResponse200Headers the declared response headers of an HTTP 200 response for ListInstalledPlugins
 type ListInstalledPluginsResponse200Headers struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30597,6 +30909,7 @@ func (r ListInstalledPluginsResponse) ContentType() string {
 
 // InstallPluginResponse200Headers the declared response headers of an HTTP 200 response for InstallPlugin
 type InstallPluginResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30806,6 +31119,7 @@ func (r UninstallPluginResponse) ContentType() string {
 
 // GetInstalledPluginResponse200Headers the declared response headers of an HTTP 200 response for GetInstalledPlugin
 type GetInstalledPluginResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30918,6 +31232,7 @@ func (r GetInstalledPluginResponse) ContentType() string {
 
 // UpdatePluginResponse200Headers the declared response headers of an HTTP 200 response for UpdatePlugin
 type UpdatePluginResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -38685,6 +39000,15 @@ func (c *ClientWithResponses) TestOidcProviderWithResponse(ctx context.Context, 
 
 // ListInstalledPluginsWithResponse List installed plugins
 //
+// Returns a cursor-paginated page of plugins installed in the caller's active
+// tenant account (`plugins_installed`), ordered deterministically by plugin
+// `name`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: plugin, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Secret values and tenant discriminator columns (`account_id`) are never
+//     returned in the projection.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/plugins (the `ListInstalledPlugins` operationId).
@@ -38697,6 +39021,25 @@ func (c *ClientWithResponses) ListInstalledPluginsWithResponse(ctx context.Conte
 }
 
 // InstallPluginWithBodyWithResponse Install plugin
+//
+// Installs a signed, human-consented plugin into the caller's active tenant
+// account and enqueues a durable `plugin.install` command to the target bot
+// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+// config writes persist cloud state and queue a command even when the bot is
+// offline).
+//
+// Request body fields:
+// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+// - `version` (string, required): valid SemVer 2.0.0 string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+// - `publisher` (string, optional): publisher handle (<= 128 chars).
+// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+// (`x-authz: {obj: plugin, act: admin}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38711,6 +39054,25 @@ func (c *ClientWithResponses) InstallPluginWithBodyWithResponse(ctx context.Cont
 
 // InstallPluginWithResponse Install plugin
 //
+// Installs a signed, human-consented plugin into the caller's active tenant
+// account and enqueues a durable `plugin.install` command to the target bot
+// device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+// config writes persist cloud state and queue a command even when the bot is
+// offline).
+//
+// Request body fields:
+// - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+// - `version` (string, required): valid SemVer 2.0.0 string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+// - `publisher` (string, optional): publisher handle (<= 128 chars).
+// - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+// - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+// (`x-authz: {obj: plugin, act: admin}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/plugins/install (the `InstallPlugin` operationId).
@@ -38723,6 +39085,14 @@ func (c *ClientWithResponses) InstallPluginWithResponse(ctx context.Context, par
 }
 
 // UninstallPluginWithResponse Uninstall plugin
+//
+// Removes an installed plugin from the caller's active tenant account and
+// enqueues a `plugin.uninstall` command when a target bot device is bound
+// (optional `X-Hugo-Device-Id` header or bound device lookup). Addressing a
+// plugin belonging to another tenant returns `404 not_found`.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -38737,6 +39107,12 @@ func (c *ClientWithResponses) UninstallPluginWithResponse(ctx context.Context, n
 
 // GetInstalledPluginWithResponse Get installed plugin
 //
+// Returns one installed plugin by canonical `name` within the caller's active
+// tenant account. Addressing a plugin installed only in another tenant returns
+// `404 not_found` without leaking its existence.
+//
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: read}`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/plugins/{name} (the `GetInstalledPlugin` operationId).
@@ -38750,6 +39126,25 @@ func (c *ClientWithResponses) GetInstalledPluginWithResponse(ctx context.Context
 
 // UpdatePluginWithBodyWithResponse Update plugin
 //
+// Updates an already-installed plugin in the caller's active tenant account
+// and enqueues a durable `plugin.update` command to the target bot device
+// when a `device_id` is supplied. Updates that expand declared permissions or
+// modify skill script SHA-256 digests require fresh human consent bound to
+// the new bundle digest (returning `422` with a JSON pointer otherwise).
+//
+// Request body fields:
+// - `version` (string, required): new SemVer 2.0.0 version string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+// - `signature_ok` (boolean, required): must be `true`.
+// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/plugins/{name}/update (the `UpdatePlugin` operationId).
@@ -38762,6 +39157,25 @@ func (c *ClientWithResponses) UpdatePluginWithBodyWithResponse(ctx context.Conte
 }
 
 // UpdatePluginWithResponse Update plugin
+//
+// Updates an already-installed plugin in the caller's active tenant account
+// and enqueues a durable `plugin.update` command to the target bot device
+// when a `device_id` is supplied. Updates that expand declared permissions or
+// modify skill script SHA-256 digests require fresh human consent bound to
+// the new bundle digest (returning `422` with a JSON pointer otherwise).
+//
+// Request body fields:
+// - `version` (string, required): new SemVer 2.0.0 version string.
+// - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+// - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+// - `signature_ok` (boolean, required): must be `true`.
+// - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+// - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+// - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+// - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+//
+// - Supports `Idempotency-Key` header for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -51709,6 +52123,20 @@ func ParseListInstalledPluginsResponse(rsp *http.Response) (*ListInstalledPlugin
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListInstalledPluginsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -51818,6 +52246,13 @@ func ParseInstallPluginResponse(rsp *http.Response) (*InstallPluginResponse, err
 	switch {
 	case rsp.StatusCode == 200:
 		var headers InstallPluginResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -52012,6 +52447,13 @@ func ParseGetInstalledPluginResponse(rsp *http.Response) (*GetInstalledPluginRes
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetInstalledPluginResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -52121,6 +52563,13 @@ func ParseUpdatePluginResponse(rsp *http.Response) (*UpdatePluginResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers UpdatePluginResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -87337,6 +87786,8 @@ type ListInstalledPluginsResponseObject interface {
 }
 
 type ListInstalledPlugins200ResponseHeaders struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -87356,6 +87807,24 @@ func (response ListInstalledPlugins200JSONResponse) VisitListInstalledPluginsRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -87533,6 +88002,7 @@ type InstallPluginResponseObject interface {
 }
 
 type InstallPlugin200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -87549,6 +88019,15 @@ func (response InstallPlugin200JSONResponse) VisitInstallPluginResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -87886,6 +88365,7 @@ type GetInstalledPluginResponseObject interface {
 }
 
 type GetInstalledPlugin200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -87902,6 +88382,15 @@ func (response GetInstalledPlugin200JSONResponse) VisitGetInstalledPluginRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -88080,6 +88569,7 @@ type UpdatePluginResponseObject interface {
 }
 
 type UpdatePlugin200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -88096,6 +88586,15 @@ func (response UpdatePlugin200JSONResponse) VisitUpdatePluginResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -102984,220 +103483,250 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

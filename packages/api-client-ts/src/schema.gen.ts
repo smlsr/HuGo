@@ -1503,7 +1503,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List installed plugins */
+        /**
+         * List installed plugins
+         * @description Returns a cursor-paginated page of plugins installed in the caller's active
+         *     tenant account (`plugins_installed`), ordered deterministically by plugin
+         *     `name`.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: plugin, act: read}`)
+         *       in domain `acct:<account_id>`.
+         *     - Secret values and tenant discriminator columns (`account_id`) are never
+         *       returned in the projection.
+         */
         get: operations["listInstalledPlugins"];
         put?: never;
         post?: never;
@@ -1522,7 +1532,27 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Install plugin */
+        /**
+         * Install plugin
+         * @description Installs a signed, human-consented plugin into the caller's active tenant
+         *     account and enqueues a durable `plugin.install` command to the target bot
+         *     device when a `device_id` is supplied (following `DOMAIN-FLOWS.md` F4:
+         *     config writes persist cloud state and queue a command even when the bot is
+         *     offline).
+         *
+         *     Request body fields:
+         *     - `name` (string, required): 1-64 lowercase `[a-z0-9.-]`, alphanumeric endpoints, no `..`.
+         *     - `version` (string, required): valid SemVer 2.0.0 string.
+         *     - `digest` (string, required): canonical `sha256:<64-hex>` bundle digest.
+         *     - `publisher` (string, optional): publisher handle (<= 128 chars).
+         *     - `signature_ok` (boolean, required): must be `true` (unsigned or unverified bundles are rejected).
+         *     - `consent` (object, required): explicit human consent object with `granted: true` and matching `digest` when provided.
+         *     - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.install` sync command for.
+         *     - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+         *
+         *     Supports `Idempotency-Key` header for safe retries. Enforced by Casbin
+         *     (`x-authz: {obj: plugin, act: admin}`).
+         */
         post: operations["installPlugin"];
         delete?: never;
         options?: never;
@@ -1537,11 +1567,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get installed plugin */
+        /**
+         * Get installed plugin
+         * @description Returns one installed plugin by canonical `name` within the caller's active
+         *     tenant account. Addressing a plugin installed only in another tenant returns
+         *     `404 not_found` without leaking its existence.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: plugin, act: read}`).
+         */
         get: operations["getInstalledPlugin"];
         put?: never;
         post?: never;
-        /** Uninstall plugin */
+        /**
+         * Uninstall plugin
+         * @description Removes an installed plugin from the caller's active tenant account and
+         *     enqueues a `plugin.uninstall` command when a target bot device is bound
+         *     (optional `X-Hugo-Device-Id` header or bound device lookup). Addressing a
+         *     plugin belonging to another tenant returns `404 not_found`.
+         *
+         *     - Supports `Idempotency-Key` header for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+         */
         delete: operations["uninstallPlugin"];
         options?: never;
         head?: never;
@@ -1557,7 +1603,27 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Update plugin */
+        /**
+         * Update plugin
+         * @description Updates an already-installed plugin in the caller's active tenant account
+         *     and enqueues a durable `plugin.update` command to the target bot device
+         *     when a `device_id` is supplied. Updates that expand declared permissions or
+         *     modify skill script SHA-256 digests require fresh human consent bound to
+         *     the new bundle digest (returning `422` with a JSON pointer otherwise).
+         *
+         *     Request body fields:
+         *     - `version` (string, required): new SemVer 2.0.0 version string.
+         *     - `digest` (string, required): canonical `sha256:<64-hex>` digest of the updated bundle.
+         *     - `publisher` (string, optional): publisher handle (defaults to existing publisher when omitted).
+         *     - `signature_ok` (boolean, required): must be `true`.
+         *     - `consent` (object, optional unless permissions/scripts expand): fresh human consent object bound to the updated `digest`.
+         *     - `permissions` (object, optional): declared permissions of the updated version used to detect permission or script escalation.
+         *     - `device_id` (string, optional): target bot device ULID to enqueue a `plugin.update` sync command for.
+         *     - `source_url` (string, optional): HTTPS registry or bundle download URL passed to the bot applier.
+         *
+         *     - Supports `Idempotency-Key` header for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: plugin, act: admin}`).
+         */
         post: operations["updatePlugin"];
         delete?: never;
         options?: never;
@@ -2611,13 +2677,22 @@ export interface components {
         };
         /** @description Projection of table `plugins_installed` (secret and tenant columns never returned). */
         PluginInstall: {
+            /** @description Canonical plugin package name (1-64 lowercase letters, digits, dots, or hyphens). */
             name?: string;
+            /** @description Installed SemVer 2.0.0 version string. */
             version?: string;
+            /** @description Canonical SHA-256 bundle digest (`sha256:<64-hex>`). */
             digest?: string;
+            /** @description Verified publisher handle or identifier when known. */
             publisher?: string;
+            /** @description True when the bundle's Ed25519 signature verified against a trusted publisher key. */
             signature_ok?: boolean;
+            /** @description Human consent record captured at install or update time (bound to `digest` and approved permissions/scripts). */
             consent?: unknown;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when this plugin version was installed or updated.
+             */
             installed_at?: string;
         };
         /** @description Projection of table `registry_plugins` (secret and tenant columns never returned). */
@@ -7309,15 +7384,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 `rel="next"` pagination link when `next_cursor` is non-empty. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["PluginInstall"][];
                         next_cursor?: string;
@@ -7346,7 +7420,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7357,11 +7430,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["PluginInstall"];
                 };
             };
@@ -7381,6 +7455,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Canonical installed plugin name (1-64 lowercase `[a-z0-9.-]`).
+                 * @example acme-crm
+                 */
                 name: string;
             };
             cookie?: never;
@@ -7391,11 +7469,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["PluginInstall"];
                 };
             };
@@ -7417,6 +7496,10 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical installed plugin name (1-64 lowercase `[a-z0-9.-]`).
+                 * @example acme-crm
+                 */
                 name: string;
             };
             cookie?: never;
@@ -7448,13 +7531,16 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical installed plugin name (1-64 lowercase `[a-z0-9.-]`).
+                 * @example acme-crm
+                 */
                 name: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7465,11 +7551,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["PluginInstall"];
                 };
             };

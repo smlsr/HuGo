@@ -1096,18 +1096,25 @@ components:
       properties:
         name:
           type: string
+          description: Canonical plugin package name (1-64 lowercase letters, digits, dots, or hyphens).
         version:
           type: string
+          description: Installed SemVer 2.0.0 version string.
         digest:
           type: string
+          description: Canonical SHA-256 bundle digest (`sha256:<64-hex>`).
         publisher:
           type: string
+          description: Verified publisher handle or identifier when known.
         signature_ok:
           type: boolean
-        consent: {}
+          description: True when the bundle's Ed25519 signature verified against a trusted publisher key.
+        consent:
+          description: Human consent record captured at install or update time (bound to `digest` and approved permissions/scripts).
         installed_at:
           type: string
           format: date-time
+          description: UTC timestamp when this plugin version was installed or updated.
     RegistryPlugin:
       type: object
       description: Projection of table `registry_plugins` (secret and tenant columns never returned).
