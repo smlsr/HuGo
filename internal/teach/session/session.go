@@ -1,0 +1,2160 @@
+// Package session implements HUGO's Teach session state machine
+// (`recording` -> `compiling` -> `drafted` -> `saved` | `expired`),
+// draft-skill card events with editable fields and Save / Test / Add to routine
+// actions, and local HTTP handlers for the four teach operations on hugod
+// (ticket TCH-SESSION, docs/spec/DESIGN.md §10.2, docs/spec/DOMAIN-FLOWS.md F6).
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+	"github.com/hugo-ai/hugo/internal/browser/actions"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/skills/loader"
+	skillsstore "github.com/hugo-ai/hugo/internal/skills/store"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/teach/compile"
+	"github.com/hugo-ai/hugo/internal/teach/recorder"
+	"github.com/hugo-ai/hugo/internal/teach/replay"
+	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+)
+
+const (
+	// Session lifecycle states (DOMAIN-FLOWS F6).
+	StatusRecording = "recording"
+	StatusCompiling = "compiling"
+	StatusDrafted   = "drafted"
+	StatusSaved     = "saved"
+	StatusExpired   = "expired"
+
+	// DefaultMaxRecordingDuration caps an active teach recording (10 min, DESIGN §10.2).
+	DefaultMaxRecordingDuration = recorder.DefaultMaxDuration
+
+	// DefaultDraftTTL bounds how long an unsaved draft remains actionable before
+	// transitioning to expired.
+	DefaultDraftTTL = 24 * time.Hour
+
+	// LogEvent is the canonical structured log event name for TCH-SESSION.
+	LogEvent = "tch.tch_session"
+
+	// Machine-readable RFC 9457 Problem Details error codes for Teach sessions.
+	CodeTeachInProgress     = "teach_in_progress"
+	CodeTeachSessionExpired = "teach_session_expired"
+	CodeTeachDraftNotReady  = "teach_draft_not_ready"
+	CodeTeachAlreadySaved   = "teach_already_saved"
+	CodeTeachInvalidState   = "teach_invalid_state"
+
+	ownerSubject = "role:owner"
+)
+
+var (
+	// ErrTeachInProgress indicates a recording is already active for this bot
+	// (maps to HTTP 409 with code `teach_in_progress`).
+	ErrTeachInProgress = fmt.Errorf("%w: %s", ports.ErrConflict, CodeTeachInProgress)
+
+	// ErrSessionExpired indicates a teach session expired before completion.
+	ErrSessionExpired = fmt.Errorf("%w: %s", ports.ErrConflict, CodeTeachSessionExpired)
+
+	// ErrDraftNotReady indicates a draft was requested or saved before compiling completed.
+	ErrDraftNotReady = fmt.Errorf("%w: %s", ports.ErrConflict, CodeTeachDraftNotReady)
+
+	// ErrAlreadySaved indicates a draft was already saved into the skill store.
+	ErrAlreadySaved = fmt.Errorf("%w: %s", ports.ErrConflict, CodeTeachAlreadySaved)
+
+	// ErrInvalidState indicates an operation is not valid for the session's current state.
+	ErrInvalidState = fmt.Errorf("%w: %s", ports.ErrConflict, CodeTeachInvalidState)
+
+	// ErrUntrustedActor indicates untrusted text/actor attempted to mutate or test a teach draft.
+	ErrUntrustedActor = errors.New("teach session: untrusted actor cannot perform teach action")
+
+	// Compile-time checks against real upstream packages.
+	_ RecordingHandle = (*recorder.Recorder)(nil)
+	_ DraftCompiler   = (*compile.Compiler)(nil)
+	_ SkillSaver      = (*skillsstore.Store)(nil)
+	_ SkillTester     = (*replay.Toolset)(nil)
+	_ EventSink       = (*eventlog.Log)(nil)
+)
+
+// RecordingHandle represents an active teach recording (satisfied by *recorder.Recorder).
+type RecordingHandle interface {
+	SessionID() string
+	Stop(ctx context.Context) (recorder.RecordingResult, error)
+}
+
+// StartRecordingInput supplies parameters to RecorderFactory.StartRecording.
+type StartRecordingInput struct {
+	SessionID      string
+	AccountID      string
+	BotID          string
+	ComputerID     string
+	ConversationID string
+	Goal           string
+	Actor          string
+}
+
+// RecorderFactory starts an underlying teach recording when a session begins.
+type RecorderFactory interface {
+	StartRecording(ctx context.Context, req StartRecordingInput) (RecordingHandle, error)
+}
+
+// RecorderFactoryFunc adapts a plain function to RecorderFactory.
+type RecorderFactoryFunc func(ctx context.Context, req StartRecordingInput) (RecordingHandle, error)
+
+// StartRecording calls f(ctx, req).
+func (f RecorderFactoryFunc) StartRecording(ctx context.Context, req StartRecordingInput) (RecordingHandle, error) {
+	return f(ctx, req)
+}
+
+// DraftCompiler compiles a stopped recording into a skill draft (satisfied by *compile.Compiler).
+type DraftCompiler interface {
+	Compile(ctx context.Context, req compile.CompileRequest) (*compile.CompileResult, error)
+}
+
+// SkillSaver persists a reviewed teach draft into the skill store (satisfied by *skillsstore.Store).
+type SkillSaver interface {
+	Create(ctx context.Context, req skillsstore.CreateRequest) (*skillsstore.SavedSkill, error)
+}
+
+// SkillTester runs a skill once in ask mode (satisfied by *replay.Toolset).
+type SkillTester interface {
+	TestSkill(ctx context.Context, req replay.TestSkillRequest) (*replay.RunResult, error)
+}
+
+// EventSink appends generated AsyncAPI events inside the active transaction
+// (satisfied by *eventlog.Log).
+type EventSink interface {
+	Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error)
+}
+
+// CardSink receives draft-skill card events when a session compiles to drafted.
+type CardSink interface {
+	EmitDraftCard(ctx context.Context, ev DraftCardEvent) error
+}
+
+// CardSinkFunc adapts a plain function to CardSink.
+type CardSinkFunc func(ctx context.Context, ev DraftCardEvent) error
+
+// EmitDraftCard calls f(ctx, ev).
+func (f CardSinkFunc) EmitDraftCard(ctx context.Context, ev DraftCardEvent) error {
+	return f(ctx, ev)
+}
+
+// Config configures a teach session Manager.
+type Config struct {
+	// Repo persists tenant-scoped teach_recordings rows (defaults to in-memory repo when nil).
+	Repo ports.TeachRecordingRepo[mcpskills.TeachRecording]
+
+	// Tx optionally wraps repository writes and event appends in one transaction.
+	Tx ports.Tx
+
+	// Events optionally appends teach.started, teach.stopped, and teach.drafted events.
+	Events EventSink
+
+	// Cards optionally receives rich DraftCardEvent payloads on draft creation.
+	Cards CardSink
+
+	// RecorderFactory optionally starts a live *recorder.Recorder on Start.
+	RecorderFactory RecorderFactory
+
+	// Compiler compiles stopped recordings into SKILL.md + replay.yaml drafts.
+	Compiler DraftCompiler
+
+	// Skills persists reviewed drafts into the versioned skill store.
+	Skills SkillSaver
+
+	// Tester runs saved or drafted skills in forced ask mode.
+	Tester SkillTester
+
+	// RecordingTTL bounds active recordings before expiry (defaults to DefaultMaxRecordingDuration).
+	RecordingTTL time.Duration
+
+	// DraftTTL bounds unsaved drafts before expiry (defaults to DefaultDraftTTL).
+	DraftTTL time.Duration
+
+	// Redactor overrides the default secret redactor.
+	Redactor *recorder.Redactor
+
+	// KnownSecrets registers additional raw secret strings that must never appear in drafts or logs.
+	KnownSecrets []string
+
+	// Clock overrides wall time (defaults to ports.RealClock{}).
+	Clock ports.Clock
+
+	// Telemetry wires logger and tracer from initialized telemetry.Providers.
+	Telemetry *telemetry.Providers
+
+	// Logger overrides the structured logger for tch.tch_session events.
+	Logger *slog.Logger
+
+	// Tracer overrides the OpenTelemetry tracer.
+	Tracer trace.Tracer
+}
+
+// StartRequest starts a new teach recording session for one bot.
+type StartRequest struct {
+	SessionID      string
+	BotID          string
+	ComputerID     string
+	ConversationID string
+	Goal           string
+	Actor          string
+	Origin         string
+	IdempotencyKey string
+}
+
+// StopRequest stops an active teach recording session and compiles its draft.
+type StopRequest struct {
+	SessionID      string
+	Reason         string
+	Events         []recorder.Event
+	EventsPath     string
+	EventsRef      string
+	WorkDir        string
+	StartURL       string
+	Actor          string
+	Origin         string
+	IdempotencyKey string
+}
+
+// SaveRequest saves a drafted skill (with optional user edits) into the skill store.
+type SaveRequest struct {
+	SessionID      string
+	Edits          DraftEdits
+	Scope          loader.Scope
+	Enabled        *bool
+	Actor          string
+	Origin         string
+	IdempotencyKey string
+}
+
+// TestRequest executes a drafted or saved skill once in forced ask mode.
+type TestRequest struct {
+	SessionID      string
+	RunID          string
+	ConversationID string
+	Mode           replay.Mode
+	Params         map[string]any
+	SecretParams   []string
+	KnownSecrets   []string
+	Target         actions.Target
+	SkipNavigate   bool
+	Actor          string
+	Origin         string
+	IdempotencyKey string
+}
+
+// SessionResult wraps the persisted TeachRecording row and its generated OpenAPI projection.
+type SessionResult struct {
+	Recording mcpskills.TeachRecording
+	Session   gen.TeachSession
+	ExpiresAt time.Time
+}
+
+// DraftResult wraps a teach session and its reviewable draft-skill card.
+type DraftResult struct {
+	Recording mcpskills.TeachRecording
+	Session   gen.TeachSession
+	Card      DraftCard
+}
+
+// SaveResult wraps the saved teach session, persisted skill, and updated draft card.
+type SaveResult struct {
+	Recording mcpskills.TeachRecording
+	Session   gen.TeachSession
+	Skill     *skillsstore.SavedSkill
+	Card      DraftCard
+}
+
+// TestResult captures the outcome of running a teach session's skill in ask mode.
+type TestResult struct {
+	RunID     string            `json:"run_id"`
+	SessionID string            `json:"session_id"`
+	BotID     string            `json:"bot_id"`
+	SkillID   string            `json:"skill_id,omitempty"`
+	SkillName string            `json:"skill_name"`
+	Mode      ports.PolicyMode  `json:"mode"`
+	ForceAsk  bool              `json:"force_ask"`
+	Replay    *replay.RunResult `json:"replay,omitempty"`
+}
+
+type botKey struct {
+	accountID string
+	botID     string
+}
+
+type sessionState struct {
+	recording      mcpskills.TeachRecording
+	conversationID string
+	computerID     string
+	handle         RecordingHandle
+	card           *DraftCard
+	savedSkill     *skillsstore.SavedSkill
+	expiresAt      time.Time
+	stopping       bool
+	saving         bool
+}
+
+// Manager coordinates the teach session state machine across recorder,
+// compiler, skill store, and replay tester.
+type Manager struct {
+	repo            ports.TeachRecordingRepo[mcpskills.TeachRecording]
+	tx              ports.Tx
+	events          EventSink
+	cards           CardSink
+	recorderFactory RecorderFactory
+	compiler        DraftCompiler
+	skills          SkillSaver
+	tester          SkillTester
+	recordingTTL    time.Duration
+	draftTTL        time.Duration
+	redactor        *recorder.Redactor
+	knownSecrets    []string
+	clock           ports.Clock
+	logger          *slog.Logger
+	tracer          trace.Tracer
+
+	mu        sync.Mutex
+	sessions  map[string]*sessionState
+	activeBot map[botKey]string
+}
+
+// NewManager constructs a teach session Manager from cfg.
+func NewManager(cfg Config) (*Manager, error) {
+	repo := cfg.Repo
+	if repo == nil {
+		repo = fakes.NewMemoryRepo[mcpskills.TeachRecording](
+			func(r mcpskills.TeachRecording) string { return r.ID },
+		)
+	}
+
+	recordingTTL := cfg.RecordingTTL
+	if recordingTTL <= 0 {
+		recordingTTL = DefaultMaxRecordingDuration
+	}
+	if recordingTTL > DefaultMaxRecordingDuration {
+		recordingTTL = DefaultMaxRecordingDuration
+	}
+
+	draftTTL := cfg.DraftTTL
+	if draftTTL <= 0 {
+		draftTTL = DefaultDraftTTL
+	}
+
+	clk := cfg.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+
+	logger := cfg.Logger
+	if logger == nil && cfg.Telemetry != nil {
+		logger = cfg.Telemetry.Logger
+	}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	tracer := cfg.Tracer
+	if tracer == nil && cfg.Telemetry != nil && cfg.Telemetry.TracerProvider != nil {
+		tracer = cfg.Telemetry.TracerProvider.Tracer("github.com/hugo-ai/hugo/internal/teach/session")
+	}
+	if tracer == nil {
+		tracer = otel.Tracer("github.com/hugo-ai/hugo/internal/teach/session")
+	}
+
+	redactor := cfg.Redactor
+	if redactor == nil {
+		redactor = newRedactorWithSecrets(cfg.KnownSecrets)
+	}
+
+	return &Manager{
+		repo:            repo,
+		tx:              cfg.Tx,
+		events:          cfg.Events,
+		cards:           cfg.Cards,
+		recorderFactory: cfg.RecorderFactory,
+		compiler:        cfg.Compiler,
+		skills:          cfg.Skills,
+		tester:          cfg.Tester,
+		recordingTTL:    recordingTTL,
+		draftTTL:        draftTTL,
+		redactor:        redactor,
+		knownSecrets:    slices.Clone(cfg.KnownSecrets),
+		clock:           clk,
+		logger:          logger,
+		tracer:          tracer,
+		sessions:        make(map[string]*sessionState),
+		activeBot:       make(map[botKey]string),
+	}, nil
+}
+
+// Start creates a new teach session in `recording` state for req.BotID.
+// Returns ErrTeachInProgress (HTTP 409 `teach_in_progress`) if another session
+// is already recording for the same tenant and bot.
+func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.start")
+	defer span.End()
+
+	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
+		return nil, err
+	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
+		return nil, err
+	}
+
+	if isUntrustedOrigin(req.Origin) {
+		m.logEvent(ctx, acct, strings.TrimSpace(req.BotID), "", "untrusted_blocked")
+		return nil, ErrUntrustedActor
+	}
+
+	botID := strings.TrimSpace(req.BotID)
+	if botID == "" {
+		return nil, fmt.Errorf("%w: bot_id is required", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = newULID(now)
+	}
+
+	goal := scrubString(strings.TrimSpace(req.Goal), m.redactor, m.knownSecrets)
+	rec := mcpskills.TeachRecording{
+		ID:        sessionID,
+		AccountID: acct,
+		BotID:     botID,
+		Goal:      goal,
+		Status:    StatusRecording,
+		StartedAt: now,
+	}
+	expiresAt := now.Add(m.recordingTTL)
+
+	key := botKey{accountID: acct, botID: botID}
+	var expiredHandle RecordingHandle
+
+	m.mu.Lock()
+	if existingID, ok := m.activeBot[key]; ok {
+		if existing, exists := m.sessions[existingID]; exists {
+			if m.isExpiredLocked(existing, now) {
+				expiredHandle = m.markExpiredLocked(existing, now)
+				delete(m.activeBot, key)
+			} else if existing.recording.Status == StatusRecording {
+				m.mu.Unlock()
+				span.SetStatus(codes.Error, CodeTeachInProgress)
+				m.logEvent(ctx, acct, botID, sessionID, CodeTeachInProgress)
+				return nil, ErrTeachInProgress
+			}
+		} else {
+			delete(m.activeBot, key)
+		}
+	}
+	if _, dup := m.sessions[sessionID]; dup {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: session_id already exists", ports.ErrConflict)
+	}
+	st := &sessionState{
+		recording:      rec,
+		conversationID: strings.TrimSpace(req.ConversationID),
+		computerID:     strings.TrimSpace(req.ComputerID),
+		expiresAt:      expiresAt,
+	}
+	m.sessions[sessionID] = st
+	m.activeBot[key] = sessionID
+	m.mu.Unlock()
+
+	if expiredHandle != nil {
+		_, _ = expiredHandle.Stop(ctx)
+	}
+
+	rollbackReservation := func() {
+		m.mu.Lock()
+		if cur, ok := m.sessions[sessionID]; ok && cur == st {
+			delete(m.sessions, sessionID)
+		}
+		if curID, ok := m.activeBot[key]; ok && curID == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+	}
+
+	var handle RecordingHandle
+	if m.recorderFactory != nil {
+		h, startErr := m.recorderFactory.StartRecording(ctx, StartRecordingInput{
+			SessionID:      sessionID,
+			AccountID:      acct,
+			BotID:          botID,
+			ComputerID:     st.computerID,
+			ConversationID: st.conversationID,
+			Goal:           goal,
+			Actor:          strings.TrimSpace(req.Actor),
+		})
+		if startErr != nil {
+			rollbackReservation()
+			span.RecordError(startErr)
+			span.SetStatus(codes.Error, "recorder_start_failed")
+			m.logEvent(ctx, acct, botID, sessionID, "recorder_start_failed")
+			return nil, startErr
+		}
+		handle = h
+	}
+
+	persistErr := m.inTx(ctx, func(txCtx context.Context) error {
+		if err := m.repo.Put(txCtx, rec); err != nil {
+			return err
+		}
+		return m.appendEvent(txCtx, acct, botID, st.conversationID, sessionID, gen.TeachStartedEvent{
+			SessionID:  sessionID,
+			ComputerID: st.computerID,
+			Goal:       goal,
+		})
+	})
+	if persistErr != nil {
+		if handle != nil {
+			_, _ = handle.Stop(ctx)
+		}
+		rollbackReservation()
+		span.RecordError(persistErr)
+		span.SetStatus(codes.Error, "persist_failed")
+		m.logEvent(ctx, acct, botID, sessionID, "persist_failed")
+		return nil, persistErr
+	}
+
+	m.mu.Lock()
+	st.handle = handle
+	m.mu.Unlock()
+
+	span.SetAttributes(attribute.String("teach.status", StatusRecording))
+	m.logEvent(ctx, acct, botID, sessionID, "started")
+	return &SessionResult{
+		Recording: rec,
+		Session:   ToGenTeachSession(rec),
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// Stop stops an active recording (`recording` -> `compiling` -> `drafted`),
+// compiles the recorded events into a draft skill, builds and emits the
+// DraftCardEvent, and returns the resulting DraftResult.
+func (m *Manager) Stop(ctx context.Context, req StopRequest) (*DraftResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.stop")
+	defer span.End()
+
+	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
+		return nil, err
+	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
+		return nil, err
+	}
+
+	if isUntrustedOrigin(req.Origin) {
+		m.logEvent(ctx, acct, "", strings.TrimSpace(req.SessionID), "untrusted_blocked")
+		return nil, ErrUntrustedActor
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		rec, repoErr := m.repo.Get(ctx, sessionID)
+		if repoErr != nil {
+			return nil, repoErr
+		}
+		if rec.AccountID != acct {
+			return nil, ports.ErrNotFound
+		}
+		if rec.Status == StatusExpired {
+			return nil, ErrSessionExpired
+		}
+		return nil, ErrInvalidState
+	}
+	if st.recording.AccountID != acct {
+		m.mu.Unlock()
+		return nil, ports.ErrNotFound
+	}
+	if m.isExpiredLocked(st, now) {
+		expiredHandle := m.markExpiredLocked(st, now)
+		expiredRec := st.recording
+		key := botKey{accountID: acct, botID: expiredRec.BotID}
+		if m.activeBot[key] == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+		if expiredHandle != nil {
+			_, _ = expiredHandle.Stop(ctx)
+		}
+		_ = m.repo.Put(ctx, expiredRec)
+		m.logEvent(ctx, acct, expiredRec.BotID, sessionID, CodeTeachSessionExpired)
+		return nil, ErrSessionExpired
+	}
+	if st.recording.Status != StatusRecording || st.stopping {
+		status := st.recording.Status
+		m.mu.Unlock()
+		if status == StatusExpired {
+			return nil, ErrSessionExpired
+		}
+		return nil, ErrInvalidState
+	}
+
+	st.stopping = true
+	st.recording.Status = StatusCompiling
+	stoppedAt := now
+	st.recording.StoppedAt = &stoppedAt
+	handle := st.handle
+	st.handle = nil
+	compilingRec := st.recording
+	convID := st.conversationID
+	m.mu.Unlock()
+
+	releaseBotSlot := func() {
+		m.mu.Lock()
+		key := botKey{accountID: acct, botID: compilingRec.BotID}
+		if m.activeBot[key] == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+	}
+
+	var recRes recorder.RecordingResult
+	if handle != nil {
+		var stopErr error
+		recRes, stopErr = handle.Stop(ctx)
+		releaseBotSlot()
+		if stopErr != nil {
+			m.failToExpired(ctx, st, acct, sessionID, "recorder_stop_failed")
+			span.RecordError(stopErr)
+			span.SetStatus(codes.Error, "recorder_stop_failed")
+			return nil, stopErr
+		}
+	} else {
+		releaseBotSlot()
+		recRes = recorder.RecordingResult{
+			SessionID:  sessionID,
+			AccountID:  acct,
+			BotID:      compilingRec.BotID,
+			Goal:       compilingRec.Goal,
+			Status:     StatusCompiling,
+			StopReason: recorder.StopReasonManual,
+			StartedAt:  compilingRec.StartedAt,
+			StoppedAt:  stoppedAt,
+			Events:     req.Events,
+			EventsPath: strings.TrimSpace(req.EventsPath),
+			EventsRef:  strings.TrimSpace(req.EventsRef),
+			EventCount: len(req.Events),
+		}
+	}
+
+	eventsRef := firstNonEmpty(strings.TrimSpace(recRes.EventsRef), strings.TrimSpace(req.EventsRef))
+	if eventsRef != "" {
+		compilingRec.EventsRef = &eventsRef
+	}
+
+	stopReason := firstNonEmpty(strings.TrimSpace(req.Reason), string(recRes.StopReason), string(recorder.StopReasonManual))
+	eventCount := int32(recRes.EventCount)
+	if eventCount == 0 && len(req.Events) > 0 {
+		eventCount = int32(len(req.Events))
+	}
+
+	if err := m.inTx(ctx, func(txCtx context.Context) error {
+		if err := m.repo.Put(txCtx, compilingRec); err != nil {
+			return err
+		}
+		return m.appendEvent(txCtx, acct, compilingRec.BotID, convID, sessionID, gen.TeachStoppedEvent{
+			SessionID:  sessionID,
+			EventCount: &eventCount,
+			Reason:     stopReason,
+			Status:     StatusCompiling,
+		})
+	}); err != nil {
+		m.failToExpired(ctx, st, acct, sessionID, "stop_persist_failed")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "stop_persist_failed")
+		return nil, err
+	}
+
+	// Compile the stopped recording into a skill draft.
+	var compiled *compile.CompileResult
+	var rawSkillMD, rawReplayYAML string
+	if recRes.Draft != nil && strings.TrimSpace(recRes.Draft.SkillMD) != "" {
+		rawSkillMD = recRes.Draft.SkillMD
+		rawReplayYAML = recRes.Draft.ReplayYAML
+	}
+	if m.compiler != nil && rawSkillMD == "" {
+		events := recRes.Events
+		if len(events) == 0 {
+			events = req.Events
+		}
+		compileReq := compile.CompileRequest{
+			SessionID:      sessionID,
+			AccountID:      acct,
+			BotID:          compilingRec.BotID,
+			RunID:          sessionID,
+			Goal:           compilingRec.Goal,
+			StartURL:       strings.TrimSpace(req.StartURL),
+			Events:         events,
+			EventsPath:     firstNonEmpty(strings.TrimSpace(recRes.EventsPath), strings.TrimSpace(req.EventsPath)),
+			EventsRef:      eventsRef,
+			WorkDir:        strings.TrimSpace(req.WorkDir),
+			IdempotencyKey: firstNonEmpty(strings.TrimSpace(req.IdempotencyKey), "teach-session-compile:"+sessionID),
+		}
+		var compileErr error
+		compiled, compileErr = m.compiler.Compile(ctx, compileReq)
+		if compileErr != nil {
+			m.failToExpired(ctx, st, acct, sessionID, "compile_failed")
+			span.RecordError(compileErr)
+			span.SetStatus(codes.Error, "compile_failed")
+			return nil, compileErr
+		}
+	}
+
+	draftedAt := m.clock.Now().UTC()
+	draftExpiresAt := draftedAt.Add(m.draftTTL)
+
+	card, cardErr := BuildDraftCard(BuildCardInput{
+		SessionID:      sessionID,
+		BotID:          compilingRec.BotID,
+		ConversationID: convID,
+		Goal:           compilingRec.Goal,
+		Status:         StatusDrafted,
+		Compiled:       compiled,
+		SkillMD:        rawSkillMD,
+		ReplayYAML:     rawReplayYAML,
+		CreatedAt:      draftedAt,
+		ExpiresAt:      draftExpiresAt,
+		Redactor:       m.redactor,
+		KnownSecrets:   m.knownSecrets,
+	})
+	if cardErr != nil {
+		m.failToExpired(ctx, st, acct, sessionID, "draft_card_failed")
+		span.RecordError(cardErr)
+		span.SetStatus(codes.Error, "draft_card_failed")
+		return nil, cardErr
+	}
+
+	draftedRec := compilingRec
+	draftedRec.Status = StatusDrafted
+
+	cardEv := DraftCardEvent{
+		Type:           CardEventType,
+		AccountID:      acct,
+		BotID:          draftedRec.BotID,
+		ConversationID: convID,
+		SessionID:      sessionID,
+		At:             draftedAt,
+		Card:           CloneDraftCard(card),
+	}
+
+	if err := m.inTx(ctx, func(txCtx context.Context) error {
+		if err := m.repo.Put(txCtx, draftedRec); err != nil {
+			return err
+		}
+		return m.appendEvent(txCtx, acct, draftedRec.BotID, convID, sessionID, cardEv.ToTeachDraftedEvent())
+	}); err != nil {
+		m.failToExpired(ctx, st, acct, sessionID, "draft_persist_failed")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "draft_persist_failed")
+		return nil, err
+	}
+
+	m.mu.Lock()
+	st.recording = draftedRec
+	cardCopy := CloneDraftCard(card)
+	st.card = &cardCopy
+	st.expiresAt = draftExpiresAt
+	st.stopping = false
+	m.mu.Unlock()
+
+	if m.cards != nil {
+		if emitErr := m.cards.EmitDraftCard(ctx, cardEv); emitErr != nil {
+			m.logEvent(ctx, acct, draftedRec.BotID, sessionID, "card_emit_failed")
+		}
+	}
+
+	span.SetAttributes(attribute.String("teach.status", StatusDrafted))
+	m.logEvent(ctx, acct, draftedRec.BotID, sessionID, "drafted")
+	return &DraftResult{
+		Recording: draftedRec,
+		Session:   ToGenTeachSession(draftedRec),
+		Card:      CloneDraftCard(card),
+	}, nil
+}
+
+// GetSession returns the current TeachRecording metadata for sessionID,
+// applying lazy expiry if the session's TTL has elapsed.
+func (m *Manager) GetSession(ctx context.Context, sessionID string) (*SessionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+	var expiredHandle RecordingHandle
+	var needPersistExpired bool
+	var rec mcpskills.TeachRecording
+	var expiresAt time.Time
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if ok {
+		if st.recording.AccountID != acct {
+			m.mu.Unlock()
+			return nil, ports.ErrNotFound
+		}
+		if m.isExpiredLocked(st, now) {
+			expiredHandle = m.markExpiredLocked(st, now)
+			key := botKey{accountID: acct, botID: st.recording.BotID}
+			if m.activeBot[key] == sessionID {
+				delete(m.activeBot, key)
+			}
+			needPersistExpired = true
+		}
+		rec = st.recording
+		expiresAt = st.expiresAt
+		m.mu.Unlock()
+	} else {
+		m.mu.Unlock()
+		repoRec, repoErr := m.repo.Get(ctx, sessionID)
+		if repoErr != nil {
+			return nil, repoErr
+		}
+		if repoRec.AccountID != acct {
+			return nil, ports.ErrNotFound
+		}
+		rec = repoRec
+	}
+
+	if expiredHandle != nil {
+		_, _ = expiredHandle.Stop(ctx)
+	}
+	if needPersistExpired {
+		_ = m.repo.Put(ctx, rec)
+	}
+
+	return &SessionResult{
+		Recording: rec,
+		Session:   ToGenTeachSession(rec),
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// GetDraft fetches the compiled draft-skill card for a drafted or saved session.
+func (m *Manager) GetDraft(ctx context.Context, sessionID string) (*DraftResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.draft")
+	defer span.End()
+
+	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
+		return nil, err
+	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
+		return nil, err
+	}
+
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		rec, repoErr := m.repo.Get(ctx, sessionID)
+		if repoErr != nil {
+			return nil, repoErr
+		}
+		if rec.AccountID != acct {
+			return nil, ports.ErrNotFound
+		}
+		switch rec.Status {
+		case StatusExpired:
+			return nil, ErrSessionExpired
+		case StatusRecording, StatusCompiling:
+			return nil, ErrDraftNotReady
+		default:
+			return &DraftResult{
+				Recording: rec,
+				Session:   ToGenTeachSession(rec),
+			}, nil
+		}
+	}
+	if st.recording.AccountID != acct {
+		m.mu.Unlock()
+		return nil, ports.ErrNotFound
+	}
+	if m.isExpiredLocked(st, now) {
+		expiredHandle := m.markExpiredLocked(st, now)
+		expiredRec := st.recording
+		key := botKey{accountID: acct, botID: expiredRec.BotID}
+		if m.activeBot[key] == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+		if expiredHandle != nil {
+			_, _ = expiredHandle.Stop(ctx)
+		}
+		_ = m.repo.Put(ctx, expiredRec)
+		m.logEvent(ctx, acct, expiredRec.BotID, sessionID, CodeTeachSessionExpired)
+		return nil, ErrSessionExpired
+	}
+
+	rec := st.recording
+	var card DraftCard
+	if st.card != nil {
+		card = CloneDraftCard(*st.card)
+	}
+	m.mu.Unlock()
+
+	switch rec.Status {
+	case StatusExpired:
+		return nil, ErrSessionExpired
+	case StatusRecording, StatusCompiling:
+		return nil, ErrDraftNotReady
+	}
+
+	span.SetAttributes(attribute.String("teach.status", rec.Status))
+	m.logEvent(ctx, acct, rec.BotID, sessionID, "draft_fetched")
+	return &DraftResult{
+		Recording: rec,
+		Session:   ToGenTeachSession(rec),
+		Card:      card,
+	}, nil
+}
+
+// Save applies any user edits to the draft card, persists the skill via
+// SkillSaver (`SKL-STORE`), and transitions the session from `drafted` to `saved`.
+func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.save")
+	defer span.End()
+
+	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
+		return nil, err
+	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
+		return nil, err
+	}
+
+	if isUntrustedOrigin(req.Origin) {
+		m.logEvent(ctx, acct, "", strings.TrimSpace(req.SessionID), "untrusted_blocked")
+		return nil, ErrUntrustedActor
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+	if m.skills == nil {
+		return nil, fmt.Errorf("%w: skill store is not configured", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		rec, repoErr := m.repo.Get(ctx, sessionID)
+		if repoErr != nil {
+			return nil, repoErr
+		}
+		if rec.AccountID != acct {
+			return nil, ports.ErrNotFound
+		}
+		switch rec.Status {
+		case StatusExpired:
+			return nil, ErrSessionExpired
+		case StatusSaved:
+			return nil, ErrAlreadySaved
+		default:
+			return nil, ErrDraftNotReady
+		}
+	}
+	if st.recording.AccountID != acct {
+		m.mu.Unlock()
+		return nil, ports.ErrNotFound
+	}
+	if m.isExpiredLocked(st, now) {
+		expiredHandle := m.markExpiredLocked(st, now)
+		expiredRec := st.recording
+		key := botKey{accountID: acct, botID: expiredRec.BotID}
+		if m.activeBot[key] == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+		if expiredHandle != nil {
+			_, _ = expiredHandle.Stop(ctx)
+		}
+		_ = m.repo.Put(ctx, expiredRec)
+		m.logEvent(ctx, acct, expiredRec.BotID, sessionID, CodeTeachSessionExpired)
+		return nil, ErrSessionExpired
+	}
+	switch st.recording.Status {
+	case StatusExpired:
+		m.mu.Unlock()
+		return nil, ErrSessionExpired
+	case StatusSaved:
+		m.mu.Unlock()
+		return nil, ErrAlreadySaved
+	case StatusRecording, StatusCompiling:
+		m.mu.Unlock()
+		return nil, ErrDraftNotReady
+	}
+	if st.saving || st.card == nil {
+		m.mu.Unlock()
+		return nil, ErrInvalidState
+	}
+	st.saving = true
+	baseCard := CloneDraftCard(*st.card)
+	rec := st.recording
+	convID := st.conversationID
+	m.mu.Unlock()
+
+	clearSaving := func() {
+		m.mu.Lock()
+		st.saving = false
+		m.mu.Unlock()
+	}
+
+	editedCard := baseCard
+	if req.Edits.HasAnyEdits() {
+		var editErr error
+		editedCard, editErr = ApplyEdits(baseCard, req.Edits, m.redactor, m.knownSecrets)
+		if editErr != nil {
+			clearSaving()
+			span.RecordError(editErr)
+			span.SetStatus(codes.Error, "edit_invalid")
+			m.logEvent(ctx, acct, rec.BotID, sessionID, "edit_invalid")
+			return nil, editErr
+		}
+	}
+
+	files := []loader.InputFile{
+		{Path: "SKILL.md", Content: []byte(editedCard.SkillMD)},
+	}
+	if strings.TrimSpace(editedCard.ReplayYAML) != "" {
+		files = append(files, loader.InputFile{Path: "replay.yaml", Content: []byte(editedCard.ReplayYAML)})
+	}
+
+	scope := req.Scope
+	if scope == "" {
+		scope = loader.ScopeBot
+	}
+	var botIDPtr *string
+	if scope == loader.ScopeBot {
+		b := rec.BotID
+		botIDPtr = &b
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	savedSkill, saveErr := m.skills.Create(ctx, skillsstore.CreateRequest{
+		ID:             newULID(now),
+		BotID:          botIDPtr,
+		Source:         loader.SourceTaught,
+		Scope:          scope,
+		Enabled:        &enabled,
+		Files:          files,
+		Author:         firstNonEmpty(strings.TrimSpace(req.Actor), "owner"),
+		RunID:          sessionID,
+		ConversationID: convID,
+		ExpectedDigest: editedCard.Digest,
+		IdempotencyKey: firstNonEmpty(strings.TrimSpace(req.IdempotencyKey), "teach-session-save:"+sessionID),
+	})
+	if saveErr != nil {
+		clearSaving()
+		span.RecordError(saveErr)
+		span.SetStatus(codes.Error, "skill_save_failed")
+		m.logEvent(ctx, acct, rec.BotID, sessionID, "skill_save_failed")
+		return nil, saveErr
+	}
+
+	skillID := savedSkill.Skill.ID
+	savedRec := rec
+	savedRec.Status = StatusSaved
+	savedRec.SkillID = &skillID
+
+	editedCard.Status = StatusSaved
+	editedCard.SkillID = skillID
+	editedCard.Digest = savedSkill.Skill.Digest
+	editedCard.Actions = cardActionsForStatus(StatusSaved)
+
+	if err := m.repo.Put(ctx, savedRec); err != nil {
+		clearSaving()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "persist_saved_failed")
+		m.logEvent(ctx, acct, rec.BotID, sessionID, "persist_saved_failed")
+		return nil, err
+	}
+
+	m.mu.Lock()
+	st.recording = savedRec
+	cardCopy := CloneDraftCard(editedCard)
+	st.card = &cardCopy
+	st.savedSkill = savedSkill
+	st.saving = false
+	m.mu.Unlock()
+
+	span.SetAttributes(attribute.String("teach.status", StatusSaved))
+	m.logEvent(ctx, acct, savedRec.BotID, sessionID, "saved")
+	return &SaveResult{
+		Recording: savedRec,
+		Session:   ToGenTeachSession(savedRec),
+		Skill:     savedSkill,
+		Card:      CloneDraftCard(editedCard),
+	}, nil
+}
+
+// Test starts a test run of the session's drafted or saved skill in forced ask
+// mode via SkillTester (`TCH-REPLAY` `Toolset.TestSkill`).
+func (m *Manager) Test(ctx context.Context, req TestRequest) (*TestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.test")
+	defer span.End()
+
+	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
+		return nil, err
+	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
+		return nil, err
+	}
+
+	if isUntrustedOrigin(req.Origin) {
+		m.logEvent(ctx, acct, "", strings.TrimSpace(req.SessionID), "untrusted_blocked")
+		return nil, ErrUntrustedActor
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+	if m.tester == nil {
+		return nil, fmt.Errorf("%w: skill tester is not configured", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		return nil, ports.ErrNotFound
+	}
+	if st.recording.AccountID != acct {
+		m.mu.Unlock()
+		return nil, ports.ErrNotFound
+	}
+	if m.isExpiredLocked(st, now) {
+		expiredHandle := m.markExpiredLocked(st, now)
+		expiredRec := st.recording
+		key := botKey{accountID: acct, botID: expiredRec.BotID}
+		if m.activeBot[key] == sessionID {
+			delete(m.activeBot, key)
+		}
+		m.mu.Unlock()
+		if expiredHandle != nil {
+			_, _ = expiredHandle.Stop(ctx)
+		}
+		_ = m.repo.Put(ctx, expiredRec)
+		m.logEvent(ctx, acct, expiredRec.BotID, sessionID, CodeTeachSessionExpired)
+		return nil, ErrSessionExpired
+	}
+
+	switch st.recording.Status {
+	case StatusExpired:
+		m.mu.Unlock()
+		return nil, ErrSessionExpired
+	case StatusRecording, StatusCompiling:
+		m.mu.Unlock()
+		return nil, ErrDraftNotReady
+	}
+
+	rec := st.recording
+	convID := firstNonEmpty(strings.TrimSpace(req.ConversationID), st.conversationID)
+	var card DraftCard
+	if st.card != nil {
+		card = CloneDraftCard(*st.card)
+	}
+	var savedLoaded *loader.Skill
+	if st.savedSkill != nil && st.savedSkill.Loaded != nil {
+		savedLoaded = st.savedSkill.Loaded
+	}
+	m.mu.Unlock()
+
+	sk := savedLoaded
+	if sk == nil {
+		if strings.TrimSpace(card.SkillMD) == "" {
+			return nil, ErrDraftNotReady
+		}
+		var parseErr error
+		sk, parseErr = validateSkillBundle(card.SkillMD, card.ReplayYAML)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+	}
+
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		runID = newULID(now)
+	}
+
+	target := req.Target
+	target.AccountID = acct
+	if strings.TrimSpace(target.BotID) == "" {
+		target.BotID = rec.BotID
+	}
+	if strings.TrimSpace(target.ConversationID) == "" {
+		target.ConversationID = convID
+	}
+	if strings.TrimSpace(target.RunID) == "" {
+		target.RunID = runID
+	}
+	// Always force ask mode for teach skill test runs (DESIGN §10.2, AC-1).
+	target.Mode = ports.PolicyModeAsk
+
+	testCtx := replay.WithForceAsk(ports.WithAccount(ctx, acct))
+	runRes, testErr := m.tester.TestSkill(testCtx, replay.TestSkillRequest{
+		AccountID:      acct,
+		BotID:          rec.BotID,
+		ConversationID: convID,
+		RunID:          runID,
+		Origin:         firstNonEmpty(strings.TrimSpace(req.Origin), "user"),
+		SkillName:      sk.Name,
+		Skill:          sk,
+		Mode:           req.Mode,
+		Params:         req.Params,
+		SecretParams:   req.SecretParams,
+		KnownSecrets:   append(slices.Clone(m.knownSecrets), req.KnownSecrets...),
+		Target:         target,
+		SkipNavigate:   req.SkipNavigate,
+		IdempotencyKey: req.IdempotencyKey,
+	})
+	if testErr != nil {
+		span.RecordError(testErr)
+		span.SetStatus(codes.Error, "test_failed")
+		m.logEvent(ctx, acct, rec.BotID, runID, "test_failed")
+		return nil, testErr
+	}
+
+	skillID := ""
+	if rec.SkillID != nil {
+		skillID = *rec.SkillID
+	}
+
+	span.SetAttributes(attribute.String("teach.test_mode", string(ports.PolicyModeAsk)))
+	m.logEvent(ctx, acct, rec.BotID, runID, "tested")
+	return &TestResult{
+		RunID:     runID,
+		SessionID: sessionID,
+		BotID:     rec.BotID,
+		SkillID:   skillID,
+		SkillName: sk.Name,
+		Mode:      ports.PolicyModeAsk,
+		ForceAsk:  true,
+		Replay:    runRes,
+	}, nil
+}
+
+// Expire transitions a non-saved session to `expired`, stops any active
+// recording handle, releases the per-bot active lock, and persists the update.
+func (m *Manager) Expire(ctx context.Context, sessionID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, span := m.tracer.Start(ctx, "teach.session.expire")
+	defer span.End()
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+
+	now := m.clock.Now().UTC()
+
+	m.mu.Lock()
+	st, ok := m.sessions[sessionID]
+	if !ok {
+		m.mu.Unlock()
+		return ports.ErrNotFound
+	}
+	if st.recording.AccountID != acct {
+		m.mu.Unlock()
+		return ports.ErrNotFound
+	}
+	if st.recording.Status == StatusSaved {
+		m.mu.Unlock()
+		return ErrAlreadySaved
+	}
+	handle := m.markExpiredLocked(st, now)
+	expiredRec := st.recording
+	key := botKey{accountID: acct, botID: expiredRec.BotID}
+	if m.activeBot[key] == sessionID {
+		delete(m.activeBot, key)
+	}
+	m.mu.Unlock()
+
+	if handle != nil {
+		_, _ = handle.Stop(ctx)
+	}
+	if err := m.repo.Put(ctx, expiredRec); err != nil {
+		return err
+	}
+	m.logEvent(ctx, acct, expiredRec.BotID, sessionID, "expired")
+	return nil
+}
+
+// SweepExpired scans tracked sessions for the caller's tenant (or all tenants
+// when no account is set in ctx) and expires every recording or draft whose
+// TTL has elapsed. Returns the count of newly expired sessions.
+func (m *Manager) SweepExpired(ctx context.Context) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	filterAcct, hasAcct := ports.AccountFromContext(ctx)
+	now := m.clock.Now().UTC()
+
+	type expiredItem struct {
+		rec    mcpskills.TeachRecording
+		handle RecordingHandle
+	}
+	var expired []expiredItem
+
+	m.mu.Lock()
+	for id, st := range m.sessions {
+		if hasAcct && st.recording.AccountID != filterAcct {
+			continue
+		}
+		if !m.isExpiredLocked(st, now) {
+			continue
+		}
+		h := m.markExpiredLocked(st, now)
+		key := botKey{accountID: st.recording.AccountID, botID: st.recording.BotID}
+		if m.activeBot[key] == id {
+			delete(m.activeBot, key)
+		}
+		expired = append(expired, expiredItem{rec: st.recording, handle: h})
+	}
+	m.mu.Unlock()
+
+	for _, item := range expired {
+		itemCtx := ports.WithAccount(ctx, item.rec.AccountID)
+		if item.handle != nil {
+			_, _ = item.handle.Stop(itemCtx)
+		}
+		_ = m.repo.Put(itemCtx, item.rec)
+		m.logEvent(itemCtx, item.rec.AccountID, item.rec.BotID, item.rec.ID, "expired")
+	}
+	return len(expired)
+}
+
+func (m *Manager) isExpiredLocked(st *sessionState, now time.Time) bool {
+	if st == nil {
+		return false
+	}
+	if st.recording.Status == StatusSaved || st.recording.Status == StatusExpired {
+		return false
+	}
+	if st.expiresAt.IsZero() {
+		return false
+	}
+	return !now.Before(st.expiresAt)
+}
+
+func (m *Manager) markExpiredLocked(st *sessionState, now time.Time) RecordingHandle {
+	st.recording.Status = StatusExpired
+	if st.recording.StoppedAt == nil {
+		t := now
+		st.recording.StoppedAt = &t
+	}
+	if st.card != nil {
+		st.card.Status = StatusExpired
+		st.card.Actions = cardActionsForStatus(StatusExpired)
+	}
+	h := st.handle
+	st.handle = nil
+	st.stopping = false
+	st.saving = false
+	return h
+}
+
+func (m *Manager) failToExpired(ctx context.Context, st *sessionState, acct, sessionID, outcome string) {
+	now := m.clock.Now().UTC()
+	m.mu.Lock()
+	_ = m.markExpiredLocked(st, now)
+	expiredRec := st.recording
+	key := botKey{accountID: acct, botID: expiredRec.BotID}
+	if m.activeBot[key] == sessionID {
+		delete(m.activeBot, key)
+	}
+	m.mu.Unlock()
+
+	_ = m.repo.Put(ctx, expiredRec)
+	m.logEvent(ctx, acct, expiredRec.BotID, sessionID, outcome)
+}
+
+func (m *Manager) inTx(ctx context.Context, fn func(txCtx context.Context) error) error {
+	if m.tx != nil {
+		return m.tx.InTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func (m *Manager) appendEvent(ctx context.Context, acct, botID, convID, runID string, ev gen.HugoEvent) error {
+	if m.events == nil || ev == nil {
+		return nil
+	}
+	_, err := m.events.Append(ports.WithAccount(ctx, acct), eventlog.AppendRequest{
+		BotID:          botID,
+		ConversationID: convID,
+		RunID:          runID,
+		Event:          ev,
+	})
+	return err
+}
+
+func (m *Manager) logEvent(ctx context.Context, accountID, botID, runID, outcome string) {
+	if m == nil || m.logger == nil {
+		return
+	}
+	m.logger.InfoContext(ctx, LogEvent,
+		slog.String("account_id", accountID),
+		slog.String("bot_id", botID),
+		slog.String("run_id", runID),
+		slog.String("outcome", outcome),
+	)
+}
+
+// ToGenTeachSession converts a persisted TeachRecording row into the generated
+// OpenAPI TeachSession schema (never exposing secret or tenant columns).
+func ToGenTeachSession(rec mcpskills.TeachRecording) gen.TeachSession {
+	id := rec.ID
+	botID := rec.BotID
+	goal := rec.Goal
+	status := rec.Status
+	startedAt := rec.StartedAt.UTC()
+	out := gen.TeachSession{
+		Id:        &id,
+		BotId:     &botID,
+		Goal:      &goal,
+		Status:    &status,
+		StartedAt: &startedAt,
+	}
+	if rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != "" {
+		v := *rec.EventsRef
+		out.EventsRef = &v
+	}
+	if rec.SkillID != nil && strings.TrimSpace(*rec.SkillID) != "" {
+		v := *rec.SkillID
+		out.SkillId = &v
+	}
+	if rec.StoppedAt != nil && !rec.StoppedAt.IsZero() {
+		t := rec.StoppedAt.UTC()
+		out.StoppedAt = &t
+	}
+	return out
+}
+
+// --- Local HTTP Handlers for the four Teach operations on hugod ---
+
+// HandlerConfig configures LocalHandler.
+type HandlerConfig struct {
+	Manager         *Manager
+	Authorizer      localapi.Authorizer
+	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	DefaultAccount  string
+	MaxBodyBytes    int64
+	Clock           ports.Clock
+	Logger          *slog.Logger
+}
+
+// LocalHandler serves the four local Teach HTTP operations defined in
+// api/openapi/paths/teach.yaml using generated api/gen types:
+//   - POST /api/v1/bots/{botId}/teach/sessions (startTeachSession)
+//   - POST /api/v1/teach/sessions/{sessionId}/stop (stopTeachSession)
+//   - GET  /api/v1/teach/sessions/{sessionId}/draft (getTeachDraft)
+//   - POST /api/v1/teach/sessions/{sessionId}/save (saveTeachDraft)
+type LocalHandler struct {
+	manager        *Manager
+	authorizer     localapi.Authorizer
+	idemRepo       ports.Repo[httpx.IdempotencyRecord]
+	defaultAccount string
+	maxBodyBytes   int64
+	clock          ports.Clock
+	logger         *slog.Logger
+}
+
+// NewLocalHandler constructs a LocalHandler from cfg.
+func NewLocalHandler(cfg HandlerConfig) (*LocalHandler, error) {
+	if cfg.Manager == nil {
+		return nil, fmt.Errorf("%w: teach session Manager is required", ports.ErrInvalidInput)
+	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = fakes.NewMemoryRepo[httpx.IdempotencyRecord](
+			httpx.IdempotencyRecordID,
+			fakes.WithClone(httpx.CloneIdempotencyRecord),
+		)
+	}
+	acct := strings.TrimSpace(cfg.DefaultAccount)
+	if acct == "" {
+		acct = localapi.DefaultAccountID
+	}
+	maxBody := cfg.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = httpx.DefaultMaxBodyBytes
+	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = cfg.Manager.clock
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = cfg.Manager.logger
+	}
+	return &LocalHandler{
+		manager:        cfg.Manager,
+		authorizer:     cfg.Authorizer,
+		idemRepo:       idemRepo,
+		defaultAccount: acct,
+		maxBodyBytes:   maxBody,
+		clock:          clk,
+		logger:         logger,
+	}, nil
+}
+
+// LocalOperationKeys returns the four OpenAPI operation keys implemented by LocalHandler.
+func LocalOperationKeys() map[gen.OperationKey]struct{} {
+	return map[gen.OperationKey]struct{}{
+		{Method: http.MethodPost, Path: "/api/v1/bots/{botId}/teach/sessions"}:     {},
+		{Method: http.MethodPost, Path: "/api/v1/teach/sessions/{sessionId}/stop"}: {},
+		{Method: http.MethodGet, Path: "/api/v1/teach/sessions/{sessionId}/draft"}: {},
+		{Method: http.MethodPost, Path: "/api/v1/teach/sessions/{sessionId}/save"}: {},
+	}
+}
+
+// Router builds a standalone Chi router serving the four local teach operations
+// with identity resolution and Idempotency-Key middleware.
+func (h *LocalHandler) Router() chi.Router {
+	r := chi.NewRouter()
+	r.Use(localapi.IdentityMiddleware(h.defaultAccount, h.logger))
+	h.RegisterRoutes(r)
+	return r
+}
+
+// RegisterRoutes mounts the four teach routes on r with Idempotency-Key middleware.
+func (h *LocalHandler) RegisterRoutes(r chi.Router) {
+	idem := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  h.idemRepo,
+		Clock: h.clock,
+	})
+	r.Group(func(g chi.Router) {
+		g.Use(idem)
+		g.Post("/api/v1/bots/{botId}/teach/sessions", h.HandleStartTeachSession)
+		g.Post("/api/v1/teach/sessions/{sessionId}/stop", h.HandleStopTeachSession)
+		g.Post("/api/v1/teach/sessions/{sessionId}/save", h.HandleSaveTeachDraft)
+	})
+	r.Get("/api/v1/teach/sessions/{sessionId}/draft", h.HandleGetTeachDraft)
+}
+
+// HandleStartTeachSession implements POST /api/v1/bots/{botId}/teach/sessions.
+func (h *LocalHandler) HandleStartTeachSession(w http.ResponseWriter, r *http.Request) {
+	ident, ok := h.authorize(w, r, "teach", "write")
+	if !ok {
+		return
+	}
+	botID := strings.TrimSpace(chi.URLParam(r, "botId"))
+	var rawBody map[string]any
+	if !h.decodeJSONMap(w, r, &rawBody) {
+		return
+	}
+	body := gen.StartTeachSessionJSONRequestBody(rawBody)
+
+	goal, err := optionalString(body, "goal")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	computerID, err := optionalString(body, "computer_id")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	convID, err := optionalString(body, "conversation_id")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	res, err := h.manager.Start(r.Context(), StartRequest{
+		BotID:          botID,
+		ComputerID:     computerID,
+		ConversationID: convID,
+		Goal:           goal,
+		Actor:          ident.Actor,
+		IdempotencyKey: strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey)),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, res.Session)
+}
+
+// HandleStopTeachSession implements POST /api/v1/teach/sessions/{sessionId}/stop.
+func (h *LocalHandler) HandleStopTeachSession(w http.ResponseWriter, r *http.Request) {
+	ident, ok := h.authorize(w, r, "teach", "write")
+	if !ok {
+		return
+	}
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	var rawBody map[string]any
+	if !h.decodeJSONMap(w, r, &rawBody) {
+		return
+	}
+	body := gen.StopTeachSessionJSONRequestBody(rawBody)
+
+	reason, err := optionalString(body, "reason")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	startURL, err := optionalString(body, "start_url")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	eventsRef, err := optionalString(body, "events_ref")
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	res, err := h.manager.Stop(r.Context(), StopRequest{
+		SessionID:      sessionID,
+		Reason:         reason,
+		StartURL:       startURL,
+		EventsRef:      eventsRef,
+		Actor:          ident.Actor,
+		IdempotencyKey: strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey)),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, res.Session)
+}
+
+// HandleGetTeachDraft implements GET /api/v1/teach/sessions/{sessionId}/draft.
+func (h *LocalHandler) HandleGetTeachDraft(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.authorize(w, r, "teach", "read"); !ok {
+		return
+	}
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	res, err := h.manager.GetDraft(r.Context(), sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if res.Card.Digest != "" {
+		w.Header().Set("X-Hugo-Draft-Digest", res.Card.Digest)
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, res.Session)
+}
+
+// HandleSaveTeachDraft implements POST /api/v1/teach/sessions/{sessionId}/save.
+func (h *LocalHandler) HandleSaveTeachDraft(w http.ResponseWriter, r *http.Request) {
+	ident, ok := h.authorize(w, r, "teach", "write")
+	if !ok {
+		return
+	}
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	var rawBody map[string]any
+	if !h.decodeJSONMap(w, r, &rawBody) {
+		return
+	}
+	body := gen.SaveTeachDraftJSONRequestBody(rawBody)
+
+	edits, err := ParseDraftEditsFromMap(body)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+
+	var scope loader.Scope
+	if rawScope, sErr := optionalString(body, "scope"); sErr != nil {
+		h.writeError(w, r, sErr)
+		return
+	} else if rawScope != "" {
+		sc := loader.Scope(rawScope)
+		if !sc.Valid() {
+			h.writeError(w, r, fmt.Errorf("%w: invalid scope %q", ports.ErrInvalidInput, rawScope))
+			return
+		}
+		scope = sc
+	}
+
+	var enabledPtr *bool
+	if rawEnabled, exists := body["enabled"]; exists && rawEnabled != nil {
+		b, ok := rawEnabled.(bool)
+		if !ok {
+			h.writeError(w, r, fmt.Errorf("%w: field \"enabled\" must be a boolean", ports.ErrInvalidInput))
+			return
+		}
+		enabledPtr = &b
+	}
+
+	res, err := h.manager.Save(r.Context(), SaveRequest{
+		SessionID:      sessionID,
+		Edits:          edits,
+		Scope:          scope,
+		Enabled:        enabledPtr,
+		Actor:          ident.Actor,
+		IdempotencyKey: strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey)),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	_ = httpx.WriteJSON(w, http.StatusOK, res.Session)
+}
+
+func (h *LocalHandler) authorize(w http.ResponseWriter, r *http.Request, obj, act string) (localapi.Identity, bool) {
+	ident, ok := localapi.IdentityFromContext(r.Context())
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusUnauthorized),
+			Status:  http.StatusUnauthorized,
+			Code:    httpx.CodeInvalidCredentials,
+			Detail:  "authentication required",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+		return localapi.Identity{}, false
+	}
+
+	if h.authorizer != nil {
+		sub := ident.Actor
+		if ident.IsOwner {
+			sub = ownerSubject
+		}
+		allowed, err := h.authorizer.Can(r.Context(), sub, ident.AccountID, obj, act)
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return localapi.Identity{}, false
+		}
+		if !allowed || (!ident.IsOwner && !hasScope(ident.Scopes, obj, act)) {
+			h.writeForbidden(w, r)
+			return localapi.Identity{}, false
+		}
+		return ident, true
+	}
+
+	if ident.IsOwner {
+		allowed, err := defaultCasbinAllows(ownerSubject, obj, act)
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return localapi.Identity{}, false
+		}
+		if !allowed {
+			h.writeForbidden(w, r)
+			return localapi.Identity{}, false
+		}
+		return ident, true
+	}
+
+	if !hasScope(ident.Scopes, obj, act) {
+		h.writeForbidden(w, r)
+		return localapi.Identity{}, false
+	}
+	return ident, true
+}
+
+func (h *LocalHandler) writeForbidden(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteProblem(w, httpx.Problem{
+		Type:    httpx.DefaultProblemType,
+		Title:   http.StatusText(http.StatusForbidden),
+		Status:  http.StatusForbidden,
+		Code:    httpx.CodeForbidden,
+		Detail:  "insufficient permissions",
+		TraceID: httpx.TraceIDFromContext(r.Context()),
+	})
+}
+
+func (h *LocalHandler) decodeJSONMap(w http.ResponseWriter, r *http.Request, dst *map[string]any) bool {
+	if r.Body == nil {
+		*dst = map[string]any{}
+		return true
+	}
+	limited := io.LimitReader(r.Body, h.maxBodyBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		return false
+	}
+	if int64(len(raw)) > h.maxBodyBytes {
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusRequestEntityTooLarge),
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    httpx.CodePayloadTooLarge,
+			Detail:  "request body exceeds maximum size",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+		return false
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		*dst = map[string]any{}
+		return true
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusBadRequest),
+			Status:  http.StatusBadRequest,
+			Code:    httpx.CodeInvalidRequest,
+			Detail:  "request body must be a valid JSON object",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+		return false
+	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	*dst = m
+	return true
+}
+
+func (h *LocalHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	traceID := httpx.TraceIDFromContext(r.Context())
+	switch {
+	case errors.Is(err, ErrTeachInProgress):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusConflict),
+			Status:  http.StatusConflict,
+			Code:    CodeTeachInProgress,
+			Detail:  "a teach session is already recording for this bot",
+			TraceID: traceID,
+		})
+	case errors.Is(err, ErrSessionExpired):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusConflict),
+			Status:  http.StatusConflict,
+			Code:    CodeTeachSessionExpired,
+			Detail:  "teach session has expired",
+			TraceID: traceID,
+		})
+	case errors.Is(err, ErrDraftNotReady):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusConflict),
+			Status:  http.StatusConflict,
+			Code:    CodeTeachDraftNotReady,
+			Detail:  "teach session draft is not ready",
+			TraceID: traceID,
+		})
+	case errors.Is(err, ErrAlreadySaved):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusConflict),
+			Status:  http.StatusConflict,
+			Code:    CodeTeachAlreadySaved,
+			Detail:  "teach session draft has already been saved",
+			TraceID: traceID,
+		})
+	case errors.Is(err, ErrInvalidState):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusConflict),
+			Status:  http.StatusConflict,
+			Code:    CodeTeachInvalidState,
+			Detail:  "teach session is not in a valid state for this operation",
+			TraceID: traceID,
+		})
+	case errors.Is(err, ErrUntrustedActor):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusForbidden),
+			Status:  http.StatusForbidden,
+			Code:    httpx.CodeForbidden,
+			Detail:  "untrusted actor cannot perform teach action",
+			TraceID: traceID,
+		})
+	case isSecretError(err):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusUnprocessableEntity),
+			Status:  http.StatusUnprocessableEntity,
+			Code:    httpx.CodeValidationFailed,
+			Detail:  "draft skill must not contain secrets",
+			TraceID: traceID,
+		})
+	default:
+		httpx.FromError(w, r, err)
+	}
+}
+
+// --- hugod Composition Root Wiring ---
+
+var wiredManagers sync.Map // map[*botapp.App]*Manager
+
+// WireHugod wires a teach session Manager and its four local HTTP handlers
+// onto hugod's App composition root (cmd/hugod/wire.go).
+func WireHugod(a *botapp.App) error {
+	if a == nil {
+		return nil
+	}
+
+	mgr, err := NewManager(Config{
+		Tx:        a.Tx,
+		Events:    eventlog.FromApp(a),
+		Clock:     a.Clock,
+		Telemetry: a.Telemetry,
+		Logger:    a.Logger,
+	})
+	if err != nil {
+		return err
+	}
+
+	wiredManagers.Store(a, mgr)
+	a.AddCloseHook(func(_ context.Context) error {
+		wiredManagers.Delete(a)
+		return nil
+	})
+
+	implemented := LocalOperationKeys()
+	if a.Config.OpenAPISpec != nil {
+		planned := gen.PlannedOperationsFromSpec(a.Config.OpenAPISpec)
+		for k := range planned {
+			delete(implemented, k)
+		}
+	}
+	if len(implemented) == 0 {
+		return nil
+	}
+
+	handler, err := NewLocalHandler(HandlerConfig{
+		Manager:      mgr,
+		MaxBodyBytes: a.Config.MaxBodyBytes,
+		Clock:        a.Clock,
+		Logger:       a.Logger,
+	})
+	if err != nil {
+		return err
+	}
+
+	sub := chi.NewRouter()
+	handler.RegisterRoutes(sub)
+	fallbackIdentity := localapi.IdentityMiddleware(localapi.DefaultAccountID, a.Logger)
+
+	a.AddAPIMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rctx := chi.RouteContext(r.Context())
+			if rctx == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key := gen.OperationKey{
+				Method: strings.ToUpper(r.Method),
+				Path:   rctx.RoutePattern(),
+			}
+			if _, ok := implemented[key]; !ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if _, hasIdent := localapi.IdentityFromContext(r.Context()); hasIdent {
+				sub.ServeHTTP(w, r)
+				return
+			}
+			fallbackIdentity(sub).ServeHTTP(w, r)
+		})
+	})
+
+	return nil
+}
+
+// FromApp returns the teach session Manager wired onto a by WireHugod, or nil.
+func FromApp(a *botapp.App) *Manager {
+	if a == nil {
+		return nil
+	}
+	v, ok := wiredManagers.Load(a)
+	if !ok {
+		return nil
+	}
+	mgr, _ := v.(*Manager)
+	return mgr
+}
+
+// --- Helpers ---
+
+var (
+	casbinOnce  sync.Once
+	casbinAllow map[casbinTriple]struct{}
+	casbinDeny  map[casbinTriple]struct{}
+	casbinErr   error
+)
+
+type casbinTriple struct {
+	sub, obj, act string
+}
+
+func defaultCasbinAllows(sub, obj, act string) (bool, error) {
+	casbinOnce.Do(func() {
+		rows, err := authzload.ParseDefaultPolicy()
+		if err != nil {
+			casbinErr = err
+			return
+		}
+		casbinAllow = make(map[casbinTriple]struct{}, len(rows))
+		casbinDeny = make(map[casbinTriple]struct{})
+		for _, row := range rows {
+			if row.Dom != "*" {
+				continue
+			}
+			k := casbinTriple{sub: row.Sub, obj: row.Obj, act: row.Act}
+			if row.Eft == "deny" {
+				casbinDeny[k] = struct{}{}
+			} else if row.Eft == "allow" {
+				casbinAllow[k] = struct{}{}
+			}
+		}
+	})
+	if casbinErr != nil {
+		return false, casbinErr
+	}
+	k := casbinTriple{sub: sub, obj: obj, act: act}
+	if _, denied := casbinDeny[k]; denied {
+		return false, nil
+	}
+	_, allowed := casbinAllow[k]
+	return allowed, nil
+}
+
+func hasScope(scopes []string, obj, act string) bool {
+	want := obj + ":" + act
+	for _, s := range scopes {
+		if s == want || s == obj+":*" || s == "*:*" {
+			return true
+		}
+	}
+	return false
+}
+
+func isUntrustedOrigin(origin string) bool {
+	switch strings.ToLower(strings.TrimSpace(origin)) {
+	case "page", "email", "file", "mcp", "bot", "other_bot", "webhook", "untrusted":
+		return true
+	default:
+		return false
+	}
+}
+
+func optionalString(body map[string]any, key string) (string, error) {
+	raw, ok := body[key]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: field %q must be a string", ports.ErrInvalidInput, key)
+	}
+	return strings.TrimSpace(s), nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}

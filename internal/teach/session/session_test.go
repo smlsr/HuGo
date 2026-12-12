@@ -1,0 +1,883 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/skills/loader"
+	skillsstore "github.com/hugo-ai/hugo/internal/skills/store"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/teach/compile"
+	"github.com/hugo-ai/hugo/internal/teach/recorder"
+	"github.com/hugo-ai/hugo/internal/teach/replay"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+)
+
+const (
+	testAccountAcme   = "01J0000000000000000000ACME"
+	testAccountGlobex = "01J000000000000000000GLOBX"
+	testBotAtlas      = "01J000000000000000000ATLAS"
+	testBotScout      = "01J000000000000000000SCOUT"
+	testConvID        = "01J000000000000000000CONV1"
+)
+
+const sampleSkillMD = `---
+name: export-crm-leads
+description: Export leads from the CRM dashboard as CSV.
+sites:
+  - crm.acme.test
+action_kinds:
+  - read
+---
+
+# Export CRM Leads
+
+## When to use
+Use when the user asks to export recent CRM leads.
+
+## Inputs
+- ` + "`filter`" + ` (optional): Search query to narrow leads (example: ` + "`qualified`" + `)
+
+## Steps
+1. Open the CRM leads page.
+2. Click Export CSV.
+
+## How to check
+Verify the CSV download banner appears.
+
+## What to return
+Return the exported row count and file path.
+
+## Approval boundaries
+Before any side effect that publishes, sends, submits, pays, deletes, shares externally, or modifies external records, stop and ask for human approval.
+
+## Failure handling
+If Export CSV is missing, stop and inform the user.
+`
+
+const sampleReplayYAML = `version: 1
+name: export-crm-leads
+start_url: https://crm.acme.test/leads
+steps:
+  - id: click-export
+    do: click
+    find:
+      - role: button
+        name: Export CSV
+`
+
+// --- Fakes ---
+
+type fakeRecordingHandle struct {
+	sessionID string
+	stopCalls atomic.Int32
+	result    recorder.RecordingResult
+	stopErr   error
+}
+
+func (f *fakeRecordingHandle) SessionID() string { return f.sessionID }
+
+func (f *fakeRecordingHandle) Stop(_ context.Context) (recorder.RecordingResult, error) {
+	f.stopCalls.Add(1)
+	if f.stopErr != nil {
+		return recorder.RecordingResult{}, f.stopErr
+	}
+	res := f.result
+	if res.SessionID == "" {
+		res.SessionID = f.sessionID
+	}
+	return res, nil
+}
+
+type fakeCompiler struct {
+	calls  atomic.Int32
+	result *compile.CompileResult
+	err    error
+}
+
+func (f *fakeCompiler) Compile(_ context.Context, req compile.CompileRequest) (*compile.CompileResult, error) {
+	f.calls.Add(1)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.result != nil {
+		cp := *f.result
+		if cp.SessionID == "" {
+			cp.SessionID = req.SessionID
+		}
+		return &cp, nil
+	}
+	return &compile.CompileResult{
+		SessionID:  req.SessionID,
+		Outcome:    "ok",
+		SkillMD:    sampleSkillMD,
+		ReplayYAML: sampleReplayYAML,
+		Playbook: &compile.Playbook{
+			Name:               "export-crm-leads",
+			Title:              "Export CRM Leads",
+			Description:        "Export leads from the CRM dashboard as CSV.",
+			WhenToUse:          "Use when the user asks to export recent CRM leads.",
+			Inputs:             []compile.DraftInput{{Name: "filter", Required: false, Description: "Search query to narrow leads", Example: "qualified"}},
+			Steps:              []string{"Open the CRM leads page.", "Click Export CSV."},
+			HowToCheck:         "Verify the CSV download banner appears.",
+			WhatToReturn:       "Return the exported row count and file path.",
+			ApprovalBoundaries: compile.DefaultApprovalBoundaries,
+			FailureHandling:    compile.DefaultFailureHandling,
+			Sites:              []string{"crm.acme.test"},
+			ActionKinds:        []string{"read"},
+		},
+		GeneratedAt: time.Now().UTC(),
+	}, nil
+}
+
+type fakeSkillTester struct {
+	mu       sync.Mutex
+	requests []replay.TestSkillRequest
+	forceAsk []bool
+	result   *replay.RunResult
+	err      error
+}
+
+func (f *fakeSkillTester) TestSkill(ctx context.Context, req replay.TestSkillRequest) (*replay.RunResult, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	f.forceAsk = append(f.forceAsk, replay.IsForceAsk(ctx))
+	res := f.result
+	err := f.err
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		return res, nil
+	}
+	return &replay.RunResult{
+		SkillName:  req.SkillName,
+		Mode:       replay.ModeFast,
+		ModelCalls: 0,
+		Steps: []replay.StepRecord{
+			{StepID: "click-export", Action: "click", Outcome: "ok"},
+		},
+	}, nil
+}
+
+type recordingEventSink struct {
+	mu     sync.Mutex
+	events []eventlog.AppendRequest
+}
+
+func (s *recordingEventSink) Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	s.mu.Lock()
+	s.events = append(s.events, req)
+	seq := int64(len(s.events))
+	s.mu.Unlock()
+	acct, _ := ports.AccountFromContext(ctx)
+	return gen.EventEnvelope{
+		Type:      req.Event.Type(),
+		AccountID: acct,
+		BotID:     req.BotID,
+		RunID:     req.RunID,
+		Seq:       seq,
+	}, nil
+}
+
+func (s *recordingEventSink) Types() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.events))
+	for i, ev := range s.events {
+		out[i] = ev.Event.Type()
+	}
+	return out
+}
+
+type recordingCardSink struct {
+	mu    sync.Mutex
+	cards []DraftCardEvent
+}
+
+func (s *recordingCardSink) EmitDraftCard(_ context.Context, ev DraftCardEvent) error {
+	s.mu.Lock()
+	s.cards = append(s.cards, ev)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *recordingCardSink) Snapshot() []DraftCardEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]DraftCardEvent, len(s.cards))
+	copy(out, s.cards)
+	return out
+}
+
+type stubAuthorizer struct {
+	allow bool
+	err   error
+}
+
+func (a stubAuthorizer) Can(_ context.Context, _, _, _, _ string) (bool, error) {
+	return a.allow, a.err
+}
+
+type testHarness struct {
+	clk       *fakes.FakeClock
+	repo      *fakes.MemoryRepo[mcpskills.TeachRecording]
+	skillRepo *fakes.MemoryRepo[mcpskills.Skill]
+	revRepo   *fakes.MemoryRepo[mcpskills.SkillRevision]
+	blobs     *fakes.MemoryBlobs
+	store     *skillsstore.Store
+	events    *recordingEventSink
+	cards     *recordingCardSink
+	compiler  *fakeCompiler
+	tester    *fakeSkillTester
+	handles   map[string]*fakeRecordingHandle
+	logBuf    *bytes.Buffer
+	mgr       *Manager
+	handler   *LocalHandler
+}
+
+func newTestHarness(t *testing.T, opts ...func(*Config)) *testHarness {
+	t.Helper()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	repo := fakes.NewMemoryRepo[mcpskills.TeachRecording](func(r mcpskills.TeachRecording) string { return r.ID })
+	skillRepo := fakes.NewMemoryRepo[mcpskills.Skill](
+		func(s mcpskills.Skill) string { return s.ID },
+		fakes.WithVersionCheck(func(s mcpskills.Skill) int64 { return int64(s.Revision) }),
+	)
+	revRepo := fakes.NewMemoryRepo[mcpskills.SkillRevision](func(r mcpskills.SkillRevision) string {
+		return r.SkillID + ":" + string(rune('0'+r.Revision))
+	})
+	blobs := fakes.NewMemoryBlobs(clk)
+
+	st, err := skillsstore.New(skillsstore.Config{
+		Skills:    skillRepo,
+		Revisions: revRepo,
+		Blobs:     blobs,
+		Clock:     clk,
+	})
+	if err != nil {
+		t.Fatalf("skillsstore.New: %v", err)
+	}
+
+	events := &recordingEventSink{}
+	cards := &recordingCardSink{}
+	compiler := &fakeCompiler{}
+	tester := &fakeSkillTester{}
+	handles := make(map[string]*fakeRecordingHandle)
+	var handleMu sync.Mutex
+
+	logBuf := &bytes.Buffer{}
+	logger := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	cfg := Config{
+		Repo:   repo,
+		Events: events,
+		Cards:  cards,
+		RecorderFactory: RecorderFactoryFunc(func(_ context.Context, req StartRecordingInput) (RecordingHandle, error) {
+			h := &fakeRecordingHandle{
+				sessionID: req.SessionID,
+				result: recorder.RecordingResult{
+					SessionID:  req.SessionID,
+					AccountID:  req.AccountID,
+					BotID:      req.BotID,
+					Goal:       req.Goal,
+					Status:     StatusCompiling,
+					StopReason: recorder.StopReasonManual,
+					EventsRef:  "blob:events-" + req.SessionID,
+					EventCount: 2,
+					Events: []recorder.Event{
+						{Kind: "navigate", URL: "https://crm.acme.test/leads"},
+						{Kind: "click", URL: "https://crm.acme.test/leads", Target: &recorder.Target{Role: "button", Name: "Export CSV"}},
+					},
+				},
+			}
+			handleMu.Lock()
+			handles[req.SessionID] = h
+			handleMu.Unlock()
+			return h, nil
+		}),
+		Compiler:     compiler,
+		Skills:       st,
+		Tester:       tester,
+		RecordingTTL: 10 * time.Minute,
+		DraftTTL:     24 * time.Hour,
+		Clock:        clk,
+		Logger:       logger,
+	}
+	for _, fn := range opts {
+		fn(&cfg)
+	}
+
+	mgr, err := NewManager(cfg)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	handler, err := NewLocalHandler(HandlerConfig{
+		Manager:        mgr,
+		DefaultAccount: testAccountAcme,
+		Clock:          clk,
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+
+	return &testHarness{
+		clk:       clk,
+		repo:      repo,
+		skillRepo: skillRepo,
+		revRepo:   revRepo,
+		blobs:     blobs,
+		store:     st,
+		events:    events,
+		cards:     cards,
+		compiler:  compiler,
+		tester:    tester,
+		handles:   handles,
+		logBuf:    logBuf,
+		mgr:       mgr,
+		handler:   handler,
+	}
+}
+
+func doLocalJSON(t *testing.T, router http.Handler, method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode request body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	// Attach local socket transport so IdentityMiddleware resolves the local owner.
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportSocket))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// --- AC-1: Stopped session -> fetch draft -> save -> test in ask mode ---
+
+func TestAC1_StoppedSessionDraftSaveAndTestInAskMode(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+	// 1. Start teach session.
+	started, err := h.mgr.Start(ctx, StartRequest{
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		Goal:           "Export CRM leads as CSV",
+		Actor:          "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if started.Recording.Status != StatusRecording {
+		t.Fatalf("Start status = %q, want %q", started.Recording.Status, StatusRecording)
+	}
+	sessionID := started.Recording.ID
+
+	// 2. Stop teach session -> compiling -> drafted, emits DraftCardEvent.
+	stopped, err := h.mgr.Stop(ctx, StopRequest{
+		SessionID: sessionID,
+		Actor:     "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if stopped.Recording.Status != StatusDrafted {
+		t.Fatalf("Stop status = %q, want %q", stopped.Recording.Status, StatusDrafted)
+	}
+	if stopped.Card.CardType != CardType {
+		t.Fatalf("CardType = %q, want %q", stopped.Card.CardType, CardType)
+	}
+	if len(stopped.Card.Actions) != 3 {
+		t.Fatalf("Card actions count = %d, want 3 (Save, Test, Add to routine)", len(stopped.Card.Actions))
+	}
+	wantActionIDs := []string{ActionSave, ActionTest, ActionAddToRoutine}
+	wantLabels := []string{ActionLabelSave, ActionLabelTest, ActionLabelAddToRoutine}
+	for i, act := range stopped.Card.Actions {
+		if act.ID != wantActionIDs[i] || act.Label != wantLabels[i] || !act.Enabled || !act.HumanOnly {
+			t.Fatalf("action[%d] = %+v, want id=%s label=%s enabled=true human_only=true", i, act, wantActionIDs[i], wantLabels[i])
+		}
+	}
+
+	// Verify emitted AsyncAPI lifecycle events and DraftCardEvent.
+	evTypes := h.events.Types()
+	wantEvTypes := []string{"teach.started", "teach.stopped", "teach.drafted"}
+	if strings.Join(evTypes, ",") != strings.Join(wantEvTypes, ",") {
+		t.Fatalf("emitted events = %v, want %v", evTypes, wantEvTypes)
+	}
+	emittedCards := h.cards.Snapshot()
+	if len(emittedCards) != 1 || emittedCards[0].SessionID != sessionID {
+		t.Fatalf("emitted draft cards = %d, want 1 for session %s", len(emittedCards), sessionID)
+	}
+
+	// 3. Fetch the draft.
+	draft, err := h.mgr.GetDraft(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("GetDraft: %v", err)
+	}
+	if draft.Card.Fields.Name != "export-crm-leads" {
+		t.Fatalf("draft name = %q, want export-crm-leads", draft.Card.Fields.Name)
+	}
+	if !draft.Card.HasReplay || draft.Card.StepCount != 1 {
+		t.Fatalf("draft replay = (%v, %d), want (true, 1)", draft.Card.HasReplay, draft.Card.StepCount)
+	}
+
+	// 4. Save the draft (with an editable field tweak).
+	newDesc := "Export qualified CRM leads to CSV."
+	saved, err := h.mgr.Save(ctx, SaveRequest{
+		SessionID: sessionID,
+		Edits: DraftEdits{
+			Description: &newDesc,
+		},
+		Actor: "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if saved.Recording.Status != StatusSaved {
+		t.Fatalf("Save status = %q, want %q", saved.Recording.Status, StatusSaved)
+	}
+	if saved.Skill == nil || saved.Skill.Skill.ID == "" {
+		t.Fatalf("expected persisted SavedSkill with non-empty ID")
+	}
+	if saved.Recording.SkillID == nil || *saved.Recording.SkillID != saved.Skill.Skill.ID {
+		t.Fatalf("TeachRecording.SkillID = %v, want %q", saved.Recording.SkillID, saved.Skill.Skill.ID)
+	}
+
+	// Verify skill actually exists in the skill repository.
+	persistedSkill, err := h.skillRepo.Get(ctx, saved.Skill.Skill.ID)
+	if err != nil {
+		t.Fatalf("skillRepo.Get(%s): %v", saved.Skill.Skill.ID, err)
+	}
+	if persistedSkill.Name != "export-crm-leads" || persistedSkill.Description != newDesc {
+		t.Fatalf("persisted skill = (%q, %q), want (export-crm-leads, %q)", persistedSkill.Name, persistedSkill.Description, newDesc)
+	}
+	if persistedSkill.Source != string(loader.SourceTaught) {
+		t.Fatalf("persisted skill source = %q, want %q", persistedSkill.Source, loader.SourceTaught)
+	}
+
+	// 5. Test the saved skill -> test run starts in ask mode (even if caller passed full mode).
+	testRes, err := h.mgr.Test(ctx, TestRequest{
+		SessionID: sessionID,
+		Actor:     "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if testRes.Mode != ports.PolicyModeAsk || !testRes.ForceAsk {
+		t.Fatalf("TestResult mode=%q forceAsk=%v, want mode=ask forceAsk=true", testRes.Mode, testRes.ForceAsk)
+	}
+	if testRes.SkillID != saved.Skill.Skill.ID || testRes.RunID == "" {
+		t.Fatalf("TestResult skillID=%q runID=%q, want skillID=%q and non-empty runID", testRes.SkillID, testRes.RunID, saved.Skill.Skill.ID)
+	}
+
+	h.tester.mu.Lock()
+	if len(h.tester.requests) != 1 {
+		h.tester.mu.Unlock()
+		t.Fatalf("SkillTester called %d times, want 1", len(h.tester.requests))
+	}
+	gotReq := h.tester.requests[0]
+	gotForceAsk := h.tester.forceAsk[0]
+	h.tester.mu.Unlock()
+
+	if gotReq.Target.Mode != ports.PolicyModeAsk || !gotForceAsk {
+		t.Fatalf("SkillTester received Target.Mode=%q IsForceAsk=%v, want ask + true", gotReq.Target.Mode, gotForceAsk)
+	}
+
+	// Verify structured log emitted tch.tch_session with required fields.
+	logOut := h.logBuf.String()
+	if !strings.Contains(logOut, `"msg":"tch.tch_session"`) ||
+		!strings.Contains(logOut, `"account_id":"`+testAccountAcme+`"`) ||
+		!strings.Contains(logOut, `"bot_id":"`+testBotAtlas+`"`) {
+		t.Fatalf("expected structured tch.tch_session logs, got: %s", logOut)
+	}
+}
+
+func TestAC1_HTTPFourLocalTeachHandlers(t *testing.T) {
+	h := newTestHarness(t)
+	router := h.handler.Router()
+
+	// 1. POST /api/v1/bots/{botId}/teach/sessions
+	startResp := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "Export CRM leads",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "idem-start-1",
+	})
+	if startResp.Code != http.StatusOK {
+		t.Fatalf("start status = %d, want 200; body=%s", startResp.Code, startResp.Body.String())
+	}
+	var started gen.TeachSession
+	if err := json.Unmarshal(startResp.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode start TeachSession: %v", err)
+	}
+	if started.Id == nil || *started.Id == "" || started.Status == nil || *started.Status != StatusRecording {
+		t.Fatalf("unexpected start TeachSession: %+v", started)
+	}
+	sessionID := *started.Id
+
+	// Idempotent retry of start with same key & body replays 200 (not 409!).
+	startReplay := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "Export CRM leads",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "idem-start-1",
+	})
+	if startReplay.Code != http.StatusOK {
+		t.Fatalf("idempotent start replay status = %d, want 200; body=%s", startReplay.Code, startReplay.Body.String())
+	}
+
+	// 2. POST /api/v1/teach/sessions/{sessionId}/stop
+	stopResp := doLocalJSON(t, router, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/stop", map[string]any{
+		"reason": "manual",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "idem-stop-1",
+	})
+	if stopResp.Code != http.StatusOK {
+		t.Fatalf("stop status = %d, want 200; body=%s", stopResp.Code, stopResp.Body.String())
+	}
+	var stopped gen.TeachSession
+	if err := json.Unmarshal(stopResp.Body.Bytes(), &stopped); err != nil {
+		t.Fatalf("decode stop TeachSession: %v", err)
+	}
+	if stopped.Status == nil || *stopped.Status != StatusDrafted {
+		t.Fatalf("stop status field = %v, want %q", stopped.Status, StatusDrafted)
+	}
+
+	// 3. GET /api/v1/teach/sessions/{sessionId}/draft
+	draftResp := doLocalJSON(t, router, http.MethodGet, "/api/v1/teach/sessions/"+sessionID+"/draft", nil, nil)
+	if draftResp.Code != http.StatusOK {
+		t.Fatalf("draft status = %d, want 200; body=%s", draftResp.Code, draftResp.Body.String())
+	}
+	if draftResp.Header().Get("X-Hugo-Draft-Digest") == "" {
+		t.Fatalf("expected X-Hugo-Draft-Digest header on draft response")
+	}
+
+	// 4. POST /api/v1/teach/sessions/{sessionId}/save
+	saveResp := doLocalJSON(t, router, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/save", map[string]any{
+		"description": "Updated HTTP skill description",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "idem-save-1",
+	})
+	if saveResp.Code != http.StatusOK {
+		t.Fatalf("save status = %d, want 200; body=%s", saveResp.Code, saveResp.Body.String())
+	}
+	var saved gen.TeachSession
+	if err := json.Unmarshal(saveResp.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode save TeachSession: %v", err)
+	}
+	if saved.Status == nil || *saved.Status != StatusSaved || saved.SkillId == nil || *saved.SkillId == "" {
+		t.Fatalf("unexpected saved TeachSession: %+v", saved)
+	}
+}
+
+// --- AC-2: Second start while recording for same bot returns 409 teach_in_progress ---
+
+func TestAC2_SecondStartWhileRecordingReturns409TeachInProgress(t *testing.T) {
+	h := newTestHarness(t)
+	router := h.handler.Router()
+
+	// First start for bot atlas succeeds.
+	resp1 := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "First recording",
+	}, nil)
+	if resp1.Code != http.StatusOK {
+		t.Fatalf("first start status = %d, want 200; body=%s", resp1.Code, resp1.Body.String())
+	}
+	var first gen.TeachSession
+	if err := json.Unmarshal(resp1.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode first TeachSession: %v", err)
+	}
+
+	// Second start for the SAME bot while recording returns 409 teach_in_progress.
+	resp2 := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "Second overlapping recording",
+	}, nil)
+	if resp2.Code != http.StatusConflict {
+		t.Fatalf("second start status = %d, want 409; body=%s", resp2.Code, resp2.Body.String())
+	}
+	var prob httpx.Problem
+	if err := json.Unmarshal(resp2.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode Problem: %v", err)
+	}
+	if prob.Code != CodeTeachInProgress {
+		t.Fatalf("problem code = %q, want %q", prob.Code, CodeTeachInProgress)
+	}
+
+	// A different bot in the same tenant CAN start concurrently.
+	respOtherBot := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotScout+"/teach/sessions", map[string]any{
+		"goal": "Other bot recording",
+	}, nil)
+	if respOtherBot.Code != http.StatusOK {
+		t.Fatalf("other bot start status = %d, want 200; body=%s", respOtherBot.Code, respOtherBot.Body.String())
+	}
+
+	// Stopping the first session releases the bot slot so a subsequent start succeeds.
+	stopResp := doLocalJSON(t, router, http.MethodPost, "/api/v1/teach/sessions/"+*first.Id+"/stop", map[string]any{}, nil)
+	if stopResp.Code != http.StatusOK {
+		t.Fatalf("stop status = %d, want 200; body=%s", stopResp.Code, stopResp.Body.String())
+	}
+	resp3 := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "New recording after stop",
+	}, nil)
+	if resp3.Code != http.StatusOK {
+		t.Fatalf("start after stop status = %d, want 200; body=%s", resp3.Code, resp3.Body.String())
+	}
+}
+
+// --- AC-3: State machine, expiry, tenant isolation, Casbin authz, and safety ---
+
+func TestAC3_ExpiryTenantIsolationAndSafety(t *testing.T) {
+	t.Run("recording_expiry_releases_lock", func(t *testing.T) {
+		h := newTestHarness(t, func(cfg *Config) {
+			cfg.RecordingTTL = 5 * time.Minute
+		})
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+		started, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Long demo"})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		// Advance clock past RecordingTTL.
+		h.clk.Advance(6 * time.Minute)
+
+		// Stopping the expired recording returns ErrSessionExpired.
+		if _, err := h.mgr.Stop(ctx, StopRequest{SessionID: started.Recording.ID}); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("Stop after recording expiry = %v, want ErrSessionExpired", err)
+		}
+		sess, err := h.mgr.GetSession(ctx, started.Recording.ID)
+		if err != nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		if sess.Recording.Status != StatusExpired {
+			t.Fatalf("status = %q, want %q", sess.Recording.Status, StatusExpired)
+		}
+
+		// A fresh Start for the same bot now succeeds.
+		if _, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Retry demo"}); err != nil {
+			t.Fatalf("Start after expiry: %v", err)
+		}
+	})
+
+	t.Run("draft_expiry_and_sweep", func(t *testing.T) {
+		h := newTestHarness(t, func(cfg *Config) {
+			cfg.DraftTTL = 2 * time.Hour
+		})
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+		started, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Expiring draft"})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, err := h.mgr.Stop(ctx, StopRequest{SessionID: started.Recording.ID}); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+
+		// Advance past DraftTTL and run SweepExpired.
+		h.clk.Advance(3 * time.Hour)
+		if n := h.mgr.SweepExpired(ctx); n != 1 {
+			t.Fatalf("SweepExpired = %d, want 1", n)
+		}
+
+		if _, err := h.mgr.GetDraft(ctx, started.Recording.ID); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("GetDraft after expiry = %v, want ErrSessionExpired", err)
+		}
+		if _, err := h.mgr.Save(ctx, SaveRequest{SessionID: started.Recording.ID}); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("Save after expiry = %v, want ErrSessionExpired", err)
+		}
+		if _, err := h.mgr.Test(ctx, TestRequest{SessionID: started.Recording.ID}); !errors.Is(err, ErrSessionExpired) {
+			t.Fatalf("Test after expiry = %v, want ErrSessionExpired", err)
+		}
+	})
+
+	t.Run("cross_tenant_isolation_returns_404", func(t *testing.T) {
+		h := newTestHarness(t)
+		acmeCtx := ports.WithAccount(context.Background(), testAccountAcme)
+		globexCtx := ports.WithAccount(context.Background(), testAccountGlobex)
+
+		started, err := h.mgr.Start(acmeCtx, StartRequest{BotID: testBotAtlas, Goal: "Acme secret workflow"})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, err := h.mgr.Stop(globexCtx, StopRequest{SessionID: started.Recording.ID}); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("cross-tenant Stop = %v, want ErrNotFound", err)
+		}
+		if _, err := h.mgr.Stop(acmeCtx, StopRequest{SessionID: started.Recording.ID}); err != nil {
+			t.Fatalf("acme Stop: %v", err)
+		}
+		if _, err := h.mgr.GetDraft(globexCtx, started.Recording.ID); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("cross-tenant GetDraft = %v, want ErrNotFound", err)
+		}
+		if _, err := h.mgr.Save(globexCtx, SaveRequest{SessionID: started.Recording.ID}); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("cross-tenant Save = %v, want ErrNotFound", err)
+		}
+		if _, err := h.mgr.Test(globexCtx, TestRequest{SessionID: started.Recording.ID}); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("cross-tenant Test = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("secret_and_untrusted_rejection", func(t *testing.T) {
+		secretVal := "sk-live-super-secret-value-9999"
+		h := newTestHarness(t, func(cfg *Config) {
+			cfg.KnownSecrets = []string{secretVal}
+		})
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+		// Untrusted origin cannot start.
+		if _, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Origin: "page"}); !errors.Is(err, ErrUntrustedActor) {
+			t.Fatalf("untrusted Start = %v, want ErrUntrustedActor", err)
+		}
+
+		started, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Safe workflow"})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, err := h.mgr.Stop(ctx, StopRequest{SessionID: started.Recording.ID}); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+
+		// Untrusted origin cannot save or test.
+		if _, err := h.mgr.Save(ctx, SaveRequest{SessionID: started.Recording.ID, Origin: "email"}); !errors.Is(err, ErrUntrustedActor) {
+			t.Fatalf("untrusted Save = %v, want ErrUntrustedActor", err)
+		}
+		if _, err := h.mgr.Test(ctx, TestRequest{SessionID: started.Recording.ID, Origin: "mcp"}); !errors.Is(err, ErrUntrustedActor) {
+			t.Fatalf("untrusted Test = %v, want ErrUntrustedActor", err)
+		}
+
+		// Secret injected into edited description is rejected fail-closed.
+		leakyDesc := "Use token " + secretVal
+		if _, err := h.mgr.Save(ctx, SaveRequest{
+			SessionID: started.Recording.ID,
+			Edits:     DraftEdits{Description: &leakyDesc},
+		}); !errors.Is(err, ErrSecretInDraft) {
+			t.Fatalf("secret Save = %v, want ErrSecretInDraft", err)
+		}
+	})
+
+	t.Run("casbin_authorizer_allow_and_deny", func(t *testing.T) {
+		h := newTestHarness(t)
+		denyHandler, err := NewLocalHandler(HandlerConfig{
+			Manager:        h.mgr,
+			Authorizer:     stubAuthorizer{allow: false},
+			DefaultAccount: testAccountAcme,
+			Clock:          h.clk,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler(deny): %v", err)
+		}
+		resp := doLocalJSON(t, denyHandler.Router(), http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+			"goal": "Denied start",
+		}, nil)
+		if resp.Code != http.StatusForbidden {
+			t.Fatalf("Casbin deny status = %d, want 403; body=%s", resp.Code, resp.Body.String())
+		}
+
+		allowHandler, err := NewLocalHandler(HandlerConfig{
+			Manager:        h.mgr,
+			Authorizer:     stubAuthorizer{allow: true},
+			DefaultAccount: testAccountAcme,
+			Clock:          h.clk,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler(allow): %v", err)
+		}
+		respAllow := doLocalJSON(t, allowHandler.Router(), http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+			"goal": "Allowed start",
+		}, nil)
+		if respAllow.Code != http.StatusOK {
+			t.Fatalf("Casbin allow status = %d, want 200; body=%s", respAllow.Code, respAllow.Body.String())
+		}
+	})
+
+	t.Run("compile_failure_expires_and_releases_bot", func(t *testing.T) {
+		h := newTestHarness(t)
+		h.compiler.err = compile.ErrEmptyRecording
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+		started, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Empty demo"})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, err := h.mgr.Stop(ctx, StopRequest{SessionID: started.Recording.ID}); !errors.Is(err, compile.ErrEmptyRecording) {
+			t.Fatalf("Stop error = %v, want ErrEmptyRecording", err)
+		}
+		sess, err := h.mgr.GetSession(ctx, started.Recording.ID)
+		if err != nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		if sess.Recording.Status != StatusExpired {
+			t.Fatalf("status after compile failure = %q, want %q", sess.Recording.Status, StatusExpired)
+		}
+
+		// Bot lock was released; a new Start succeeds.
+		h.compiler.err = nil
+		if _, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Second demo"}); err != nil {
+			t.Fatalf("Start after failed compile: %v", err)
+		}
+	})
+}
+
+func TestDraftCard_ToEventEnvelope(t *testing.T) {
+	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	card, err := BuildDraftCard(BuildCardInput{
+		SessionID:      "01J000000000000000000SESS1",
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		Goal:           "Export leads",
+		SkillMD:        sampleSkillMD,
+		ReplayYAML:     sampleReplayYAML,
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("BuildDraftCard: %v", err)
+	}
+	ev := DraftCardEvent{
+		Type:           CardEventType,
+		AccountID:      testAccountAcme,
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		SessionID:      card.SessionID,
+		At:             now,
+		Card:           card,
+	}
+	rawEnv, err := ev.ToEventEnvelopeJSON("01J000000000000000000DEV01", 7, 1)
+	if err != nil {
+		t.Fatalf("ToEventEnvelopeJSON: %v", err)
+	}
+	env, decoded, err := gen.DecodeEventEnvelope(rawEnv)
+	if err != nil {
+		t.Fatalf("DecodeEventEnvelope: %v", err)
+	}
+	if env.Type != string(gen.EventTypeTeachDrafted) {
+		t.Fatalf("envelope type = %q, want %q", env.Type, gen.EventTypeTeachDrafted)
+	}
+	drafted, ok := decoded.(*gen.TeachDraftedEvent)
+	if !ok {
+		t.Fatalf("decoded type = %T, want *gen.TeachDraftedEvent", decoded)
+	}
+	if drafted.SessionID != card.SessionID || drafted.Digest != card.Digest {
+		t.Fatalf("decoded TeachDraftedEvent = %+v, want session=%s digest=%s", drafted, card.SessionID, card.Digest)
+	}
+}

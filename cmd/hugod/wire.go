@@ -9,6 +9,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	teachsession "github.com/hugo-ai/hugo/internal/teach/session"
 )
 
 // Registrar wires one feature module onto hugod's App during startup.
@@ -44,4 +45,5 @@ func init() {
 	register(xai.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
+	register(teachsession.WireHugod)
 }
