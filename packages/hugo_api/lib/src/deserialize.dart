@@ -25,6 +25,7 @@ import 'package:hugo_api/src/model/list_installed_plugins200_response.dart';
 import 'package:hugo_api/src/model/list_mcp_servers200_response.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
+import 'package:hugo_api/src/model/list_memory_journal200_response.dart';
 import 'package:hugo_api/src/model/list_oidc_providers200_response.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
@@ -35,6 +36,7 @@ import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/memory_journal_entry.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
@@ -136,6 +138,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListMembers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMemoryFiles200Response':
           return ListMemoryFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListMemoryJournal200Response':
+          return ListMemoryJournal200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListOidcProviders200Response':
           return ListOidcProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlans200Response':
@@ -156,6 +160,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MemoryJournalEntry':
+          return MemoryJournalEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':

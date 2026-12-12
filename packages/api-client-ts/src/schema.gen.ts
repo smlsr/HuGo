@@ -1708,7 +1708,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List memory files */
+        /**
+         * List memory files
+         * @description Returns a paginated list of Markdown memory files belonging to `botId`
+         *     within the authenticated caller's tenant account (`docs/spec/DESIGN.md`
+         *     §16, `API-MEMORY`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         *     - Cross-tenant or unknown `botId` requests return `404 not_found` without
+         *       leaking existence.
+         */
         get: operations["listMemoryFiles"];
         put?: never;
         post?: never;
@@ -1725,9 +1734,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read memory file */
+        /**
+         * Read memory file
+         * @description Reads one Markdown memory file for `botId` within the caller's tenant
+         *     account. When `path` is omitted, defaults to `MEMORY.md` (returning an
+         *     empty `rev: 0` stub if `MEMORY.md` has not yet been written for an owned
+         *     bot; explicit non-existent paths return `404 not_found`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         *     - Path traversal or disallowed paths return `400 path_escape` or
+         *       `422 validation_failed` with `pointer: /query/path`.
+         */
         get: operations["readMemoryFile"];
-        /** Write memory file */
+        /**
+         * Write memory file
+         * @description Writes a bot Markdown memory file using optimistic concurrency
+         *     (`base_rev`), scrubs secrets before persistence, appends a
+         *     `memory_journal` entry, and enqueues an ordered `memory.write` command to
+         *     the bot's device (`docs/spec/DOMAIN-FLOWS.md` F4).
+         *
+         *     Request body JSON fields:
+         *     - `path` (string, required): canonical per-bot path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`).
+         *     - `content` (string, required): Markdown body to store (max 1 MiB).
+         *     - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+         *     - `run_id` (string, optional): originating run ULID recorded in `memory_journal`.
+         *
+         *     Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+         */
         put: operations["writeMemoryFile"];
         post?: never;
         delete?: never;
@@ -1745,8 +1778,43 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Undo memory change */
+        /**
+         * Undo memory change
+         * @description Reverts the memory revision identified by `journal_id`, restoring the
+         *     file's `before` content (or removing it with `rev: 0` when the journal
+         *     entry created the file), appends a compensating `memory_journal` entry,
+         *     and enqueues an ordered `memory.undo` command to the bot's device.
+         *
+         *     Request body JSON fields:
+         *     - `journal_id` (string, required): ULID of the `memory_journal` entry to undo.
+         */
         post: operations["undoMemoryChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/memory/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List memory revision journal
+         * @description Returns paginated memory revision journal entries (`before`, `after`,
+         *     `run_id`, `actor`, `created_at`) for `botId` in chronological ULID order
+         *     for changelog inspection and one-click undo (`D-043`, `S18`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+         *     - Cross-tenant or unknown `botId` requests return `404 not_found` without
+         *       leaking existence.
+         */
+        get: operations["listMemoryJournal"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1760,9 +1828,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get shared memory */
+        /**
+         * Get shared memory
+         * @description Returns the authenticated tenant account's shared Markdown memory file
+         *     (`shared/MEMORY.md`). When shared memory has not yet been written,
+         *     returns an empty `rev: 0` stub ready for initial creation.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         */
         get: operations["getSharedMemory"];
-        /** Put shared memory */
+        /**
+         * Put shared memory
+         * @description Updates the authenticated tenant account's shared Markdown memory file
+         *     (`shared/MEMORY.md`) using optimistic concurrency (`base_rev`), scrubs
+         *     secrets before persistence, appends a `memory_journal` entry, and
+         *     enqueues ordered `memory.shared.write` commands to active account devices.
+         *
+         *     Request body JSON fields:
+         *     - `content` (string, required): Markdown body to store (max 1 MiB).
+         *     - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+         *     - `path` (string, optional): defaults to `shared/MEMORY.md`; if supplied must stay under `shared/`.
+         */
         put: operations["putSharedMemory"];
         post?: never;
         delete?: never;
@@ -2630,13 +2716,44 @@ export interface components {
         };
         /** @description Projection of table `memory_files` (secret and tenant columns never returned). */
         MemoryFile: {
-            bot_id?: string;
-            path?: string;
-            content?: string;
-            /** Format: int64 */
-            rev?: number;
-            /** Format: date-time */
-            updated_at?: string;
+            /** @description Bot ULID owning this memory file (or account ULID for account-wide shared memory). */
+            bot_id: string;
+            /** @description Canonical slash-separated relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/*.md`, or `shared/MEMORY.md`). */
+            path: string;
+            /** @description Secret-scrubbed Markdown content of the memory file. */
+            content: string;
+            /**
+             * Format: int64
+             * @description Monotonic optimistic-concurrency revision counter (0 when the file does not yet exist or was removed by undo).
+             */
+            rev: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp of the last recorded revision.
+             */
+            updated_at: string;
+        };
+        /** @description Projection of table `memory_journal` (secret and tenant columns never returned). */
+        MemoryJournalEntry: {
+            /** @description Monotonic ULID identifying this memory revision journal entry. */
+            id: string;
+            /** @description Bot ULID owning this memory revision (or account ULID for shared memory). */
+            bot_id: string;
+            /** @description Canonical slash-separated relative Markdown memory path modified by this revision. */
+            path: string;
+            /** @description Secret-scrubbed content before the change (omitted when the change created the file). */
+            before?: string;
+            /** @description Secret-scrubbed content after the change (omitted when an undo removed a newly created file). */
+            after?: string;
+            /** @description Optional run ULID associated with this memory revision. */
+            run_id?: string;
+            /** @description Canonical initiator label recorded for the revision (e.g. `person:<user_id>`, `bot:<bot_id>`, `undo:<journal_id>`). */
+            actor: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when this revision was recorded.
+             */
+            created_at: string;
         };
         /** @description Projection of table `blobs` (secret and tenant columns never returned). */
         Blob: {
@@ -7813,6 +7930,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
@@ -7823,13 +7941,27 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "bot_id": "01J000000000000000000AT1A5",
+                     *           "path": "MEMORY.md",
+                     *           "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *           "rev": 2,
+                     *           "updated_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -7851,9 +7983,13 @@ export interface operations {
     };
     readMemoryFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`). Defaults to `MEMORY.md`. */
+                path?: string;
+            };
             header?: never;
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
@@ -7864,11 +8000,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *       "rev": 2,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -7890,13 +8038,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "path": "MEMORY.md",
+                 *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                 *       "base_rev": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7907,11 +8062,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *       "rev": 2,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -7933,13 +8100,18 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "journal_id": "01J000000000000000000JR001"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7950,12 +8122,90 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n",
+                     *       "rev": 3,
+                     *       "updated_at": "2026-12-10T12:05:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMemoryJournal: {
+        parameters: {
+            query?: {
+                /** @description Optional relative Markdown memory path filter (e.g. `MEMORY.md`, `SOUL.md`, `memory/notes.md`). */
+                path?: string;
+                /** @description Optional run ULID filter returning only revisions authored during that run. */
+                run_id?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description Bot ULID within the caller's tenant account. */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J000000000000000000JR001",
+                     *           "bot_id": "01J000000000000000000AT1A5",
+                     *           "path": "MEMORY.md",
+                     *           "before": "# Atlas Memory\n",
+                     *           "after": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *           "run_id": "01J000000000000000000RN001",
+                     *           "actor": "person:01J00000000000000000000001",
+                     *           "created_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["MemoryJournalEntry"][];
+                        next_cursor?: string;
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -7982,11 +8232,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J0000000000000000000ACME",
+                     *       "path": "shared/MEMORY.md",
+                     *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                     *       "rev": 1,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -8012,7 +8274,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                 *       "base_rev": 0
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -8023,11 +8290,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J0000000000000000000ACME",
+                     *       "path": "shared/MEMORY.md",
+                     *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                     *       "rev": 1,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };

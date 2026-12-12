@@ -164,6 +164,7 @@ Class | Method | HTTP request | Description
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
 [*MemoryApi*](doc/MemoryApi.md) | [**getSharedMemory**](doc/MemoryApi.md#getsharedmemory) | **GET** /api/v1/memory/shared | Get shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**listMemoryFiles**](doc/MemoryApi.md#listmemoryfiles) | **GET** /api/v1/bots/{botId}/memory | List memory files
+[*MemoryApi*](doc/MemoryApi.md) | [**listMemoryJournal**](doc/MemoryApi.md#listmemoryjournal) | **GET** /api/v1/bots/{botId}/memory/journal | List memory revision journal
 [*MemoryApi*](doc/MemoryApi.md) | [**putSharedMemory**](doc/MemoryApi.md#putsharedmemory) | **PUT** /api/v1/memory/shared | Put shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
@@ -261,6 +262,7 @@ Class | Method | HTTP request | Description
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
+ - [ListMemoryJournal200Response](doc/ListMemoryJournal200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
@@ -271,6 +273,7 @@ Class | Method | HTTP request | Description
  - [McpServer](doc/McpServer.md)
  - [Me](doc/Me.md)
  - [MemoryFile](doc/MemoryFile.md)
+ - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
  - [PermissionPair](doc/PermissionPair.md)

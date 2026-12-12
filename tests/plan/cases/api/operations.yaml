@@ -1005,6 +1005,13 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listMemoryJournal
+  method: GET
+  path: /api/v1/bots/{botId}/memory/journal
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: getSharedMemory
   method: GET
   path: /api/v1/memory/shared

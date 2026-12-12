@@ -552,6 +552,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "memory",
 		Act:         "read",
 	},
+	"listMemoryJournal": {
+		OperationID: "listMemoryJournal",
+		Method:      "GET",
+		Path:        "/api/v1/bots/{botId}/memory/journal",
+		Obj:         "knowledge",
+		Act:         "read",
+	},
 	"listMessages": {
 		OperationID: "listMessages",
 		Method:      "GET",
@@ -1215,6 +1222,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/bots/{botId}/memory"}:                                OperationAuthzTable["listMemoryFiles"],
 	{method: "GET", path: "/api/v1/bots/{botId}/memory/file"}:                           OperationAuthzTable["readMemoryFile"],
 	{method: "PUT", path: "/api/v1/bots/{botId}/memory/file"}:                           OperationAuthzTable["writeMemoryFile"],
+	{method: "GET", path: "/api/v1/bots/{botId}/memory/journal"}:                        OperationAuthzTable["listMemoryJournal"],
 	{method: "POST", path: "/api/v1/bots/{botId}/memory/undo"}:                          OperationAuthzTable["undoMemoryChange"],
 	{method: "PUT", path: "/api/v1/bots/{botId}/placement"}:                             OperationAuthzTable["setBotPlacement"],
 	{method: "GET", path: "/api/v1/bots/{botId}/routines"}:                              OperationAuthzTable["listRoutines"],
