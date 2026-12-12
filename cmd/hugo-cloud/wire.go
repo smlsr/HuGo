@@ -9,11 +9,13 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
+	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
@@ -52,6 +54,7 @@ func init() {
 	})
 	register(fleet.WireApp)
 	register(mcpskills.WireCloud)
+	register(modelprofiles.WireCloud)
 	register(corestore.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
@@ -59,5 +62,6 @@ func init() {
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
 	register(mfa.WireCloud)
+	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
 }

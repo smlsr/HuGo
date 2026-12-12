@@ -460,6 +460,20 @@ rules:
       - "docs/spec/SEED.md"
       - "docs/technical/**"
 
+  - id: integrations-catalog
+    api: false
+    paths:
+      - "catalog/integrations/**"
+      - "internal/integrations/**"
+    targets:
+      - "docs/spec/INTEGRATIONS.md"
+      - "docs/spec/EXTENSIONS.md"
+      - "docs/spec/PORTS.md"
+      - "docs/spec/SEED.md"
+      - "docs/spec/FIXTURES.md"
+      - "seed/manifests/**"
+      - "docs/technical/**"
+
   - id: inference
     api: false
     paths:

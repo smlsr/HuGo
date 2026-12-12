@@ -1,0 +1,110 @@
+schema_version: 1
+rank: 3
+id: calendar
+slug: calendar
+vendor_name: HuGo Calendar
+display_name: Calendar (Google / Outlook / CalDAV)
+category: productivity
+description: Query schedule availability, inspect upcoming events, and create or modify calendar invites across Google Calendar, Outlook Calendar, and CalDAV.
+providers:
+  - Google Calendar
+  - Outlook Calendar
+  - CalDAV
+domain_patterns:
+  - calendar.google.com
+  - outlook.office.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/calendar
+fake_endpoint_path: /fake/integrations/calendar
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_first_party
+official_docs_url: https://docs.hugo.ai/integrations/calendar
+default_scopes:
+  - calendar.events.readonly
+  - calendar.events.write
+capabilities:
+  - list_events
+  - check_availability
+  - create_event
+  - update_event
+  - delete_event
+required_secrets:
+  - name: CALENDAR_ACCESS_TOKEN
+    label: Calendar OAuth 2.1 Token
+    help: Scoped OAuth access token reference for Google Calendar, Microsoft Graph, or CalDAV.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_events
+    title: List Calendar Events
+    description: List events within a time window for the selected calendar.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: check_availability
+    title: Check Free/Busy Availability
+    description: Query free/busy intervals for attendees without disclosing private details.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_event
+    title: Create Calendar Event
+    description: Schedule a new event and optionally send attendee invitations.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: update_event
+    title: Update Calendar Event
+    description: Reschedule or edit an existing calendar event.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: delete_event
+    title: Cancel Calendar Event
+    description: Cancel or delete a calendar event and notify attendees (always asks).
+    policy: ask
+    action_kind: delete
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_events: allow
+  check_availability: allow
+  create_event: ask
+  update_event: ask
+  delete_event: ask
+  delete: ask
+setup_card:
+  cta_label: Connect Calendar
+  test_id: integration-top20-connect-calendar
+  hint: Connect Google Calendar, Outlook, or CalDAV. Schedule lookups run automatically; creating, editing, or canceling invites requires approval.
+  auth_flow: oauth21
+  fields:
+    - key: CALENDAR_ACCESS_TOKEN
+      label: Calendar OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:CALENDAR_ACCESS_TOKEN
+      required: true
+      help: OAuth token reference stored in Keychain, Vault, or Secret Manager.

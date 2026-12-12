@@ -1,0 +1,54 @@
+{
+  "id": "vault-mfa",
+  "rank": 19,
+  "display_name": "Encrypted Vault & MFA (HuGo Vault + 1Password / Bitwarden)",
+  "vendor_name": "HuGo Security",
+  "category": "security",
+  "auth_method": "none",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "vault_backend": "hugo_kms_local",
+    "items": [
+      { "id": "vlt-acme-001", "name": "Acme GitHub Fine-Grained Token", "kind": "api_key", "domain": "github.com", "secret_exposed": false },
+      { "id": "vlt-acme-002", "name": "Acme Portal TOTP", "kind": "totp", "domain": "portal.acme.test", "secret_exposed": false }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_vault_items",
+      "title": "List Vault Item Metadata",
+      "description": "List encrypted vault item names, domains, and kind without ever returning secret payloads.",
+      "inputSchema": { "type": "object", "properties": { "domain": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "item_ids": ["vlt-acme-001", "vlt-acme-002"], "secret_exposed": false }
+    },
+    {
+      "name": "resolve_totp",
+      "title": "Resolve Ephemeral TOTP Code",
+      "description": "Inject a one-time RFC 6238 TOTP code via brokered handle without placing secret seeds in transcripts (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["item_id"],
+        "properties": { "item_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "item_id": "vlt-acme-002", "handle": "totp_handle_ephemeral_001", "expires_in_sec": 30, "secret_exposed": false }
+    },
+    {
+      "name": "create_vault_item",
+      "title": "Store Encrypted Vault Item",
+      "description": "Envelope-encrypt and store a new login, API key, or TOTP item in HuGo Vault (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["name", "kind"],
+        "properties": { "name": { "type": "string" }, "kind": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "item_id": "vlt-acme-003", "status": "stored_encrypted_offline", "secret_exposed": false }
+    }
+  ]
+}

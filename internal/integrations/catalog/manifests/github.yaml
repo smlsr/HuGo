@@ -1,0 +1,122 @@
+schema_version: 1
+rank: 6
+id: github
+slug: github
+vendor_name: GitHub
+display_name: GitHub
+category: engineering
+description: Inspect repositories, pull requests, issues, and Actions runs, with human approval before creating commits or merging pull requests.
+providers:
+  - GitHub
+domain_patterns:
+  - github.com
+  - api.github.com
+  - api.githubcopilot.com
+connector_kind: top20
+endpoint_url: https://api.githubcopilot.com/mcp/
+fake_endpoint_path: /fake/integrations/github
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://docs.github.com/en/copilot/how-tos/context/model-context-protocol
+default_scopes:
+  - repo:read
+  - issues:write
+  - pull_requests:write
+  - actions:read
+capabilities:
+  - list_issues
+  - get_pull_request
+  - list_workflows
+  - create_issue
+  - create_commit
+  - merge_pull_request
+required_secrets:
+  - name: GITHUB_TOKEN
+    label: GitHub OAuth / Fine-Grained PAT
+    help: GitHub OAuth token or fine-grained personal access token stored as a secret reference.
+    recommended_scheme: keychain
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_issues
+    title: List Repository Issues
+    description: Query open and closed issues across permitted repositories.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_pull_request
+    title: Get Pull Request
+    description: Inspect pull request metadata, review status, checks, and diff summary.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: list_workflows
+    title: List GitHub Actions Runs
+    description: Read recent GitHub Actions workflow runs and job statuses.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_issue
+    title: Create Issue
+    description: Open a new issue in a GitHub repository.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: create_commit
+    title: Create Commit
+    description: Push a commit directly to a branch in a GitHub repository (asks by default).
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: merge_pull_request
+    title: Merge Pull Request
+    description: Merge a pull request into its target branch (always asks for human approval).
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_issues: allow
+  get_pull_request: allow
+  list_workflows: allow
+  create_issue: ask
+  create_commit: ask
+  merge_pull_request: ask
+setup_card:
+  cta_label: Connect GitHub
+  test_id: integration-top20-connect-github
+  hint: Connect GitHub via OAuth 2.1 or a fine-grained PAT reference. Issue/PR reads run immediately; commits and merges require approval.
+  auth_flow: oauth21
+  fields:
+    - key: GITHUB_TOKEN
+      label: GitHub Token Reference
+      input_kind: secret_ref
+      placeholder: keychain:github/token
+      required: true
+      help: OAuth token or fine-grained PAT stored as a HuGo secret reference.
