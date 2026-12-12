@@ -13,3 +13,6 @@ Runtime contract: nothing is enabled before consent on the install card; MCP ser
 
 ## Policy rule file
 `rules[{id, when: <CEL over action>, then: allow|ask|block, reason?}]`; `action` has `kind, tool, site, recipients, amount_usd, bot, origin, tainted`.
+
+## HUGO as an MCP server (`MCP-SERVE`)
+`hugo mcp serve` (`cmd/hugo/mcp.go`, `internal/mcp/serve/server.go`) runs a newline-delimited JSON-RPC 2.0 MCP stdio server (protocol `2025-03-26`, stamped `serverInfo.version` from `internal/buildinfo`, 4 MiB incoming frame cap, 64 KiB secret-scrubbed result cap) wired onto the `hugo` CLI root via `cmd/hugo/wire.go` (`--socket` / `--cloud` / `--token` targets, backed by generated `api/gen.ClientWithResponses` and `api/gen/events.gen.go`). It exposes strictly five non-destructive tools (`list_bots`, `send_message`, `read_transcript`, `list_routines`, `run_routine`, passing `Idempotency-Key` on mutations) and explicitly excludes approval answering, deletions, settings/config/policy mutations, and secret/credential access (rejecting any unlisted tool with JSON-RPC `-32602` / `ports.ErrUnknownTool`). Structured `mcp.mcp_serve` telemetry logs emit `account_id`, `bot_id`, `run_id`, and `outcome` without logging tokens, secrets, message content, or auth-refusal emails.
