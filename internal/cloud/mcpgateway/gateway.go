@@ -2617,6 +2617,16 @@ func (c *storeFireClaimer) ClaimFire(ctx context.Context, run fire.RoutineRun) (
 	})
 }
 
+func placementAllowsPairedComputer(placement string) bool {
+	switch strings.ToLower(strings.TrimSpace(placement)) {
+	case "companion", "cloud", "host_with_failover":
+		return true
+	default:
+		// Fail closed for host-only placements ("host", "local") and any unknown/empty value.
+		return false
+	}
+}
+
 func resolveBotTargetDevice(
 	ctx context.Context,
 	db *gorm.DB,
@@ -2661,38 +2671,54 @@ func resolveBotTargetDevice(
 		}
 
 		// Prefer the active writer lease holder (fence >= 1 && expires_at > now)
-		// joined to an unrevoked device in the same account.
+		// joined to an unrevoked device in the same account. If ANY bot_leases row
+		// already exists for (account_id, bot_id) without a live unrevoked lease
+		// (expired, released, or attached to a revoked/missing device), stop here
+		// and never fall back unfenced (fence=0) to computers.device_id so the run
+		// stays pending until fenced failover / ReconcilePending delivers it.
 		if dbHasTable(qdb, dialect, "bot_leases") {
 			var leaseRow struct {
-				DeviceID  string    `gorm:"column:device_id"`
-				Fence     int64     `gorm:"column:fence"`
-				ExpiresAt time.Time `gorm:"column:expires_at"`
+				DeviceID     string     `gorm:"column:device_id"`
+				Fence        int64      `gorm:"column:fence"`
+				ExpiresAt    time.Time  `gorm:"column:expires_at"`
+				MatchedDevID *string    `gorm:"column:matched_device_id"`
+				RevokedAt    *time.Time `gorm:"column:revoked_at"`
 			}
 			qErr := qdb.WithContext(ctx).
 				Table("bot_leases AS bl").
-				Select("bl.device_id, bl.fence, bl.expires_at").
-				Joins("JOIN devices AS d ON d.id = bl.device_id AND d.account_id = bl.account_id").
-				Where("bl.account_id = ? AND bl.bot_id = ? AND bl.fence >= 1 AND d.revoked_at IS NULL", accountID, botID).
+				Select("bl.device_id, bl.fence, bl.expires_at, d.id AS matched_device_id, d.revoked_at").
+				Joins("LEFT JOIN devices AS d ON d.id = bl.device_id AND d.account_id = bl.account_id").
+				Where("bl.account_id = ? AND bl.bot_id = ?", accountID, botID).
 				Take(&leaseRow).Error
 			if qErr == nil {
 				devID := strings.TrimSpace(leaseRow.DeviceID)
-				if devID != "" && leaseRow.Fence >= 1 && leaseRow.ExpiresAt.UTC().After(now.UTC()) {
+				if devID != "" &&
+					leaseRow.MatchedDevID != nil &&
+					strings.TrimSpace(*leaseRow.MatchedDevID) != "" &&
+					leaseRow.RevokedAt == nil &&
+					leaseRow.Fence >= 1 &&
+					leaseRow.ExpiresAt.UTC().After(now.UTC()) {
 					return devID, leaseRow.Fence, true, nil
 				}
-			} else if !errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return "", 0, false, nil
+			}
+			if !errors.Is(qErr, gorm.ErrRecordNotFound) {
 				return "", 0, false, qErr
 			}
 		}
 
 		// Fall back to a paired running computer (bots.computer_id -> computers.device_id)
-		// joined to an unrevoked device in the same account. Never fall back to botID.
+		// ONLY when no bot_leases row has ever existed for botID and the bot's placement
+		// permits execution on a paired computer (never host-only "host"/"local" bots, and
+		// never falling back to botID).
 		if dbHasTable(qdb, dialect, "bots") && dbHasTable(qdb, dialect, "computers") {
 			var compRow struct {
-				DeviceID string `gorm:"column:device_id"`
+				DeviceID  string `gorm:"column:device_id"`
+				Placement string `gorm:"column:placement"`
 			}
 			qErr := qdb.WithContext(ctx).
 				Table("bots AS b").
-				Select("c.device_id").
+				Select("c.device_id, b.placement").
 				Joins("JOIN computers AS c ON c.id = b.computer_id AND c.account_id = b.account_id").
 				Joins("JOIN devices AS d ON d.id = c.device_id AND d.account_id = c.account_id").
 				Where(
@@ -2701,8 +2727,10 @@ func resolveBotTargetDevice(
 				).
 				Take(&compRow).Error
 			if qErr == nil {
-				if devID := strings.TrimSpace(compRow.DeviceID); devID != "" {
-					return devID, 0, true, nil
+				if placementAllowsPairedComputer(compRow.Placement) {
+					if devID := strings.TrimSpace(compRow.DeviceID); devID != "" {
+						return devID, 0, true, nil
+					}
 				}
 			} else if !errors.Is(qErr, gorm.ErrRecordNotFound) {
 				return "", 0, false, qErr

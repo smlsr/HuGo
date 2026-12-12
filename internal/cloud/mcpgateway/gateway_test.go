@@ -2553,14 +2553,18 @@ func TestBugbotRound2_RoutineDispatcherDeviceResolutionAndPendingFallback(t *tes
 			t.Fatalf("seed device %s: %v", name, err)
 		}
 	}
-	insertBot := func(botID, name string, computerID *string) {
+	insertBotWithPlacement := func(botID, name, placement string, computerID *string) {
 		t.Helper()
 		if err := env.store.DB().Exec(
-			`INSERT INTO bots (id, account_id, name, instructions, models, computer_id, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, ?, 'help', '{}', ?, 'cloud', 'auto', 1, 1, ?)`,
-			botID, acmeAccountID, name, computerID, baseNow,
+			`INSERT INTO bots (id, account_id, name, instructions, models, computer_id, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, ?, 'help', '{}', ?, ?, 'auto', 1, 1, ?)`,
+			botID, acmeAccountID, name, computerID, placement, baseNow,
 		).Error; err != nil {
 			t.Fatalf("seed bot %s: %v", name, err)
 		}
+	}
+	insertBot := func(botID, name string, computerID *string) {
+		t.Helper()
+		insertBotWithPlacement(botID, name, "cloud", computerID)
 	}
 	insertComputer := func(compID, name, state string, deviceID *string) {
 		t.Helper()
@@ -2819,6 +2823,147 @@ func TestBugbotRound2_RoutineDispatcherDeviceResolutionAndPendingFallback(t *tes
 			}
 			if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
 				t.Fatalf("%s routine_runs = (status=%q, device_id=%v), want (pending, nil)", tc.srvName, runRow.Status, runRow.DeviceID)
+			}
+		}
+	})
+
+	// Round 3 Item 1: When ANY bot_leases row exists for botID without a live non-revoked lease
+	// (expired or attached to a revoked device), NEVER fall back unfenced (fence=0) to paired
+	// computers.device_id; leave routine_runs pending until fenced failover / ReconcilePending.
+	t.Run("ExpiredOrRevokedLeaseNeverFallsBackUnfencedToPairedComputer", func(t *testing.T) {
+		// 5a. Expired host lease + running paired companion computer (host_with_failover) -> stay pending.
+		botExpComp := mcpskills.NewULID()
+		hostDevExp := mcpskills.NewULID()
+		compIDExp := mcpskills.NewULID()
+		compDevExp := mcpskills.NewULID()
+		insertDevice(hostDevExp, "mac-host-exp", devicesstore.DeviceKindDesktop, nil)
+		insertDevice(compDevExp, "comp-live-exp", devicesstore.DeviceKindCompanion, nil)
+		insertComputer(compIDExp, "comp-failover-exp", string(ports.StateRunning), &compDevExp)
+		insertBotWithPlacement(botExpComp, "AtlasExpLeaseWithComp", "host_with_failover", &compIDExp)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botExpComp,
+			AccountID: acmeAccountID,
+			DeviceID:  hostDevExp,
+			Fence:     3,
+			ExpiresAt: baseNow.Add(-30 * time.Second),
+		}); err != nil {
+			t.Fatalf("seed expired lease with paired comp: %v", err)
+		}
+		seedAppEventRoutine(botExpComp, "srv-exp-lease-with-comp")
+
+		// 5b. Revoked-device lease + running paired companion computer (companion) -> stay pending.
+		botRevComp := mcpskills.NewULID()
+		revDev := mcpskills.NewULID()
+		compIDRev := mcpskills.NewULID()
+		compDevRev := mcpskills.NewULID()
+		revokedAt := baseNow.Add(-5 * time.Minute)
+		insertDevice(revDev, "mac-host-rev", devicesstore.DeviceKindDesktop, &revokedAt)
+		insertDevice(compDevRev, "comp-live-rev", devicesstore.DeviceKindCompanion, nil)
+		insertComputer(compIDRev, "comp-failover-rev", string(ports.StateRunning), &compDevRev)
+		insertBotWithPlacement(botRevComp, "AtlasRevLeaseWithComp", "companion", &compIDRev)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botRevComp,
+			AccountID: acmeAccountID,
+			DeviceID:  revDev,
+			Fence:     2,
+			ExpiresAt: baseNow.Add(5 * time.Minute),
+		}); err != nil {
+			t.Fatalf("seed revoked lease with paired comp: %v", err)
+		}
+		seedAppEventRoutine(botRevComp, "srv-rev-lease-with-comp")
+
+		for _, tc := range []struct {
+			srvName   string
+			eventID   string
+			leaseDev  string
+			pairedDev string
+		}{
+			{"srv-exp-lease-with-comp", "evt_r3_exp_1", hostDevExp, compDevExp},
+			{"srv-rev-lease-with-comp", "evt_r3_rev_1", revDev, compDevRev},
+		} {
+			rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+				ID:         tc.eventID,
+				AccountID:  acmeAccountID,
+				ServerID:   "srv_r3",
+				ServerName: tc.srvName,
+				EventType:  "issue.opened",
+				ReceivedAt: baseNow,
+				Payload:    json.RawMessage(`{}`),
+				Untrusted:  true,
+			})
+			if err != nil {
+				t.Fatalf("%s DispatchEvent: %v", tc.srvName, err)
+			}
+			if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+				t.Fatalf("%s rep = %+v, want Matched=1 Fired=1", tc.srvName, rep)
+			}
+			for _, devID := range []string{tc.leaseDev, tc.pairedDev} {
+				cmds, err := devStore.Commands.ListPending(acmeCtx, devID, 10)
+				if err != nil {
+					t.Fatalf("%s ListPending(%s): %v", tc.srvName, devID, err)
+				}
+				if len(cmds) != 0 {
+					t.Fatalf("%s unexpectedly enqueued unfenced command to device %s: %+v", tc.srvName, devID, cmds)
+				}
+			}
+			runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+			if err != nil {
+				t.Fatalf("%s rtnStore.Runs().Get: %v", tc.srvName, err)
+			}
+			if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
+				t.Fatalf("%s routine_runs = (status=%q, device_id=%v), want (pending, nil)", tc.srvName, runRow.Status, runRow.DeviceID)
+			}
+		}
+	})
+
+	// Round 3 Item 2: Host-only bot placements ("host" and "local") must NOT dispatch onto a
+	// paired running companion computer while the host hugod is offline (no lease).
+	t.Run("HostOnlyPlacementDoesNotDispatchToPairedComputer", func(t *testing.T) {
+		for _, tc := range []struct {
+			placement string
+			srvName   string
+			eventID   string
+		}{
+			{"host", "srv-placement-host", "evt_r3_host_1"},
+			{"local", "srv-placement-local", "evt_r3_local_1"},
+		} {
+			botID := mcpskills.NewULID()
+			compID := mcpskills.NewULID()
+			compDevID := mcpskills.NewULID()
+			insertDevice(compDevID, "comp-dev-"+tc.placement, devicesstore.DeviceKindCompanion, nil)
+			insertComputer(compID, "comp-"+tc.placement, string(ports.StateRunning), &compDevID)
+			insertBotWithPlacement(botID, "Atlas-"+tc.placement, tc.placement, &compID)
+			seedAppEventRoutine(botID, tc.srvName)
+
+			rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+				ID:         tc.eventID,
+				AccountID:  acmeAccountID,
+				ServerID:   "srv_r3_p",
+				ServerName: tc.srvName,
+				EventType:  "issue.opened",
+				ReceivedAt: baseNow,
+				Payload:    json.RawMessage(`{}`),
+				Untrusted:  true,
+			})
+			if err != nil {
+				t.Fatalf("placement=%s DispatchEvent: %v", tc.placement, err)
+			}
+			if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+				t.Fatalf("placement=%s rep = %+v, want Matched=1 Fired=1", tc.placement, rep)
+			}
+			cmds, err := devStore.Commands.ListPending(acmeCtx, compDevID, 10)
+			if err != nil {
+				t.Fatalf("placement=%s ListPending: %v", tc.placement, err)
+			}
+			if len(cmds) != 0 {
+				t.Fatalf("placement=%s unexpectedly dispatched routine.fire to paired companion device %s: %+v", tc.placement, compDevID, cmds)
+			}
+			runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+			if err != nil {
+				t.Fatalf("placement=%s rtnStore.Runs().Get: %v", tc.placement, err)
+			}
+			if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
+				t.Fatalf("placement=%s routine_runs = (status=%q, device_id=%v), want (pending, nil)", tc.placement, runRow.Status, runRow.DeviceID)
 			}
 		}
 	})
