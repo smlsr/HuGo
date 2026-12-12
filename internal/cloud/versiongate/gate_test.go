@@ -1374,3 +1374,332 @@ func TestRegression_ForceUpdateHigherRecommendedVersionReportsEffectiveMinimum(t
 		t.Fatalf("macos 0.2.5 (ForceUpdate=false) status = %d, want 200", recMacOK.Code)
 	}
 }
+
+// badPolicyStore returns an unvalidated/malformed policy row to verify
+// Gate.Evaluate distinguishes server policy misconfiguration from malformed
+// client X-Hugo-Client-Version headers.
+type badPolicyStore struct {
+	policy prodcap.ClientVersionPolicy
+}
+
+func (s badPolicyStore) GetPolicy(_ context.Context, _ prodcap.Platform) (prodcap.ClientVersionPolicy, error) {
+	return s.policy, nil
+}
+func (s badPolicyStore) ListPolicies(_ context.Context) ([]prodcap.ClientVersionPolicy, error) {
+	return []prodcap.ClientVersionPolicy{s.policy}, nil
+}
+func (s badPolicyStore) UpsertPolicy(_ context.Context, _ prodcap.ClientVersionPolicy) error {
+	return nil
+}
+func (s badPolicyStore) EvaluateClient(_ context.Context, _ prodcap.Platform, clientVersion string) (prodcap.ClientVersionEvaluation, error) {
+	return prodcap.EvaluatePolicy(s.policy, clientVersion)
+}
+
+// TestRegression_UnvalidatedCachedPoliciesNeverLockOutCompliantClients covers
+// Bugbot Round 2 Finding 1 (HIGH): omitted RecommendedVersion, 5-part build
+// tuples, or malformed policy strings in InitialPolicies, SetPolicy,
+// PolicyChangedMessage, or backing store must NEVER cause compliant clients to
+// fail closed with HTTP 426.
+func TestRegression_UnvalidatedCachedPoliciesNeverLockOutCompliantClients(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	// 1. InitialPolicies: one omits RecommendedVersion with a 5-part build version,
+	//    another carries a malformed version string (must be ignored, not cached).
+	gate := versiongate.New(versiongate.Config{
+		Bus:     bus,
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+		InitialPolicies: []prodcap.ClientVersionPolicy{
+			{
+				Platform:            prodcap.PlatformWeb,
+				MinSupportedVersion: "0.2.0.0.abc123",
+				RecommendedVersion:  "", // omitted!
+				ForceUpdate:         true,
+				UpdateURL:           "https://hugo.localtest.me/update/web",
+			},
+			{
+				Platform:            prodcap.PlatformMacOS,
+				MinSupportedVersion: "not-a-semver",
+				RecommendedVersion:  "also-bad",
+				ForceUpdate:         true,
+			},
+		},
+	})
+
+	r := chi.NewRouter()
+	r.Use(gate.Middleware())
+	r.Get("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Compliant web client 0.2.0 must get 200 OK (NOT 426!).
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqOK.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqOK.Header.Set(versiongate.HeaderClientVersion, "0.2.0")
+	recOK := httptest.NewRecorder()
+	r.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("compliant web 0.2.0 with omitted RecommendedVersion status = %d, want 200 (body=%s)", recOK.Code, recOK.Body.String())
+	}
+
+	// Outdated web client 0.1.9 still gets 426 with normalized min_supported_version.
+	reqOld := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqOld.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqOld.Header.Set(versiongate.HeaderClientVersion, "0.1.9")
+	recOld := httptest.NewRecorder()
+	r.ServeHTTP(recOld, reqOld)
+	if recOld.Code != http.StatusUpgradeRequired {
+		t.Fatalf("outdated web 0.1.9 status = %d, want 426", recOld.Code)
+	}
+
+	// Malformed client header still fails closed with 426 + ErrInvalidInput.
+	reqBadClient := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqBadClient.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqBadClient.Header.Set(versiongate.HeaderClientVersion, "bogus-client-ver")
+	recBadClient := httptest.NewRecorder()
+	r.ServeHTTP(recBadClient, reqBadClient)
+	if recBadClient.Code != http.StatusUpgradeRequired {
+		t.Fatalf("malformed client version status = %d, want 426", recBadClient.Code)
+	}
+
+	// Malformed macos InitialPolicy was ignored -> compliant macos client passes 200 OK.
+	reqMac := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqMac.Header.Set(versiongate.HeaderClientPlatform, "macos")
+	reqMac.Header.Set(versiongate.HeaderClientVersion, "0.1.0")
+	recMac := httptest.NewRecorder()
+	r.ServeHTTP(recMac, reqMac)
+	if recMac.Code != http.StatusOK {
+		t.Fatalf("macos with invalid InitialPolicy status = %d, want 200", recMac.Code)
+	}
+
+	// 2. SetPolicy with omitted RecommendedVersion normalizes cleanly, and
+	//    SetPolicy with malformed version does not overwrite good cached policy.
+	gate.SetPolicy(prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformLinux,
+		MinSupportedVersion: "0.3.0",
+		RecommendedVersion:  "",
+		ForceUpdate:         false,
+	})
+	gate.SetPolicy(prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformLinux,
+		MinSupportedVersion: "corrupt",
+		RecommendedVersion:  "corrupt",
+		ForceUpdate:         true,
+	})
+	evalLinuxOK, err := gate.Evaluate(ctx, prodcap.PlatformLinux, "0.3.0")
+	if err != nil || evalLinuxOK.Status != prodcap.VersionOK {
+		t.Fatalf("SetPolicy linux 0.3.0 = (%+v, %v), want VersionOK", evalLinuxOK, err)
+	}
+	evalLinuxOld, err := gate.Evaluate(ctx, prodcap.PlatformLinux, "0.2.9")
+	if err != nil || evalLinuxOld.Status != prodcap.VersionUpdateRequired || !evalLinuxOld.ForceUpdate {
+		t.Fatalf("SetPolicy linux 0.2.9 = (%+v, %v), want VersionUpdateRequired", evalLinuxOld, err)
+	}
+
+	// 3. PolicyChangedMessage omitting RecommendedVersion over ports.Bus must
+	//    normalize and allow compliant clients while blocking outdated clients.
+	listenerCtx, cancelListener := context.WithCancel(ctx)
+	listenerDone := make(chan error, 1)
+	go func() { listenerDone <- gate.RunBusListener(listenerCtx) }()
+	defer func() {
+		cancelListener()
+		<-listenerDone
+	}()
+	time.Sleep(15 * time.Millisecond)
+
+	busPayload, _ := json.Marshal(versiongate.PolicyChangedMessage{
+		Platform:            prodcap.PlatformWindows,
+		MinSupportedVersion: "0.4.0",
+		RecommendedVersion:  "", // omitted over bus!
+		ForceUpdate:         true,
+		UpdatedAt:           clk.Now().UTC(),
+	})
+	if err := bus.Publish(ctx, versiongate.BusTopicPolicyChanged, busPayload); err != nil {
+		t.Fatalf("publish bus payload: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		evalWinOld, err := gate.Evaluate(ctx, prodcap.PlatformWindows, "0.3.9")
+		if err == nil && evalWinOld.Status == prodcap.VersionUpdateRequired {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for bus policy without RecommendedVersion to take effect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	evalWinOK, err := gate.Evaluate(ctx, prodcap.PlatformWindows, "0.4.0")
+	if err != nil || evalWinOK.Status != prodcap.VersionOK {
+		t.Fatalf("bus policy without RecommendedVersion for compliant windows 0.4.0 = (%+v, %v), want VersionOK", evalWinOK, err)
+	}
+
+	// 4. Malformed policy returned directly by a backing store must fail open
+	//    (non-ErrInvalidInput error) rather than locking out compliant clients with 426.
+	badGate := versiongate.New(versiongate.Config{
+		Store: badPolicyStore{policy: prodcap.ClientVersionPolicy{
+			Platform:            prodcap.PlatformWeb,
+			MinSupportedVersion: "corrupt-db-min",
+			RecommendedVersion:  "corrupt-db-rec",
+			ForceUpdate:         true,
+		}},
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+	})
+	if _, err := badGate.Evaluate(ctx, prodcap.PlatformWeb, "0.5.0"); err == nil || errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("malformed store policy Evaluate err = %v, want non-ErrInvalidInput config error", err)
+	}
+	rBad := chi.NewRouter()
+	rBad.Use(badGate.Middleware())
+	rBad.Get("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	reqFailOpen := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqFailOpen.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqFailOpen.Header.Set(versiongate.HeaderClientVersion, "0.5.0")
+	recFailOpen := httptest.NewRecorder()
+	rBad.ServeHTTP(recFailOpen, reqFailOpen)
+	if recFailOpen.Code != http.StatusOK {
+		t.Fatalf("compliant client against corrupt store policy status = %d, want 200 fail-open", recFailOpen.Code)
+	}
+}
+
+// TestRegression_StaleBusPolicyMessagesDoNotEvictActiveSessions covers Bugbot
+// Round 2 Finding 2 (MEDIUM): an out-of-order/stale PolicyChangedMessage whose
+// UpdatedAt precedes the cached policy must NOT evict compliant active WS
+// tunnel sessions or revert the cached policy.
+func TestRegression_StaleBusPolicyMessagesDoNotEvictActiveSessions(t *testing.T) {
+	ctx := context.Background()
+	t1 := time.Date(2026, 12, 12, 17, 10, 0, 0, time.UTC)
+	t2 := t1.Add(10 * time.Second)
+	t3 := t2.Add(10 * time.Second)
+	clk := fakes.NewFakeClock(t2)
+	bus := fakes.NewMemoryBus(clk)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	verifier := &staticVerifier{
+		devices: map[string]struct {
+			accountID string
+			pub       ed25519.PublicKey
+		}{
+			"dev-stale-bus": {accountID: "acct-acme", pub: pub},
+		},
+	}
+
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier:   verifier,
+		Bus:        bus,
+		Clock:      clk,
+		ServerName: "hugo.localtest.me",
+	})
+	defer func() { _ = hub.Close() }()
+
+	// Storeless hub gate warmed with newer relaxed policy at T2 (min=0.2.0).
+	gate := versiongate.New(versiongate.Config{
+		Bus:     bus,
+		Evictor: hub,
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+		InitialPolicies: []prodcap.ClientVersionPolicy{{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "0.2.0",
+			RecommendedVersion:  "0.2.0",
+			ForceUpdate:         false,
+			UpdatedAt:           t2,
+		}},
+	})
+	hub.SetVersionGate(gate)
+
+	updateSub, err := bus.Subscribe(ctx, versiongate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe client.update.required: %v", err)
+	}
+	defer func() { _ = updateSub.Unsubscribe() }()
+
+	listenerCtx, cancelListener := context.WithCancel(ctx)
+	listenerDone := make(chan error, 1)
+	go func() { listenerDone <- gate.RunBusListener(listenerCtx) }()
+	defer func() {
+		cancelListener()
+		<-listenerDone
+	}()
+	time.Sleep(15 * time.Millisecond)
+
+	hubSrv := httptest.NewServer(hub)
+	defer hubSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http") + "/api/v1/tunnel"
+
+	// Connect compliant 0.2.5.0.dev client under T2 policy (min=0.2.0).
+	ws, _, err := dialTunnelWS(t, wsURL, priv, "dev-stale-bus", prodcap.PlatformHugod, "0.2.5.0.dev")
+	if err != nil {
+		t.Fatalf("dial compliant 0.2.5.0.dev: %v", err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+
+	if got := hub.Sessions().Count(); got != 1 {
+		t.Fatalf("hub.Sessions().Count() = %d, want 1", got)
+	}
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := ws.Read(ctx)
+		readErrCh <- err
+	}()
+
+	// Deliver stale out-of-order PolicyChangedMessage from T1 (< T2) requiring 0.3.0.
+	stalePayload, _ := json.Marshal(versiongate.PolicyChangedMessage{
+		Platform:            prodcap.PlatformHugod,
+		MinSupportedVersion: "0.3.0",
+		RecommendedVersion:  "0.3.0",
+		ForceUpdate:         true,
+		UpdatedAt:           t1,
+	})
+	if err := bus.Publish(ctx, versiongate.BusTopicPolicyChanged, stalePayload); err != nil {
+		t.Fatalf("publish stale policy: %v", err)
+	}
+
+	// Verify no WS eviction occurs, no close frame arrives, and no event fires.
+	select {
+	case msg := <-updateSub.Messages():
+		t.Fatalf("stale T1 PolicyChangedMessage unexpectedly emitted client.update.required: %s", string(msg.Payload))
+	case err := <-readErrCh:
+		t.Fatalf("stale T1 PolicyChangedMessage unexpectedly closed active WS session: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if got := hub.Sessions().Count(); got != 1 {
+		t.Fatalf("hub.Sessions().Count() after stale T1 = %d, want 1", got)
+	}
+	eval, err := gate.Evaluate(ctx, prodcap.PlatformHugod, "0.2.5")
+	if err != nil || eval.Status != prodcap.VersionOK {
+		t.Fatalf("Evaluate(0.2.5) after stale T1 message = (%+v, %v), want VersionOK", eval, err)
+	}
+
+	// Now deliver a genuinely newer T3 (> T2) PolicyChangedMessage (even omitting
+	// RecommendedVersion) requiring 0.3.0 -> session MUST be evicted with 4426!
+	freshPayload, _ := json.Marshal(versiongate.PolicyChangedMessage{
+		Platform:            prodcap.PlatformHugod,
+		MinSupportedVersion: "0.3.0",
+		RecommendedVersion:  "", // omitted!
+		ForceUpdate:         true,
+		UpdatedAt:           t3,
+	})
+	if err := bus.Publish(ctx, versiongate.BusTopicPolicyChanged, freshPayload); err != nil {
+		t.Fatalf("publish fresh T3 policy: %v", err)
+	}
+
+	select {
+	case readErr := <-readErrCh:
+		if status := websocket.CloseStatus(readErr); status != versiongate.CloseCodeForceUpdate {
+			t.Fatalf("WS close status after fresh T3 policy = %v (err=%v), want 4426", status, readErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WS 4426 eviction on fresh T3 policy")
+	}
+}

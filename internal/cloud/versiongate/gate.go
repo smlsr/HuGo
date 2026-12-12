@@ -341,11 +341,13 @@ func New(cfg Config) *Gate {
 	}
 	now := clk.Now().UTC()
 	for _, pol := range cfg.InitialPolicies {
-		if !pol.Platform.Valid() || strings.TrimSpace(pol.MinSupportedVersion) == "" {
+		normPol, ok := normalizeAndValidatePolicy(pol)
+		if !ok {
+			g.logEvent(context.Background(), slog.LevelWarn, pol.Platform, "initial_policy_ignored", "invalid_policy_version")
 			continue
 		}
-		g.cache[pol.Platform] = cachedPolicy{
-			policy:             pol,
+		g.cache[normPol.Platform] = cachedPolicy{
+			policy:             normPol,
 			found:              true,
 			expiresAt:          now.Add(ttl),
 			retainWithoutStore: true,
@@ -357,15 +359,21 @@ func New(cfg Config) *Gate {
 // SetPolicy directly populates or replaces a platform's cached policy in memory.
 // On storeless replicas (such as RoleHub pods without Postgres), policies set
 // via SetPolicy or PolicyChangedMessage are retained across CacheTTL until
-// updated or invalidated.
+// updated or invalidated. Invalid policy configurations are rejected and logged
+// without poisoning the cache.
 func (g *Gate) SetPolicy(policy prodcap.ClientVersionPolicy) {
-	if g == nil || !policy.Platform.Valid() {
+	if g == nil {
+		return
+	}
+	normPol, ok := normalizeAndValidatePolicy(policy)
+	if !ok {
+		g.logEvent(context.Background(), slog.LevelWarn, policy.Platform, "set_policy_ignored", "invalid_policy_version")
 		return
 	}
 	now := g.clock.Now().UTC()
 	g.cacheMu.Lock()
-	g.cache[policy.Platform] = cachedPolicy{
-		policy:             policy,
+	g.cache[normPol.Platform] = cachedPolicy{
+		policy:             normPol,
 		found:              true,
 		expiresAt:          now.Add(g.cacheTTL),
 		retainWithoutStore: true,
@@ -459,38 +467,48 @@ func (g *Gate) Evaluate(ctx context.Context, platform prodcap.Platform, clientVe
 		}, nil
 	}
 
+	normPol, ok := normalizeAndValidatePolicy(pol)
+	if !ok {
+		// Malformed server policy configuration must never fail closed as a
+		// client ErrInvalidInput and lock out compliant clients.
+		g.logEvent(ctx, slog.LevelWarn, platform, "policy_config_error", "invalid_policy_version")
+		return prodcap.ClientVersionEvaluation{}, errors.New("versiongate: invalid policy version configuration")
+	}
+
 	// VERSIONING.md V11: 0.0.0.0.dev is exempt ONLY when HUGO_ENV=local and force_update=false.
-	if isDevZeroVersion(rawVersion) && strings.EqualFold(g.env, "local") && !pol.ForceUpdate {
+	if isDevZeroVersion(rawVersion) && strings.EqualFold(g.env, "local") && !normPol.ForceUpdate {
 		return prodcap.ClientVersionEvaluation{
 			Platform:            platform,
 			ClientVersion:       rawVersion,
 			Status:              prodcap.VersionOK,
-			MinSupportedVersion: pol.MinSupportedVersion,
-			RecommendedVersion:  pol.RecommendedVersion,
-			UpdateURL:           pol.UpdateURL,
-			ReleaseNotesURL:     pol.ReleaseNotesURL,
-			Message:             pol.Message,
+			MinSupportedVersion: normPol.MinSupportedVersion,
+			RecommendedVersion:  normPol.RecommendedVersion,
+			UpdateURL:           normPol.UpdateURL,
+			ReleaseNotesURL:     normPol.ReleaseNotesURL,
+			Message:             normPol.Message,
 		}, nil
 	}
 
-	effectiveMin := effectiveRequiredVersion(pol.MinSupportedVersion, pol.RecommendedVersion, pol.ForceUpdate)
+	effectiveMin := effectiveRequiredVersion(normPol.MinSupportedVersion, normPol.RecommendedVersion, normPol.ForceUpdate)
 	normalized := normalizePolicyVersion(rawVersion)
-	eval, evalErr := prodcap.EvaluatePolicy(pol, normalized)
+	if _, err := prodcap.CompareVersions(normalized, normalized); err != nil {
+		// Client supplied a malformed X-Hugo-Client-Version: fail closed with 426 / ErrInvalidInput.
+		return prodcap.ClientVersionEvaluation{
+			Platform:            platform,
+			ClientVersion:       rawVersion,
+			Status:              prodcap.VersionUpdateRequired,
+			ForceUpdate:         true,
+			MinSupportedVersion: effectiveMin,
+			RecommendedVersion:  normPol.RecommendedVersion,
+			UpdateURL:           normPol.UpdateURL,
+			ReleaseNotesURL:     normPol.ReleaseNotesURL,
+			Message:             normPol.Message,
+		}, fmt.Errorf("%w: invalid client version %q", ports.ErrInvalidInput, rawVersion)
+	}
+
+	eval, evalErr := prodcap.EvaluatePolicy(normPol, normalized)
 	if evalErr != nil {
-		if errors.Is(evalErr, ports.ErrInvalidInput) {
-			return prodcap.ClientVersionEvaluation{
-				Platform:            platform,
-				ClientVersion:       rawVersion,
-				Status:              prodcap.VersionUpdateRequired,
-				ForceUpdate:         true,
-				MinSupportedVersion: effectiveMin,
-				RecommendedVersion:  pol.RecommendedVersion,
-				UpdateURL:           pol.UpdateURL,
-				ReleaseNotesURL:     pol.ReleaseNotesURL,
-				Message:             pol.Message,
-			}, evalErr
-		}
-		return prodcap.ClientVersionEvaluation{}, evalErr
+		return prodcap.ClientVersionEvaluation{}, fmt.Errorf("versiongate: evaluate policy: %v", evalErr)
 	}
 	eval.ClientVersion = rawVersion
 	if effectiveMin != "" {
@@ -583,20 +601,25 @@ func (g *Gate) Middleware() func(http.Handler) http.Handler {
 // broadcasts a cross-replica PolicyChangedMessage on ports.Bus, and evicts any
 // active outdated WebSocket sessions on the local hub (WS close 4426).
 func (g *Gate) NotifyPolicyUpdated(ctx context.Context, policy prodcap.ClientVersionPolicy) {
-	if g == nil || !policy.Platform.Valid() {
+	if g == nil {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	normPol, ok := normalizeAndValidatePolicy(policy)
+	if !ok {
+		g.logEvent(ctx, slog.LevelWarn, policy.Platform, "notify_policy_ignored", "invalid_policy_version")
+		return
+	}
 
 	now := g.clock.Now().UTC()
-	if policy.UpdatedAt.IsZero() {
-		policy.UpdatedAt = now
+	if normPol.UpdatedAt.IsZero() {
+		normPol.UpdatedAt = now
 	}
 	g.cacheMu.Lock()
-	g.cache[policy.Platform] = cachedPolicy{
-		policy:             policy,
+	g.cache[normPol.Platform] = cachedPolicy{
+		policy:             normPol,
 		found:              true,
 		expiresAt:          now.Add(g.cacheTTL),
 		retainWithoutStore: true,
@@ -604,19 +627,19 @@ func (g *Gate) NotifyPolicyUpdated(ctx context.Context, policy prodcap.ClientVer
 	g.cacheMu.Unlock()
 
 	msg := PolicyChangedMessage{
-		Platform:            policy.Platform,
-		MinSupportedVersion: policy.MinSupportedVersion,
-		RecommendedVersion:  policy.RecommendedVersion,
-		ForceUpdate:         policy.ForceUpdate,
-		UpdateURL:           policy.UpdateURL,
-		ReleaseNotesURL:     policy.ReleaseNotesURL,
-		Message:             policy.Message,
-		UpdatedAt:           policy.UpdatedAt,
+		Platform:            normPol.Platform,
+		MinSupportedVersion: normPol.MinSupportedVersion,
+		RecommendedVersion:  normPol.RecommendedVersion,
+		ForceUpdate:         normPol.ForceUpdate,
+		UpdateURL:           normPol.UpdateURL,
+		ReleaseNotesURL:     normPol.ReleaseNotesURL,
+		Message:             normPol.Message,
+		UpdatedAt:           normPol.UpdatedAt,
 	}
 	if bus := g.resolveBus(); bus != nil {
 		if payload, err := json.Marshal(msg); err == nil {
 			if pubErr := bus.Publish(ctx, BusTopicPolicyChanged, payload); pubErr != nil {
-				g.logEvent(ctx, slog.LevelWarn, policy.Platform, "bus_publish_error", "policy_changed_publish_failed")
+				g.logEvent(ctx, slog.LevelWarn, normPol.Platform, "bus_publish_error", "policy_changed_publish_failed")
 			}
 		}
 	}
@@ -690,20 +713,39 @@ func (g *Gate) handlePolicyChangedPayload(ctx context.Context, payload []byte) {
 		g.logEvent(ctx, slog.LevelWarn, "", "bus_message_ignored", "malformed_policy_changed")
 		return
 	}
-	g.applyPolicyChanged(msg)
-	g.evictOutdatedForPolicy(ctx, msg)
+	appliedPol, applied := g.applyPolicyChanged(ctx, msg)
+	if !applied {
+		return
+	}
+	g.evictOutdatedForPolicy(ctx, PolicyChangedMessage{
+		Platform:            appliedPol.Platform,
+		MinSupportedVersion: appliedPol.MinSupportedVersion,
+		RecommendedVersion:  appliedPol.RecommendedVersion,
+		ForceUpdate:         appliedPol.ForceUpdate,
+		UpdateURL:           appliedPol.UpdateURL,
+		ReleaseNotesURL:     appliedPol.ReleaseNotesURL,
+		Message:             appliedPol.Message,
+		UpdatedAt:           appliedPol.UpdatedAt,
+	})
 }
 
-func (g *Gate) applyPolicyChanged(msg PolicyChangedMessage) {
+func (g *Gate) applyPolicyChanged(ctx context.Context, msg PolicyChangedMessage) (prodcap.ClientVersionPolicy, bool) {
 	if !msg.Platform.Valid() {
-		return
+		return prodcap.ClientVersionPolicy{}, false
 	}
 	if strings.TrimSpace(msg.MinSupportedVersion) == "" {
-		g.Invalidate(msg.Platform)
-		return
+		g.cacheMu.Lock()
+		if existing, ok := g.cache[msg.Platform]; ok && existing.found &&
+			!msg.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
+			msg.UpdatedAt.Before(existing.policy.UpdatedAt) {
+			g.cacheMu.Unlock()
+			return prodcap.ClientVersionPolicy{}, false
+		}
+		delete(g.cache, msg.Platform)
+		g.cacheMu.Unlock()
+		return prodcap.ClientVersionPolicy{}, false
 	}
-	now := g.clock.Now().UTC()
-	pol := prodcap.ClientVersionPolicy{
+	normPol, ok := normalizeAndValidatePolicy(prodcap.ClientVersionPolicy{
 		Platform:            msg.Platform,
 		MinSupportedVersion: msg.MinSupportedVersion,
 		RecommendedVersion:  msg.RecommendedVersion,
@@ -712,21 +754,28 @@ func (g *Gate) applyPolicyChanged(msg PolicyChangedMessage) {
 		ReleaseNotesURL:     msg.ReleaseNotesURL,
 		Message:             msg.Message,
 		UpdatedAt:           msg.UpdatedAt,
+	})
+	if !ok {
+		g.logEvent(ctx, slog.LevelWarn, msg.Platform, "bus_message_ignored", "invalid_policy_version")
+		return prodcap.ClientVersionPolicy{}, false
 	}
+
+	now := g.clock.Now().UTC()
 	g.cacheMu.Lock()
-	if existing, ok := g.cache[msg.Platform]; ok && existing.found &&
-		!msg.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
-		msg.UpdatedAt.Before(existing.policy.UpdatedAt) {
+	if existing, ok := g.cache[normPol.Platform]; ok && existing.found &&
+		!normPol.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
+		normPol.UpdatedAt.Before(existing.policy.UpdatedAt) {
 		g.cacheMu.Unlock()
-		return
+		return prodcap.ClientVersionPolicy{}, false
 	}
-	g.cache[msg.Platform] = cachedPolicy{
-		policy:             pol,
+	g.cache[normPol.Platform] = cachedPolicy{
+		policy:             normPol,
 		found:              true,
 		expiresAt:          now.Add(g.cacheTTL),
 		retainWithoutStore: true,
 	}
 	g.cacheMu.Unlock()
+	return normPol, true
 }
 
 func (g *Gate) evictOutdatedForPolicy(ctx context.Context, msg PolicyChangedMessage) {
@@ -809,14 +858,19 @@ func (g *Gate) getPolicyCached(ctx context.Context, platform prodcap.Platform) (
 			return prodcap.ClientVersionPolicy{}, false, err
 		}
 
+		normPol, ok := normalizeAndValidatePolicy(pol)
+		if !ok {
+			g.logEvent(ctx, slog.LevelWarn, platform, "policy_config_error", "invalid_store_policy_version")
+			return prodcap.ClientVersionPolicy{}, false, errors.New("versiongate: invalid policy version configuration")
+		}
 		g.cacheMu.Lock()
 		g.cache[platform] = cachedPolicy{
-			policy:    pol,
+			policy:    normPol,
 			found:     true,
 			expiresAt: now.Add(g.cacheTTL),
 		}
 		g.cacheMu.Unlock()
-		return pol, true, nil
+		return normPol, true, nil
 	}
 
 	// Storeless replica (e.g. hugo-cloud RoleHub where UsesPostgres() is false):
@@ -825,22 +879,30 @@ func (g *Gate) getPolicyCached(ctx context.Context, platform prodcap.Platform) (
 	if fetcher := g.resolvePolicyFetcher(); fetcher != nil {
 		pol, err := fetcher.FetchPolicy(ctx, platform)
 		if err == nil {
+			normPol, valid := normalizeAndValidatePolicy(pol)
+			if !valid {
+				g.logEvent(ctx, slog.LevelWarn, platform, "policy_config_error", "invalid_remote_policy_version")
+				if ok && entry.retainWithoutStore && entry.found {
+					return entry.policy, true, nil
+				}
+				return prodcap.ClientVersionPolicy{}, false, errors.New("versiongate: invalid remote policy version configuration")
+			}
 			g.cacheMu.Lock()
 			if existing, hasExisting := g.cache[platform]; hasExisting && existing.found &&
-				!pol.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
-				pol.UpdatedAt.Before(existing.policy.UpdatedAt) {
+				!normPol.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
+				normPol.UpdatedAt.Before(existing.policy.UpdatedAt) {
 				res := existing.policy
 				g.cacheMu.Unlock()
 				return res, true, nil
 			}
 			g.cache[platform] = cachedPolicy{
-				policy:             pol,
+				policy:             normPol,
 				found:              true,
 				expiresAt:          now.Add(g.cacheTTL),
 				retainWithoutStore: true,
 			}
 			g.cacheMu.Unlock()
-			return pol, true, nil
+			return normPol, true, nil
 		}
 		if errors.Is(err, ports.ErrNotFound) {
 			g.cacheMu.Lock()
@@ -1097,6 +1159,34 @@ func defaultEnforceForEnv(env string) bool {
 func isDevZeroVersion(raw string) bool {
 	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "v"))
 	return s == "0.0.0.0.dev"
+}
+
+// normalizeAndValidatePolicy validates a ClientVersionPolicy, defaulting an
+// empty RecommendedVersion to MinSupportedVersion and normalizing 5-part HUGO
+// build-stamped tuples so prodcap.EvaluatePolicy never rejects valid policies.
+func normalizeAndValidatePolicy(pol prodcap.ClientVersionPolicy) (prodcap.ClientVersionPolicy, bool) {
+	if !pol.Platform.Valid() {
+		return prodcap.ClientVersionPolicy{}, false
+	}
+	minRaw := strings.TrimSpace(pol.MinSupportedVersion)
+	if minRaw == "" {
+		return prodcap.ClientVersionPolicy{}, false
+	}
+	minNorm := normalizePolicyVersion(minRaw)
+	if _, err := prodcap.CompareVersions(minNorm, minNorm); err != nil {
+		return prodcap.ClientVersionPolicy{}, false
+	}
+	recRaw := strings.TrimSpace(pol.RecommendedVersion)
+	if recRaw == "" {
+		recRaw = minRaw
+	}
+	recNorm := normalizePolicyVersion(recRaw)
+	if _, err := prodcap.CompareVersions(recNorm, recNorm); err != nil {
+		return prodcap.ClientVersionPolicy{}, false
+	}
+	pol.MinSupportedVersion = minNorm
+	pol.RecommendedVersion = recNorm
+	return pol, true
 }
 
 // normalizePolicyVersion converts HUGO's 5-part build version (e.g.

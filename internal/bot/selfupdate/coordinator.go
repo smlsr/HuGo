@@ -436,6 +436,12 @@ func (c *Coordinator) PollOnce(ctx context.Context) (PollResult, error) {
 	if pol.Platform == "" {
 		pol.Platform = c.platform
 	}
+	pol.MinSupportedVersion = normalizePolicyVersion(pol.MinSupportedVersion)
+	if strings.TrimSpace(pol.RecommendedVersion) == "" {
+		pol.RecommendedVersion = pol.MinSupportedVersion
+	} else {
+		pol.RecommendedVersion = normalizePolicyVersion(pol.RecommendedVersion)
+	}
 	normVersion := normalizePolicyVersion(c.currentVersion)
 	eval, err := prodcap.EvaluatePolicy(pol, normVersion)
 	if err != nil {
@@ -488,18 +494,42 @@ func (c *Coordinator) recordPollAndMaybeEmit(
 				c.lockstep.UpdatedAt = now
 				_ = c.persistLockstepLocked()
 			}
-		case StateIdle, StateRolledBack, StateFailed:
-			c.state = StateUpdateRequired
-			c.lockstep.State = StateUpdateRequired
-			c.lockstep.TargetVersion = effectiveMin
-			c.lockstep.UpdatedAt = now
-			_ = c.persistLockstepLocked()
+		case StateStaging:
+			// Active download in progress; allow StageUpdate to complete unless
+			// no staged binary is expected to satisfy the newer target.
+		case StateRestarting:
+			// If a newer mandatory version supersedes the staged binary or the
+			// staged binary is missing, recover to StateUpdateRequired instead
+			// of staying wedged in StateRestarting.
+			if !stagedSatisfiesVersion(c.staged, effectiveMin) {
+				c.state = StateUpdateRequired
+				c.handoffTokenHash = ""
+				c.lockstep.State = StateUpdateRequired
+				c.lockstep.TargetVersion = effectiveMin
+				c.lockstep.HandoffTokenHash = ""
+				c.lockstep.UpdatedAt = now
+				_ = c.persistLockstepLocked()
+			}
 		case StateUpdateRequired:
 			if c.lockstep.TargetVersion != effectiveMin {
 				c.lockstep.TargetVersion = effectiveMin
 				c.lockstep.UpdatedAt = now
 				_ = c.persistLockstepLocked()
 			}
+		case StateIdle, StateRolledBack, StateFailed:
+			c.state = StateUpdateRequired
+			c.lockstep.State = StateUpdateRequired
+			c.lockstep.TargetVersion = effectiveMin
+			c.lockstep.UpdatedAt = now
+			_ = c.persistLockstepLocked()
+		default:
+			c.state = StateUpdateRequired
+			c.handoffTokenHash = ""
+			c.lockstep.State = StateUpdateRequired
+			c.lockstep.TargetVersion = effectiveMin
+			c.lockstep.HandoffTokenHash = ""
+			c.lockstep.UpdatedAt = now
+			_ = c.persistLockstepLocked()
 		}
 		if c.lastEmittedKey != dedupKey {
 			c.lastEmittedKey = dedupKey
@@ -987,12 +1017,29 @@ func (c *Coordinator) rehydrateFromDisk() {
 		return
 	}
 
+	normCurrent := normalizePolicyVersion(c.currentVersion)
+	isVersionAlreadyInstalled := func(ver string) bool {
+		v := normalizePolicyVersion(ver)
+		if v == "" || normCurrent == "" {
+			return false
+		}
+		cmp, err := prodcap.CompareVersions(normCurrent, v)
+		return err == nil && cmp >= 0
+	}
+
+	currentPath := filepath.Join(c.stagingDir, "current.json")
 	var currentStaged *StagedUpdate
-	if raw, err := os.ReadFile(filepath.Join(c.stagingDir, "current.json")); err == nil {
+	if raw, err := os.ReadFile(currentPath); err == nil {
 		var s StagedUpdate
 		if jsonErr := json.Unmarshal(raw, &s); jsonErr == nil {
 			if valid, ok := c.validatePersistedStaged(s); ok {
-				currentStaged = &valid
+				if isVersionAlreadyInstalled(valid.Version) {
+					// Already-installed current.json is stale: clean it up so it
+					// never shadows or discards newer lockstep.json state.
+					_ = os.Remove(currentPath)
+				} else {
+					currentStaged = &valid
+				}
 			}
 		} else {
 			c.logEvent(context.Background(), slog.LevelWarn, "rehydrate_skipped", "malformed_current_json")
@@ -1013,29 +1060,35 @@ func (c *Coordinator) rehydrateFromDisk() {
 
 	var staged *StagedUpdate
 	if hasLockstep && persisted.Staged != nil {
-		if valid, ok := c.validatePersistedStaged(*persisted.Staged); ok {
+		if valid, ok := c.validatePersistedStaged(*persisted.Staged); ok && !isVersionAlreadyInstalled(valid.Version) {
 			staged = &valid
 		}
 	}
+	// Only fall back to current.json when no lockstep.json exists or when
+	// lockstep.json itself represents a staged/handoff/staging state; never let
+	// an older current.json overwrite explicit UpdateRequired/Failed/RolledBack/Idle
+	// lockstep state when persisted.Staged == nil.
 	if staged == nil && currentStaged != nil {
-		staged = currentStaged
+		if !hasLockstep || persisted.State == StateStagedAwaitingDesktop || persisted.State == StateHandoffReady || persisted.State == StateStaging {
+			staged = currentStaged
+		}
 	}
 
-	// If the running hugod version has already reached or surpassed the staged
-	// or target version, treat the upgrade as complete and stay in StateIdle.
+	// Determine the authoritative target version from lockstep.json first (falling
+	// back to staged.Version only when lockstep.json omits TargetVersion).
+	// If the running hugod version has already reached or surpassed the target,
+	// treat the upgrade as complete and stay in StateIdle.
 	targetVer := ""
-	if staged != nil {
-		targetVer = staged.Version
-	} else if hasLockstep {
+	if hasLockstep && strings.TrimSpace(persisted.TargetVersion) != "" {
 		targetVer = strings.TrimSpace(persisted.TargetVersion)
+	} else if staged != nil {
+		targetVer = staged.Version
 	}
-	if targetVer != "" {
-		if cmp, err := prodcap.CompareVersions(normalizePolicyVersion(c.currentVersion), normalizePolicyVersion(targetVer)); err == nil && cmp >= 0 {
-			if hasLockstep && persisted.CurrentVersion != "" && persisted.CurrentVersion != c.currentVersion {
-				c.lockstep.PreviousVersion = persisted.CurrentVersion
-			}
-			return
+	if targetVer != "" && isVersionAlreadyInstalled(targetVer) {
+		if hasLockstep && persisted.CurrentVersion != "" && persisted.CurrentVersion != c.currentVersion {
+			c.lockstep.PreviousVersion = persisted.CurrentVersion
 		}
+		return
 	}
 
 	if hasLockstep {
@@ -1053,6 +1106,7 @@ func (c *Coordinator) rehydrateFromDisk() {
 		}
 
 		tokenHash := strings.TrimSpace(persisted.HandoffTokenHash)
+		persistRecovered := false
 		switch persisted.State {
 		case StateHandoffReady:
 			if c.staged != nil && tokenHash != "" {
@@ -1087,7 +1141,23 @@ func (c *Coordinator) rehydrateFromDisk() {
 				persisted.State = StateIdle
 			}
 			persisted.HandoffTokenHash = ""
-		case StateUpdateRequired, StateRolledBack, StateFailed, StateRestarting, StateIdle:
+		case StateRestarting:
+			// hugod restarted while still running a version older than targetVer,
+			// so the OS/supervisor restart did NOT switch to the target binary.
+			// Recover cleanly instead of staying wedged in StateRestarting across polls.
+			if strings.TrimSpace(persisted.TargetVersion) != "" || c.staged != nil {
+				c.state = StateUpdateRequired
+				persisted.State = StateUpdateRequired
+			} else {
+				c.state = StateFailed
+				persisted.State = StateFailed
+			}
+			persisted.HandoffTokenHash = ""
+			persisted.LastError = "incomplete_restart"
+			persisted.UpdatedAt = c.clock.Now().UTC()
+			persistRecovered = true
+			c.logEvent(context.Background(), slog.LevelWarn, "rehydrate_incomplete_restart", persisted.TargetVersion)
+		case StateUpdateRequired, StateRolledBack, StateFailed, StateIdle:
 			c.state = persisted.State
 			persisted.HandoffTokenHash = ""
 		default:
@@ -1101,6 +1171,9 @@ func (c *Coordinator) rehydrateFromDisk() {
 			persisted.HandoffTokenHash = ""
 		}
 		c.lockstep = persisted
+		if persistRecovered {
+			_ = c.persistLockstepLocked()
+		}
 		return
 	}
 

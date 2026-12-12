@@ -959,3 +959,266 @@ func TestRegression_FailedRestartCallbackRollsBackHandoffStateAndToken(t *testin
 		t.Fatalf("final state after successful retry = %+v, want StateRestarting with consumed token", st)
 	}
 }
+
+// TestRegression_IncompleteRestartRecoversInsteadOfWedgingPolls covers Bugbot
+// Round 2 Finding 3 (MEDIUM): when hugod restarts in persisted StateRestarting
+// while CurrentVersion < TargetVersion (OS/supervisor restart did not switch to
+// the target binary), New must recover cleanly to StateUpdateRequired instead of
+// wedging across subsequent policy polls; and live StateRestarting must also
+// recover if a newer mandatory version supersedes the staged binary.
+func TestRegression_IncompleteRestartRecoversInsteadOfWedgingPolls(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 20, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	// Case 1: Persisted StateRestarting on disk, process restarts STILL running 0.1.0.
+	stagingDir := t.TempDir()
+	persisted := selfupdate.LockstepState{
+		State:          selfupdate.StateRestarting,
+		CurrentVersion: "0.1.0",
+		TargetVersion:  "0.2.0",
+		UpdatedAt:      clk.Now().UTC(),
+	}
+	raw, err := json.Marshal(persisted)
+	if err != nil {
+		t.Fatalf("marshal lockstep: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stagingDir, "lockstep.json"), raw, 0o600); err != nil {
+		t.Fatalf("write lockstep.json: %v", err)
+	}
+
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     stagingDir,
+		Bus:            bus,
+		Clock:          clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: "0.3.0",
+				RecommendedVersion:  "", // also verify omitted recommended version!
+				ForceUpdate:         true,
+				UpdateURL:           "https://hugo.localtest.me/update/hugod",
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+	})
+
+	st := coord.Status()
+	if st.State != selfupdate.StateUpdateRequired {
+		t.Fatalf("rehydrated incomplete restart state = %q, want %q", st.State, selfupdate.StateUpdateRequired)
+	}
+	if st.Lockstep.LastError != "incomplete_restart" || st.Lockstep.TargetVersion != "0.2.0" {
+		t.Fatalf("rehydrated incomplete restart lockstep = %+v, want last_error=incomplete_restart target=0.2.0", st.Lockstep)
+	}
+
+	// Verify disk lockstep.json was updated out of StateRestarting.
+	diskRaw, err := os.ReadFile(filepath.Join(stagingDir, "lockstep.json"))
+	if err != nil {
+		t.Fatalf("read recovered lockstep.json: %v", err)
+	}
+	var diskState selfupdate.LockstepState
+	if err := json.Unmarshal(diskRaw, &diskState); err != nil {
+		t.Fatalf("unmarshal recovered lockstep.json: %v", err)
+	}
+	if diskState.State != selfupdate.StateUpdateRequired {
+		t.Fatalf("disk recovered state = %q, want %q", diskState.State, selfupdate.StateUpdateRequired)
+	}
+
+	// Subsequent PollOnce raising target to 0.3.0 must advance TargetVersion cleanly.
+	res, err := coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce after incomplete restart recovery: %v", err)
+	}
+	if !res.EventEmitted {
+		t.Fatal("expected client.update.required event after recovery poll")
+	}
+	if st := coord.Status(); st.State != selfupdate.StateUpdateRequired || st.Lockstep.TargetVersion != "0.3.0" {
+		t.Fatalf("post-poll state = %+v, want StateUpdateRequired target=0.3.0", st)
+	}
+
+	// Case 2: Live in-process StateRestarting superseded by a newer mandatory 0.4.0 policy.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	payload := []byte("hugod-0.2.0-live-restarting")
+	artSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer artSrv.Close()
+
+	liveCoord := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		Platform:          prodcap.PlatformHugod,
+		StagingDir:        t.TempDir(),
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"k1": pub}},
+		Clock:             clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: "0.4.0",
+				RecommendedVersion:  "0.4.0",
+				ForceUpdate:         true,
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+	})
+	manifest := selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artSrv.URL + "/hugod-0.2.0",
+		SHA256:    sha256Hex(payload),
+		SizeBytes: int64(len(payload)),
+	}
+	if _, err := liveCoord.StageUpdate(ctx, signReleaseManifest(t, priv, "k1", manifest)); err != nil {
+		t.Fatalf("StageUpdate: %v", err)
+	}
+	receipt, err := liveCoord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{DesktopTargetVersion: "0.2.0"})
+	if err != nil {
+		t.Fatalf("PrepareDesktopLockstep: %v", err)
+	}
+	if err := liveCoord.ConfirmLockstepApply(ctx, receipt.HandoffToken); err != nil {
+		t.Fatalf("ConfirmLockstepApply: %v", err)
+	}
+	if st := liveCoord.Status(); st.State != selfupdate.StateRestarting {
+		t.Fatalf("pre-poll live state = %q, want StateRestarting", st.State)
+	}
+	if _, err := liveCoord.PollOnce(ctx); err != nil {
+		t.Fatalf("PollOnce(0.4.0) during live StateRestarting: %v", err)
+	}
+	if st := liveCoord.Status(); st.State != selfupdate.StateUpdateRequired || st.Lockstep.TargetVersion != "0.4.0" {
+		t.Fatalf("live StateRestarting after newer 0.4.0 poll = %+v, want StateUpdateRequired target=0.4.0", st)
+	}
+}
+
+// TestRegression_StaleCurrentJSONNeverDiscardsNewerLockstepState covers Bugbot
+// Round 2 Finding 4 (MEDIUM): an already-installed current.json left behind from
+// a previous upgrade must be cleaned up/ignored and must NEVER discard newer
+// lockstep.json state, target version, or rollback/error history when
+// persisted.Staged == nil.
+func TestRegression_StaleCurrentJSONNeverDiscardsNewerLockstepState(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+	writeStagedArtifact := func(t *testing.T, stagingDir, ver string) selfupdate.StagedUpdate {
+		t.Helper()
+		binDir := filepath.Join(stagingDir, "staged", ver)
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatalf("mkdir staged: %v", err)
+		}
+		binPath := filepath.Join(binDir, "hugod")
+		data := []byte("hugod-bin-" + ver)
+		if err := os.WriteFile(binPath, data, 0o700); err != nil {
+			t.Fatalf("write staged bin: %v", err)
+		}
+		staged := selfupdate.StagedUpdate{
+			Platform:   prodcap.PlatformHugod,
+			Version:    ver,
+			BinaryPath: binPath,
+			SHA256:     sha256Hex(data),
+			SizeBytes:  int64(len(data)),
+			StagedAt:   clk.Now().UTC(),
+		}
+		raw, _ := json.Marshal(staged)
+		if err := os.WriteFile(filepath.Join(stagingDir, "current.json"), raw, 0o600); err != nil {
+			t.Fatalf("write current.json: %v", err)
+		}
+		return staged
+	}
+
+	// Subtest 1: Already upgraded to 0.2.0, stale current.json (0.2.0) lingers
+	// on disk while lockstep.json records StateUpdateRequired for 0.3.0.
+	t.Run("AlreadyInstalledCurrentJSONCleanedUpAndPreservesUpdateRequired", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		writeStagedArtifact(t, stagingDir, "0.2.0")
+
+		ls := selfupdate.LockstepState{
+			State:          selfupdate.StateUpdateRequired,
+			CurrentVersion: "0.2.0",
+			TargetVersion:  "0.3.0",
+			UpdatedAt:      clk.Now().UTC(),
+		}
+		rawLS, _ := json.Marshal(ls)
+		if err := os.WriteFile(filepath.Join(stagingDir, "lockstep.json"), rawLS, 0o600); err != nil {
+			t.Fatalf("write lockstep.json: %v", err)
+		}
+
+		coord := selfupdate.New(selfupdate.Config{
+			CurrentVersion: "0.2.0",
+			Platform:       prodcap.PlatformHugod,
+			StagingDir:     stagingDir,
+			Clock:          clk,
+		})
+		st := coord.Status()
+		if st.State != selfupdate.StateUpdateRequired || st.Lockstep.TargetVersion != "0.3.0" || st.Staged != nil {
+			t.Fatalf("rehydrated state = %+v, want StateUpdateRequired target=0.3.0 staged=nil", st)
+		}
+		if _, err := os.Stat(filepath.Join(stagingDir, "current.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected stale current.json to be cleaned up, stat err=%v", err)
+		}
+	})
+
+	// Subtest 2: Already upgraded to 0.2.0, stale current.json (0.2.0) lingers
+	// while lockstep.json records StateRolledBack + LastError for target 0.3.0.
+	t.Run("AlreadyInstalledCurrentJSONPreservesRollbackHistory", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		writeStagedArtifact(t, stagingDir, "0.2.0")
+
+		ls := selfupdate.LockstepState{
+			State:          selfupdate.StateRolledBack,
+			CurrentVersion: "0.2.0",
+			TargetVersion:  "0.3.0",
+			LastError:      "desktop_installer_canceled",
+			UpdatedAt:      clk.Now().UTC(),
+		}
+		rawLS, _ := json.Marshal(ls)
+		if err := os.WriteFile(filepath.Join(stagingDir, "lockstep.json"), rawLS, 0o600); err != nil {
+			t.Fatalf("write lockstep.json: %v", err)
+		}
+
+		coord := selfupdate.New(selfupdate.Config{
+			CurrentVersion: "0.2.0",
+			Platform:       prodcap.PlatformHugod,
+			StagingDir:     stagingDir,
+			Clock:          clk,
+		})
+		st := coord.Status()
+		if st.State != selfupdate.StateRolledBack || st.Lockstep.TargetVersion != "0.3.0" || st.Lockstep.LastError != "desktop_installer_canceled" {
+			t.Fatalf("rehydrated rollback state = %+v, want StateRolledBack target=0.3.0 error=desktop_installer_canceled", st)
+		}
+	})
+
+	// Subtest 3: Running 0.1.0 with an older current.json (0.2.0) while
+	// lockstep.json explicitly recorded StateFailed for target 0.3.0 (Staged: nil).
+	t.Run("OlderCurrentJSONDoesNotOverwriteFailedLockstepStateWhenPersistedStagedNil", func(t *testing.T) {
+		stagingDir := t.TempDir()
+		writeStagedArtifact(t, stagingDir, "0.2.0")
+
+		ls := selfupdate.LockstepState{
+			State:          selfupdate.StateFailed,
+			CurrentVersion: "0.1.0",
+			TargetVersion:  "0.3.0",
+			LastError:      "checksum_mismatch",
+			Staged:         nil,
+			UpdatedAt:      clk.Now().UTC(),
+		}
+		rawLS, _ := json.Marshal(ls)
+		if err := os.WriteFile(filepath.Join(stagingDir, "lockstep.json"), rawLS, 0o600); err != nil {
+			t.Fatalf("write lockstep.json: %v", err)
+		}
+
+		coord := selfupdate.New(selfupdate.Config{
+			CurrentVersion: "0.1.0",
+			Platform:       prodcap.PlatformHugod,
+			StagingDir:     stagingDir,
+			Clock:          clk,
+		})
+		st := coord.Status()
+		if st.State != selfupdate.StateFailed || st.Lockstep.TargetVersion != "0.3.0" || st.Lockstep.LastError != "checksum_mismatch" || st.Staged != nil {
+			t.Fatalf("rehydrated failed state = %+v, want StateFailed target=0.3.0 error=checksum_mismatch staged=nil", st)
+		}
+	})
+}
