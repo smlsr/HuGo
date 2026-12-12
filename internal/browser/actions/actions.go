@@ -2458,7 +2458,10 @@ func (s *Service) authorizeAndAudit(
 	if decision.Kind == "" {
 		decision.Kind = kind
 	}
-	taintShortCircuit := s.policyIsTaintGuard && decision.Step == taint.StepTaint && strings.HasPrefix(decision.RuleID, "hard_block:")
+	taintShortCircuit := s.policyIsTaintGuard && decision.Step == taint.StepTaint &&
+		(strings.HasPrefix(decision.RuleID, "taint_hard_block:") ||
+			strings.HasPrefix(decision.RuleID, "hard_block:") ||
+			decision.Reason == taint.ReasonHardBlock)
 	if !s.policyEmitsMetrics || taintShortCircuit {
 		s.recordPolicyMetric(ctx, decision.Kind, decision.Outcome, decision.Step)
 	}
@@ -2987,14 +2990,20 @@ func (s *Service) openOrGetSession(ctx context.Context, target Target, dec ports
 			// If another goroutine won the race and already installed a session,
 			// close our duplicate and return the winner.
 			if winner, exists := s.sessions[key]; exists && winner != nil {
-				s.bindBrowserAliasLocked(browserID, winner.ID())
+				purgeIDs := s.bindBrowserAliasLocked(browserID, winner.ID())
 				s.mu.Unlock()
+				for _, id := range purgeIDs {
+					s.snapshots.DeleteBrowser(id)
+				}
 				_ = sess.Close()
 				return winner, nil
 			}
 			s.sessions[key] = sess
-			s.bindBrowserAliasLocked(browserID, sess.ID())
+			purgeIDs := s.bindBrowserAliasLocked(browserID, sess.ID())
 			s.mu.Unlock()
+			for _, id := range purgeIDs {
+				s.snapshots.DeleteBrowser(id)
+			}
 			return sess, nil
 		}
 		lastErr = err
@@ -3017,53 +3026,83 @@ func (s *Service) bindBrowserAlias(targetID, concreteID string) {
 		return
 	}
 	cid = normalizeBrowserID(cid)
-	if tid == cid {
-		return
-	}
 	s.mu.Lock()
-	s.bindBrowserAliasLocked(tid, cid)
+	purgeIDs := s.bindBrowserAliasLocked(tid, cid)
 	s.mu.Unlock()
+	for _, id := range purgeIDs {
+		s.snapshots.DeleteBrowser(id)
+	}
 }
 
-func (s *Service) bindBrowserAliasLocked(targetID, concreteID string) {
+func (s *Service) bindBrowserAliasLocked(targetID, concreteID string) []string {
 	tid := normalizeBrowserID(targetID)
 	cid := strings.TrimSpace(concreteID)
 	if cid == "" {
-		return
+		return nil
 	}
 	cid = normalizeBrowserID(cid)
-	if tid == cid {
-		return
+
+	prevCID := s.activeSessionID[tid]
+	prevTID := s.sessionToTargetID[cid]
+	if prevCID == cid && prevTID == tid {
+		// Already cleanly bound 1-to-1 to this exact concrete session.
+		return nil
 	}
 
-	// Enforce strict 1-to-1 binding between targetID and its single active
-	// concrete sessionID so superseded/failover sessions never leak refs or
-	// cached PageInfo across different browser sessions.
-	prevCID, hadPrev := s.activeSessionID[tid]
-	if hadPrev && prevCID != "" && prevCID != cid {
+	var purgeIDs []string
+	addPurge := func(id string) {
+		if id == "" || id == cid {
+			return
+		}
+		if !slices.Contains(purgeIDs, id) {
+			purgeIDs = append(purgeIDs, id)
+		}
+	}
+
+	// Unbind any concrete session previously owned by tid.
+	if prevCID != "" && prevCID != cid {
 		if s.sessionToTargetID[prevCID] == tid {
 			delete(s.sessionToTargetID, prevCID)
 		}
-		delete(s.states, tid)
 	}
-	if prevTID, ok := s.sessionToTargetID[cid]; ok && prevTID != "" && prevTID != tid {
+
+	// Unbind any logical target that previously owned cid and purge its stale
+	// state and snapshot refs so prevTID cannot retain refs/PageInfo for cid.
+	if prevTID != "" && prevTID != tid {
 		if s.activeSessionID[prevTID] == cid {
 			delete(s.activeSessionID, prevTID)
 		}
+		delete(s.states, prevTID)
+		addPurge(prevTID)
 	}
 
+	// Record strict 1-to-1 concrete session ownership (including self-keyed
+	// tid == cid so any later rebinding to a different concrete session is
+	// always detected).
 	s.activeSessionID[tid] = cid
 	s.sessionToTargetID[cid] = tid
 
-	// Propagate existing cached state between the bound pair without carrying
-	// over state from any superseded concrete session.
-	tState := s.states[tid]
-	cState := s.states[cid]
-	if cState != nil && tState == nil {
-		s.states[tid] = cloneBrowserState(cState)
-	} else if tState != nil && cState == nil && !hadPrev {
-		s.states[cid] = cloneBrowserState(tState)
+	if tid == cid {
+		// If tid previously pointed to a different concrete session, purge any
+		// stale logical state/refs stored under tid before starting self-keyed.
+		if prevCID != "" && prevCID != cid {
+			delete(s.states, tid)
+			if !slices.Contains(purgeIDs, tid) {
+				purgeIDs = append(purgeIDs, tid)
+			}
+		}
+		return purgeIDs
 	}
+
+	// tid != cid: never clone potentially stale logical state from tid onto a
+	// newly bound concrete session cid, and purge any prior snapshot refs under
+	// tid; mirror authoritative state only from cid -> tid when present.
+	delete(s.states, tid)
+	addPurge(tid)
+	if cState := s.states[cid]; cState != nil {
+		s.states[tid] = cloneBrowserState(cState)
+	}
+	return purgeIDs
 }
 
 func cloneBrowserState(src *browserState) *browserState {

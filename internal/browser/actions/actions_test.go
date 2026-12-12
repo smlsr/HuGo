@@ -3330,3 +3330,234 @@ func TestBugbotRound2Fixes(t *testing.T) {
 		}
 	})
 }
+
+// --- Round-3 incremental Bugbot regression tests (2 surgical items) ---
+
+func TestBugbotRound3Fixes(t *testing.T) {
+	t.Run("1_TaintGuardHardBlockEmitsPolicyDecisionMetricOnce", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 50, 0, 0, time.UTC))
+
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() { _ = mp.Shutdown(context.Background()) }()
+		inst, err := telemetry.NewInstruments(mp.Meter(telemetry.InstrumentationName))
+		if err != nil {
+			t.Fatalf("telemetry.NewInstruments: %v", err)
+		}
+		providers := &telemetry.Providers{MeterProvider: mp, Instruments: inst}
+
+		tracker := taint.New()
+		if _, err := tracker.RecordToolResult(ctx, taint.ToolObservation{
+			AccountID: testAcctAcme,
+			BotID:     testBotAtlas,
+			RunID:     "run-taint-hb",
+			ToolName:  "browser_snapshot",
+			Source:    taint.SourceBrowser,
+			Untrusted: true,
+		}); err != nil {
+			t.Fatalf("tracker.RecordToolResult: %v", err)
+		}
+		eng := polengine.New(polengine.WithTelemetry(providers))
+		guard := taint.NewGuard(eng, tracker)
+
+		sess := newCRMFixtureSession("sess-taint-hb", ports.BrowserBackendPlaywrightMCP, "e3")
+		svc := actions.NewService(actions.Config{
+			Snapshots:    snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:       guard,
+			Audit:        actions.NewMemoryAuditRecorder(),
+			TaintTracker: tracker,
+			Telemetry:    providers,
+			Clock:        clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-taint-hb",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+
+		// Tainted Navigate to /api/v1/approvals/.../answer triggers taint.EvaluateTaintHardBlock
+		// (RuleID: "taint_hard_block:approval_answer", Reason: taint.ReasonHardBlock, Step: taint.StepTaint)
+		// BEFORE inner *policyengine.Engine.Decide runs.
+		_, navErr := svc.Navigate(ctx, tgt, actions.NavigateRequest{
+			URL: "https://hugo.localtest.me/api/v1/approvals/appr_1/answer",
+		})
+		if !errors.Is(navErr, actions.ErrPolicyDenied) {
+			t.Fatalf("tainted Navigate(approvals answer) = %v, want ErrPolicyDenied", navErr)
+		}
+
+		collectPoints := func() (int64, bool, bool) {
+			var rm metricdata.ResourceMetrics
+			if err := reader.Collect(ctx, &rm); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			var total int64
+			var sawTaintStep, sawDenyOutcome bool
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != telemetry.MetricPolicyDecisions {
+						continue
+					}
+					sum, ok := m.Data.(metricdata.Sum[int64])
+					if !ok {
+						t.Fatalf("unexpected metric data type %T", m.Data)
+					}
+					for _, dp := range sum.DataPoints {
+						total += dp.Value
+						if stepVal, ok := dp.Attributes.Value("step"); ok && stepVal.AsString() == taint.StepTaint {
+							sawTaintStep = true
+						}
+						if outVal, ok := dp.Attributes.Value("outcome"); ok && outVal.AsString() == string(ports.PolicyOutcomeDeny) {
+							sawDenyOutcome = true
+						}
+					}
+				}
+			}
+			return total, sawTaintStep, sawDenyOutcome
+		}
+
+		total, sawTaintStep, sawDenyOutcome := collectPoints()
+		if total != 1 || !sawTaintStep || !sawDenyOutcome {
+			t.Fatalf("after taint hard-block: total=%d sawTaintStep=%v sawDenyOutcome=%v, want (1, true, true)", total, sawTaintStep, sawDenyOutcome)
+		}
+
+		// A normal Navigate through the same *taint.Guard delegates to inner instrumented
+		// *policyengine.Engine and must increment total by exact +1 (no double-counting).
+		if _, err := svc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); err != nil {
+			t.Fatalf("allowed Navigate after taint hard-block: %v", err)
+		}
+		totalAfter, _, _ := collectPoints()
+		if totalAfter != 2 {
+			t.Fatalf("after allowed Navigate through *taint.Guard: total=%d, want exact 2", totalAfter)
+		}
+	})
+
+	t.Run("2_AliasRebindingPurgesSelfKeyedAndPrevTargetStateAndRefs", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 50, 0, 0, time.UTC))
+
+		router := &recordingRouter{
+			resolve: func(_ context.Context, _ ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{
+					BackendKind: ports.BrowserBackendPlaywrightMCP,
+					Tier:        ports.BrowserTierStateless,
+					Mode:        ports.BrowserRoutingModeAuto,
+				}, nil
+			},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Router:    router,
+			Clock:     clk,
+		})
+
+		// 2a. Self-keyed tid == sessSelf.ID() ("bot-self") switches to a replacement concrete session ("pw-replacement-2").
+		sessSelf := newCRMFixtureSession("bot-self", ports.BrowserBackendPlaywrightMCP, "e3")
+		sessSelf.currentURL = "https://old-self.acme.test/page"
+		tgtSelf := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-rebind-self",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      "bot-self",
+			BrowserSession: sessSelf,
+		}
+		snapSelf, err := actSvc.CaptureSnapshot(ctx, tgtSelf, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot(self-keyed): %v", err)
+		}
+		expSelf, ok := snapSelf.FindByRoleAndName("button", "Export CSV")
+		if !ok {
+			t.Fatalf("missing Export CSV in self-keyed snapshot")
+		}
+
+		// Now switch logical "bot-self" to replacement concrete session "pw-replacement-2".
+		sessReplacement := newCRMFixtureSession("pw-replacement-2", ports.BrowserBackendBrowserbaseMCP, "e9")
+		sessReplacement.currentURL = "https://fresh-replacement.acme.test/home"
+		tgtReplaced := tgtSelf
+		tgtReplaced.BrowserSession = sessReplacement
+
+		// Stale ref from self-keyed "bot-self" MUST NOT resolve on replacement session!
+		if _, err := actSvc.Click(ctx, tgtReplaced, actions.ClickRequest{Ref: expSelf.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Click(replacement session with self-keyed ref %q) = %v, want StaleRefError", expSelf.Ref, err)
+		}
+		if sessReplacement.clickCount.Load() != 0 {
+			t.Fatalf("replacement session clicked stale self-keyed ref! clickCount=%d", sessReplacement.clickCount.Load())
+		}
+		if live := actSvc.Snapshots().Refs("bot-self").LiveCount(); live != 0 {
+			t.Fatalf("self-keyed RefStore still has %d live refs after rebinding to replacement session", live)
+		}
+		// Router call for subsequent CaptureSnapshot on replacement session MUST NOT see old-self URL!
+		router.mu.Lock()
+		router.reqs = nil
+		router.mu.Unlock()
+		if _, err := actSvc.CaptureSnapshot(ctx, tgtReplaced, snapshot.Options{}); err != nil {
+			t.Fatalf("CaptureSnapshot(replacement): %v", err)
+		}
+		router.mu.Lock()
+		repReqs := slices.Clone(router.reqs)
+		router.mu.Unlock()
+		if len(repReqs) == 0 || repReqs[0].URL == "https://old-self.acme.test/page" {
+			t.Fatalf("stale self-keyed URL leaked onto replacement session: %+v", repReqs)
+		}
+
+		// 2b. Concrete session cid ("pw-shared-1") moves from prevTID ("bot-prev") to new tid ("bot-next").
+		sharedSess := newCRMFixtureSession("pw-shared-1", ports.BrowserBackendPlaywrightMCP, "e3")
+		sharedSess.currentURL = "https://shared-crm.acme.test/leads"
+		tgtPrev := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-rebind-move",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      "bot-prev",
+			BrowserSession: sharedSess,
+		}
+		snapPrev, err := actSvc.CaptureSnapshot(ctx, tgtPrev, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot(bot-prev): %v", err)
+		}
+		expPrev, ok := snapPrev.FindByRoleAndName("button", "Export CSV")
+		if !ok {
+			t.Fatalf("missing Export CSV in bot-prev snapshot")
+		}
+		// Also seed a ref directly under prevTID to confirm prevTID's own RefStore is purged on unbind.
+		prevBatch := actSvc.Snapshots().Refs("bot-prev").BeginSnapshot()
+		_ = prevBatch.Assign(snapshot.RefTarget{Role: "button", Name: "Legacy", BackendNodeID: 11})
+		prevBatch.Commit()
+
+		// Move concrete sharedSess from "bot-prev" to "bot-next".
+		tgtNext := tgtPrev
+		tgtNext.BrowserID = "bot-next"
+		if _, err := actSvc.CaptureSnapshot(ctx, tgtNext, snapshot.Options{}); err != nil {
+			t.Fatalf("CaptureSnapshot(bot-next): %v", err)
+		}
+
+		// prevTID ("bot-prev") MUST have zero live refs and zero stale cached URL!
+		if live := actSvc.Snapshots().Refs("bot-prev").LiveCount(); live != 0 {
+			t.Fatalf("unbound prevTID bot-prev still has %d live refs, want 0", live)
+		}
+		router.mu.Lock()
+		router.reqs = nil
+		router.mu.Unlock()
+		freshPrevSess := newCRMFixtureSession("pw-fresh-prev", ports.BrowserBackendPlaywrightMCP, "e5")
+		tgtPrevReused := tgtPrev
+		tgtPrevReused.BrowserSession = freshPrevSess
+		if _, err := actSvc.Click(ctx, tgtPrevReused, actions.ClickRequest{Ref: expPrev.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Click(unbound bot-prev with old ref) = %v, want StaleRefError", err)
+		}
+		router.mu.Lock()
+		prevReqs := slices.Clone(router.reqs)
+		router.mu.Unlock()
+		if len(prevReqs) == 0 || prevReqs[0].URL != "" {
+			t.Fatalf("unbound prevTID bot-prev leaked stale URL into router request: %+v", prevReqs)
+		}
+	})
+}
