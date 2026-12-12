@@ -343,6 +343,26 @@ components:
     RateRemaining:
       schema:
         type: integer
+    Link:
+      schema:
+        type: string
+      description: RFC 8288 pagination Link header (rel="next") when more items follow
+    CommandId:
+      schema:
+        type: string
+      description: Command ULID queued for offline bot delivery (HTTP 202)
+    RunId:
+      schema:
+        type: string
+      description: Run ULID created by sendMessage
+    MessageId:
+      schema:
+        type: string
+      description: Message ULID persisted by sendMessage
+    SelectionId:
+      schema:
+        type: string
+      description: Model selection receipt ULID pinned on the run or conversation (CR-010)
   responses:
     BadRequest:
       description: Bad request
@@ -399,6 +419,17 @@ components:
             title: Conflict
             status: 0
             code: conflict
+    Gone:
+      description: Staged prompt expired or already consumed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Gone
+            status: 410
+            code: stage_expired
     Validation:
       description: Validation failed
       content:
@@ -836,6 +867,10 @@ components:
         parent_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        active_selection:
+          type: object
+          additionalProperties: true
+          description: Optional per-conversation model selection override (CR-010).
         created_at:
           type: string
           format: date-time

@@ -1,0 +1,181 @@
+# Contract test cases for API-CONVERSATIONS (5 operations + CR-010 model selection overlay).
+ticket: API-CONVERSATIONS
+org: acme
+other_org: globex
+bot: atlas
+cases:
+- operationId: listConversations
+  method: GET
+  path: /api/v1/bots/{botId}/conversations
+  authz:
+    obj: conversation
+    act: read
+  allow:
+  - owner@acme.test
+  - admin@acme.test
+  - member@acme.test
+  - viewer@acme.test
+  - approver@acme.test
+  deny: []
+  cross_tenant:
+    persona: owner@globex.test
+    status: 404
+    code: not_found
+    audit_refusal: true
+    omit_target_name: true
+  expected_status: 200
+  covers:
+  - AC-1
+  - AC-3
+  - AC-4
+  - AC-5
+  - AC-6
+
+- operationId: createConversation
+  method: POST
+  path: /api/v1/bots/{botId}/conversations
+  authz:
+    obj: conversation
+    act: write
+  allow:
+  - owner@acme.test
+  - admin@acme.test
+  - member@acme.test
+  deny:
+  - persona: viewer@acme.test
+    status: 403
+    code: forbidden
+  - persona: approver@acme.test
+    status: 403
+    code: forbidden
+  cross_tenant:
+    persona: owner@globex.test
+    status: 404
+    code: not_found
+    audit_refusal: true
+    omit_target_name: true
+  validation_error:
+    body:
+      kind: invalid_kind
+    status: 422
+    code: validation_failed
+    pointer: /kind
+  offline_queue:
+    status: 202
+    command_kind: conversation.create
+    header: X-Hugo-Command-Id
+  model_selection_cr010:
+    inline_selection_persists_active_selection: true
+    staged_replay_status: 410
+    staged_expired_status: 410
+  expected_status: 200
+  covers:
+  - AC-1
+  - AC-2
+  - AC-3
+  - AC-5
+
+- operationId: getConversation
+  method: GET
+  path: /api/v1/conversations/{conversationId}
+  authz:
+    obj: conversation
+    act: read
+  allow:
+  - owner@acme.test
+  - admin@acme.test
+  - member@acme.test
+  - viewer@acme.test
+  - approver@acme.test
+  deny: []
+  cross_tenant:
+    persona: owner@globex.test
+    status: 404
+    code: not_found
+    audit_refusal: true
+    omit_target_name: true
+  expected_status: 200
+  covers:
+  - AC-1
+  - AC-3
+  - AC-4
+  - AC-5
+
+- operationId: listMessages
+  method: GET
+  path: /api/v1/conversations/{conversationId}/messages
+  authz:
+    obj: conversation
+    act: read
+  allow:
+  - owner@acme.test
+  - admin@acme.test
+  - member@acme.test
+  - viewer@acme.test
+  - approver@acme.test
+  deny: []
+  cross_tenant:
+    persona: owner@globex.test
+    status: 404
+    code: not_found
+    audit_refusal: true
+    omit_target_name: true
+  expected_status: 200
+  covers:
+  - AC-1
+  - AC-3
+  - AC-4
+  - AC-5
+
+- operationId: sendMessage
+  method: POST
+  path: /api/v1/conversations/{conversationId}/messages
+  authz:
+    obj: conversation
+    act: write
+  allow:
+  - owner@acme.test
+  - admin@acme.test
+  - member@acme.test
+  deny:
+  - persona: viewer@acme.test
+    status: 403
+    code: forbidden
+  - persona: approver@acme.test
+    status: 403
+    code: forbidden
+  cross_tenant:
+    persona: owner@globex.test
+    status: 404
+    code: not_found
+    audit_refusal: true
+    omit_target_name: true
+  validation_error:
+    body:
+      blocks: []
+    status: 422
+    code: validation_failed
+    pointer: /blocks
+  offline_queue:
+    status: 202
+    command_kind: conversation.send_message
+    header: X-Hugo-Command-Id
+  model_selection_cr010:
+    staged_zero_reupload: true
+    pins_run_fields:
+    - resolved_model
+    - reasoning_effort
+    - selection_id
+    staged_replay_status: 410
+    staged_replay_code: stage_already_consumed
+    staged_expired_status: 410
+    staged_expired_code: stage_expired
+    policy_violation_status: 403
+    policy_violation_code: model_policy_violation
+  expected_status: 200
+  covers:
+  - AC-1
+  - AC-2
+  - AC-3
+  - AC-5
+  - AC-7

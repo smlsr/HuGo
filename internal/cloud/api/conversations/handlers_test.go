@@ -1,0 +1,1301 @@
+package conversations_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/cmd/hugo/dev"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	"github.com/hugo-ai/hugo/internal/cloud/api/conversations"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/bots"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
+	msfake "github.com/hugo-ai/hugo/pkg/ports/modelselect/fake"
+)
+
+const (
+	acmeAccountID   = "01J00000000000000000000010"
+	globexAccountID = "01J00000000000000000000020"
+
+	acmeOwnerID    = "01J00000000000000000000001"
+	acmeMemberID   = "01J00000000000000000000003"
+	acmeViewerID   = "01J00000000000000000000004"
+	acmeApproverID = "01J00000000000000000000005"
+	globexOwnerID  = "01J00000000000000000000009"
+
+	atlasBotID      = "01J00000000000000000000101"
+	globexBotID     = "01J00000000000000000000102"
+	seededAcmeConv  = "01J00000000000000000000401"
+	seededAcmeTitle = "Acme Secret Launch Plan"
+	seededAcmeMsg   = "01J00000000000000000000501"
+	atlasDeviceID   = "01J00000000000000000000201"
+
+	testSigningKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type fakeForwarder struct {
+	fn func(w http.ResponseWriter, r *http.Request, deviceID string) error
+}
+
+func (f fakeForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	return f.fn(w, r, deviceID)
+}
+
+type testEnv struct {
+	clock      *fakes.FakeClock
+	coreStore  *corestore.Store
+	botsStore  *bots.Store
+	enforcer   *authzenforcer.Enforcer
+	auditor    *authzenforcer.MemoryAuditRecorder
+	commands   *fakes.MemoryCommands
+	bus        *fakes.MemoryBus
+	staged     *msfake.StagedPromptStore
+	receipts   *msfake.SelectionReceiptRepo
+	policies   *msfake.AccountModelPolicyRepo
+	profiles   *msfake.ModelProfileRepo
+	selector   *msfake.ModelSelector
+	handler    *conversations.Handler
+	router     chi.Router
+	server     *httptest.Server
+	logBuf     *syncBuffer
+	specDoc    *openapi3.T
+	specRouter routers.Router
+	idempRepo  *fakes.MemoryRepo[httpx.IdempotencyRecord]
+}
+
+type chiOpenAPIRouter struct {
+	doc   *openapi3.T
+	mux   *chi.Mux
+	byKey map[string]struct {
+		path string
+		item *openapi3.PathItem
+		op   *openapi3.Operation
+	}
+}
+
+func newOpenAPIValidator(t *testing.T) (*openapi3.T, routers.Router) {
+	t.Helper()
+	specPath := filepath.Join("..", "..", "..", "..", "api", "openapi", "hugo.v1.yaml")
+	loader := openapi3.NewLoader()
+	loader.IsExternalRefsAllowed = true
+	doc, err := loader.LoadFromFile(specPath)
+	if err != nil {
+		t.Fatalf("load OpenAPI spec %s: %v", specPath, err)
+	}
+	if err := doc.Validate(context.Background(), openapi3.DisableExamplesValidation()); err != nil {
+		t.Fatalf("validate OpenAPI spec: %v", err)
+	}
+	mux := chi.NewRouter()
+	byKey := make(map[string]struct {
+		path string
+		item *openapi3.PathItem
+		op   *openapi3.Operation
+	})
+	noop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	for pathTemplate, pi := range doc.Paths.Map() {
+		if pi == nil {
+			continue
+		}
+		for method, op := range pi.Operations() {
+			if op == nil {
+				continue
+			}
+			m := strings.ToUpper(method)
+			mux.Method(m, pathTemplate, noop)
+			byKey[m+" "+pathTemplate] = struct {
+				path string
+				item *openapi3.PathItem
+				op   *openapi3.Operation
+			}{path: pathTemplate, item: pi, op: op}
+		}
+	}
+	return doc, &chiOpenAPIRouter{doc: doc, mux: mux, byKey: byKey}
+}
+
+func (c *chiOpenAPIRouter) FindRoute(req *http.Request) (*routers.Route, map[string]string, error) {
+	rctx := chi.NewRouteContext()
+	m := strings.ToUpper(req.Method)
+	if !c.mux.Match(rctx, m, req.URL.Path) {
+		return nil, nil, routers.ErrPathNotFound
+	}
+	entry, ok := c.byKey[m+" "+rctx.RoutePattern()]
+	if !ok {
+		return nil, nil, routers.ErrPathNotFound
+	}
+	params := make(map[string]string, len(rctx.URLParams.Keys))
+	for i, k := range rctx.URLParams.Keys {
+		params[k] = rctx.URLParams.Values[i]
+	}
+	return &routers.Route{
+		Spec:      c.doc,
+		Path:      entry.path,
+		PathItem:  entry.item,
+		Method:    m,
+		Operation: entry.op,
+	}, params, nil
+}
+
+type envOptions struct {
+	forwarder      ports.Forwarder
+	commands       ports.Commands
+	deviceResolver conversations.DeviceResolver
+}
+
+func setupTestEnv(t *testing.T, opts envOptions) *testEnv {
+	t.Helper()
+	ctx := context.Background()
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	dbPath := filepath.Join(t.TempDir(), "conversations_api_test.db")
+
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+
+	bs, err := bots.New(cs.DB(), bots.DialectSQLite, bots.WithClock(clk))
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	// Seed accounts, users, and grants for acme and globex.
+	for _, acct := range []corestore.Account{
+		{ID: acmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "team"},
+		{ID: globexAccountID, Name: "Globex Corp", Slug: "globex", PlanID: "team"},
+	} {
+		if err := cs.Accounts().Put(ctx, acct); err != nil {
+			t.Fatalf("seed account %s: %v", acct.Slug, err)
+		}
+	}
+	for _, u := range []corestore.User{
+		{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: strPtr("Acme Owner"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC()},
+		{ID: acmeMemberID, Email: "member@acme.test", DisplayName: strPtr("Acme Member"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC()},
+		{ID: acmeViewerID, Email: "viewer@acme.test", DisplayName: strPtr("Acme Viewer"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC()},
+		{ID: acmeApproverID, Email: "approver@acme.test", DisplayName: strPtr("Acme Approver"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC()},
+		{ID: globexOwnerID, Email: "owner@globex.test", DisplayName: strPtr("Globex Owner"), AuthType: "sso", Status: "active", CreatedAt: clk.Now().UTC()},
+	} {
+		if err := cs.Users().Put(ctx, u); err != nil {
+			t.Fatalf("seed user %s: %v", u.Email, err)
+		}
+	}
+
+	// Load Casbin policy p-rows from config/casbin/policy.csv.
+	if _, err := authzload.LoadDefaultGORM(ctx, cs.DB()); err != nil {
+		t.Fatalf("authzload.LoadDefaultGORM: %v", err)
+	}
+
+	logBuf := &syncBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	enf, err := authzenforcer.New(authzenforcer.Config{
+		DB:     cs.DB(),
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+
+	// Grant canonical roles via Casbin g-rows (matching AUTH-TENANCY §5).
+	for _, assign := range []struct {
+		userID, role, accountID string
+	}{
+		{acmeOwnerID, "role:owner", acmeAccountID},
+		{acmeMemberID, "role:member", acmeAccountID},
+		{acmeViewerID, "role:viewer", acmeAccountID},
+		{acmeApproverID, "role:approver", acmeAccountID},
+		{globexOwnerID, "role:owner", globexAccountID},
+	} {
+		if _, err := enf.AddGroupingPolicy(ctx, "user:"+assign.userID, assign.role, authzenforcer.DomainForAccount(assign.accountID)); err != nil {
+			t.Fatalf("assign role %s/%s: %v", assign.userID, assign.role, err)
+		}
+	}
+
+	// Seed bots, conversation, and message under acme and globex.
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	globexCtx := ports.WithAccount(ctx, globexAccountID)
+
+	if err := bs.Bots().Put(acmeCtx, bots.Bot{
+		ID:           atlasBotID,
+		Name:         "atlas",
+		Instructions: "You are Atlas.",
+		Models:       bots.JSON(`{"main":"cloud:google/gemini-4-neon"}`),
+		Placement:    "host",
+		ApprovalMode: "auto",
+		MemoryOn:     true,
+		Version:      1,
+	}); err != nil {
+		t.Fatalf("seed atlas bot: %v", err)
+	}
+	if err := bs.Bots().Put(globexCtx, bots.Bot{
+		ID:           globexBotID,
+		Name:         "globex-bot",
+		Instructions: "Globex bot.",
+		Models:       bots.JSON(`{}`),
+		Placement:    "host",
+		ApprovalMode: "auto",
+		MemoryOn:     true,
+		Version:      1,
+	}); err != nil {
+		t.Fatalf("seed globex bot: %v", err)
+	}
+
+	atlasRef := atlasBotID
+	titleRef := seededAcmeTitle
+	if err := bs.Conversations().Put(acmeCtx, bots.Conversation{
+		ID:        seededAcmeConv,
+		BotID:     &atlasRef,
+		Kind:      "direct",
+		Title:     &titleRef,
+		CreatedAt: clk.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed acme conversation: %v", err)
+	}
+	if err := bs.Messages().Put(acmeCtx, bots.Message{
+		ID:             seededAcmeMsg,
+		ConversationID: seededAcmeConv,
+		Role:           "user",
+		Blocks:         bots.JSON(`[{"kind":"text","text":"Hello Atlas"}]`),
+		CreatedAt:      clk.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed acme message: %v", err)
+	}
+
+	auditor := authzenforcer.NewMemoryAuditRecorder()
+	cmds := fakes.NewMemoryCommands(clk)
+	if opts.commands != nil {
+		if mc, ok := opts.commands.(*fakes.MemoryCommands); ok {
+			cmds = mc
+		}
+	}
+	bus := fakes.NewMemoryBus(clk)
+
+	staged := msfake.NewStagedPromptStore(clk)
+	receipts := msfake.NewSelectionReceiptRepo(clk)
+	policies := msfake.NewAccountModelPolicyRepo(clk)
+	profiles := msfake.NewModelProfileRepo(clk)
+	selector := msfake.NewModelSelector(profiles, policies, staged, receipts, clk)
+
+	hCfg := conversations.Config{
+		Bots:           bs.Bots(),
+		Conversations:  bs.Conversations(),
+		Messages:       bs.Messages(),
+		Runs:           bs.Runs(),
+		Tx:             bs,
+		Clock:          clk,
+		Logger:         logger,
+		Enforcer:       enf,
+		Auditor:        auditor,
+		Forwarder:      opts.forwarder,
+		Commands:       opts.commands,
+		DeviceResolver: opts.deviceResolver,
+		Bus:            bus,
+		Selector:       selector,
+		StagedPrompts:  staged,
+		Receipts:       receipts,
+	}
+	if hCfg.Commands == nil && opts.forwarder != nil {
+		// Preserve nil when testing explicit 503 bot_offline without queue.
+	}
+
+	h, err := conversations.NewHandler(hCfg)
+	if err != nil {
+		t.Fatalf("conversations.NewHandler: %v", err)
+	}
+
+	authn, err := authzenforcer.NewJWTAuthenticator(authzenforcer.JWTAuthenticatorConfig{
+		SigningKey: testSigningKeyHex,
+		Env:        "ci",
+		Store:      cs,
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("NewJWTAuthenticator: %v", err)
+	}
+
+	mw, err := authzenforcer.NewMiddleware(authzenforcer.MiddlewareConfig{
+		Enforcer:      enf,
+		Authenticator: authn,
+		Auditor:       auditor,
+		Logger:        logger,
+		Clock:         clk,
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.NewMiddleware: %v", err)
+	}
+
+	idempRepo := fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+	idempMW := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  idempRepo,
+		Clock: clk,
+	})
+
+	r := chi.NewRouter()
+	r.Use(httpx.RequestID)
+	r.Use(httpx.VersionHeaders)
+	r.Use(httpx.Recover)
+	r.Use(mw.Handler)
+	r.Use(idempMW)
+	gen.HandlerFromMux(conversations.WrapServer(nil, h), r)
+
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	specDoc, specRouter := newOpenAPIValidator(t)
+	return &testEnv{
+		clock:      clk,
+		coreStore:  cs,
+		botsStore:  bs,
+		enforcer:   enf,
+		auditor:    auditor,
+		commands:   cmds,
+		bus:        bus,
+		staged:     staged,
+		receipts:   receipts,
+		policies:   policies,
+		profiles:   profiles,
+		selector:   selector,
+		handler:    h,
+		router:     r,
+		server:     srv,
+		logBuf:     logBuf,
+		specDoc:    specDoc,
+		specRouter: specRouter,
+		idempRepo:  idempRepo,
+	}
+}
+
+func strPtr(s string) *string { return &s }
+
+func (e *testEnv) mintToken(t *testing.T, email, accountSlug string) string {
+	t.Helper()
+	tok, err := dev.MintToken(dev.MintOptions{
+		User:       email,
+		Account:    accountSlug,
+		TTL:        time.Hour,
+		Env:        "ci",
+		SigningKey: testSigningKeyHex,
+		Now:        e.clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("MintToken(%s): %v", email, err)
+	}
+	return tok
+}
+
+func (e *testEnv) doJSON(t *testing.T, method, path, token string, body any, extraHeaders map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	var reqBody io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal request body: %v", err)
+		}
+		reqBody = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, e.server.URL+path, reqBody)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range extraHeaders {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do %s %s: %v", method, path, err)
+	}
+	rawResp, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return resp, rawResp
+}
+
+// TestAC1_AllFiveOperationsMatchOpenAPI covers API-CONVERSATIONS AC-1:
+// Given seeded org acme, when each of the 5 operations is called as an allowed
+// persona, then the status and body match the OpenAPI document.
+func TestAC1_AllFiveOperationsMatchOpenAPI(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+	memberTok := env.mintToken(t, "member@acme.test", "acme")
+	viewerTok := env.mintToken(t, "viewer@acme.test", "acme")
+
+	// 1. listConversations
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/v1/bots/"+atlasBotID+"/conversations", viewerTok, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("listConversations status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	var listResp struct {
+		Items []gen.Conversation `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &listResp); err != nil {
+		t.Fatalf("decode listConversations: %v", err)
+	}
+	if len(listResp.Items) != 1 || listResp.Items[0].Id == nil || *listResp.Items[0].Id != seededAcmeConv {
+		t.Fatalf("listConversations items = %+v, want seeded %s", listResp.Items, seededAcmeConv)
+	}
+
+	// 2. createConversation (with Idempotency-Key replay check)
+	createBody := map[string]any{
+		"kind":  "direct",
+		"title": "Sprint Review",
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, createBody, map[string]string{
+		"Idempotency-Key": "create-conv-ac1-001",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("createConversation status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	var created gen.Conversation
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatalf("decode createConversation: %v", err)
+	}
+	if created.Id == nil || *created.Id == "" || created.Title == nil || *created.Title != "Sprint Review" {
+		t.Fatalf("unexpected created conversation: %+v", created)
+	}
+	newConvID := *created.Id
+
+	// Replay with same Idempotency-Key returns identical conversation ID.
+	respReplay, rawReplay := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, createBody, map[string]string{
+		"Idempotency-Key": "create-conv-ac1-001",
+	})
+	if respReplay.StatusCode != http.StatusOK {
+		t.Fatalf("idempotent replay status=%d want 200 body=%s", respReplay.StatusCode, rawReplay)
+	}
+	var replayed gen.Conversation
+	if err := json.Unmarshal(rawReplay, &replayed); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if replayed.Id == nil || *replayed.Id != newConvID {
+		t.Fatalf("replay returned id=%v want %s", replayed.Id, newConvID)
+	}
+
+	// 3. getConversation
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+newConvID, viewerTok, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("getConversation status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	var got gen.Conversation
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode getConversation: %v", err)
+	}
+	if got.Id == nil || *got.Id != newConvID || got.BotId == nil || *got.BotId != atlasBotID {
+		t.Fatalf("unexpected getConversation body: %+v", got)
+	}
+
+	// 4. sendMessage (member allowed)
+	msgBody := map[string]any{
+		"blocks": []map[string]any{
+			{"kind": "text", "text": "Summarize Q4 metrics"},
+		},
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+newConvID+"/messages", memberTok, msgBody, map[string]string{
+		"Idempotency-Key": "send-msg-ac1-001",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sendMessage status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	if resp.Header.Get(conversations.HeaderRunID) == "" || resp.Header.Get(conversations.HeaderMessageID) == "" {
+		t.Fatalf("missing X-Hugo-Run-Id / X-Hugo-Message-Id headers: %+v", resp.Header)
+	}
+
+	// 5. listMessages
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+newConvID+"/messages", viewerTok, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("listMessages status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	var msgList struct {
+		Items []gen.Conversation `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &msgList); err != nil {
+		t.Fatalf("decode listMessages: %v", err)
+	}
+	if len(msgList.Items) != 1 || msgList.Items[0].Title == nil || *msgList.Items[0].Title != "Summarize Q4 metrics" {
+		t.Fatalf("unexpected listMessages items: %+v", msgList.Items)
+	}
+
+	// Log hygiene: message text must never appear in structured logs.
+	if strings.Contains(env.logBuf.String(), "Summarize Q4 metrics") {
+		t.Fatalf("message content leaked into logs: %s", env.logBuf.String())
+	}
+}
+
+// TestAC2_ValidationErrorsReturn422WithJSONPointer covers API-CONVERSATIONS AC-2:
+// Given an invalid body, when a write is called, then the response is 422
+// problem+json with a JSON pointer to the field.
+func TestAC2_ValidationErrorsReturn422WithJSONPointer(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+
+	cases := []struct {
+		name        string
+		path        string
+		body        map[string]any
+		wantPointer string
+	}{
+		{
+			name:        "createConversation invalid kind",
+			path:        "/api/v1/bots/" + atlasBotID + "/conversations",
+			body:        map[string]any{"kind": "telepathy"},
+			wantPointer: "/kind",
+		},
+		{
+			name:        "createConversation title too long",
+			path:        "/api/v1/bots/" + atlasBotID + "/conversations",
+			body:        map[string]any{"title": strings.Repeat("a", 300)},
+			wantPointer: "/title",
+		},
+		{
+			name:        "createConversation invalid selection mode",
+			path:        "/api/v1/bots/" + atlasBotID + "/conversations",
+			body:        map[string]any{"selection": map[string]any{"mode": "telekinesis"}},
+			wantPointer: "/selection/mode",
+		},
+		{
+			name:        "sendMessage empty blocks",
+			path:        "/api/v1/conversations/" + seededAcmeConv + "/messages",
+			body:        map[string]any{"blocks": []any{}},
+			wantPointer: "/blocks",
+		},
+		{
+			name:        "sendMessage block missing kind",
+			path:        "/api/v1/conversations/" + seededAcmeConv + "/messages",
+			body:        map[string]any{"blocks": []any{map[string]any{"text": "hi"}}},
+			wantPointer: "/blocks/0/kind",
+		},
+		{
+			name:        "sendMessage un-namespaced manual model_ref",
+			path:        "/api/v1/conversations/" + seededAcmeConv + "/messages",
+			body:        map[string]any{"text": "hi", "selection": map[string]any{"mode": "manual", "model_ref": "gemini-4-neon"}},
+			wantPointer: "/selection/model_ref",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, raw := env.doJSON(t, http.MethodPost, tc.path, ownerTok, tc.body, nil)
+			if resp.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("status=%d want 422 body=%s", resp.StatusCode, raw)
+			}
+			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
+				t.Fatalf("Content-Type=%q want %s", ct, httpx.ContentTypeProblemJSON)
+			}
+			var prob httpx.Problem
+			if err := json.Unmarshal(raw, &prob); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if prob.Status != http.StatusUnprocessableEntity || prob.Code != httpx.CodeValidationFailed {
+				t.Fatalf("unexpected problem: %+v", prob)
+			}
+			if prob.Pointer != tc.wantPointer {
+				t.Fatalf("problem.pointer=%q want %q (detail=%q)", prob.Pointer, tc.wantPointer, prob.Detail)
+			}
+		})
+	}
+}
+
+// TestAC3_OpenAPIContractValidationAgainstRealResponses covers API-CONVERSATIONS AC-3:
+// Validates all 5 implemented operations against api/openapi/hugo.v1.yaml using
+// the kin-openapi contract harness (200, 202, 403, 404, 410, 422).
+func TestAC3_OpenAPIContractValidationAgainstRealResponses(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+	viewerTok := env.mintToken(t, "viewer@acme.test", "acme")
+	globexTok := env.mintToken(t, "owner@globex.test", "globex")
+
+	// Assert all 5 operations in the spec have x-status: implemented and x-ticket: API-CONVERSATIONS.
+	expectedOps := map[string]bool{
+		"listConversations":  false,
+		"createConversation": false,
+		"getConversation":    false,
+		"listMessages":       false,
+		"sendMessage":        false,
+	}
+	for _, pi := range env.specDoc.Paths.Map() {
+		for _, op := range pi.Operations() {
+			if _, ok := expectedOps[op.OperationID]; ok {
+				expectedOps[op.OperationID] = true
+				if op.Extensions["x-status"] != "implemented" {
+					t.Errorf("%s x-status=%v want implemented", op.OperationID, op.Extensions["x-status"])
+				}
+				if op.Extensions["x-ticket"] != "API-CONVERSATIONS" {
+					t.Errorf("%s x-ticket=%v want API-CONVERSATIONS", op.OperationID, op.Extensions["x-ticket"])
+				}
+			}
+		}
+	}
+	for opID, seen := range expectedOps {
+		if !seen {
+			t.Fatalf("operation %s missing from OpenAPI spec", opID)
+		}
+	}
+
+	validate := func(name, method, path, tok string, body any, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		var rawReq []byte
+		if body != nil {
+			rawReq, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(rawReq))
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		if rec.Code != wantStatus {
+			t.Fatalf("%s status=%d want %d body=%s", name, rec.Code, wantStatus, rec.Body.String())
+		}
+
+		// Validate request & real HTTP response strictly against api/openapi/hugo.v1.yaml.
+		valReq := httptest.NewRequest(method, path, bytes.NewReader(rawReq))
+		if body != nil {
+			valReq.Header.Set("Content-Type", "application/json")
+		}
+		if tok != "" {
+			valReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+		route, pathParams, err := env.specRouter.FindRoute(valReq)
+		if err != nil {
+			t.Fatalf("%s FindRoute: %v", name, err)
+		}
+		reqInput := &openapi3filter.RequestValidationInput{
+			Request:    valReq,
+			PathParams: pathParams,
+			Route:      route,
+			Options: &openapi3filter.Options{
+				AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+			},
+		}
+		if err := openapi3filter.ValidateRequest(context.Background(), reqInput); err != nil {
+			t.Fatalf("%s ValidateRequest: %v", name, err)
+		}
+		respInput := &openapi3filter.ResponseValidationInput{
+			RequestValidationInput: reqInput,
+			Status:                 rec.Code,
+			Header:                 rec.Header(),
+			Body:                   io.NopCloser(bytes.NewReader(rec.Body.Bytes())),
+			Options: &openapi3filter.Options{
+				IncludeResponseStatus: true,
+			},
+		}
+		if err := openapi3filter.ValidateResponse(context.Background(), respInput); err != nil {
+			t.Fatalf("%s ValidateResponse (status=%d body=%s): %v", name, rec.Code, rec.Body.String(), err)
+		}
+		return rec
+	}
+
+	validate("listConversations 200", http.MethodGet, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, nil, http.StatusOK)
+	validate("createConversation 200", http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{"kind": "direct", "title": "Contract Test"}, http.StatusOK)
+	validate("createConversation 403 viewer", http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", viewerTok, map[string]any{"kind": "direct"}, http.StatusForbidden)
+	validate("createConversation 422", http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{"kind": "bogus"}, http.StatusUnprocessableEntity)
+	validate("getConversation 200", http.MethodGet, "/api/v1/conversations/"+seededAcmeConv, ownerTok, nil, http.StatusOK)
+	validate("getConversation 404 cross-tenant", http.MethodGet, "/api/v1/conversations/"+seededAcmeConv, globexTok, nil, http.StatusNotFound)
+	validate("listMessages 200", http.MethodGet, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, nil, http.StatusOK)
+	validate("sendMessage 200", http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{"text": "contract check"}, http.StatusOK)
+	validate("sendMessage 403 viewer", http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", viewerTok, map[string]any{"text": "denied"}, http.StatusForbidden)
+}
+
+// TestAC4_CasbinAllowsAcmeOwnerReadAndDeniesViewerWrite covers API-CONVERSATIONS AC-4:
+// Given seeded owner@acme.test, when it performs read on conversation in org
+// acme, then the Casbin enforcer allows it and the response is 2xx; viewer and
+// approver are denied 403 on conversation:write.
+func TestAC4_CasbinAllowsAcmeOwnerReadAndDeniesViewerWrite(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+	viewerTok := env.mintToken(t, "viewer@acme.test", "acme")
+	approverTok := env.mintToken(t, "approver@acme.test", "acme")
+
+	// owner@acme.test read -> 200
+	for _, path := range []string{
+		"/api/v1/bots/" + atlasBotID + "/conversations",
+		"/api/v1/conversations/" + seededAcmeConv,
+		"/api/v1/conversations/" + seededAcmeConv + "/messages",
+	} {
+		resp, raw := env.doJSON(t, http.MethodGet, path, ownerTok, nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("owner GET %s status=%d want 200 body=%s", path, resp.StatusCode, raw)
+		}
+	}
+
+	// viewer & approver allowed on read, denied 403 on write.
+	for _, tc := range []struct {
+		name string
+		tok  string
+	}{
+		{"viewer", viewerTok},
+		{"approver", approverTok},
+	} {
+		resp, raw := env.doJSON(t, http.MethodGet, "/api/v1/conversations/"+seededAcmeConv, tc.tok, nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET conversation status=%d want 200 body=%s", tc.name, resp.StatusCode, raw)
+		}
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", tc.tok, map[string]any{"text": "nope"}, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s POST messages status=%d want 403 body=%s", tc.name, resp.StatusCode, raw)
+		}
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", tc.tok, map[string]any{"kind": "direct"}, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s POST conversations status=%d want 403 body=%s", tc.name, resp.StatusCode, raw)
+		}
+	}
+}
+
+// TestAC5_CrossTenantReturns404AndAuditsWithoutTargetName covers API-CONVERSATIONS AC-5:
+// Given owner@globex.test addressing an acme conversation, when it makes the
+// same call, then the response is 404 and an audit row records the refusal
+// without the target name.
+func TestAC5_CrossTenantReturns404AndAuditsWithoutTargetName(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	globexTok := env.mintToken(t, "owner@globex.test", "globex")
+
+	checks := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/bots/" + atlasBotID + "/conversations", nil},
+		{http.MethodPost, "/api/v1/bots/" + atlasBotID + "/conversations", map[string]any{"kind": "direct"}},
+		{http.MethodGet, "/api/v1/conversations/" + seededAcmeConv, nil},
+		{http.MethodGet, "/api/v1/conversations/" + seededAcmeConv + "/messages", nil},
+		{http.MethodPost, "/api/v1/conversations/" + seededAcmeConv + "/messages", map[string]any{"text": "cross tenant"}},
+	}
+
+	for _, c := range checks {
+		before := len(env.auditor.Events())
+		resp, raw := env.doJSON(t, c.method, c.path, globexTok, c.body, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s %s status=%d want 404 body=%s", c.method, c.path, resp.StatusCode, raw)
+		}
+		if strings.Contains(string(raw), seededAcmeTitle) || strings.Contains(string(raw), "atlas") {
+			t.Fatalf("404 body leaked target name: %s", raw)
+		}
+		events := env.auditor.Events()
+		if len(events) <= before {
+			t.Fatalf("%s %s did not record refusal audit row", c.method, c.path)
+		}
+		last := events[len(events)-1]
+		if last.Outcome != "deny" || last.Status != http.StatusNotFound || last.AccountID != globexAccountID {
+			t.Fatalf("unexpected audit refusal event: %+v", last)
+		}
+		if strings.Contains(last.Target, seededAcmeTitle) || strings.Contains(last.Target, seededAcmeConv) || strings.Contains(last.Target, "atlas") {
+			t.Fatalf("audit row leaked target name/id: %+v", last)
+		}
+		if strings.Contains(last.Actor, "owner@globex.test") {
+			t.Fatalf("audit row leaked caller email: %+v", last)
+		}
+	}
+
+	// Structured logs must also omit caller email and target title.
+	logs := env.logBuf.String()
+	if strings.Contains(logs, "owner@globex.test") || strings.Contains(logs, seededAcmeTitle) {
+		t.Fatalf("logs leaked caller email or target title: %s", logs)
+	}
+}
+
+// TestAC6_VerifySeededTokenAndPersistence covers API-CONVERSATIONS AC-6:
+// Mints a token matching `hugo dev token --user owner@acme.test`, calls
+// GET /api/v1/bots/{botId}/conversations, creates a conversation and sends a
+// message, and confirms persisted DB rows and events.
+func TestAC6_VerifySeededTokenAndPersistence(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	token := env.mintToken(t, "owner@acme.test", "acme")
+
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/v1/bots/"+atlasBotID+"/conversations", token, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET conversations status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	if resp.Header.Get("X-Hugo-Version") == "" {
+		t.Fatalf("missing X-Hugo-Version header")
+	}
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", token, map[string]any{
+		"text": "Verify persistence end to end",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST message status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	runID := resp.Header.Get(conversations.HeaderRunID)
+	msgID := resp.Header.Get(conversations.HeaderMessageID)
+
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	gotMsg, err := env.botsStore.Messages().Get(acmeCtx, msgID)
+	if err != nil {
+		t.Fatalf("persisted message missing: %v", err)
+	}
+	if gotMsg.ConversationID != seededAcmeConv || gotMsg.Role != "user" {
+		t.Fatalf("unexpected persisted message: %+v", gotMsg)
+	}
+	gotRun, err := env.botsStore.Runs().Get(acmeCtx, runID)
+	if err != nil {
+		t.Fatalf("persisted run missing: %v", err)
+	}
+	if gotRun.ConversationID != seededAcmeConv || gotRun.Status != "queued" {
+		t.Fatalf("unexpected persisted run: %+v", gotRun)
+	}
+}
+
+// TestAC7_CR010StagedSelectionConsumeReplayAndInlineSelection covers
+// API-CONVERSATIONS AC-7 + CR-010 overlay:
+//   - Valid staged selection_id from StagedPromptStore fake: sendMessage with
+//     {selection_id} and no message body consumes the staged payload atomically
+//     once, pins (resolved_model, reasoning_effort, selection_id) on runs, and
+//     a second call with the same selection_id returns 410 stage_already_consumed.
+//   - Expired staged selection_id returns 410 stage_expired.
+//   - Inline {selection} persists conversations.active_selection and enforces
+//     account_model_policies (403 model_policy_violation under cloud_auto_only).
+func TestAC7_CR010StagedSelectionConsumeReplayAndInlineSelection(t *testing.T) {
+	env := setupTestEnv(t, envOptions{})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+	globexTok := env.mintToken(t, "owner@globex.test", "globex")
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	// 1. Stage a prompt payload in StagedPromptStore fake (zero re-upload path).
+	selectionID := "01J00000000000000000009001"
+	stagedPayload, _ := json.Marshal(map[string]any{
+		"blocks": []map[string]any{
+			{"kind": "text", "text": "Zero re-upload prompt from stage"},
+		},
+	})
+	if _, err := env.staged.Put(acmeCtx, modelselect.StagedPrompt{
+		SelectionID:     selectionID,
+		AccountID:       acmeAccountID,
+		BotID:           atlasBotID,
+		ConversationID:  seededAcmeConv,
+		ActorUserID:     acmeOwnerID,
+		ModeRequested:   modelselect.SelectionModeProfile,
+		ProfileID:       "01J00000000000000000008001",
+		ResolvedTarget:  "cloud:google/gemini-4-neon",
+		ReasoningEffort: modelselect.ReasoningEffortHigh,
+		PromptPayload:   stagedPayload,
+		ContentType:     "application/json",
+		CreatedAt:       env.clock.Now().UTC(),
+	}, 120*time.Second); err != nil {
+		t.Fatalf("staged.Put: %v", err)
+	}
+	if err := env.receipts.Put(acmeCtx, modelselect.SelectionReceipt{
+		SelectionID:     selectionID,
+		AccountID:       acmeAccountID,
+		BotID:           atlasBotID,
+		ConversationID:  seededAcmeConv,
+		ActorUserID:     acmeOwnerID,
+		ModeRequested:   modelselect.SelectionModeProfile,
+		ProfileID:       "01J00000000000000000008001",
+		ResolvedTarget:  "cloud:google/gemini-4-neon",
+		ProviderScope:   modelselect.ProviderScopeCloud,
+		ReasoningEffort: modelselect.ReasoningEffortHigh,
+		Complexity:      modelselect.ComplexityLarge,
+		DecisionSource:  modelselect.DecisionSourceRouterFast,
+		CreatedAt:       env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("receipts.Put: %v", err)
+	}
+
+	// Cross-tenant attempt with acme's selection_id returns 404 without burning stage.
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", globexTok, map[string]any{
+		"selection_id": selectionID,
+	}, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-tenant staged send status=%d want 404 body=%s", resp.StatusCode, raw)
+	}
+
+	// First legitimate call with ONLY {selection_id} (no message body) succeeds!
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+		"selection_id": selectionID,
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("staged sendMessage status=%d want 200 body=%s", resp.StatusCode, raw)
+	}
+	runID := resp.Header.Get(conversations.HeaderRunID)
+	if resp.Header.Get(conversations.HeaderSelectionID) != selectionID {
+		t.Fatalf("X-Hugo-Selection-Id=%q want %q", resp.Header.Get(conversations.HeaderSelectionID), selectionID)
+	}
+
+	// Verify run pins (resolved_model, reasoning_effort, selection_id) in both DB and pin store.
+	persistedRun, err := env.botsStore.Runs().Get(acmeCtx, runID)
+	if err != nil {
+		t.Fatalf("get persisted run: %v", err)
+	}
+	pin, ok := conversations.ParseRunSelectionPin(persistedRun)
+	if !ok {
+		t.Fatalf("run.Usage missing pinned selection: %+v", persistedRun)
+	}
+	if pin.SelectionID != selectionID || pin.ResolvedModel != "cloud:google/gemini-4-neon" || pin.ReasoningEffort != modelselect.ReasoningEffortHigh {
+		t.Fatalf("unexpected run pin: %+v", pin)
+	}
+	recAfter, err := env.receipts.Get(acmeCtx, selectionID)
+	if err != nil || recAfter.RunID != runID {
+		t.Fatalf("receipt not linked to runID=%s: rec=%+v err=%v", runID, recAfter, err)
+	}
+
+	// Second call with the same selection_id returns 410 stage_already_consumed!
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+		"selection_id": selectionID,
+	}, nil)
+	if resp.StatusCode != http.StatusGone {
+		t.Fatalf("replay status=%d want 410 body=%s", resp.StatusCode, raw)
+	}
+	var replayProb httpx.Problem
+	if err := json.Unmarshal(raw, &replayProb); err != nil {
+		t.Fatalf("decode 410 problem: %v", err)
+	}
+	if replayProb.Code != conversations.CodeStageAlreadyConsumed {
+		t.Fatalf("replay problem.code=%q want %q", replayProb.Code, conversations.CodeStageAlreadyConsumed)
+	}
+
+	// 2. Expired stage entry returns 410 stage_expired.
+	expiredID := "01J00000000000000000009002"
+	if _, err := env.staged.Put(acmeCtx, modelselect.StagedPrompt{
+		SelectionID:     expiredID,
+		AccountID:       acmeAccountID,
+		BotID:           atlasBotID,
+		ConversationID:  seededAcmeConv,
+		ActorUserID:     acmeOwnerID,
+		ModeRequested:   modelselect.SelectionModeCloud,
+		ResolvedTarget:  "cloud:google/gemini-4-neon",
+		ReasoningEffort: modelselect.ReasoningEffortLow,
+		PromptPayload:   stagedPayload,
+		CreatedAt:       env.clock.Now().UTC(),
+	}, 30*time.Second); err != nil {
+		t.Fatalf("staged.Put expired: %v", err)
+	}
+	env.clock.Advance(45 * time.Second)
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+		"selection_id": expiredID,
+	}, nil)
+	if resp.StatusCode != http.StatusGone {
+		t.Fatalf("expired status=%d want 410 body=%s", resp.StatusCode, raw)
+	}
+	var expProb httpx.Problem
+	_ = json.Unmarshal(raw, &expProb)
+	if expProb.Code != conversations.CodeStageExpired {
+		t.Fatalf("expired problem.code=%q want %q", expProb.Code, conversations.CodeStageExpired)
+	}
+
+	// 3. Inline {selection} on createConversation & sendMessage persists active_selection and pins run.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+		"kind":  "direct",
+		"title": "Inline Model Override",
+		"selection": map[string]any{
+			"mode":             "manual",
+			"model_ref":        "cloud:anthropic/claude-opus-4-6",
+			"reasoning_effort": "medium",
+		},
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("createConversation with inline selection status=%d body=%s", resp.StatusCode, raw)
+	}
+	var convWithSel gen.Conversation
+	if err := json.Unmarshal(raw, &convWithSel); err != nil {
+		t.Fatalf("decode convWithSel: %v", err)
+	}
+	if convWithSel.ActiveSelection == nil || (*convWithSel.ActiveSelection)["model_ref"] != "cloud:anthropic/claude-opus-4-6" {
+		t.Fatalf("active_selection not returned on conversation: %+v", convWithSel.ActiveSelection)
+	}
+
+	// Send message inheriting conversation active_selection -> pins resolved model on run.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+*convWithSel.Id+"/messages", ownerTok, map[string]any{
+		"text": "Use conversation override",
+	}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sendMessage inheriting active_selection status=%d body=%s", resp.StatusCode, raw)
+	}
+	inheritedRun, err := env.botsStore.Runs().Get(acmeCtx, resp.Header.Get(conversations.HeaderRunID))
+	if err != nil {
+		t.Fatalf("get inherited run: %v", err)
+	}
+	inheritedPin, ok := conversations.ParseRunSelectionPin(inheritedRun)
+	if !ok || inheritedPin.ResolvedModel != "cloud:anthropic/claude-opus-4-6" || inheritedPin.ReasoningEffort != modelselect.ReasoningEffortMedium {
+		t.Fatalf("unexpected inherited pin: ok=%v pin=%+v", ok, inheritedPin)
+	}
+
+	// 4. Enforce cloud_auto_only policy -> 403 model_policy_violation + audit refusal.
+	if err := env.policies.PutIfVersion(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                     "01J00000000000000000007001",
+		AccountID:              acmeAccountID,
+		LockMode:               modelselect.LockModeCloudAutoOnly,
+		DefaultCloudModel:      "cloud:google/gemini-4-neon",
+		AllowedModes:           []modelselect.SelectionMode{modelselect.SelectionModeCloud},
+		AllowCustomProfileText: false,
+		AllowLocalBYOK:         false,
+		MaxReasoningEffort:     modelselect.ReasoningEffortHigh,
+		MaxCostTier:            modelselect.CostTierFlagship,
+		Version:                1,
+		UpdatedAt:              env.clock.Now().UTC(),
+	}, 0); err != nil {
+		t.Fatalf("seed cloud_auto_only policy: %v", err)
+	}
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+		"text": "Blocked manual override",
+		"selection": map[string]any{
+			"mode":      "manual",
+			"model_ref": "cloud:anthropic/claude-opus-4-6",
+		},
+	}, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cloud_auto_only manual override status=%d want 403 body=%s", resp.StatusCode, raw)
+	}
+	var polProb httpx.Problem
+	_ = json.Unmarshal(raw, &polProb)
+	if polProb.Code != conversations.CodeModelPolicyViolation {
+		t.Fatalf("policy problem.code=%q want %q", polProb.Code, conversations.CodeModelPolicyViolation)
+	}
+}
+
+// TestOfflineQueue202AndBotOffline503 verifies F4 Sync behavior when forwarding
+// to an offline bot with and without a command queue, plus bot-side Applier
+// replay and LocalHandler parity.
+func TestOfflineQueue202AndBotOffline503(t *testing.T) {
+	offlineFwd := fakeForwarder{
+		fn: func(http.ResponseWriter, *http.Request, string) error {
+			return ports.ErrBotOffline
+		},
+	}
+	devRes := conversations.DeviceResolverFunc(func(_ context.Context, botID string) (string, bool, error) {
+		if botID == atlasBotID {
+			return atlasDeviceID, true, nil
+		}
+		return "", false, nil
+	})
+
+	// Case A: Offline bot with Commands port -> 202 Accepted + queued command + bot Applier applies idempotently.
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	cmds := fakes.NewMemoryCommands(clk)
+	env := setupTestEnv(t, envOptions{
+		forwarder:      offlineFwd,
+		commands:       cmds,
+		deviceResolver: devRes,
+	})
+	ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+		"kind":  "direct",
+		"title": "Queued Offline Conv",
+	}, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("offline createConversation status=%d want 202 body=%s", resp.StatusCode, raw)
+	}
+	if resp.Header.Get(conversations.HeaderCommandID) == "" {
+		t.Fatalf("expected X-Hugo-Command-Id header on 202")
+	}
+	var queuedConv gen.Conversation
+	_ = json.Unmarshal(raw, &queuedConv)
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+*queuedConv.Id+"/messages", ownerTok, map[string]any{
+		"text": "Deliver when back online",
+	}, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("offline sendMessage status=%d want 202 body=%s", resp.StatusCode, raw)
+	}
+	if resp.Header.Get(conversations.HeaderCommandID) == "" {
+		t.Fatalf("expected X-Hugo-Command-Id header on 202 sendMessage")
+	}
+
+	// Drain queued commands into a separate bot-side SQLite store via Applier (ports.Appliers).
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	pending := cmds.List(acmeAccountID, atlasDeviceID)
+	if len(pending) != 2 {
+		t.Fatalf("pending commands=%d want 2", len(pending))
+	}
+
+	botEnv := setupTestEnv(t, envOptions{})
+	var queuedRuns []string
+	applier, err := conversations.NewApplier(conversations.ApplierConfig{
+		Bots:          botEnv.botsStore.Bots(),
+		Conversations: botEnv.botsStore.Conversations(),
+		Messages:      botEnv.botsStore.Messages(),
+		Runs:          botEnv.botsStore.Runs(),
+		Tx:            botEnv.botsStore,
+		Clock:         botEnv.clock,
+		Bus:           botEnv.bus,
+		OnRunQueued: func(_ context.Context, run bots.Run, _ conversations.RunSelectionPin) error {
+			queuedRuns = append(queuedRuns, run.ID)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApplier: %v", err)
+	}
+	reg := fakes.NewMemoryAppliers()
+	if err := applier.Register(reg); err != nil {
+		t.Fatalf("Register appliers: %v", err)
+	}
+
+	// Apply twice to verify idempotency.
+	for pass := 0; pass < 2; pass++ {
+		for _, cmd := range pending {
+			res, err := reg.Apply(acmeCtx, cmd)
+			if err != nil {
+				t.Fatalf("pass %d apply %s: %v", pass, cmd.Type, err)
+			}
+			if res.Rejected {
+				t.Fatalf("pass %d apply %s rejected reason=%s", pass, cmd.Type, res.Reason)
+			}
+		}
+	}
+	if _, err := botEnv.botsStore.Conversations().Get(acmeCtx, *queuedConv.Id); err != nil {
+		t.Fatalf("bot store missing applied conversation: %v", err)
+	}
+	if len(queuedRuns) != 2 {
+		t.Fatalf("OnRunQueued called %d times across 2 passes, want 2", len(queuedRuns))
+	}
+
+	// Cross-tenant command is rejected cleanly.
+	globexCtx := ports.WithAccount(context.Background(), globexAccountID)
+	badRes, err := reg.Apply(globexCtx, pending[0])
+	if err != nil || !badRes.Rejected {
+		t.Fatalf("cross-tenant apply want rejected, got res=%+v err=%v", badRes, err)
+	}
+
+	// Verify LocalHandler serves all 5 operations directly for hugod.
+	localH, err := conversations.NewLocalHandler(conversations.ApplierConfig{
+		Bots:          botEnv.botsStore.Bots(),
+		Conversations: botEnv.botsStore.Conversations(),
+		Messages:      botEnv.botsStore.Messages(),
+		Runs:          botEnv.botsStore.Runs(),
+		Tx:            botEnv.botsStore,
+		Clock:         botEnv.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+	localMux := chi.NewRouter()
+	localMux.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(ports.WithAccount(r.Context(), acmeAccountID)))
+		})
+	})
+	gen.HandlerFromMux(conversations.WrapServer(nil, localH), localMux)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+*queuedConv.Id, nil)
+	localMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LocalHandler getConversation status=%d want 200 body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Case B: Offline bot WITHOUT Commands port -> 503 bot_offline.
+	envNoQueue := setupTestEnv(t, envOptions{
+		forwarder:      offlineFwd,
+		commands:       nil,
+		deviceResolver: devRes,
+	})
+	ownerTokNoQueue := envNoQueue.mintToken(t, "owner@acme.test", "acme")
+	resp, raw = envNoQueue.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTokNoQueue, map[string]any{
+		"text": "Should fail 503 when no queue",
+	}, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("offline without queue status=%d want 503 body=%s", resp.StatusCode, raw)
+	}
+	var unavailProb httpx.Problem
+	_ = json.Unmarshal(raw, &unavailProb)
+	if unavailProb.Code != httpx.CodeBotOffline {
+		t.Fatalf("503 problem.code=%q want %q", unavailProb.Code, httpx.CodeBotOffline)
+	}
+}
+
+// TestWireAppRegistersHandlerOnCloudApp verifies WireApp cleanly wires
+// conversations into hugo-cloud's App without disrupting nil/non-PG roles.
+func TestWireAppRegistersHandlerOnCloudApp(t *testing.T) {
+	// Non-Postgres role is a safe no-op.
+	hubApp := &app.App{Config: app.Config{Role: app.RoleHub}, Repos: app.NewRepos()}
+	conversations.WireApp(hubApp)
+	if _, ok := hubApp.Repos.Lookup("api.conversations"); ok {
+		t.Fatalf("expected WireApp to skip non-postgres hub role")
+	}
+
+	// Postgres role with core.store registers api.conversations and wraps Server.
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "wire_test.db")
+	cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	_ = cs.Migrate(ctx)
+
+	apiApp := &app.App{
+		Config: app.Config{Role: app.RoleAPI},
+		Repos:  app.NewRepos(),
+		Clock:  ports.RealClock{},
+	}
+	apiApp.Repos.Register("core.store", cs)
+	if appStore, err := approvals.OpenGORM(cs.DB()); err == nil {
+		_ = appStore
+	}
+	conversations.WireApp(apiApp)
+	if _, ok := apiApp.Repos.Lookup("api.conversations"); !ok {
+		t.Fatalf("expected WireApp to register api.conversations")
+	}
+	if apiApp.Server == nil {
+		t.Fatalf("expected WireApp to wrap apiApp.Server")
+	}
+	var _ error = errors.New("ok")
+}

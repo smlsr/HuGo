@@ -534,10 +534,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List conversations */
+        /**
+         * List conversations
+         * @description Lists conversations belonging to a bot in the caller's tenant account with cursor pagination and RFC 8288 Link headers.
+         */
         get: operations["listConversations"];
         put?: never;
-        /** Create conversation */
+        /**
+         * Create conversation
+         * @description Creates a new conversation for a bot in the caller's tenant account. Supports optional `kind` (`direct`, `channel`, `thread`, `routine`), `title`, `channel_id`, `parent_id`, and CR-010 model selection (`selection` inline override or `selection_id` staged reference). Queues a command and returns `202` when a host-placed bot is offline and command queueing is active.
+         */
         post: operations["createConversation"];
         delete?: never;
         options?: never;
@@ -552,7 +558,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get conversation */
+        /**
+         * Get conversation
+         * @description Fetches one conversation by ULID within the caller's tenant account. Cross-tenant IDs return 404 without leaking existence.
+         */
         get: operations["getConversation"];
         put?: never;
         post?: never;
@@ -569,10 +578,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List messages */
+        /**
+         * List messages
+         * @description Lists persisted messages in a conversation in chronological order with cursor pagination and RFC 8288 Link headers.
+         */
         get: operations["listMessages"];
         put?: never;
-        /** Send message */
+        /**
+         * Send message
+         * @description Persists a user message and queued run on a conversation, forwarding to the active bot or queueing a command (`202`) when offline. Supports either inline message payload (`blocks` or `text`/`content`, optional CR-010 `selection` override) OR CR-010 `{selection_id}` alone to consume a staged encrypted prompt payload with zero re-upload (`410 stage_expired` / `410 stage_already_consumed` on expiry or replay).
+         */
         post: operations["sendMessage"];
         delete?: never;
         options?: never;
@@ -2468,6 +2483,10 @@ export interface components {
             kind?: string;
             title?: string;
             parent_id?: string;
+            /** @description Optional per-conversation model selection override (CR-010). */
+            active_selection?: {
+                [key: string]: unknown;
+            };
             /** Format: date-time */
             created_at?: string;
         };
@@ -2799,6 +2818,23 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description Staged prompt expired or already consumed */
+        Gone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Gone",
+                 *       "status": 410,
+                 *       "code": "stage_expired"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description Validation failed */
         Validation: {
             headers: {
@@ -2878,6 +2914,16 @@ export interface components {
         /** @description 5-part version of the build that served the request */
         Version: string;
         RateRemaining: number;
+        /** @description RFC 8288 pagination Link header (rel="next") when more items follow */
+        Link: string;
+        /** @description Command ULID queued for offline bot delivery (HTTP 202) */
+        CommandId: string;
+        /** @description Run ULID created by sendMessage */
+        RunId: string;
+        /** @description Message ULID persisted by sendMessage */
+        MessageId: string;
+        /** @description Model selection receipt ULID pinned on the run or conversation (CR-010) */
+        SelectionId: string;
     };
     pathItems: never;
 }
@@ -4385,6 +4431,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Bot ULID owned by the caller's account. */
                 botId: string;
             };
             cookie?: never;
@@ -4396,12 +4443,21 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    Link: components["headers"]["Link"];
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000401",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "direct",
+                     *           "title": "Q4 Planning",
+                     *           "created_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -4428,13 +4484,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID owned by the caller's account. */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Conversation creation payload (`kind`, `title`, `channel_id`, `parent_id`, optional CR-010 `selection` or `selection_id`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "kind": "direct",
+                 *       "title": "Q4 Planning",
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -4446,10 +4513,45 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "active_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            /** @description Accepted (queued for offline bot delivery) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Command-Id": components["headers"]["CommandId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -4458,6 +4560,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -4469,6 +4572,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
@@ -4483,7 +4587,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -4506,6 +4618,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
@@ -4517,12 +4630,22 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    Link: components["headers"]["Link"];
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000501",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "user",
+                     *           "title": "Summarize Q4 metrics",
+                     *           "parent_id": "01J00000000000000000000401",
+                     *           "created_at": "2026-12-10T12:01:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -4549,13 +4672,28 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
         };
+        /** @description Message submission payload (`blocks` or `text`/`content`, optional `origin`, `parent_run`, and CR-010 `selection`) OR `{selection_id}` referencing a pre-staged prompt. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "blocks": [
+                 *         {
+                 *           "kind": "text",
+                 *           "text": "Summarize Q4 metrics"
+                 *         }
+                 *       ],
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -4567,10 +4705,45 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            /** @description Accepted (queued for offline bot delivery) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Command-Id": components["headers"]["CommandId"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -4579,6 +4752,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
