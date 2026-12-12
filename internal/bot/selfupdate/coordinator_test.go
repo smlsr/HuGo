@@ -1,0 +1,581 @@
+package selfupdate_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/selfupdate"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
+)
+
+func signReleaseManifest(t *testing.T, priv ed25519.PrivateKey, keyID string, m selfupdate.ReleaseManifest) selfupdate.SignedManifest {
+	t.Helper()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	sig := ed25519.Sign(priv, raw)
+	return selfupdate.SignedManifest{
+		KeyID:        keyID,
+		ManifestJSON: raw,
+		Signature:    base64.StdEncoding.EncodeToString(sig),
+	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// TestAC1_PollerEmitsClientUpdateRequired verifies hugod's policy poller
+// fetches GET /api/v1/client/version-policy?platform=hugod with
+// X-Hugo-Client-Version and X-Hugo-Platform, emits client.update.required on
+// ports.Bus when outdated (and on HTTP 426), and deduplicates unchanged polls.
+func TestAC1_PollerEmitsClientUpdateRequired(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	var (
+		mu             sync.Mutex
+		policyStatus   = http.StatusOK
+		minVersion     = "0.1.0"
+		recVersion     = "0.1.0"
+		forceUpdate    = false
+		seenVerHeader  string
+		seenPlatHeader string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		st := policyStatus
+		minV := minVersion
+		recV := recVersion
+		fu := forceUpdate
+		seenVerHeader = r.Header.Get(selfupdate.HeaderClientVersion)
+		seenPlatHeader = r.Header.Get(selfupdate.HeaderClientPlatform)
+		mu.Unlock()
+
+		if r.URL.Path != "/api/v1/client/version-policy" || r.URL.Query().Get("platform") != "hugod" {
+			http.NotFound(w, r)
+			return
+		}
+		if st == http.StatusUpgradeRequired {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":                  "HUGO_FORCE_UPDATE_REQUIRED",
+				"min_supported_version": minV,
+				"recommended_version":   recV,
+				"update_url":            "https://hugo.localtest.me/update/hugod",
+				"message":               "HTTP 426 forced update",
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(prodcap.ClientVersionPolicy{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: minV,
+			RecommendedVersion:  recV,
+			ForceUpdate:         fu,
+			UpdateURL:           "https://hugo.localtest.me/update/hugod",
+			ReleaseNotesURL:     "https://hugo.localtest.me/releases/" + recV,
+			Message:             "Mandatory hugod update",
+			UpdatedBy:           "operator@hugo.test",
+			UpdatedAt:           clk.Now(),
+		})
+	}))
+	defer srv.Close()
+
+	sub, err := bus.Subscribe(ctx, selfupdate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	var callbackCount atomic.Int32
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0.5.abcdef123",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     t.TempDir(),
+		PolicyFetcher:  &selfupdate.HTTPPolicyFetcher{BaseURL: srv.URL},
+		Bus:            bus,
+		Clock:          clk,
+		OnUpdateRequired: func(_ context.Context, _ selfupdate.ClientUpdateRequiredEvent) {
+			callbackCount.Add(1)
+		},
+	})
+
+	// 1. Initial poll: compliant -> no event emitted.
+	res, err := coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce(compliant): %v", err)
+	}
+	if res.Evaluation.Status != prodcap.VersionOK || res.EventEmitted {
+		t.Fatalf("compliant poll = %+v, want VersionOK & EventEmitted=false", res)
+	}
+	mu.Lock()
+	gotVer, gotPlat := seenVerHeader, seenPlatHeader
+	mu.Unlock()
+	if gotVer != "0.1.0.5.abcdef123" || gotPlat != "hugod" {
+		t.Fatalf("headers = (%q, %q), want (0.1.0.5.abcdef123, hugod)", gotVer, gotPlat)
+	}
+
+	// 2. Operator raises min_supported_version to 0.2.0 -> emits client.update.required.
+	mu.Lock()
+	minVersion = "0.2.0"
+	recVersion = "0.2.1"
+	forceUpdate = true
+	mu.Unlock()
+
+	res, err = coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce(outdated): %v", err)
+	}
+	if !res.EventEmitted || res.Evaluation.Status != prodcap.VersionUpdateRequired {
+		t.Fatalf("outdated poll = %+v, want VersionUpdateRequired & EventEmitted=true", res)
+	}
+	if callbackCount.Load() != 1 {
+		t.Fatalf("OnUpdateRequired count = %d, want 1", callbackCount.Load())
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var evt selfupdate.ClientUpdateRequiredEvent
+		if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		if evt.Type != selfupdate.EventTypeClientUpdateRequired ||
+			evt.Data.Platform != prodcap.PlatformHugod ||
+			evt.Data.CurrentVersion != "0.1.0.5.abcdef123" ||
+			evt.Data.MinSupportedVersion != "0.2.0" {
+			t.Fatalf("unexpected client.update.required payload: %+v", evt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for client.update.required bus message")
+	}
+
+	// 3. Repeat poll with identical policy deduplicates event emission.
+	res, err = coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce(repeat): %v", err)
+	}
+	if res.EventEmitted {
+		t.Fatal("expected repeat poll with identical policy to deduplicate client.update.required")
+	}
+
+	// 4. Direct HTTP 426 from policy endpoint with higher min version emits again.
+	mu.Lock()
+	policyStatus = http.StatusUpgradeRequired
+	minVersion = "0.3.0"
+	recVersion = "0.3.0"
+	mu.Unlock()
+
+	res, err = coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce(426): %v", err)
+	}
+	if !res.EventEmitted || res.Evaluation.MinSupportedVersion != "0.3.0" {
+		t.Fatalf("426 poll = %+v, want EventEmitted=true min=0.3.0", res)
+	}
+}
+
+// TestAC2_BackgroundLoopWithFakeClock verifies Coordinator.Run polls
+// periodically using ports.Clock and stops cleanly on context cancellation.
+func TestAC2_BackgroundLoopWithFakeClock(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+	var polls atomic.Int32
+	fetcher := policyFetcherFunc(func(_ context.Context, plat prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+		polls.Add(1)
+		return prodcap.ClientVersionPolicy{
+			Platform:            plat,
+			MinSupportedVersion: "0.1.0",
+			RecommendedVersion:  "0.1.0",
+			UpdateURL:           "https://hugo.localtest.me/update/hugod",
+		}, nil
+	})
+
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0",
+		PollInterval:   30 * time.Second,
+		PolicyFetcher:  fetcher,
+		Clock:          clk,
+	})
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- coord.Run(runCtx)
+	}()
+
+	waitForCount(t, &polls, 1, 2*time.Second)
+	clk.Advance(30 * time.Second)
+	waitForCount(t, &polls, 2, 2*time.Second)
+	clk.Advance(30 * time.Second)
+	waitForCount(t, &polls, 3, 2*time.Second)
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not exit promptly after context cancel")
+	}
+}
+
+// TestAC3_AtomicSignedStagingAndTamperRejection verifies Ed25519 signature
+// verification, SHA-256 verification, size bounds, URL security, atomic
+// staging on disk, and rejection of tampered/oversized/insecure inputs.
+func TestAC3_AtomicSignedStagingAndTamperRejection(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey(wrong): %v", err)
+	}
+
+	payload := []byte("#!/bin/sh\necho hugod-0.2.0\n")
+	payloadHash := sha256Hex(payload)
+
+	artifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hugod-0.2.0":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		case "/hugod-corrupt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("corrupted-bytes"))
+		case "/hugod-huge":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(bytes.Repeat([]byte("A"), 2048))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer artifactSrv.Close()
+
+	stagingDir := t.TempDir()
+	stagedSub, err := bus.Subscribe(ctx, selfupdate.BusTopicUpdateStaged)
+	if err != nil {
+		t.Fatalf("subscribe staged: %v", err)
+	}
+	defer func() { _ = stagedSub.Unsubscribe() }()
+
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		StagingDir:        stagingDir,
+		MaxArtifactBytes:  1024,
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"rel-k1": pub}},
+		Bus:               bus,
+		Clock:             clk,
+	})
+
+	// 1. Tampered / wrong signing key rejected BEFORE download.
+	badSig := signReleaseManifest(t, wrongPriv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artifactSrv.URL + "/hugod-0.2.0",
+		SHA256:    payloadHash,
+		SizeBytes: int64(len(payload)),
+	})
+	if _, err := coord.StageUpdate(ctx, badSig); !errors.Is(err, selfupdate.ErrInvalidSignature) {
+		t.Fatalf("wrong key err = %v, want ErrInvalidSignature", err)
+	}
+
+	// 2. SHA-256 mismatch rejected and temp file cleaned up.
+	corruptSigned := signReleaseManifest(t, priv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform: prodcap.PlatformHugod,
+		Version:  "0.2.0",
+		URL:      artifactSrv.URL + "/hugod-corrupt",
+		SHA256:   payloadHash,
+	})
+	if _, err := coord.StageUpdate(ctx, corruptSigned); !errors.Is(err, selfupdate.ErrChecksumMismatch) {
+		t.Fatalf("corrupt checksum err = %v, want ErrChecksumMismatch", err)
+	}
+	tmpEntries, _ := os.ReadDir(filepath.Join(stagingDir, ".tmp"))
+	if len(tmpEntries) != 0 {
+		t.Fatalf("expected .tmp to be empty after checksum failure, found %d files", len(tmpEntries))
+	}
+
+	// 3. Oversized artifact rejected.
+	hugeSigned := signReleaseManifest(t, priv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform: prodcap.PlatformHugod,
+		Version:  "0.2.0",
+		URL:      artifactSrv.URL + "/hugod-huge",
+		SHA256:   sha256Hex(bytes.Repeat([]byte("A"), 2048)),
+	})
+	if _, err := coord.StageUpdate(ctx, hugeSigned); !errors.Is(err, selfupdate.ErrArtifactTooLarge) {
+		t.Fatalf("oversized artifact err = %v, want ErrArtifactTooLarge", err)
+	}
+
+	// 4. Path traversal version rejected.
+	travSigned := signReleaseManifest(t, priv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform: prodcap.PlatformHugod,
+		Version:  "../0.2.0",
+		URL:      artifactSrv.URL + "/hugod-0.2.0",
+		SHA256:   payloadHash,
+	})
+	if _, err := coord.StageUpdate(ctx, travSigned); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("traversal version err = %v, want ErrInvalidInput", err)
+	}
+
+	// 5. Non-HTTPS remote URL rejected even when AllowLoopbackHTTP is true.
+	httpRemoteSigned := signReleaseManifest(t, priv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform: prodcap.PlatformHugod,
+		Version:  "0.2.0",
+		URL:      "http://downloads.example.test/hugod-0.2.0",
+		SHA256:   payloadHash,
+	})
+	if _, err := coord.StageUpdate(ctx, httpRemoteSigned); !errors.Is(err, selfupdate.ErrUnsafeArtifactURL) {
+		t.Fatalf("insecure remote URL err = %v, want ErrUnsafeArtifactURL", err)
+	}
+
+	// 6. Valid signed manifest stages atomically and notifies Desktop on Bus.
+	goodSigned := signReleaseManifest(t, priv, "rel-k1", selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artifactSrv.URL + "/hugod-0.2.0",
+		SHA256:    payloadHash,
+		SizeBytes: int64(len(payload)),
+	})
+	staged, err := coord.StageUpdate(ctx, goodSigned)
+	if err != nil {
+		t.Fatalf("StageUpdate(valid): %v", err)
+	}
+	if staged.Version != "0.2.0" || staged.SHA256 != payloadHash {
+		t.Fatalf("unexpected staged update: %+v", staged)
+	}
+	gotBytes, err := os.ReadFile(staged.BinaryPath)
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("staged binary content mismatch: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stagingDir, "current.json")); err != nil {
+		t.Fatalf("missing current.json pointer: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stagingDir, "lockstep.json")); err != nil {
+		t.Fatalf("missing lockstep.json state: %v", err)
+	}
+	if st := coord.Status(); st.State != selfupdate.StateStagedAwaitingDesktop {
+		t.Fatalf("coordinator state = %q, want %q", st.State, selfupdate.StateStagedAwaitingDesktop)
+	}
+	select {
+	case msg := <-stagedSub.Messages():
+		var s selfupdate.StagedUpdate
+		if err := json.Unmarshal(msg.Payload, &s); err != nil || s.Version != "0.2.0" {
+			t.Fatalf("unexpected selfupdate.staged bus payload: %s (%v)", string(msg.Payload), err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for selfupdate.staged bus event")
+	}
+}
+
+// TestAC4_DesktopLockstepHandoffAndRollback verifies Desktop + hugod lockstep
+// version parity, TOCTOU on-disk SHA-256 re-verification, handoff token
+// validation, restart hook invocation, and rollback.
+func TestAC4_DesktopLockstepHandoffAndRollback(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	payload := []byte("hugod-binary-0.2.0")
+	payloadHash := sha256Hex(payload)
+
+	artifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer artifactSrv.Close()
+
+	var restartedVersion string
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		StagingDir:        t.TempDir(),
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"k1": pub}},
+		Clock:             clk,
+		OnRestartRequested: func(_ context.Context, staged selfupdate.StagedUpdate) error {
+			restartedVersion = staged.Version
+			return nil
+		},
+	})
+
+	// No staged update yet -> ErrNoStagedUpdate.
+	if _, err := coord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{DesktopTargetVersion: "0.2.0"}); !errors.Is(err, selfupdate.ErrNoStagedUpdate) {
+		t.Fatalf("handoff before staging err = %v, want ErrNoStagedUpdate", err)
+	}
+
+	// Stage 0.2.0.
+	staged, err := coord.StageUpdate(ctx, signReleaseManifest(t, priv, "k1", selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artifactSrv.URL + "/bin",
+		SHA256:    payloadHash,
+		SizeBytes: int64(len(payload)),
+	}))
+	if err != nil {
+		t.Fatalf("StageUpdate: %v", err)
+	}
+
+	// Desktop version mismatch -> ErrVersionMismatch.
+	if _, err := coord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{DesktopTargetVersion: "0.2.1"}); !errors.Is(err, selfupdate.ErrVersionMismatch) {
+		t.Fatalf("mismatched desktop version err = %v, want ErrVersionMismatch", err)
+	}
+
+	// Matching Desktop target version (including 5-part HUGO build version matching 0.2.0.0) -> succeeds.
+	receipt, err := coord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{DesktopTargetVersion: "0.2.0.0.abcdef123"})
+	if err != nil {
+		t.Fatalf("PrepareDesktopLockstep: %v", err)
+	}
+	if receipt.TargetVersion != "0.2.0" || receipt.SHA256 != payloadHash || receipt.HandoffToken == "" {
+		t.Fatalf("unexpected lockstep receipt: %+v", receipt)
+	}
+	if st := coord.Status(); st.State != selfupdate.StateHandoffReady {
+		t.Fatalf("state = %q, want %q", st.State, selfupdate.StateHandoffReady)
+	}
+
+	// Invalid handoff token rejected.
+	if err := coord.ConfirmLockstepApply(ctx, "wrong-token"); !errors.Is(err, selfupdate.ErrInvalidHandoffToken) {
+		t.Fatalf("bad handoff token err = %v, want ErrInvalidHandoffToken", err)
+	}
+
+	// Valid handoff token triggers OnRestartRequested and transitions to StateRestarting.
+	if err := coord.ConfirmLockstepApply(ctx, receipt.HandoffToken); err != nil {
+		t.Fatalf("ConfirmLockstepApply: %v", err)
+	}
+	if restartedVersion != "0.2.0" {
+		t.Fatalf("restartedVersion = %q, want 0.2.0", restartedVersion)
+	}
+	if st := coord.Status(); st.State != selfupdate.StateRestarting {
+		t.Fatalf("state after apply = %q, want %q", st.State, selfupdate.StateRestarting)
+	}
+
+	// Rollback restores rolled_back cleanly.
+	if err := coord.Rollback(ctx, "desktop_installer_canceled"); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if st := coord.Status(); st.State != selfupdate.StateRolledBack {
+		t.Fatalf("state after rollback = %q, want %q", st.State, selfupdate.StateRolledBack)
+	}
+
+	// TOCTOU defense: tamper with staged binary on disk -> PrepareDesktopLockstep rejects with ErrChecksumMismatch!
+	if err := os.WriteFile(staged.BinaryPath, []byte("tampered"), 0o700); err != nil {
+		t.Fatalf("tamper file: %v", err)
+	}
+	if _, err := coord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{DesktopTargetVersion: "0.2.0"}); !errors.Is(err, selfupdate.ErrChecksumMismatch) {
+		t.Fatalf("tampered staged binary err = %v, want ErrChecksumMismatch", err)
+	}
+}
+
+// TestAC4_WireHugodLifecycle verifies selfupdate.Wire integrates cleanly with
+// internal/bot/app.App, polls on startup, emits client.update.required, and
+// shuts down cleanly via App.Close without leaking goroutines.
+func TestAC4_WireHugodLifecycle(t *testing.T) {
+	ctx := context.Background()
+	bus := fakes.NewMemoryBus(ports.RealClock{})
+	sub, err := bus.Subscribe(ctx, selfupdate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(prodcap.ClientVersionPolicy{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "9.9.9",
+			RecommendedVersion:  "9.9.9",
+			ForceUpdate:         true,
+			UpdateURL:           "https://hugo.localtest.me/update/hugod",
+			Message:             "Wire test update required",
+			UpdatedBy:           "operator@hugo.test",
+			UpdatedAt:           time.Now().UTC(),
+		})
+	}))
+	defer srv.Close()
+
+	secrets := fakes.NewMemorySecrets(map[string]string{
+		"env:HUGO_SELFUPDATE_URL":           srv.URL,
+		"env:HUGO_SELFUPDATE_POLL_INTERVAL": "1h",
+	})
+
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SkipSQLite:       true,
+		DisableTelemetry: true,
+		InstallToken:     "test-install-token",
+		Env:              "local",
+		Secrets:          secrets,
+		Bus:              bus,
+		Registrars:       []func(*botapp.App) error{selfupdate.Wire},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var evt selfupdate.ClientUpdateRequiredEvent
+		if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		if evt.Data.Platform != prodcap.PlatformHugod || evt.Data.MinSupportedVersion != "9.9.9" {
+			t.Fatalf("unexpected event: %+v", evt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wired hugod poller to emit client.update.required")
+	}
+
+	closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := a.Close(closeCtx); err != nil {
+		t.Fatalf("botapp.Close: %v", err)
+	}
+}
+
+type policyFetcherFunc func(ctx context.Context, platform prodcap.Platform, currentVersion string) (prodcap.ClientVersionPolicy, error)
+
+func (f policyFetcherFunc) FetchPolicy(ctx context.Context, platform prodcap.Platform, currentVersion string) (prodcap.ClientVersionPolicy, error) {
+	return f(ctx, platform, currentVersion)
+}
+
+func waitForCount(t *testing.T, counter *atomic.Int32, want int32, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if counter.Load() >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("counter = %d, want >= %d after %v", counter.Load(), want, timeout)
+}

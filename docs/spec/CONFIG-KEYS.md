@@ -74,8 +74,9 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 
 | Key | Purpose | Default (local/dev) | Owner ticket |
 | --- | --- | --- | --- |
-| `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` |
-| `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups | `30s` | `CAP-UPDATE-GATE` |
+| `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware (`internal/cloud/versiongate/`) | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` (shipped) |
+| `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups (immediate invalidation on operator PUT + bus fan-out) | `15s` | `CAP-UPDATE-GATE` (shipped) |
+| `HUGO_SELFUPDATE_URL` / `HUGO_SELFUPDATE_ENABLED` / `HUGO_SELFUPDATE_POLL_INTERVAL` / `HUGO_SELFUPDATE_PUBKEY` | Configure `hugod` background policy poller (`internal/bot/selfupdate/`) and Ed25519 release-manifest verification key | disabled (`5m` poll when enabled) | `CAP-UPDATE-GATE` (shipped) |
 | `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_DNS_ENABLED` | Enable DNS `TXT`/`SRV` (`_mcp`, `_poppy`, `_agent`) integration discovery | `true` | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_WELLKNOWN_TIMEOUT` | Hard timeout for `/.well-known` and `Link: rel="mcp"` probes | `5s` | `CAP-MCP-DISCOVERY` |

@@ -1,0 +1,931 @@
+package versiongate_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/go-chi/chi/v5"
+
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/versiongate"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/seed"
+	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	"github.com/hugo-ai/hugo/internal/telemetry"
+	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
+	prodcapfake "github.com/hugo-ai/hugo/pkg/ports/prodcap/fake"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+// countingPolicyStore wraps MemoryVersionPolicyStore to count GetPolicy calls
+// and optionally inject transient errors.
+type countingPolicyStore struct {
+	*prodcapfake.MemoryVersionPolicyStore
+	getCalls atomic.Int64
+	failNext atomic.Bool
+}
+
+func (s *countingPolicyStore) GetPolicy(ctx context.Context, platform prodcap.Platform) (prodcap.ClientVersionPolicy, error) {
+	s.getCalls.Add(1)
+	if s.failNext.Swap(false) {
+		return prodcap.ClientVersionPolicy{}, errors.New("transient db timeout")
+	}
+	return s.MemoryVersionPolicyStore.GetPolicy(ctx, platform)
+}
+
+// staticVerifier verifies a single device's Ed25519 signature over the tunnel
+// handshake transcript (nonce || device_id || server_name).
+type staticVerifier struct {
+	devices map[string]struct {
+		accountID string
+		pub       ed25519.PublicKey
+	}
+}
+
+func (v *staticVerifier) Verify(_ context.Context, nonce []byte, deviceID, serverName string, sig []byte) (authdevices.VerifiedDevice, error) {
+	d, ok := v.devices[deviceID]
+	if !ok {
+		return authdevices.VerifiedDevice{}, ports.ErrNotFound
+	}
+	var transcript []byte
+	transcript = append(transcript, nonce...)
+	transcript = append(transcript, []byte(deviceID)...)
+	transcript = append(transcript, []byte(serverName)...)
+	if !ed25519.Verify(d.pub, transcript, sig) {
+		return authdevices.VerifiedDevice{}, errors.New("bad signature")
+	}
+	return authdevices.VerifiedDevice{
+		DeviceID:  deviceID,
+		AccountID: d.accountID,
+		Name:      "test-device",
+		Kind:      "web",
+	}, nil
+}
+
+func dialTunnelWS(t *testing.T, wsURL string, priv ed25519.PrivateKey, deviceID string, platform prodcap.Platform, version string) (*websocket.Conn, *http.Response, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	headers := http.Header{}
+	if version != "" {
+		headers.Set(versiongate.HeaderClientVersion, version)
+	}
+	if platform != "" {
+		headers.Set(versiongate.HeaderClientPlatform, string(platform))
+	}
+
+	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{tunnelhub.Subprotocol},
+		HTTPHeader:   headers,
+	})
+	if err != nil {
+		return nil, resp, err
+	}
+
+	// Read ChallengeFrame.
+	_, rawChallenge, err := ws.Read(ctx)
+	if err != nil {
+		_ = ws.CloseNow()
+		return nil, resp, err
+	}
+	var ch tunnelhub.ChallengeFrame
+	if err := json.Unmarshal(rawChallenge, &ch); err != nil {
+		_ = ws.CloseNow()
+		return nil, resp, err
+	}
+	nonce, err := base64.StdEncoding.DecodeString(ch.Nonce)
+	if err != nil {
+		_ = ws.CloseNow()
+		return nil, resp, err
+	}
+
+	var transcript []byte
+	transcript = append(transcript, nonce...)
+	transcript = append(transcript, []byte(deviceID)...)
+	transcript = append(transcript, []byte(ch.ServerName)...)
+	sig := ed25519.Sign(priv, transcript)
+
+	auth := tunnelhub.AuthFrame{
+		Type:      "auth",
+		DeviceID:  deviceID,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+		Version:   version,
+		Platform:  string(platform),
+	}
+	authBytes, _ := json.Marshal(auth)
+	if err := ws.Write(ctx, websocket.MessageText, authBytes); err != nil {
+		_ = ws.CloseNow()
+		return nil, resp, err
+	}
+
+	// Read ReadyFrame (or close error if rejected).
+	_, rawReady, err := ws.Read(ctx)
+	if err != nil {
+		_ = ws.CloseNow()
+		return nil, resp, err
+	}
+	var ready tunnelhub.ReadyFrame
+	if err := json.Unmarshal(rawReady, &ready); err != nil || ready.Type != "ready" {
+		_ = ws.CloseNow()
+		return nil, resp, fmt.Errorf("unexpected ready frame: %s", string(rawReady))
+	}
+	return ws, resp, nil
+}
+
+// TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426 proves AC-1:
+// When min_supported_version for web is raised above X-Hugo-Client-Version,
+// BOTH authenticated and unauthenticated API calls return HTTP 426 with
+// application/problem+json and code HUGO_FORCE_UPDATE_REQUIRED, active WS
+// clients immediately receive close code 4426, cache invalidates immediately
+// on operator PUT (without waiting 15s TTL), and client.update.required is
+// emitted on ports.Bus.
+func TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store := &countingPolicyStore{MemoryVersionPolicyStore: prodcapfake.NewVersionPolicyStore(clk)}
+	bus := fakes.NewMemoryBus(clk)
+
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "0.1.0",
+		RecommendedVersion:  "0.1.0",
+		ForceUpdate:         false,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		ReleaseNotesURL:     "https://hugo.localtest.me/releases/0.1.0",
+		Message:             "Initial web release",
+		UpdatedBy:           "seed",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed web policy: %v", err)
+	}
+
+	// Set up a real TUN-HUB instance backed by a hub-side versiongate.Gate,
+	// connected to the API-side gate over the shared ports.Bus.
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	verifier := &staticVerifier{
+		devices: map[string]struct {
+			accountID string
+			pub       ed25519.PublicKey
+		}{
+			"dev-web-1": {accountID: "acct-acme", pub: pub},
+		},
+	}
+
+	hubGate := versiongate.New(versiongate.Config{
+		Store:    store,
+		Bus:      bus,
+		Clock:    clk,
+		CacheTTL: 15 * time.Second,
+		Env:      "prod",
+		Enforce:  boolPtr(true),
+	})
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier:    verifier,
+		VersionGate: hubGate,
+		Bus:         bus,
+		Clock:       clk,
+		ServerName:  "hugo.localtest.me",
+	})
+	defer func() { _ = hub.Close() }()
+
+	// Wire hubGate's Evictor to the real hub and start its cross-replica Bus listener.
+	hubGateWithEvict := versiongate.New(versiongate.Config{
+		Store:    store,
+		Bus:      bus,
+		Evictor:  hub,
+		Clock:    clk,
+		CacheTTL: 15 * time.Second,
+		Env:      "prod",
+		Enforce:  boolPtr(true),
+	})
+	hub.SetVersionGate(hubGateWithEvict)
+
+	busCtx, cancelBus := context.WithCancel(ctx)
+	defer cancelBus()
+	busDone := make(chan error, 1)
+	go func() {
+		busDone <- hubGateWithEvict.RunBusListener(busCtx)
+	}()
+	// Wait briefly for bus subscription to register.
+	time.Sleep(25 * time.Millisecond)
+
+	// Start real HTTP WebSocket hub server.
+	hubSrv := httptest.NewServer(hub)
+	defer hubSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http")
+
+	// Connect an active web WS client at 0.1.5 (currently compliant against min 0.1.0).
+	ws, _, err := dialTunnelWS(t, wsURL, priv, "dev-web-1", prodcap.PlatformWeb, "0.1.5")
+	if err != nil {
+		t.Fatalf("dial compliant WS client: %v", err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+
+	// Subscribe to client.update.required events.
+	updateSub, err := bus.Subscribe(ctx, versiongate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe client.update.required: %v", err)
+	}
+	defer func() { _ = updateSub.Unsubscribe() }()
+
+	// Build API router with versiongate middleware running BEFORE auth middleware
+	// and a real operator PUT /api/v1/admin/client-version-policies/{platform} route.
+	apiGate := versiongate.New(versiongate.Config{
+		Store:    store,
+		Bus:      bus,
+		Clock:    clk,
+		CacheTTL: 15 * time.Second,
+		Env:      "prod",
+		Enforce:  boolPtr(true),
+	})
+
+	r := chi.NewRouter()
+	r.Use(apiGate.Middleware())
+	r.Put("/api/v1/admin/client-version-policies/{platform}", func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			MinSupportedVersion string `json:"min_supported_version"`
+			RecommendedVersion  string `json:"recommended_version"`
+			ForceUpdate         bool   `json:"force_update"`
+			UpdateURL           string `json:"update_url"`
+			Message             string `json:"message"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		plat := prodcap.Platform(chi.URLParam(req, "platform"))
+		if err := store.UpsertPolicy(req.Context(), prodcap.ClientVersionPolicy{
+			Platform:            plat,
+			MinSupportedVersion: body.MinSupportedVersion,
+			RecommendedVersion:  body.RecommendedVersion,
+			ForceUpdate:         body.ForceUpdate,
+			UpdateURL:           body.UpdateURL,
+			Message:             body.Message,
+			UpdatedBy:           "operator@hugo.test",
+			UpdatedAt:           clk.Now(),
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	// Authenticated route (would return 401 without Authorization header if versiongate didn't run first).
+	r.Get("/api/v1/bots", func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") == "" {
+			httpx.ErrorContext(w, req.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("auth required"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	// Unauthenticated public route (not exempt from version gate).
+	r.Get("/api/v1/registry/plugins", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Warm cache: 0.1.5 currently passes (min is 0.1.0).
+	reqWarm := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqWarm.Header.Set("Authorization", "Bearer valid")
+	reqWarm.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqWarm.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
+	recWarm := httptest.NewRecorder()
+	r.ServeHTTP(recWarm, reqWarm)
+	if recWarm.Code != http.StatusOK {
+		t.Fatalf("warm compliant request status = %d, want 200", recWarm.Code)
+	}
+
+	// Operator raises min_supported_version for web to 0.2.0 via PUT (clock does NOT advance!).
+	putPayload := `{"min_supported_version":"0.2.0","recommended_version":"0.2.1","force_update":true,"update_url":"https://hugo.localtest.me/update/web","message":"Critical security update required"}`
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/admin/client-version-policies/web", strings.NewReader(putPayload))
+	reqPut.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqPut.Header.Set(versiongate.HeaderClientVersion, "0.1.5") // even outdated operator browser succeeds!
+	recPut := httptest.NewRecorder()
+	r.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("operator PUT status = %d, want 200", recPut.Code)
+	}
+
+	// 1. Authenticated API call with outdated 0.1.5 immediately gets HTTP 426 (no 15s wait!).
+	reqAuth := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqAuth.Header.Set("Authorization", "Bearer valid")
+	reqAuth.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqAuth.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
+	recAuth := httptest.NewRecorder()
+	r.ServeHTTP(recAuth, reqAuth)
+	assertForceUpdate426(t, recAuth, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+
+	// 2. Unauthenticated API call on protected endpoint with outdated 0.1.5 ALSO gets HTTP 426 (not 401!).
+	reqUnauthProtected := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqUnauthProtected.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqUnauthProtected.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
+	recUnauthProtected := httptest.NewRecorder()
+	r.ServeHTTP(recUnauthProtected, reqUnauthProtected)
+	assertForceUpdate426(t, recUnauthProtected, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+
+	// 3. Unauthenticated API call on non-exempt public endpoint with outdated 0.1.5 gets HTTP 426.
+	reqUnauthPublic := httptest.NewRequest(http.MethodGet, "/api/v1/registry/plugins", nil)
+	reqUnauthPublic.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqUnauthPublic.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
+	recUnauthPublic := httptest.NewRecorder()
+	r.ServeHTTP(recUnauthPublic, reqUnauthPublic)
+	assertForceUpdate426(t, recUnauthPublic, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+
+	// 4. Active WS client at 0.1.5 immediately receives close code 4426 via Bus fan-out.
+	readCtx, cancelRead := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelRead()
+	_, _, wsErr := ws.Read(readCtx)
+	if wsErr == nil {
+		t.Fatalf("expected active WS client to be closed with 4426")
+	}
+	if got := websocket.CloseStatus(wsErr); got != versiongate.CloseCodeForceUpdate {
+		t.Fatalf("active WS close code = %d, want 4426 (err=%v)", got, wsErr)
+	}
+
+	// 5. Verify client.update.required events were emitted on ports.Bus for both HTTP and WS.
+	var sawHTTP, sawWS bool
+	deadline := time.After(2 * time.Second)
+	for !(sawHTTP && sawWS) {
+		select {
+		case msg := <-updateSub.Messages():
+			var evt versiongate.ClientUpdateRequiredEvent
+			if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+				t.Fatalf("decode client.update.required: %v", err)
+			}
+			if evt.Type != versiongate.EventTypeClientUpdateRequired {
+				t.Fatalf("event type = %q, want %q", evt.Type, versiongate.EventTypeClientUpdateRequired)
+			}
+			if evt.Data.Platform == prodcap.PlatformWeb && evt.Data.MinSupportedVersion == "0.2.0" {
+				if evt.Data.Transport == "http" {
+					sawHTTP = true
+				}
+				if evt.Data.Transport == "ws" {
+					sawWS = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for client.update.required events (sawHTTP=%v sawWS=%v)", sawHTTP, sawWS)
+		}
+	}
+
+	cancelBus()
+	if err := <-busDone; err != nil {
+		t.Fatalf("RunBusListener returned error: %v", err)
+	}
+}
+
+func assertForceUpdate426(t *testing.T, rec *httptest.ResponseRecorder, wantCurrent, wantMin, wantURL, wantMsg string) {
+	t.Helper()
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("status = %d, want 426 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
+		t.Fatalf("Content-Type = %q, want %q", ct, httpx.ContentTypeProblemJSON)
+	}
+	var prob versiongate.ForceUpdateProblem
+	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode 426 problem+json: %v (body=%s)", err, rec.Body.String())
+	}
+	if prob.Code != versiongate.CodeForceUpdateRequired {
+		t.Fatalf("problem.code = %q, want %q", prob.Code, versiongate.CodeForceUpdateRequired)
+	}
+	if prob.Status != http.StatusUpgradeRequired {
+		t.Fatalf("problem.status = %d, want 426", prob.Status)
+	}
+	if prob.MinSupportedVersion != wantMin {
+		t.Fatalf("problem.min_supported_version = %q, want %q", prob.MinSupportedVersion, wantMin)
+	}
+	if prob.CurrentVersion != wantCurrent {
+		t.Fatalf("problem.current_version = %q, want %q", prob.CurrentVersion, wantCurrent)
+	}
+	if prob.UpdateURL != wantURL {
+		t.Fatalf("problem.update_url = %q, want %q", prob.UpdateURL, wantURL)
+	}
+	if prob.Message != wantMsg {
+		t.Fatalf("problem.message = %q, want %q", prob.Message, wantMsg)
+	}
+}
+
+// TestAC2_ExemptRoutesStay200WhenOutdated proves AC-2:
+// /healthz, /api/v1/healthz, /api/v1/client/version-policy, and /api/v1/auth/logout
+// remain 200 even when X-Hugo-Client-Version is strictly below min_supported_version,
+// while path traversal attempts targeting those prefixes are rejected with 426.
+func TestAC2_ExemptRoutesStay200WhenOutdated(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store := prodcapfake.NewVersionPolicyStore(clk)
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "9.9.9",
+		RecommendedVersion:  "9.9.9",
+		ForceUpdate:         true,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		Message:             "Upgrade now",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed policy: %v", err)
+	}
+
+	gate := versiongate.New(versiongate.Config{
+		Store:   store,
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+	})
+
+	r := chi.NewRouter()
+	r.Use(gate.Middleware())
+	okHandler := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}
+	r.Get("/healthz", okHandler)
+	r.Get("/api/v1/healthz", okHandler)
+	r.Get("/api/v1/client/version-policy", okHandler)
+	r.Post("/api/v1/auth/logout", okHandler)
+	r.Get("/api/v1/bots", okHandler)
+
+	exempt := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/healthz"},
+		{http.MethodGet, "/api/v1/healthz"},
+		{http.MethodGet, "/api/v1/client/version-policy?platform=web"},
+		{http.MethodPost, "/api/v1/auth/logout"},
+	}
+	for _, tc := range exempt {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set(versiongate.HeaderClientPlatform, "web")
+		req.Header.Set(versiongate.HeaderClientVersion, "0.0.1")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s with outdated client returned %d, want 200 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Path traversal attempts must NEVER be treated as exempt.
+	traversalPaths := []string{
+		"/healthz/../api/v1/bots",
+		"/api/v1/healthz/../bots",
+		"/api/v1/admin/client-version-policies/../../bots",
+		"/api/v1/admin/client-version-policies/%2e%2e/plans",
+		"/api/v1/admin/client-version-policies/web/extra",
+	}
+	for _, p := range traversalPaths {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		if versiongate.IsExemptPath(req) {
+			t.Fatalf("traversal path %q must NOT be exempt", p)
+		}
+	}
+}
+
+// TestAC3_CompliantClientsProceedWithSubMillisecondCache proves AC-3:
+// Clients sending X-Hugo-Client-Version >= min_supported_version proceed
+// normally with zero overhead (< 1ms cached lookup) and 15s TTL caching.
+func TestAC3_CompliantClientsProceedWithSubMillisecondCache(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store := &countingPolicyStore{MemoryVersionPolicyStore: prodcapfake.NewVersionPolicyStore(clk)}
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "0.2.0",
+		RecommendedVersion:  "0.3.0",
+		ForceUpdate:         false,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed policy: %v", err)
+	}
+
+	gate := versiongate.New(versiongate.Config{
+		Store:    store,
+		Clock:    clk,
+		CacheTTL: 15 * time.Second,
+		Env:      "prod",
+		Enforce:  boolPtr(true),
+	})
+
+	handler := gate.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Test exact min version, soft-update recommended version, higher version, and 5-part HUGO version.
+	for _, ver := range []string{"0.2.0", "0.2.5", "0.3.0", "0.2.0.42.a1b2c3d4e"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		req.Header.Set(versiongate.HeaderClientPlatform, "web")
+		req.Header.Set(versiongate.HeaderClientVersion, ver)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("compliant version %q status = %d, want 200", ver, rec.Code)
+		}
+	}
+
+	// Only 1 backing store lookup should have occurred across all 4 calls.
+	if got := store.getCalls.Load(); got != 1 {
+		t.Fatalf("store GetPolicy calls during 15s TTL = %d, want 1", got)
+	}
+
+	// Benchmark 1,000 cached lookups: average MUST be well under 1ms.
+	const iterations = 1000
+	start := time.Now()
+	for i := 0; i < iterations; i++ {
+		eval, err := gate.Evaluate(ctx, prodcap.PlatformWeb, "0.3.0")
+		if err != nil || eval.Status != prodcap.VersionOK {
+			t.Fatalf("cached Evaluate(%d) = (%+v, %v), want VersionOK", i, eval, err)
+		}
+	}
+	avg := time.Since(start) / iterations
+	if avg >= time.Millisecond {
+		t.Fatalf("cached lookup average latency = %v, want < 1ms", avg)
+	}
+	if got := store.getCalls.Load(); got != 1 {
+		t.Fatalf("store GetPolicy calls after 1000 cached lookups = %d, want 1", got)
+	}
+
+	// Advance fake clock past 15s TTL -> next call refreshes cache once.
+	clk.Advance(16 * time.Second)
+	if _, err := gate.Evaluate(ctx, prodcap.PlatformWeb, "0.3.0"); err != nil {
+		t.Fatalf("post-TTL Evaluate: %v", err)
+	}
+	if got := store.getCalls.Load(); got != 2 {
+		t.Fatalf("store GetPolicy calls after TTL expiry = %d, want 2", got)
+	}
+
+	// Transient DB error fails open without poisoning cache.
+	gate.Invalidate(prodcap.PlatformWeb)
+	store.failNext.Store(true)
+	reqErr := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqErr.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqErr.Header.Set(versiongate.HeaderClientVersion, "0.0.1")
+	recErr := httptest.NewRecorder()
+	handler.ServeHTTP(recErr, reqErr)
+	if recErr.Code != http.StatusOK {
+		t.Fatalf("transient store error should fail open, got %d", recErr.Code)
+	}
+}
+
+// TestAC6_AdminPolicyRoutesAndMissingVersionHeaderNeverBlocked proves AC-6:
+// /api/v1/admin/client-version-policies/* (platform:admin) and requests
+// omitting X-Hugo-Client-Version (SSO/OAuth callbacks, webhooks, S2S) are
+// never blocked by 426. Also verifies 0.0.0.0.dev local-only exemption and
+// malformed version fail-closed behavior.
+func TestAC6_AdminPolicyRoutesAndMissingVersionHeaderNeverBlocked(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store := prodcapfake.NewVersionPolicyStore(clk)
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "2.0.0",
+		RecommendedVersion:  "2.0.0",
+		ForceUpdate:         false,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		Message:             "Upgrade web",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed policy: %v", err)
+	}
+
+	prodGate := versiongate.New(versiongate.Config{
+		Store:   store,
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+	})
+
+	r := chi.NewRouter()
+	r.Use(prodGate.Middleware())
+	okHandler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	r.Put("/api/v1/admin/client-version-policies/{platform}", okHandler)
+	r.Get("/api/v1/admin/client-version-policies", okHandler)
+	r.Get("/api/v1/auth/oidc/callback", okHandler)
+	r.Post("/api/v1/webhooks/inbound", okHandler)
+	r.Get("/api/v1/bots", okHandler)
+
+	// 1. Operator admin policy routes stay unblocked even with severely outdated client header.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/v1/admin/client-version-policies/web"},
+		{http.MethodPut, "/api/v1/admin/client-version-policies/hugod"},
+		{http.MethodGet, "/api/v1/admin/client-version-policies"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set(versiongate.HeaderClientPlatform, "web")
+		req.Header.Set(versiongate.HeaderClientVersion, "0.0.1")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s blocked with %d, want 200", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 2. Requests omitting X-Hugo-Client-Version (SSO/OAuth callbacks, webhooks, S2S) always pass through.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/auth/oidc/callback?code=abc"},
+		{http.MethodPost, "/api/v1/webhooks/inbound"},
+		{http.MethodGet, "/api/v1/bots"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("missing-header %s %s returned %d, want 200", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// 3. 0.0.0.0.dev is exempt ONLY when env == "local" and force_update == false (VERSIONING.md V11).
+	localGate := versiongate.New(versiongate.Config{
+		Store:   store,
+		Clock:   clk,
+		Env:     "local",
+		Enforce: boolPtr(true),
+	})
+	evalLocal, err := localGate.Evaluate(ctx, prodcap.PlatformWeb, "0.0.0.0.dev")
+	if err != nil || evalLocal.Status != prodcap.VersionOK {
+		t.Fatalf("0.0.0.0.dev in local with force_update=false = (%+v, %v), want VersionOK", evalLocal, err)
+	}
+	evalProd, err := prodGate.Evaluate(ctx, prodcap.PlatformWeb, "0.0.0.0.dev")
+	if err != nil || evalProd.Status != prodcap.VersionUpdateRequired || !evalProd.ForceUpdate {
+		t.Fatalf("0.0.0.0.dev in prod = (%+v, %v), want VersionUpdateRequired", evalProd, err)
+	}
+
+	// Raise force_update=true -> 0.0.0.0.dev is no longer exempt even in local!
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "2.0.0",
+		RecommendedVersion:  "2.0.0",
+		ForceUpdate:         true,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("upsert force_update=true: %v", err)
+	}
+	localGate.Invalidate(prodcap.PlatformWeb)
+	evalLocalForced, err := localGate.Evaluate(ctx, prodcap.PlatformWeb, "0.0.0.0.dev")
+	if err != nil || evalLocalForced.Status != prodcap.VersionUpdateRequired || !evalLocalForced.ForceUpdate {
+		t.Fatalf("0.0.0.0.dev in local with force_update=true = (%+v, %v), want VersionUpdateRequired", evalLocalForced, err)
+	}
+
+	// 4. Malformed X-Hugo-Client-Version fails closed with HTTP 426.
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqBad.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqBad.Header.Set(versiongate.HeaderClientVersion, "not-a-semver")
+	recBad := httptest.NewRecorder()
+	r.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusUpgradeRequired {
+		t.Fatalf("malformed X-Hugo-Client-Version status = %d, want 426", recBad.Code)
+	}
+}
+
+// TestAC4_WireAppAPIAndHubIntegration verifies WireApp registration on real
+// hugo-cloud RoleAPI and RoleHub containers with prepended middleware and
+// tunnel.version_gate wiring.
+func TestAC4_WireAppAPIAndHubIntegration(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	store := prodcapfake.NewVersionPolicyStore(clk)
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "1.0.0",
+		RecommendedVersion:  "1.0.0",
+		ForceUpdate:         true,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		Message:             "Wired update required",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed policy: %v", err)
+	}
+
+	secrets := fakes.NewMemorySecrets(map[string]string{
+		"env:HUGO_ENFORCE_CLIENT_VERSION":   "true",
+		"env:HUGO_VERSION_POLICY_CACHE_TTL": "15s",
+	})
+	noExportOpts := app.WithTelemetryOptions(
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(&bytes.Buffer{}),
+		telemetry.WithWarningWriter(&bytes.Buffer{}),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+
+	apiApp, err := app.New(ctx, app.Config{
+		Role: app.RoleAPI,
+		Env:  "local",
+	}, noExportOpts, app.WithClock(clk), app.WithSecrets(secrets), app.WithRegistrations(
+		func(a *app.App) {
+			a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, store)
+		},
+		versiongate.WireApp,
+	))
+	if err != nil {
+		t.Fatalf("app.New(RoleAPI): %v", err)
+	}
+	defer func() { _ = apiApp.Close(context.Background()) }()
+
+	// /healthz stays 200 even with outdated X-Hugo-Client-Version.
+	reqH := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	reqH.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqH.Header.Set(versiongate.HeaderClientVersion, "0.1.0")
+	recH := httptest.NewRecorder()
+	apiApp.Router.ServeHTTP(recH, reqH)
+	if recH.Code != http.StatusOK {
+		t.Fatalf("RoleAPI /healthz status = %d, want 200", recH.Code)
+	}
+
+	// Non-exempt API route gets HTTP 426 before PlannedMiddleware / authz.
+	reqAPI := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	reqAPI.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqAPI.Header.Set(versiongate.HeaderClientVersion, "0.1.0")
+	recAPI := httptest.NewRecorder()
+	apiApp.Router.ServeHTTP(recAPI, reqAPI)
+	assertForceUpdate426(t, recAPI, "0.1.0", "1.0.0", "https://hugo.localtest.me/update/web", "Wired update required")
+
+	// RoleHub wires tunnel.version_gate onto a.Repos and tunnelhub.Hub.
+	hubApp, err := app.New(ctx, app.Config{
+		Role: app.RoleHub,
+		Env:  "local",
+	}, noExportOpts, app.WithClock(clk), app.WithSecrets(secrets), app.WithRegistrations(
+		func(a *app.App) {
+			a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, store)
+		},
+		tunnelhub.WireApp,
+		versiongate.WireApp,
+	))
+	if err != nil {
+		t.Fatalf("app.New(RoleHub): %v", err)
+	}
+	defer func() { _ = hubApp.Close(context.Background()) }()
+
+	if _, ok := hubApp.Repos.Lookup(tunnelhub.RepoNameVersionGate); !ok {
+		t.Fatalf("RoleHub did not register %s on App.Repos", tunnelhub.RepoNameVersionGate)
+	}
+	reqTun := httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil)
+	reqTun.Header.Set(versiongate.HeaderClientPlatform, "web")
+	reqTun.Header.Set(versiongate.HeaderClientVersion, "0.1.0")
+	recTun := httptest.NewRecorder()
+	hubApp.Router.ServeHTTP(recTun, reqTun)
+	if recTun.Code != http.StatusUpgradeRequired {
+		t.Fatalf("RoleHub /api/v1/tunnel outdated pre-upgrade status = %d, want 426 (body=%s)", recTun.Code, recTun.Body.String())
+	}
+}
+
+// --- Seed manifest idempotency verification for 265-client-version-policy.yaml ---
+
+type inMemoryPolicySeedStore struct {
+	mu   sync.Mutex
+	rows map[string]seed.Record
+}
+
+func (s *inMemoryPolicySeedStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (s *inMemoryPolicySeedStore) Upsert(_ context.Context, section seed.Section, record seed.Record) (bool, error) {
+	if section.Entity != "client_version_policies" {
+		return false, nil
+	}
+	plat, _ := record["platform"].(string)
+	if strings.TrimSpace(plat) == "" {
+		return false, errors.New("missing platform natural key")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.rows[plat]; ok && reflect.DeepEqual(existing, record) {
+		return false, nil
+	}
+	s.rows[plat] = maps.Clone(record)
+	return true, nil
+}
+
+func (s *inMemoryPolicySeedStore) Reset(_ context.Context, entity string, _ bool) (int, error) {
+	if entity != "client_version_policies" {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.rows)
+	s.rows = make(map[string]seed.Record)
+	return n, nil
+}
+
+// TestAC4_SeedManifest265Idempotent verifies seed/manifests/265-client-version-policy.yaml
+// is registered in 000-index.yaml, covers all 7 platforms aligned to root VERSION
+// with force_update: false, and is strictly idempotent (0 changes on 2nd run).
+func TestAC4_SeedManifest265Idempotent(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+	versionBytes, err := os.ReadFile(filepath.Join(root, "VERSION"))
+	if err != nil {
+		t.Fatalf("read VERSION: %v", err)
+	}
+	rootVersion := strings.TrimSpace(string(versionBytes))
+
+	fsys := os.DirFS(filepath.Join(root, "seed", "manifests"))
+	if err := seed.ValidateDir(fsys); err != nil {
+		t.Fatalf("ValidateDir(seed/manifests): %v", err)
+	}
+	manifests, err := seed.LoadManifests(fsys)
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	var target *seed.Manifest
+	for i := range manifests {
+		if manifests[i].File == "265-client-version-policy.yaml" {
+			target = &manifests[i]
+			break
+		}
+	}
+	if target == nil {
+		t.Fatal("265-client-version-policy.yaml not registered in seed/manifests/000-index.yaml")
+	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(root, "seed", "manifests", "265-client-version-policy.yaml"))
+	if err != nil {
+		t.Fatalf("read 265-client-version-policy.yaml: %v", err)
+	}
+	policyOnlyFS := fstest.MapFS{
+		"000-index.yaml": {
+			Data: []byte("version: 1\nmanifests:\n  - file: 265-client-version-policy.yaml\n    owner: CAP-UPDATE-GATE\n    description: Default client version policies.\n"),
+		},
+		"265-client-version-policy.yaml": {Data: rawManifest},
+	}
+
+	st := &inMemoryPolicySeedStore{rows: make(map[string]seed.Record)}
+	runner, err := seed.NewRunner(st, seed.WithFS(policyOnlyFS))
+	if err != nil {
+		t.Fatalf("seed.NewRunner: %v", err)
+	}
+	res1, err := runner.Run(context.Background(), seed.RunOptions{})
+	if err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if len(st.rows) != len(prodcap.AllPlatforms) {
+		t.Fatalf("seeded platforms = %d, want %d", len(st.rows), len(prodcap.AllPlatforms))
+	}
+	for _, plat := range prodcap.AllPlatforms {
+		row, exists := st.rows[string(plat)]
+		if !exists {
+			t.Fatalf("missing seeded policy for platform %q", plat)
+		}
+		if row["min_supported_version"] != rootVersion || row["recommended_version"] != rootVersion {
+			t.Fatalf("platform %q versions (%v/%v) != root VERSION %q", plat, row["min_supported_version"], row["recommended_version"], rootVersion)
+		}
+		if fu, _ := row["force_update"].(bool); fu {
+			t.Fatalf("platform %q force_update = true, want false initially", plat)
+		}
+	}
+
+	res2, err := runner.Run(context.Background(), seed.RunOptions{})
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if res1.RowsChanged != len(prodcap.AllPlatforms) {
+		t.Fatalf("first Run reported %d rows changed, want %d", res1.RowsChanged, len(prodcap.AllPlatforms))
+	}
+	if res2.RowsChanged != 0 {
+		t.Fatalf("second Run reported %d rows changed, want 0 (idempotent)", res2.RowsChanged)
+	}
+}

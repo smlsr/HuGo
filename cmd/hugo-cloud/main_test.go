@@ -167,15 +167,15 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 
-	resp, err := http.Get(api.baseURL + "/api/v1/admin/plans?limit=10")
+	resp, err := http.Get(api.baseURL + "/api/v1/billing/balance")
 	if err != nil {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10: %v", err)
+		t.Fatalf("GET /api/v1/billing/balance: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10 status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
+		t.Fatalf("GET /api/v1/billing/balance status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -186,8 +186,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if got := resp.Header.Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := resp.Header.Get("X-Ticket"); got != "API-PLATFORM" {
-		t.Errorf("X-Ticket = %q, want API-PLATFORM", got)
+	if got := resp.Header.Get("X-Ticket"); got != "INFER-CREDITS" {
+		t.Errorf("X-Ticket = %q, want INFER-CREDITS", got)
 	}
 	if got := resp.Header.Get(httpx.HeaderRequestID); got == "" {
 		t.Errorf("expected non-empty X-Request-Id header")
@@ -200,8 +200,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if problem["code"] != "not_implemented" {
 		t.Errorf("problem.code = %v, want not_implemented", problem["code"])
 	}
-	if problem["x-ticket"] != "API-PLATFORM" {
-		t.Errorf("problem.x-ticket = %v, want API-PLATFORM", problem["x-ticket"])
+	if problem["x-ticket"] != "INFER-CREDITS" {
+		t.Errorf("problem.x-ticket = %v, want INFER-CREDITS", problem["x-ticket"])
 	}
 	if problem["status"] != float64(http.StatusNotImplemented) {
 		t.Errorf("problem.status = %v, want 501", problem["status"])

@@ -4,6 +4,7 @@ import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+	"github.com/hugo-ai/hugo/internal/bot/selfupdate"
 	"github.com/hugo-ai/hugo/internal/bot/service"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
@@ -46,4 +47,5 @@ func init() {
 	register(xai.Wire)
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
+	register(selfupdate.Wire)
 }

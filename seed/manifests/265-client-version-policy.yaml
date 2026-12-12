@@ -1,0 +1,72 @@
+# Default client_version_policies rows for all 7 HUGO platforms (`CAP-UPDATE-GATE`, CR-009 D-051, docs/spec/SEED.md).
+# Aligned to root VERSION (0.1.0) with force_update: false initially.
+# Idempotent natural-key upsert on [platform] with deterministic updated_at.
+version: 1
+name: 265-client-version-policy
+entity: client_version_policies
+natural_key:
+  - platform
+records:
+  - platform: macos
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/macos"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported macOS release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: windows
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/windows"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported Windows release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: linux
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/linux"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported Linux release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: ios
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/ios"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported iOS release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: android
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/android"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported Android release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: web
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/web"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported Web release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
+  - platform: hugod
+    min_supported_version: "0.1.0"
+    recommended_version: "0.1.0"
+    force_update: false
+    update_url: "https://hugo.localtest.me/update/hugod"
+    release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+    message: "HUGO 0.1.0 is the current supported hugod daemon release."
+    updated_by: "seed:CAP-UPDATE-GATE"
+    updated_at: "2026-12-12T00:00:00Z"
