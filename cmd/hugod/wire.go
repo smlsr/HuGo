@@ -1,6 +1,9 @@
 package main
 
-import "github.com/hugo-ai/hugo/internal/bot/app"
+import (
+	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+)
 
 // Registrar wires one feature module onto hugod's App during startup.
 // This file is append-only: feature tickets add one register(...) call here.
@@ -26,4 +29,5 @@ func wireRegistrars() []func(*app.App) error {
 // Feature tickets append register(...) calls below in init().
 func init() {
 	// Example: register(localapi.Wire)
+	register(eventlog.Wire)
 }
