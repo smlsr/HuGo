@@ -21,6 +21,7 @@ export const EVENT_TYPES = [
   'plugin.revoked',
   'question.answered',
   'question.asked',
+  'research.bundle.updated',
   'routine.fired',
   'routine.paused',
   'routine.run.finished',
@@ -352,6 +353,26 @@ export interface QuestionAskedEvent extends EventEnvelopeBase {
   data: QuestionAskedData;
 }
 
+export interface ResearchBundleUpdatedData {
+  bundle_id: string;
+  status: 'decomposing' | 'gathering' | 'synthesizing' | 'done' | 'failed';
+  sources_count: number;
+  notes_count: number;
+  sub_questions_done: number;
+  sub_questions_total: number;
+  artifact_format: 'md' | 'html' | 'pdf';
+  artifact_blob_sha?: string;
+  contradictions_count?: number;
+  error?: string;
+  storage_tier?: 'cloud' | 'host';
+  title?: string;
+}
+
+export interface ResearchBundleUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'research.bundle.updated';
+  data: ResearchBundleUpdatedData;
+}
+
 export interface RoutineFiredData {
   fire_id: string;
   routine_id: string;
@@ -642,6 +663,7 @@ export type HugoEvent =
   | PluginRevokedEvent
   | QuestionAnsweredEvent
   | QuestionAskedEvent
+  | ResearchBundleUpdatedEvent
   | RoutineFiredEvent
   | RoutinePausedEvent
   | RoutineRunFinishedEvent
@@ -684,6 +706,7 @@ export interface EventDataByType {
   'plugin.revoked': PluginRevokedData;
   'question.answered': QuestionAnsweredData;
   'question.asked': QuestionAskedData;
+  'research.bundle.updated': ResearchBundleUpdatedData;
   'routine.fired': RoutineFiredData;
   'routine.paused': RoutinePausedData;
   'routine.run.finished': RoutineRunFinishedData;
@@ -756,6 +779,8 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['question.answered'](event);
     case 'question.asked':
       return handlers['question.asked'](event);
+    case 'research.bundle.updated':
+      return handlers['research.bundle.updated'](event);
     case 'routine.fired':
       return handlers['routine.fired'](event);
     case 'routine.paused':

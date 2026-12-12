@@ -111,7 +111,7 @@ Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pk
 | `IntegrationDetector` | Name, Detect(ctx, domain) | `CAP-MCP-DISCOVERY` (Cloud Directory, DNS TXT/SRV/Poppy, Well-Known/Link) | `MemoryIntegrationDetector` / `RunIntegrationDetectorSuite` |
 | `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `MemoryDNSResolver` / `RunDNSResolverSuite` |
 | `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` / `CAP-INTEGRATION-ROUTER` | `MemoryIntegrationRouter` / `RunIntegrationRouterSuite` |
-| `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `MemoryResearchGatherer` / `RunResearchGathererSuite` |
+| `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` (`internal/research/gatherer.Service` wired via `cmd/hugod/wire.go`, `ProdcapStore` + `MemoryStore`, read-only parallel `SourceFetcher` fan-out, `POL-TAINT` guard, contradiction cross-checker, MD/HTML/PDF compiler, `research.bundle.updated` events, and `examples/skills/deep-research-gatherer`) | `MemoryResearchGatherer` / `RunResearchGathererSuite` |
 | `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `MemoryRoutineOrchestrator` / `RunRoutineOrchestratorSuite` |
 | `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `MemoryMFABroker` / `RunMFABrokerSuite` |
 | `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` / `RunCacheManagerSuite` |

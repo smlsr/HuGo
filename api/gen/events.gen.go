@@ -43,6 +43,7 @@ const (
 	EventTypePluginRevoked            EventType = "plugin.revoked"
 	EventTypeQuestionAnswered         EventType = "question.answered"
 	EventTypeQuestionAsked            EventType = "question.asked"
+	EventTypeResearchBundleUpdated    EventType = "research.bundle.updated"
 	EventTypeRoutineFired             EventType = "routine.fired"
 	EventTypeRoutinePaused            EventType = "routine.paused"
 	EventTypeRoutineRunFinished       EventType = "routine.run.finished"
@@ -348,6 +349,25 @@ type QuestionAskedEvent struct {
 // Type returns the canonical AsyncAPI event type string for QuestionAskedEvent.
 func (QuestionAskedEvent) Type() string { return "question.asked" }
 
+// ResearchBundleUpdatedEvent represents the "research.bundle.updated" event. Emitted by bot or cloud as a Special Research Mode Gatherer bundle decomposes, gathers sources, cross-checks contradictions, compiles deliverables, or fails.
+type ResearchBundleUpdatedEvent struct {
+	BundleID            string `json:"bundle_id"`
+	Status              string `json:"status"`
+	SourcesCount        int32  `json:"sources_count"`
+	NotesCount          int32  `json:"notes_count"`
+	SubQuestionsDone    int32  `json:"sub_questions_done"`
+	SubQuestionsTotal   int32  `json:"sub_questions_total"`
+	ArtifactFormat      string `json:"artifact_format"`
+	ArtifactBlobSHA     string `json:"artifact_blob_sha,omitempty"`
+	ContradictionsCount *int32 `json:"contradictions_count,omitempty"`
+	Error               string `json:"error,omitempty"`
+	StorageTier         string `json:"storage_tier,omitempty"`
+	Title               string `json:"title,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ResearchBundleUpdatedEvent.
+func (ResearchBundleUpdatedEvent) Type() string { return "research.bundle.updated" }
+
 // RoutineFiredEvent represents the "routine.fired" event. Emitted by cloud or bot when a routine fires.
 type RoutineFiredEvent struct {
 	FireID      string `json:"fire_id"`
@@ -618,6 +638,7 @@ var eventTypeOrder = []string{
 	"plugin.revoked",
 	"question.answered",
 	"question.asked",
+	"research.bundle.updated",
 	"routine.fired",
 	"routine.paused",
 	"routine.run.finished",
@@ -661,6 +682,7 @@ var eventRegistry = map[string]func() HugoEvent{
 	"plugin.revoked":             func() HugoEvent { return &PluginRevokedEvent{} },
 	"question.answered":          func() HugoEvent { return &QuestionAnsweredEvent{} },
 	"question.asked":             func() HugoEvent { return &QuestionAskedEvent{} },
+	"research.bundle.updated":    func() HugoEvent { return &ResearchBundleUpdatedEvent{} },
 	"routine.fired":              func() HugoEvent { return &RoutineFiredEvent{} },
 	"routine.paused":             func() HugoEvent { return &RoutinePausedEvent{} },
 	"routine.run.finished":       func() HugoEvent { return &RoutineRunFinishedEvent{} },

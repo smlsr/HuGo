@@ -24,16 +24,17 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `audit.appended` | bot or cloud | audit row written | id, action, outcome | cloud projection |
 | `usage.recorded` | cloud | ledger settle | account, model, tokens, cost | billing screens |
 | `fleet.drift` | cloud | version mismatch persists | service, versions | operators |
+| `research.bundle.updated` | bot or cloud | research gatherer lifecycle | bundle id, status, sources count, notes count, sub-questions progress, artifact format | clients |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 40 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 41 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 40 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 41 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -69,7 +70,7 @@ These event types will be added to `api/asyncapi/events.v1.yaml` and promoted in
 Added to `api/asyncapi/events.v1.yaml` and regenerated via `make gen` by their owning `CAP-*` tickets in Wave 11..13 (never carrying secrets, OTP/TOTP digits, passwords, or raw tokens):
 
 - `client.update.required` (`CAP-UPDATE-GATE`): publisher `cloud`; emitted when HTTP `426` or WS close `4426` triggers a mandatory client update; min data `platform`, `current_version`, `min_supported_version`.
-- `research.bundle.created`, `research.bundle.progress`, `research.bundle.completed`, `research.bundle.failed` (`CAP-RESEARCH-GATHERER`): publisher `bot` or `cloud`; emitted across the Research Mode Gatherer lifecycle; min data `bundle_id`, `status`, `sources_count`, `sub_questions_done`, `artifact_format`.
+- `research.bundle.updated` (`CAP-RESEARCH-GATHERER`, promoted to canonical table above): publisher `bot` or `cloud`; emitted across the Research Mode Gatherer lifecycle (`decomposing` → `gathering` → `synthesizing` → `done`/`failed`); min data `bundle_id`, `status`, `sources_count`, `notes_count`, `sub_questions_done`, `sub_questions_total`, `artifact_format`.
 - `routine.dag.started`, `routine.step.state_changed`, `routine.dag.briefing_compiled` (`CAP-RTN-ORCHESTRATOR`): publisher `bot` or `cloud`; emitted across multi-step Routine DAG waves and final briefing synthesis; min data `routine_id`, `fire_id`, `step_key`, `status`, `attempt`.
 - `mfa.challenge.detected`, `mfa.totp.injected`, `mfa.otp.matched`, `mfa.hitl.requested`, `mfa.hitl.submitted`, `mfa.attempt_cap_reached` (`CAP-MFA-BROKER`): publisher `bot` or `cloud`; emitted across the 4-layer MFA/2FA/Passkey broker lifecycle (strictly metadata; zero OTP/TOTP digits or secret values).
 - `storage.cache.evicted`, `storage.cache.cleared`, `storage.policy.updated` (`CAP-STORAGE-CORE`): publisher `bot` or `cloud`; emitted when local cache eviction, safe clear, or storage tier policy updates occur; min data `device_id`, `category`, `freed_bytes`, `remaining_bytes`, `protected_auth_profiles_untouched`.
