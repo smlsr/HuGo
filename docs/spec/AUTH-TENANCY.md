@@ -109,6 +109,24 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `teach` | `read` | allow | allow | allow | allow | deny | deny | getTeachDraft |
 | `teach` | `write` | allow | allow | allow | deny | deny | deny | startTeachSession, stopTeachSession, saveTeachDraft |
 
+### Planned CR-003 Casbin extensions (AUTH-CASBIN-MODEL, CAP-A2A-API, CAP-KNOWLEDGE-API, CAP-VAULT-API)
+
+Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and verified with allow/deny matrix tests in `AUTH-MATRIX-TEST` and the owning `CAP-*` API tickets (`D-042`, `D-043`, `D-044`):
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations / checks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `assignment` | `read` | allow | allow | allow | allow | allow | deny | listAssignments, getAssignment |
+| `assignment` | `write` | allow | allow | allow | deny | deny | deny | createAssignment, cancelAssignment |
+| `bot` | `delegate` | allow | allow | allow | deny | deny | deny | A2A runtime `delegate`, `message_bot`, `spawn_subagents` (paired with `bot_grants` `kind='delegate'` or shared channel; same-tenant only, cross-tenant → 404) |
+| `knowledge` | `read` | allow | allow | allow | allow | deny | deny | listKnowledgeEntries, getKnowledgeEntry, listKnowledgeRevisions, listMemoryJournal |
+| `knowledge` | `write` | allow | allow | allow | deny | deny | deny | putKnowledgeEntry, undoKnowledgeEntry, proposeKnowledgeEntry (member scoped to `agent_knowledge` / `task_knowledge`; `global_knowledge` writes require `knowledge:admin`) |
+| `knowledge` | `admin` | allow | allow | deny | deny | deny | deny | approveKnowledgeProposal, rejectKnowledgeProposal, promoteKnowledgeEntry, putGlobalKnowledgeEntry, deleteKnowledgeEntry |
+| `credential` | `read` | allow | allow | allow | deny | deny | deny | listCredentials, getCredential (metadata ONLY — never returns plaintext secrets) |
+| `credential` | `write` | allow | allow | allow | deny | deny | deny | createCredential, updateCredential, rotateCredential, deleteCredential, putCredentialGrants (member scoped to own user-scoped or granted-bot credentials) |
+| `credential` | `admin` | allow | allow | deny | deny | deny | deny | manage account-scoped credentials and org vault bindings |
+| `credential` | `use` | allow | allow | allow | deny | deny | deny | daemon-only runtime resolution (`browser_use_credential`, `skill_run_script` `secrets[]`) paired with `credential_grants` + `site_patterns` origin check + `policy.Decide` |
+| `skill` | `admin` | allow | allow | deny | deny | deny | deny | approveSkillScript, revokeSkillScriptApproval (members may approve scripts on their own authored bot skills; org/plugin/imported scripts respect org policy) |
+
 ### Public operations (`security: []`)
 
 | operationId | Reason |

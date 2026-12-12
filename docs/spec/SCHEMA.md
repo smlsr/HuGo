@@ -109,6 +109,20 @@ Audit hash-chain invariant (`internal/store/approvals/audit_chain.go`, `DB-APPRO
 | `usage_ledger` | tenant | `id` ulid pk, `account_id` ulid nn/ix, `at` ts nn/ix, `kind` text nn, `model` text, `input_tokens` bigint, `output_tokens` bigint, `seconds` bigint, `cost_micros` bigint nn, `run_id` ulid, `upstream_id` text |
 | `invoices` | tenant | `id` ulid pk, `account_id` ulid nn, `period_start` ts nn, `period_end` ts nn, `total_micros` bigint nn, `provider_ref` text, `status` text nn |
 
+## 0009_capabilities (planned — CR-003, CAP-DB-SCHEMA)
+
+Expand-only Postgres migration `db/migrations/0009_capabilities.sql` and matching bot SQLite migration `db/migrations/bot/0002_capabilities.sql` (implemented by `CAP-DB-SCHEMA`, D-041..D-044). Every new table carries `account_id` and Postgres RLS.
+
+| Table | Scope | Columns (type, flags) |
+| --- | --- | --- |
+| `skill_files` | tenant + bot | `skill_id` ulid pk/fk=skills, `revision` int pk, `path` text pk, `account_id` ulid nn, `blob_sha` text nn, `size` bigint nn, `content_type` text nn, `executable` bool nn, `sha256` text nn, `created_at` ts nn |
+| `skill_script_approvals` | tenant + bot | `id` ulid pk, `account_id` ulid nn, `skill_id` ulid nn/fk=skills/ix, `script_path` text nn, `script_sha256` text nn, `runtime` text nn, `approved_by` ulid nn, `approved_at` ts nn, `revoked_at` ts |
+| `assignments` (alter) | tenant + bot | expand-only columns added to `0003_bots.assignments`: `payload` jsonb, `artifact_refs` jsonb, `result_data` jsonb, `result_artifacts` jsonb, `delegated_by_user_id` ulid |
+| `knowledge_entries` | tenant + bot | `id` ulid pk, `account_id` ulid nn/ix, `layer` text nn/ix (`agent_knowledge\|task_knowledge\|global_knowledge`), `scope_id` text nn/ix, `key` text nn, `title` text nn, `content` text nn, `status` text nn/ix (`active\|proposed\|rejected\|archived`), `rev` bigint nn, `source_run_id` ulid, `source_bot_id` ulid, `updated_by` text nn, `approved_by` ulid, `updated_at` ts nn, `created_at` ts nn; unique `(account_id, layer, scope_id, key)` |
+| `knowledge_revisions` | tenant + bot | `id` ulid pk, `account_id` ulid nn/ix, `entry_id` ulid nn/fk=knowledge_entries/ix, `layer` text nn, `scope_id` text nn, `key` text nn, `rev` bigint nn, `before` text, `after` text nn, `summary` text nn, `run_id` ulid, `actor` text nn, `created_at` ts nn |
+| `credentials` | tenant | `id` ulid pk, `account_id` ulid nn/ix, `scope` text nn (`account\|user\|bot`), `owner_user_id` ulid, `name` text nn, `kind` text nn (`login\|password\|api_token\|totp_seed\|header_bundle`), `site_patterns` jsonb nn, `username_hint` text, `ciphertext` bytea nn, `dek_wrapped` bytea nn, `key_version` text nn, `allowed_tools` jsonb nn, `created_by` ulid nn, `rotated_at` ts, `last_used_at` ts, `revoked_at` ts, `version` bigint nn, `created_at` ts nn; unique `(account_id, name)` where `revoked_at IS NULL` |
+| `credential_grants` | tenant | `id` ulid pk, `account_id` ulid nn/ix, `credential_id` ulid nn/fk=credentials/ix, `bot_id` ulid nn/fk=bots/ix, `granted_by` ulid nn, `created_at` ts nn; unique `(credential_id, bot_id)` |
+
 ## Embedded migration sets and runner (`INF-MIGRATE`)
 
 - **Embedded SQL (`db/embed.go`):** `db.CloudMigrations()` embeds `db/migrations/*.sql` (`0001_core.sql`–`0008_billing.sql`, 57 tables) for Postgres 17; `db.BotMigrations()` embeds `db/migrations/bot/*.sql` (`0001_bot.sql`, all 27 `B` / `tenant + bot` tables with JSONB as `TEXT`, timestamps as `DATETIME`, booleans as `BOOLEAN`, and `bytea` as `BLOB`). In `db/migrations/bot/0001_bot.sql`, foreign keys referencing cloud-only `accounts` are omitted so SQLite `PRAGMA foreign_keys = ON` succeeds locally while bot-to-bot foreign keys are preserved (D-033).

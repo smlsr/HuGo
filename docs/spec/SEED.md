@@ -26,6 +26,17 @@
 | `250-billing`, `260-registry` | price list, funded acme balance, zero globex balance, thirty days of usage; publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |
 | `255-xai-models` | first-class xAI Grok `price_list` rows (`xai/grok-4`, `xai/grok-4-fast-reasoning`, `xai/grok-4-fast-non-reasoning`, `xai/grok-code-fast-1`, `xai/grok-3`, `xai/grok-3-mini`, `xai/grok-2-vision-1212`) with USD-per-MTok micro pricing and enabled flags (CR-008 / D-050) | CAP-ENG-GROK |
 
+### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
+
+Added alongside `CAP-DB-SCHEMA`, `SEED-BOTS`, and `SEED-OPS` so every CR-003 capability is usable on first login (`acme` / `atlas` / `owner@acme.test`, with cross-tenant isolation against `globex`):
+
+| File | Creates | Owner ticket |
+| --- | --- | --- |
+| `125-assignments` | `bot_grants` (`kind='delegate'`, `atlas -> scout`) and one completed + one active A2A assignment with structured `payload` and `artifact_refs` | SEED-BOTS (amended) |
+| `130-skills` (extended) | multi-file demo skill `csv-report` (`SKILL.md`, `manifest.json`, `scripts/summarize.py`, `scripts/check_env.sh`, `references/schema.md`) with one approved script digest and one unapproved imported script for consent testing | SEED-BOTS (amended) |
+| `165-knowledge` | active `global_knowledge` (`acme` brand & reporting rules), `agent_knowledge` (`atlas` preferences), `task_knowledge` (`morning-brief` lessons), plus one `proposed` `global_knowledge` entry awaiting admin approval and revision history | SEED-BOTS (amended) |
+| `225-credentials` | one fixture encrypted login credential (`acme-crm-demo`, `kind: login`, `site_patterns: ["https://crm.acme.localtest.me/*"]`, `username_hint: "demo@acme.test"`, granted to `atlas`, envelope-encrypted with local dev `KMS_KEY_DATA` — zero plaintext passwords in YAML or logs) | SEED-OPS (amended) |
+
 Edge cases cited by ACs: zero balance (globex) for 402; plan limit for `companion_limit`; multi-account token for the chooser; revoked plugin version; an open pay card.
 
 Seed-sync: a PR that adds or alters an entity, table, field, enum, role, screen, report or flow updates the manifests and this page in the same PR. Coverage is checked by `scripts/gates/seed_coverage.py` (G-SEED).
