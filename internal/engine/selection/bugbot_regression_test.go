@@ -23,6 +23,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	policycards "github.com/hugo-ai/hugo/internal/policy/cards"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
@@ -1679,5 +1680,277 @@ func TestBugbotRound2_6_NewParkManagerExecutorPreservesResultOnError(t *testing.
 	}
 	if res.PinnedSelection == nil || res.PinnedSelection.SelectionID != "sel_err_meta_1" {
 		t.Fatalf("res.PinnedSelection = %+v, want SelectionID=sel_err_meta_1", res.PinnedSelection)
+	}
+}
+
+// ============================================================================
+// Round 3 Bugbot Regression Test
+// ============================================================================
+
+func TestBugbotRound3_1_AllowAlwaysRuleMatchesCanonicalTargetOnEmptyRequestTargetAndMixedCaseURL(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 10, 0, 0, time.UTC))
+	tmpDir := t.TempDir()
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:    tmpDir,
+		SQLiteDSN:  filepath.Join(tmpDir, "hugod-r3-target.db"),
+		ListenAddr: "127.0.0.1:0",
+		SocketPath: "none",
+		Env:        "test",
+		Secrets:    corefakes.NewMemorySecrets(),
+		Clock:      clk,
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			modelprofiles.WireBot,
+			xai.Wire,
+			selection.Wire,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New with selection.Wire: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	apStore := selection.ApprovalsStoreFromApp(a)
+	if apStore == nil {
+		t.Fatalf("ApprovalsStoreFromApp(a) = nil")
+	}
+	pol := selection.PolicyFromApp(a)
+	if pol == nil {
+		t.Fatalf("PolicyFromApp(a) = nil")
+	}
+	orch := selection.FromApp(a)
+	if orch == nil {
+		t.Fatalf("selection.FromApp(a) = nil")
+	}
+	reg := selection.RegistryFromApp(a)
+	tools := selection.ToolsFromApp(a)
+	if reg == nil || tools == nil {
+		t.Fatalf("RegistryFromApp/ToolsFromApp = nil")
+	}
+
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+	// Persist an allow_always rule matching the exact format cards.Service
+	// produces: RuleID prefixed with "approval:" and Reason stamped with
+	// "[target=<CanonicalTarget>]".
+	canonicalTarget := policycards.CanonicalTarget(
+		"webhook.update",
+		"",
+		nil,
+		map[string]any{"url": "https://api.example.com/v1/Items/"},
+		nil,
+	)
+	if canonicalTarget != "api.example.com/v1/Items" {
+		t.Fatalf("unexpected CanonicalTarget = %q, want api.example.com/v1/Items", canonicalTarget)
+	}
+	reason := fmt.Sprintf("allow_always from approval apv_r3_url by owner@acme.test [target=%s]", canonicalTarget)
+	ruleID, err := approvals.NewULID(clk.Now())
+	if err != nil {
+		t.Fatalf("NewULID: %v", err)
+	}
+	if err := apStore.PolicyRules().Put(ctx, approvals.PolicyRule{
+		ID:                ruleID,
+		AccountID:         testAccountAcme,
+		Scope:             "user",
+		RuleID:            "approval:apv_r3_url",
+		WhenCEL:           `action.tool == "webhook.update" && action.kind == "send"`,
+		Then:              "allow",
+		Reason:            &reason,
+		GrantedOnKindCard: true,
+		Version:           1,
+	}); err != nil {
+		t.Fatalf("PolicyRules.Put: %v", err)
+	}
+
+	// 1. PolicyRequest.Target is empty (as constructed by loop.Runner / park.Manager)
+	//    and Call.Arguments carries a mixed-case unnormalized URL with trailing slash.
+	decEmptyTarget, err := pol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     "run_r3_1",
+		Mode:      ports.PolicyModeAsk,
+		Origin:    "user",
+		Kind:      ports.ActionKindSend,
+		Call: ports.ToolCall{
+			ID:        "tc_r3_1",
+			Name:      "webhook.update",
+			Arguments: json.RawMessage(`{"url":"HTTPS://API.Example.COM/v1/Items/"}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("pol.Decide(empty Target, mixed-case URL args): %v", err)
+	}
+	if decEmptyTarget.Outcome != ports.PolicyOutcomeAllow || decEmptyTarget.RuleID != "approval:apv_r3_url" {
+		t.Fatalf("empty Target mixed-case URL decision = %+v, want allow by approval:apv_r3_url", decEmptyTarget)
+	}
+
+	// 2. PolicyRequest.Target is explicitly populated with an unnormalized mixed-case URL.
+	decExplicitTarget, err := pol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     "run_r3_2",
+		Mode:      ports.PolicyModeAsk,
+		Origin:    "user",
+		Kind:      ports.ActionKindSend,
+		Target:    "HTTPS://API.Example.COM/v1/Items/",
+		Call: ports.ToolCall{
+			ID:        "tc_r3_2",
+			Name:      "webhook.update",
+			Arguments: json.RawMessage(`{}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("pol.Decide(explicit mixed-case Target): %v", err)
+	}
+	if decExplicitTarget.Outcome != ports.PolicyOutcomeAllow || decExplicitTarget.RuleID != "approval:apv_r3_url" {
+		t.Fatalf("explicit mixed-case Target decision = %+v, want allow by approval:apv_r3_url", decExplicitTarget)
+	}
+
+	// 3. Different target must NOT match the allow_always rule (must fail closed to Ask).
+	decOtherTarget, err := pol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     "run_r3_3",
+		Mode:      ports.PolicyModeAsk,
+		Origin:    "user",
+		Kind:      ports.ActionKindSend,
+		Call: ports.ToolCall{
+			ID:        "tc_r3_3",
+			Name:      "webhook.update",
+			Arguments: json.RawMessage(`{"url":"https://api.example.com/v1/Other"}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("pol.Decide(other URL): %v", err)
+	}
+	if decOtherTarget.Outcome != ports.PolicyOutcomeAsk {
+		t.Fatalf("non-matching target decision = %+v, want ask (rule must not over-match)", decOtherTarget)
+	}
+
+	// 4. End-to-end through Orchestrator.Execute (park.Manager -> loop.Runner):
+	//    matching mixed-case URL executes without parking; non-matching URL parks.
+	var executedCalls atomic.Int32
+	if err := tools.Register(
+		"webhook.update",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			executedCalls.Add(1)
+			return loop.ToolResult{Content: "updated"}, nil
+		},
+		&ports.ToolAnnotations{Title: "Update Webhook", ReadOnlyHint: false},
+		loop.WithDescription("Update a webhook endpoint"),
+	); err != nil {
+		t.Fatalf("tools.Register: %v", err)
+	}
+
+	localDrv := newCustomDriver(t,
+		ports.EngineDescriptor{
+			ID:          "ollama-r3",
+			DisplayName: "Ollama R3",
+			Kind:        ports.KindCompat,
+			Capabilities: ports.EngineCapabilities{
+				Streaming: true, ToolCalls: true, SystemPrompt: true,
+			},
+		},
+		[]ports.ModelInfo{{ID: "qwen3-coder:32b", DisplayName: "Qwen3", ToolCalls: true, ContextWindow: 32768}},
+		enginefake.Script{
+			Name:  "allow-always-matching-url",
+			Match: enginefake.ScriptMatch{Prompt: "send to approved url"},
+			Steps: []enginefake.ScriptStep{
+				{ToolCalls: []enginefake.ScriptToolCall{{
+					ID:        "tc_e2e_match",
+					Name:      "webhook.update",
+					Arguments: json.RawMessage(`{"url":"HTTPS://API.Example.COM/v1/Items/"}`),
+				}}},
+				{Text: "webhook updated"},
+			},
+		},
+		enginefake.Script{
+			Name:  "allow-always-unapproved-url",
+			Match: enginefake.ScriptMatch{Prompt: "send to other url"},
+			Steps: []enginefake.ScriptStep{
+				{ToolCalls: []enginefake.ScriptToolCall{{
+					ID:        "tc_e2e_other",
+					Name:      "webhook.update",
+					Arguments: json.RawMessage(`{"url":"https://api.example.com/v1/Other"}`),
+				}}},
+				{Text: "should not run before approval"},
+			},
+		},
+	)
+	if err := reg.RegisterDriver("ollama-r3", localDrv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	mpStore, ok := modelprofiles.LookupBotStore(a)
+	if !ok {
+		t.Fatalf("LookupBotStore returned false")
+	}
+	if err := mpStore.Policies().Put(ctx, modelselect.AccountModelPolicy{
+		ID:                 "pol_r3_test",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+		UpdatedAt:          clk.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Policies.Put: %v", err)
+	}
+
+	execMatch, err := orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama-r3/qwen3-coder:32b",
+		},
+		LocalRun: loop.Run{
+			ID:         "run_r3_e2e_match",
+			AccountID:  testAccountAcme,
+			BotID:      testBotAtlas,
+			PolicyMode: ports.PolicyModeAsk,
+			History:    []ports.Message{textUserMessage("send to approved url")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("orch.Execute(approved mixed-case URL): %v", err)
+	}
+	if execMatch.LocalResult == nil || execMatch.LocalResult.Status != loop.StatusDone {
+		t.Fatalf("expected StatusDone for approved mixed-case URL, got %+v", execMatch.LocalResult)
+	}
+	if executedCalls.Load() != 1 {
+		t.Fatalf("executedCalls = %d, want 1", executedCalls.Load())
+	}
+
+	execOther, err := orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama-r3/qwen3-coder:32b",
+		},
+		LocalRun: loop.Run{
+			ID:         "run_r3_e2e_other",
+			AccountID:  testAccountAcme,
+			BotID:      testBotAtlas,
+			PolicyMode: ports.PolicyModeAsk,
+			History:    []ports.Message{textUserMessage("send to other url")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("orch.Execute(other URL): %v", err)
+	}
+	if execOther.LocalResult == nil || execOther.LocalResult.Status != loop.StatusWaitingApproval {
+		t.Fatalf("expected StatusWaitingApproval for unapproved URL, got %+v", execOther.LocalResult)
+	}
+	if executedCalls.Load() != 1 {
+		t.Fatalf("executedCalls = %d after unapproved URL, want 1 (must not execute before approval)", executedCalls.Load())
+	}
+
+	if err := apStore.AuditChain().Verify(ctx, testAccountAcme); err != nil {
+		t.Fatalf("AuditChain.Verify failed after Round 3 e2e runs: %v", err)
 	}
 }

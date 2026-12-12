@@ -2,6 +2,7 @@ package selection
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/hugoinference"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
+	policycards "github.com/hugo-ai/hugo/internal/policy/cards"
 	policycel "github.com/hugo-ai/hugo/internal/policy/cel"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
@@ -431,7 +433,7 @@ func (p *sqliteRuleProvider) RulesFor(ctx context.Context, req ports.PolicyReque
 	if len(specs) == 0 {
 		return nil, nil
 	}
-	reqTarget := strings.TrimSpace(req.Target)
+	reqTarget := canonicalTargetFromPolicyRequest(req)
 	filtered := specs[:0]
 	for _, spec := range specs {
 		if !approvalRuleTargetMatches(spec, reqTarget) {
@@ -443,6 +445,28 @@ func (p *sqliteRuleProvider) RulesFor(ctx context.Context, req ports.PolicyReque
 		return nil, nil
 	}
 	return policycel.CompileFailClosed(filtered, policycel.WithEnv(p.env))
+}
+
+// canonicalTargetFromPolicyRequest mirrors cards.Service target normalization:
+// when req.Target is set, normalize it through cards.CanonicalTarget's meta
+// target path; otherwise derive and normalize the target from req.Call args,
+// recipients, site, or tool name.
+func canonicalTargetFromPolicyRequest(req ports.PolicyRequest) string {
+	if t := strings.TrimSpace(req.Target); t != "" {
+		return policycards.CanonicalTarget(req.Call.Name, req.Site, req.Recipients, nil, map[string]string{"target": t})
+	}
+	return policycards.CanonicalTarget(req.Call.Name, req.Site, req.Recipients, decodePolicyArgsMap(req.Call.Arguments), nil)
+}
+
+func decodePolicyArgsMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func approvalRuleTargetMatches(spec policycel.RuleSpec, reqTarget string) bool {
