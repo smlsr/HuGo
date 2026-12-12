@@ -1457,3 +1457,48 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getPublicPlatformStatus
+  method: GET
+  path: /api/v1/public/platform-status
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPublicOpenAPIJSON
+  method: GET
+  path: /api/v1/public/openapi.json
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPublicOpenAPIYAML
+  method: GET
+  path: /api/v1/public/openapi.yaml
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getPrivateOpenAPIJSON
+  method: GET
+  path: /api/v1/openapi.json
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '403'
+- operationId: getPrivateOpenAPIYAML
+  method: GET
+  path: /api/v1/openapi.yaml
+  allow:
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '403'

@@ -42,6 +42,7 @@ tags:
 - name: hooks
 - name: push
 - name: health
+- name: public
 - name: platform
 - name: tunnel
 paths:
@@ -307,6 +308,16 @@ paths:
     $ref: paths/push.yaml#/~1api~1v1~1push~1tokens~1{tokenId}
   /api/v1/healthz:
     $ref: paths/health.yaml#/~1api~1v1~1healthz
+  /api/v1/public/platform-status:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1platform-status
+  /api/v1/public/openapi.json:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1openapi.json
+  /api/v1/public/openapi.yaml:
+    $ref: paths/public.yaml#/~1api~1v1~1public~1openapi.yaml
+  /api/v1/openapi.json:
+    $ref: paths/platform.yaml#/~1api~1v1~1openapi.json
+  /api/v1/openapi.yaml:
+    $ref: paths/platform.yaml#/~1api~1v1~1openapi.yaml
   /api/v1/admin/fleet:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1fleet
   /api/v1/admin/plans:
@@ -2918,3 +2929,328 @@ components:
           items:
             type: string
             pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    PublicCloudOverallStatus:
+      type: string
+      description: Aggregate public health status of the HUGO cloud fleet.
+      enum:
+      - operational
+      - degraded
+      - outage
+    PublicServiceHealthStatus:
+      type: string
+      description: Public health status of one probed cloud service.
+      enum:
+      - operational
+      - degraded
+      - down
+    PublicServiceParity:
+      type: string
+      description: Version parity of a probed service relative to the responding API gateway build.
+      enum:
+      - synced
+      - drift
+    PublicClientChannel:
+      type: string
+      description: Distribution channel for a client release or changelog entry.
+      enum:
+      - stable
+      - testflight
+      - beta
+      - early_access
+    PublicPlatformLinks:
+      type: object
+      description: Public portal and status entrypoints derived from configured base URLs.
+      required:
+      - portalUrl
+      - loginUrl
+      - signupUrl
+      - statusPageUrl
+      properties:
+        portalUrl:
+          type: string
+        loginUrl:
+          type: string
+        signupUrl:
+          type: string
+        statusPageUrl:
+          type: string
+    PublicProbedSummary:
+      type: object
+      description: Aggregate counts strictly across probed cloud services (excluding heartbeat agents per D-V6).
+      required:
+      - total
+      - up
+      - degraded
+      - down
+      - versionMatched
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        up:
+          type: integer
+          minimum: 0
+        degraded:
+          type: integer
+          minimum: 0
+        down:
+          type: integer
+          minimum: 0
+        versionMatched:
+          type: integer
+          minimum: 0
+    PublicCorpusInfo:
+      type: object
+      description: Published runtime image, plugin bundle, and database schema corpus metadata.
+      required:
+      - computerImageVersion
+      - pluginsBundleHash
+      - schemaVersion
+      - builtAt
+      properties:
+        computerImageVersion:
+          type: string
+        pluginsBundleHash:
+          type: string
+        schemaVersion:
+          type: string
+        builtAt:
+          type: string
+    PublicServiceStatus:
+      type: object
+      description: Sanitized public status row for one probed fleet service (no internal hostnames or messages).
+      required:
+      - id
+      - displayName
+      - area
+      - role
+      - optional
+      - status
+      - version
+      - parity
+      - latencyMs
+      - uptimeSeconds
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        area:
+          type: string
+        role:
+          type: string
+        optional:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/PublicServiceHealthStatus'
+        version:
+          type: string
+        parity:
+          $ref: '#/components/schemas/PublicServiceParity'
+        latencyMs:
+          type: integer
+          minimum: 0
+        uptimeSeconds:
+          type: integer
+          format: int64
+          minimum: 0
+    PublicConnectedAgentsSummary:
+      type: object
+      description: Aggregate counts of recently seen connected host daemons and companions (zero PII or identifiers).
+      required:
+      - hostsOnline
+      - companionsOnline
+      - heartbeatWindowSeconds
+      properties:
+        hostsOnline:
+          type: integer
+          minimum: 0
+        companionsOnline:
+          type: integer
+          minimum: 0
+        heartbeatWindowSeconds:
+          type: integer
+          minimum: 0
+    PublicCloudStatus:
+      type: object
+      description: Public build identity, fleet parity summary, service breakdown, and connected-agent totals.
+      required:
+      - status
+      - allUp
+      - allVersionMatch
+      - version
+      - baseVersion
+      - build
+      - shortHash
+      - builtAt
+      - probedSummary
+      - corpus
+      - services
+      - connectedAgentsSummary
+      properties:
+        status:
+          $ref: '#/components/schemas/PublicCloudOverallStatus'
+        allUp:
+          type: boolean
+        allVersionMatch:
+          type: boolean
+        version:
+          type: string
+        baseVersion:
+          type: string
+        build:
+          type: string
+        shortHash:
+          type: string
+        builtAt:
+          type: string
+        probedSummary:
+          $ref: '#/components/schemas/PublicProbedSummary'
+        corpus:
+          $ref: '#/components/schemas/PublicCorpusInfo'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicServiceStatus'
+        connectedAgentsSummary:
+          $ref: '#/components/schemas/PublicConnectedAgentsSummary'
+    PublicClientDownload:
+      type: object
+      description: One downloadable artifact entry for a client platform release.
+      required:
+      - label
+      - kind
+      - arch
+      - url
+      - sha256
+      - sizeBytes
+      properties:
+        label:
+          type: string
+        kind:
+          type: string
+        arch:
+          type: string
+        url:
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+    PublicClientRelease:
+      type: object
+      description: Published release metadata and download artifacts for one client platform.
+      required:
+      - platform
+      - channel
+      - version
+      - baseVersion
+      - releasedAt
+      - downloads
+      properties:
+        platform:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PublicClientChannel'
+        version:
+          type: string
+        baseVersion:
+          type: string
+        releasedAt:
+          type: string
+        buildNumber:
+          type: string
+        minSupportedVersion:
+          type: string
+        forceUpdateBelow:
+          type: string
+        requirements:
+          type: string
+        signing:
+          type: string
+        appcastUrl:
+          type: string
+        installCommand:
+          type: string
+        downloads:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicClientDownload'
+    PublicClientsCatalog:
+      type: object
+      description: Current download metadata across all seven HUGO client platforms.
+      required:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - extension
+      - cli
+      properties:
+        macos:
+          $ref: '#/components/schemas/PublicClientRelease'
+        windows:
+          $ref: '#/components/schemas/PublicClientRelease'
+        linux:
+          $ref: '#/components/schemas/PublicClientRelease'
+        ios:
+          $ref: '#/components/schemas/PublicClientRelease'
+        android:
+          $ref: '#/components/schemas/PublicClientRelease'
+        extension:
+          $ref: '#/components/schemas/PublicClientRelease'
+        cli:
+          $ref: '#/components/schemas/PublicClientRelease'
+    PublicChangelogEntry:
+      type: object
+      description: One public release note entry surfaced on the marketing and status site.
+      required:
+      - version
+      - date
+      - channel
+      - title
+      - highlights
+      properties:
+        version:
+          type: string
+        date:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PublicClientChannel'
+        title:
+          type: string
+        highlights:
+          type: array
+          items:
+            type: string
+    PublicPlatformStatus:
+      type: object
+      description: Public platform status, client downloads, and changelog payload served by `GET /api/v1/public/platform-status`.
+      required:
+      - schemaVersion
+      - generatedAt
+      - links
+      - cloud
+      - clients
+      - changelog
+      properties:
+        schemaVersion:
+          type: integer
+          minimum: 1
+          maximum: 1
+        generatedAt:
+          type: string
+          format: date-time
+        links:
+          $ref: '#/components/schemas/PublicPlatformLinks'
+        cloud:
+          $ref: '#/components/schemas/PublicCloudStatus'
+        clients:
+          $ref: '#/components/schemas/PublicClientsCatalog'
+        changelog:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicChangelogEntry'

@@ -509,12 +509,40 @@ check_hub_tunnel() {
   rm -f "$hdr" "$body"
 }
 
+check_public_platform_status() {
+  if [ -z "$API_BASE_URL" ]; then
+    failures=$((failures + 1))
+    emit_check "public-platform-status" "false" "unconfigured" "unable to resolve cloud API ingress URL for ENV=${TARGET_ENV} (never falls back to web HUGO_BASE_URL or hugo.localtest.me)" "Set HUGO_API_URL, HUGO_API_BASE_URL, or EDGE_API_URL, apply Terraform edge outputs, or configure edge.hosts.api / edge.domain in config/env/${TARGET_ENV}.yaml"
+    return 0
+  fi
+
+  local hdr body code ver commit
+  hdr="$(mktemp)"
+  body="$(mktemp)"
+  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${API_BASE_URL}/api/v1/public/platform-status" 2>/dev/null || true)"
+  [ -n "$code" ] || code="000"
+  ver="$(header_value "$hdr" "x-hugo-version")"
+  commit="$(header_value "$hdr" "x-hugo-commit")"
+
+  if [ "$code" = "200" ] \
+    && version_matches "$ver" \
+    && [ -n "$commit" ] \
+    && grep -Eq '"schemaVersion"[[:space:]]*:[[:space:]]*1([^0-9]|$)' "$body"; then
+    emit_check "public-platform-status" "true" "$code" "GET ${API_BASE_URL}/api/v1/public/platform-status ok (schemaVersion=1, X-Hugo-Version=${ver}, X-Hugo-Commit=${commit})" ""
+  else
+    failures=$((failures + 1))
+    emit_check "public-platform-status" "false" "$code" "GET ${API_BASE_URL}/api/v1/public/platform-status expected 200 JSON with schemaVersion=1, X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>}, X-Hugo-Commit (got HTTP ${code}, ver='${ver}', commit='${commit}')" "Verify hugo-cloud-api public platform-status route and API ingress routing"
+  fi
+  rm -f "$hdr" "$body"
+}
+
 for role in api hub scheduler worker; do
   check_role_probes "$role"
 done
 
 check_migrations_local
 check_api_planned
+check_public_platform_status
 check_hub_tunnel
 
 [ "$failures" -eq 0 ]

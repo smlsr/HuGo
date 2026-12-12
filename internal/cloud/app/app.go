@@ -115,6 +115,7 @@ type App struct {
 	StrictServer      gen.StrictServerInterface
 	StrictMiddlewares []gen.StrictMiddlewareFunc
 	APIMiddlewares    []gen.MiddlewareFunc
+	RouterMiddlewares []func(http.Handler) http.Handler
 	PlannedSpec       *openapi3.T
 	HubHandler        http.Handler
 
@@ -470,6 +471,11 @@ func (a *App) buildRouter() chi.Router {
 		r.Use(a.Telemetry.Middleware())
 	}
 	r.Use(httpx.RecoverWithLogger(a.Logger))
+	for _, mw := range a.RouterMiddlewares {
+		if mw != nil {
+			r.Use(mw)
+		}
+	}
 
 	healthzHandler := buildinfo.Handler(a.Config.ServiceName)
 	readyzHandler := a.readyzHandler()

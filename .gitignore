@@ -33,6 +33,8 @@ go.work.sum
 
 # Build outputs (make build -> dist/<os>_<arch>/ and dist/build.json)
 dist/
+!api/openapi/dist/
+!api/openapi/dist/**
 
 # Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
 /RESULT.json

@@ -180,6 +180,8 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
+[*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIJSON**](doc/PlatformApi.md#getprivateopenapijson) | **GET** /api/v1/openapi.json | Get full private and external OpenAPI 3.1 specification (JSON)
+[*PlatformApi*](doc/PlatformApi.md) | [**getPrivateOpenAPIYAML**](doc/PlatformApi.md#getprivateopenapiyaml) | **GET** /api/v1/openapi.yaml | Get full private and external OpenAPI 3.1 specification (YAML)
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
@@ -190,6 +192,9 @@ Class | Method | HTTP request | Description
 [*PoliciesApi*](doc/PoliciesApi.md) | [**listPolicyRules**](doc/PoliciesApi.md#listpolicyrules) | **GET** /api/v1/policies | List policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**putPolicyRules**](doc/PoliciesApi.md#putpolicyrules) | **PUT** /api/v1/policies | Put policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**testPolicyRules**](doc/PoliciesApi.md#testpolicyrules) | **POST** /api/v1/policies/test | Test policy rules
+[*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIJSON**](doc/PublicApi.md#getpublicopenapijson) | **GET** /api/v1/public/openapi.json | Get bundled external OpenAPI 3.1 specification (JSON)
+[*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIYAML**](doc/PublicApi.md#getpublicopenapiyaml) | **GET** /api/v1/public/openapi.yaml | Get bundled external OpenAPI 3.1 specification (YAML)
+[*PublicApi*](doc/PublicApi.md) | [**getPublicPlatformStatus**](doc/PublicApi.md#getpublicplatformstatus) | **GET** /api/v1/public/platform-status | Get public platform status, client releases, and changelog
 [*PushApi*](doc/PushApi.md) | [**deletePushToken**](doc/PushApi.md#deletepushtoken) | **DELETE** /api/v1/push/tokens/{tokenId} | Delete push token
 [*PushApi*](doc/PushApi.md) | [**registerPushToken**](doc/PushApi.md#registerpushtoken) | **POST** /api/v1/push/tokens | Register push token
 [*RegistryApi*](doc/RegistryApi.md) | [**addPublisherKey**](doc/RegistryApi.md#addpublisherkey) | **POST** /api/v1/registry/publishers/{publisherId}/keys | Add publisher key
@@ -320,6 +325,21 @@ Class | Method | HTTP request | Description
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
+ - [PublicChangelogEntry](doc/PublicChangelogEntry.md)
+ - [PublicClientChannel](doc/PublicClientChannel.md)
+ - [PublicClientDownload](doc/PublicClientDownload.md)
+ - [PublicClientRelease](doc/PublicClientRelease.md)
+ - [PublicClientsCatalog](doc/PublicClientsCatalog.md)
+ - [PublicCloudOverallStatus](doc/PublicCloudOverallStatus.md)
+ - [PublicCloudStatus](doc/PublicCloudStatus.md)
+ - [PublicConnectedAgentsSummary](doc/PublicConnectedAgentsSummary.md)
+ - [PublicCorpusInfo](doc/PublicCorpusInfo.md)
+ - [PublicPlatformLinks](doc/PublicPlatformLinks.md)
+ - [PublicPlatformStatus](doc/PublicPlatformStatus.md)
+ - [PublicProbedSummary](doc/PublicProbedSummary.md)
+ - [PublicServiceHealthStatus](doc/PublicServiceHealthStatus.md)
+ - [PublicServiceParity](doc/PublicServiceParity.md)
+ - [PublicServiceStatus](doc/PublicServiceStatus.md)
  - [PushToken](doc/PushToken.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)

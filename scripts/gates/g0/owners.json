@@ -138,6 +138,20 @@
         "action": "Verify HTTPRoute hugo-api-route /api/ rule, TLS state, and hugo-cloud-api planned/auth middleware in namespace hugo."
       }
     },
+    "public-platform-status": {
+      "local": {
+        "owner": "INF-CLOUD-SKELETON",
+        "action": "Verify local Caddy /api/ routing and inspect make logs S=hugo-cloud-api for GET /api/v1/public/platform-status (200 JSON with schemaVersion=1 and X-Hugo-Version)."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-api-route /api/ rule and hugo-cloud-api public platform-status handler in namespace hugo."
+      }
+    },
+    "portal-public-status": {
+      "owner": "INF-TF-EDGE",
+      "action": "Verify HTTPRoute hugo-portal-api-route (/api/ on portal host) and hugo-cloud-api deployment in namespace hugo."
+    },
     "hub-tunnel": {
       "owner": "INF-CLOUD-SKELETON",
       "action": "Verify /api/v1/tunnel ingress routing and inspect hugo-cloud-hub logs (make logs S=hugo-cloud-hub or kubectl -n hugo logs deploy/hugo-cloud-hub)."

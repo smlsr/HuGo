@@ -474,6 +474,7 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 		"cloud-worker-healthz":    false,
 		"cloud-worker-readyz":     false,
 		"api-planned":             false,
+		"public-platform-status":  false,
 		"hub-tunnel":              false,
 	}
 
@@ -1683,6 +1684,13 @@ esac
 	tunnelStatus.Store(http.StatusBadRequest)
 	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(buildinfo.HeaderVersion, version)
+		w.Header().Set(buildinfo.HeaderCommit, buildinfo.ShortHash())
+		if r.URL.Path == "/api/v1/public/platform-status" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"schemaVersion":1,"cloud":{"status":"operational"}}`))
+			return
+		}
 		if r.URL.Path == "/api/v1/tunnel" {
 			w.WriteHeader(int(tunnelStatus.Load()))
 			return

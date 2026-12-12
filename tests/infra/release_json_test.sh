@@ -498,6 +498,7 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   assert_contains "$go_ignore" "!api/**" "go.Dockerfile.dockerignore allow-lists api/"
   assert_contains "$go_ignore" "!db/**" "go.Dockerfile.dockerignore allow-lists db/"
   assert_contains "$go_ignore" "!config/casbin/**" "go.Dockerfile.dockerignore allow-lists config/casbin/"
+  assert_contains "$go_ignore" "!config/releases/**" "go.Dockerfile.dockerignore allow-lists config/releases/"
   assert_contains "$go_ignore" "!seed/**" "go.Dockerfile.dockerignore allow-lists seed/"
   assert_contains "$go_ignore" "!internal/**" "go.Dockerfile.dockerignore allow-lists internal/"
   assert_contains "$go_ignore" "!pkg/**" "go.Dockerfile.dockerignore allow-lists pkg/"
@@ -528,6 +529,9 @@ test_AC2_mismatched_version_build_arg_fails_at_assert_line() {
   cp "${ROOT}/scripts/buildinfo.sh" "$ctx/scripts/buildinfo.sh"
   cp -R "${ROOT}/api" "${ROOT}/db" "${ROOT}/internal" "${ROOT}/pkg" "${ROOT}/cmd" "$ctx/"
   cp -R "${ROOT}/config/casbin" "$ctx/config/casbin"
+  if [ -d "${ROOT}/config/releases" ]; then
+    cp -R "${ROOT}/config/releases" "$ctx/config/releases"
+  fi
   cp -R "${ROOT}/fixtures/data" "$ctx/fixtures/data"
   if [ -d "${ROOT}/seed" ]; then
     cp -R "${ROOT}/seed" "$ctx/seed"

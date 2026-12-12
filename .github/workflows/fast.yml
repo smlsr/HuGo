@@ -1,10 +1,14 @@
 # Cloud CI fast path: consolidated <=4-lane required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
 # Runs build version, affected-segment planning, HUGO_SKIP_CI notice, and `spec` inline in a single
-# fast `plan` job, then fans out affected non-spec segments into AT MOST 4 toolchain-coherent runner
-# lanes via `_segment.yml`. Draft pull requests skip `plan` and `segment` (0 segment runner VMs)
-# while `fast-required` runs on `ubuntu-slim` in ~2s and exits non-zero (`failure`, not `skipped`)
-# so branch protection never treats an unverified draft as green; full verification triggers on
-# `ready_for_review` in an isolated concurrency group. `push` to `main` is gated behind
+# lightweight `plan` job on `ubuntu-slim`. When `secrets.GCP_SA` is available (non-fork PRs,
+# `merge_group`, `workflow_dispatch`) and `vars.HUGO_CI_BACKEND != 'github'`, planned segments
+# execute in parallel on Google Cloud Build (`E2_HIGHCPU_32` in `hugo-517401`) triggered from one
+# lightweight `ubuntu-slim` `cloud-build` job (0 `ubuntu-latest` matrix VMs). `_segment.yml` stays
+# intact strictly as automatic fallback when `vars.HUGO_CI_BACKEND == 'github'` or fork PRs lack
+# `GCP_SA`. Draft pull requests skip `plan`, `cloud-build`, and `segment` (0 Cloud Build jobs and
+# 0 segment VMs) while `fast-required` runs on `ubuntu-slim` in ~2s and exits non-zero (`failure`,
+# not `skipped`) so branch protection never treats an unverified draft as green; full verification
+# triggers on `ready_for_review` in an isolated concurrency group. `push` to `main` is gated behind
 # `vars.HUGO_MAIN_CI_ENABLED == 'true'` (zero billed minutes on routine PR merges).
 # `fast-required` is the ONLY required status check.
 name: fast
@@ -36,6 +40,15 @@ on:
         required: false
         default: false
         type: boolean
+      ci_backend:
+        description: "Segment execution backend override (auto, cloudbuild, github)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - cloudbuild
+          - github
 
 permissions:
   contents: read
@@ -47,8 +60,9 @@ concurrency:
 
 jobs:
   # Single lightweight setup job: computes 5-part version once (VERSIONING.md V8.10),
-  # resolves affected segments into <=4 combined runner lanes, emits HUGO_SKIP_CI notices,
-  # and runs the lightweight `spec` segment inline to avoid extra 1-minute runner VMs.
+  # resolves affected segments into <=4 combined runner lanes, selects CI backend
+  # (`cloudbuild` vs `github` fallback), emits HUGO_SKIP_CI notices, and runs the
+  # lightweight `spec` segment inline to avoid extra 1-minute runner VMs.
   plan:
     name: Plan, version, and spec
     if: (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true') && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
@@ -69,6 +83,7 @@ jobs:
       has_segments: ${{ steps.plan.outputs.has_segments }}
       run_spec: ${{ steps.plan.outputs.run_spec }}
       changed_go_dirs: ${{ steps.plan.outputs.changed_go_dirs }}
+      ci_backend: ${{ steps.plan.outputs.ci_backend }}
       local_ci_skipped: ${{ steps.plan.outputs.local_ci_skipped }}
       skip_ci_reason: ${{ steps.plan.outputs.skip_ci_reason }}
     env:
@@ -78,6 +93,8 @@ jobs:
       EVENT_BEFORE: ${{ github.event.before }}
       WORKFLOW_ALL: ${{ inputs.all }}
       INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
+      INPUT_CI_BACKEND: ${{ inputs.ci_backend }}
+      VAR_CI_BACKEND: ${{ vars.HUGO_CI_BACKEND }}
       PR_BODY: ${{ github.event.pull_request.body }}
       PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -103,6 +120,8 @@ jobs:
 
       - name: Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI
         id: plan
+        env:
+          HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
         run: |
           set -euo pipefail
 
@@ -164,6 +183,23 @@ jobs:
           )
           matrix = json.loads(plan_res.stdout)
 
+          # Select CI execution backend: Google Cloud Build by default whenever GCP_SA is
+          # available on non-fork runs and HUGO_CI_BACKEND != 'github'; GitHub Actions
+          # `_segment.yml` serves strictly as fallback for fork PRs or explicit opt-out.
+          requested_backend = (os.environ.get("INPUT_CI_BACKEND") or "").strip().lower()
+          if not requested_backend or requested_backend == "auto":
+              requested_backend = (os.environ.get("VAR_CI_BACKEND") or "").strip().lower()
+
+          has_gcp_sa = (os.environ.get("HAS_GCP_SA") or "").strip().lower() == "true"
+          is_fork = (os.environ.get("IS_FORK") or "").strip().lower() == "true"
+
+          if requested_backend == "github":
+              ci_backend = "github"
+          elif has_gcp_sa and not is_fork:
+              ci_backend = "cloudbuild"
+          else:
+              ci_backend = "github"
+
           # Detect HUGO_SKIP_CI=1 signals (env/dispatch input, commit messages, PR body, or PR labels).
           skip_reasons = []
           if os.environ.get("HUGO_SKIP_CI", "") == "1" or os.environ.get("INPUT_HUGO_SKIP_CI", "") == "true":
@@ -198,8 +234,8 @@ jobs:
           skip_reason = ", ".join(skip_reasons)
 
           # Compute changed Go package directories once (using plan's full history) so Go lanes
-          # can use shallow fetch-depth: 1 and scope `go vet` / `go test` to changed packages,
-          # package-local assets, and reverse-dependents on pull_request.
+          # can scope `go vet` / `go test` to changed packages, package-local assets, and
+          # reverse-dependents on pull_request.
           if os.environ.get("WORKFLOW_ALL", "false") == "true":
               changed_go_dirs = ["*"]
           else:
@@ -237,13 +273,15 @@ jobs:
               out.write(f"has_segments={'true' if matrix else 'false'}\n")
               out.write(f"run_spec={'true' if run_spec else 'false'}\n")
               out.write(f"changed_go_dirs={json.dumps(changed_go_dirs, separators=(',', ':'))}\n")
+              out.write(f"ci_backend={ci_backend}\n")
               out.write(f"local_ci_skipped={local_ci_skipped}\n")
               out.write(f"skip_ci_reason={skip_reason}\n")
 
           lane_names = [m["lane"] for m in matrix]
           print(
               f"[fast:plan] base_ref={base_ref} segments={segments} lanes={len(matrix)} ({lane_names}) "
-              f"inline_spec={run_spec} changed_go_dirs={len(changed_go_dirs)} local_ci_skipped={local_ci_skipped}"
+              f"ci_backend={ci_backend} inline_spec={run_spec} changed_go_dirs={len(changed_go_dirs)} "
+              f"local_ci_skipped={local_ci_skipped}"
           )
           PYEOF
 
@@ -318,11 +356,80 @@ jobs:
           bash scripts/ci/spec-segment.sh contract
           echo "::endgroup::"
 
+  # Primary heavy segment execution offloaded to Google Cloud Build (E2_HIGHCPU_32 in hugo-517401)
+  # via one lightweight ubuntu-slim trigger job (0 ubuntu-latest GitHub runner VMs burned).
+  cloud-build:
+    name: Cloud Build segments (hugo-517401)
+    needs:
+      - plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true' && needs.plan.outputs.ci_backend == 'cloudbuild'
+    runs-on: ubuntu-slim
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      HUGO_CLOUDBUILD_PROJECT: ${{ vars.HUGO_CLOUDBUILD_PROJECT || 'hugo-517401' }}
+      HUGO_CLOUDBUILD_REGION: ${{ vars.HUGO_CLOUDBUILD_REGION || 'us-central1' }}
+      HUGO_CLOUDBUILD_BUCKET: ${{ vars.HUGO_CLOUDBUILD_BUCKET || '' }}
+      HUGO_CLOUDBUILD_SA: ${{ vars.HUGO_CLOUDBUILD_SA || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud (GCP_SA)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA }}
+
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Run planned CI segments on Google Cloud Build
+        env:
+          BASE_REF: ${{ needs.plan.outputs.base_ref }}
+          CALLER_EVENT_NAME: ${{ github.event_name }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+          SEGMENTS_JSON: ${{ needs.plan.outputs.segments }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+          CHANGED_GO_DIRS: ${{ needs.plan.outputs.changed_go_dirs }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BASE_VERSION: ${{ needs.plan.outputs.base_version }}
+          BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+          COMMIT_HASH: ${{ needs.plan.outputs.commit_hash }}
+          BUILD_DATE: ${{ needs.plan.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          CLOUDBUILD_STATE_FILE="${RUNNER_TEMP}/hugo-cloudbuild-state.env"
+          bash scripts/ci/cloudbuild-run.sh \
+            --state-file "$CLOUDBUILD_STATE_FILE" \
+            --artifacts-dir "test-results"
+
+      - name: Cancel active Cloud Build on workflow cancellation
+        if: cancelled()
+        run: |
+          set -euo pipefail
+          CLOUDBUILD_STATE_FILE="${RUNNER_TEMP}/hugo-cloudbuild-state.env"
+          bash scripts/ci/cloudbuild-run.sh --cancel-from-state "$CLOUDBUILD_STATE_FILE"
+
+      - name: Upload Cloud Build JUnit and summary artifacts
+        if: always() && !env.ACT
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-cloudbuild-${{ needs.plan.outputs.version }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Automatic GitHub Actions fallback strictly when `vars.HUGO_CI_BACKEND == 'github'`
+  # or fork PRs without `GCP_SA`.
   segment:
     name: Lane
     needs:
       - plan
-    if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true'
+    if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true' && needs.plan.outputs.ci_backend == 'github'
     strategy:
       fail-fast: false
       matrix:
@@ -350,13 +457,16 @@ jobs:
     name: fast-required
     needs:
       - plan
+      - cloud-build
       - segment
     if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
       PLAN_RESULT: ${{ needs.plan.result }}
+      CLOUDBUILD_RESULT: ${{ needs.cloud-build.result }}
       SEGMENT_RESULT: ${{ needs.segment.result }}
+      CI_BACKEND: ${{ needs.plan.outputs.ci_backend }}
       HAS_SEGMENTS: ${{ needs.plan.outputs.has_segments }}
       LOCAL_CI_SKIPPED: ${{ needs.plan.outputs.local_ci_skipped }}
       BUILD_VERSION: ${{ needs.plan.outputs.version }}
@@ -372,8 +482,10 @@ jobs:
             echo "| Job | Result |"
             echo "| --- | --- |"
             echo "| plan (version + spec) | ${PLAN_RESULT} |"
-            echo "| segment (<=4 lanes) | ${SEGMENT_RESULT} |"
+            echo "| cloud-build (GCP Cloud Build) | ${CLOUDBUILD_RESULT} |"
+            echo "| segment (GitHub fallback <=4 lanes) | ${SEGMENT_RESULT} |"
             echo ""
+            echo "- CI backend: \`${CI_BACKEND:-none}\`"
             echo "- Affected segments: \`${SEGMENTS_JSON:-[]}\`"
             echo "- Draft PR: \`${IS_DRAFT_PR:-false}\`"
             echo "- Local CI skipped (\`HUGO_SKIP_CI=1\`): \`${LOCAL_CI_SKIPPED:-false}\`"
@@ -390,12 +502,36 @@ jobs:
             exit 1
           fi
           if [ "$HAS_SEGMENTS" = "true" ]; then
-            if [ "$SEGMENT_RESULT" != "success" ]; then
-              echo "fast-required FAILED: segment lanes result=${SEGMENT_RESULT}" >&2
+            if [ "${CI_BACKEND:-}" = "cloudbuild" ]; then
+              if [ "$CLOUDBUILD_RESULT" != "success" ]; then
+                echo "fast-required FAILED: cloud-build job result=${CLOUDBUILD_RESULT}" >&2
+                exit 1
+              fi
+              if [ "$SEGMENT_RESULT" != "skipped" ]; then
+                echo "fast-required FAILED: unexpected github segment fallback result=${SEGMENT_RESULT} while ci_backend=cloudbuild" >&2
+                exit 1
+              fi
+            elif [ "${CI_BACKEND:-}" = "github" ]; then
+              if [ "$SEGMENT_RESULT" != "success" ]; then
+                echo "fast-required FAILED: segment lanes result=${SEGMENT_RESULT}" >&2
+                exit 1
+              fi
+              if [ "$CLOUDBUILD_RESULT" != "skipped" ]; then
+                echo "fast-required FAILED: unexpected cloud-build result=${CLOUDBUILD_RESULT} while ci_backend=github" >&2
+                exit 1
+              fi
+            else
+              echo "fast-required FAILED: unrecognized ci_backend=${CI_BACKEND:-unset}" >&2
               exit 1
             fi
-          elif [ "$SEGMENT_RESULT" != "skipped" ] && [ "$SEGMENT_RESULT" != "success" ]; then
-            echo "fast-required FAILED: unexpected segment result=${SEGMENT_RESULT}" >&2
-            exit 1
+          else
+            if [ "$CLOUDBUILD_RESULT" != "skipped" ] && [ "$CLOUDBUILD_RESULT" != "success" ]; then
+              echo "fast-required FAILED: unexpected cloud-build result=${CLOUDBUILD_RESULT}" >&2
+              exit 1
+            fi
+            if [ "$SEGMENT_RESULT" != "skipped" ] && [ "$SEGMENT_RESULT" != "success" ]; then
+              echo "fast-required FAILED: unexpected segment result=${SEGMENT_RESULT}" >&2
+              exit 1
+            fi
           fi
-          echo "[fast-required] PASS (version=${BUILD_VERSION:-unknown}, segments=${SEGMENTS_JSON:-[]})"
+          echo "[fast-required] PASS (version=${BUILD_VERSION:-unknown}, backend=${CI_BACKEND:-none}, segments=${SEGMENTS_JSON:-[]})"

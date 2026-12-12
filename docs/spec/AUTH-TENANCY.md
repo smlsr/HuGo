@@ -109,7 +109,7 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `model_profile` | `write` | allow | allow | allow | deny | deny | deny | createModelProfile, updateModelProfile, deleteModelProfile |
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
 | `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan, putPriceListEntry (CR-012) |
-| `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
+| `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans, getPrivateOpenAPIJSON, getPrivateOpenAPIYAML (CR-016) |
 | `plugin` | `admin` | allow | allow | deny | deny | deny | deny | installPlugin, updatePlugin, uninstallPlugin |
 | `plugin` | `read` | allow | allow | allow | allow | deny | deny | listInstalledPlugins, getInstalledPlugin |
 | `policy` | `admin` | allow | allow | deny | deny | deny | deny | putPolicyRules, testPolicyRules |

@@ -37,14 +37,17 @@ const (
 )
 
 const (
-	defaultEnv              = "local"
-	defaultListenAddr       = ":8080"
-	defaultBaseURL          = "https://hugo.localtest.me"
-	defaultOTLPEndpoint     = "http://hugo-otel-collector:4317"
-	defaultBifrostURL       = "http://hugo-bifrost:8080"
-	defaultBifrostVKHeader  = "x-bf-vk"
-	defaultShutdownTimeout  = 15 * time.Second
-	defaultReadinessTimeout = 2 * time.Second
+	defaultEnv                    = "local"
+	defaultListenAddr             = ":8080"
+	defaultBaseURL                = "https://hugo.localtest.me"
+	defaultPublicPortalURL        = "https://hugoai.smldev.net"
+	defaultPublicDownloadsBaseURL = "https://downloads.hugoai.smldev.net"
+	defaultPublicCORSOrigins      = "https://hugo.smldev.net"
+	defaultOTLPEndpoint           = "http://hugo-otel-collector:4317"
+	defaultBifrostURL             = "http://hugo-bifrost:8080"
+	defaultBifrostVKHeader        = "x-bf-vk"
+	defaultShutdownTimeout        = 15 * time.Second
+	defaultReadinessTimeout       = 2 * time.Second
 )
 
 // ErrInvalidRole is returned when a role flag or HUGO_ROLE value is missing or
@@ -117,32 +120,36 @@ func (r Role) UsesRedis() bool {
 // Secret fields (DatabaseURL, RedisURL) are resolved via ports.Secrets and
 // excluded from JSON serialization so they cannot leak into diagnostics.
 type Config struct {
-	Role               Role
-	ServiceName        string
-	Env                string
-	ListenAddr         string
-	BaseURL            string
-	OTLPEndpoint       string
-	OTLPInsecure       *bool
-	BlobsBucket        string
-	ReleasesBucket     string
-	PluginsBucket      string
-	HealthPublicDetail bool
-	FleetEndpointsRaw  string
-	BifrostURL         string
-	BifrostVKHeader    string
-	SeedDemo           bool
-	MaxBodyBytes       int64
-	RateLimitRequests  int
-	RateLimitWindow    time.Duration
-	ShutdownTimeout    time.Duration
-	ReadinessTimeout   time.Duration
-	GCPProject         string
-	SecretIDs          map[string]string
-	DatabaseURL        string `json:"-"`
-	RedisURL           string `json:"-"`
-	RedisTLSCAFile     string
-	RedisTLSCAPEM      string `json:"-"`
+	Role                   Role
+	ServiceName            string
+	Env                    string
+	ListenAddr             string
+	BaseURL                string
+	PublicPortalURL        string
+	PublicDownloadsBaseURL string
+	PublicCORSOrigins      string
+	ReleasesManifestPath   string
+	OTLPEndpoint           string
+	OTLPInsecure           *bool
+	BlobsBucket            string
+	ReleasesBucket         string
+	PluginsBucket          string
+	HealthPublicDetail     bool
+	FleetEndpointsRaw      string
+	BifrostURL             string
+	BifrostVKHeader        string
+	SeedDemo               bool
+	MaxBodyBytes           int64
+	RateLimitRequests      int
+	RateLimitWindow        time.Duration
+	ShutdownTimeout        time.Duration
+	ReadinessTimeout       time.Duration
+	GCPProject             string
+	SecretIDs              map[string]string
+	DatabaseURL            string `json:"-"`
+	RedisURL               string `json:"-"`
+	RedisTLSCAFile         string
+	RedisTLSCAPEM          string `json:"-"`
 }
 
 // ConfigFlags captures CLI flag overrides taking highest precedence over
@@ -710,30 +717,34 @@ func LoadConfigWithOptions(
 	}
 
 	cfg := Config{
-		Role:               role,
-		ServiceName:        serviceName,
-		Env:                envName,
-		ListenAddr:         listenAddr,
-		BaseURL:            get("HUGO_BASE_URL", defaultBaseURL),
-		OTLPEndpoint:       get("OTEL_EXPORTER_OTLP_ENDPOINT", defaultOTLPEndpoint),
-		OTLPInsecure:       otlpInsecure,
-		BlobsBucket:        get("BLOBS_BUCKET", "blobs"),
-		ReleasesBucket:     get("RELEASES_BUCKET", "releases"),
-		PluginsBucket:      get("PLUGINS_BUCKET", "plugins"),
-		HealthPublicDetail: healthDetail,
-		FleetEndpointsRaw:  get("FLEET_ENDPOINTS", ""),
-		BifrostURL:         get("INFERENCE_BIFROST_URL", defaultBifrostURL),
-		BifrostVKHeader:    get("INFERENCE_VK_HEADER", defaultBifrostVKHeader),
-		SeedDemo:           seedDemo,
-		MaxBodyBytes:       httpx.DefaultMaxBodyBytes,
-		ShutdownTimeout:    defaultShutdownTimeout,
-		ReadinessTimeout:   defaultReadinessTimeout,
-		GCPProject:         gcpProject,
-		SecretIDs:          secretIDs,
-		DatabaseURL:        dbURL,
-		RedisURL:           redisURL,
-		RedisTLSCAFile:     redisCAFile,
-		RedisTLSCAPEM:      redisCAPEM,
+		Role:                   role,
+		ServiceName:            serviceName,
+		Env:                    envName,
+		ListenAddr:             listenAddr,
+		BaseURL:                get("HUGO_BASE_URL", defaultBaseURL),
+		PublicPortalURL:        get("HUGO_PUBLIC_PORTAL_URL", defaultPublicPortalURL),
+		PublicDownloadsBaseURL: get("HUGO_PUBLIC_DOWNLOADS_BASE_URL", defaultPublicDownloadsBaseURL),
+		PublicCORSOrigins:      get("HUGO_PUBLIC_CORS_ORIGINS", defaultPublicCORSOrigins),
+		ReleasesManifestPath:   get("HUGO_RELEASES_MANIFEST_PATH", ""),
+		OTLPEndpoint:           get("OTEL_EXPORTER_OTLP_ENDPOINT", defaultOTLPEndpoint),
+		OTLPInsecure:           otlpInsecure,
+		BlobsBucket:            get("BLOBS_BUCKET", "blobs"),
+		ReleasesBucket:         get("RELEASES_BUCKET", "releases"),
+		PluginsBucket:          get("PLUGINS_BUCKET", "plugins"),
+		HealthPublicDetail:     healthDetail,
+		FleetEndpointsRaw:      get("FLEET_ENDPOINTS", ""),
+		BifrostURL:             get("INFERENCE_BIFROST_URL", defaultBifrostURL),
+		BifrostVKHeader:        get("INFERENCE_VK_HEADER", defaultBifrostVKHeader),
+		SeedDemo:               seedDemo,
+		MaxBodyBytes:           httpx.DefaultMaxBodyBytes,
+		ShutdownTimeout:        defaultShutdownTimeout,
+		ReadinessTimeout:       defaultReadinessTimeout,
+		GCPProject:             gcpProject,
+		SecretIDs:              secretIDs,
+		DatabaseURL:            dbURL,
+		RedisURL:               redisURL,
+		RedisTLSCAFile:         redisCAFile,
+		RedisTLSCAPEM:          redisCAPEM,
 	}
 
 	return cfg, secretsStore, nil

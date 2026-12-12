@@ -34,6 +34,7 @@ import 'package:hugo_api/src/api/oidc_api.dart';
 import 'package:hugo_api/src/api/platform_api.dart';
 import 'package:hugo_api/src/api/plugins_api.dart';
 import 'package:hugo_api/src/api/policies_api.dart';
+import 'package:hugo_api/src/api/public_api.dart';
 import 'package:hugo_api/src/api/push_api.dart';
 import 'package:hugo_api/src/api/registry_api.dart';
 import 'package:hugo_api/src/api/routines_api.dart';
@@ -295,6 +296,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   PoliciesApi getPoliciesApi() {
     return PoliciesApi(dio);
+  }
+
+  /// Get PublicApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  PublicApi getPublicApi() {
+    return PublicApi(dio);
   }
 
   /// Get PushApi instance, base route and serializer can be overridden by a given but be careful,
