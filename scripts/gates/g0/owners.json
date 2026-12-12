@@ -1,0 +1,389 @@
+{
+  "steps": {
+    "local": {
+      "version": {
+        "owner": "INF-VERSION",
+        "action": "Check root VERSION and scripts/buildinfo.sh --version so make version prints a 5-part version (Major.Minor.Rel.Build.Hash)."
+      },
+      "up": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Run make up and inspect failing containers with make logs S=<service> and make doctor."
+      },
+      "ready": {
+        "owner": "INF-READY",
+        "action": "Run make doctor and make ready, resolve every failing row in ready.json, and re-run scripts/gates/g0.sh."
+      },
+      "verify-otel": {
+        "owner": "INF-COMPOSE-OTEL",
+        "action": "Run make verify-otel and inspect .local/otel/*.jsonl and make logs S=hugo-otel-collector against docs/spec/OBSERVABILITY.md."
+      },
+      "openapi-sync": {
+        "owner": "CON-OPENAPI-SYNC",
+        "action": "Run make openapi-sync (and make gen if generated files drifted) and fix lint, route-diff, or breaking-change errors."
+      },
+      "verify-smoke": {
+        "owner": "CON-VERIFY-HARNESS",
+        "action": "Run make seed && make verify-smoke and inspect verification/report.json and verification/report.html."
+      },
+      "healthz-fleet": {
+        "owner": "INF-FLEET",
+        "action": "Run curl -sk https://hugo.localtest.me/api/v1/healthz?all=true and fix any service with status != UP or versionMatch != true (rebuild stale images via make down && make up)."
+      }
+    },
+    "dev": {
+      "gcp-auth": {
+        "owner": "INF-GCP-BOOTSTRAP",
+        "action": "Provide valid GCP_SA credentials (or gcloud/WIF auth) for the target project and run make cloud-init PROJECT=<project-id> ENV=dev."
+      },
+      "cloud-up": {
+        "owner": "INF-DEPLOY",
+        "action": "Inspect redacted stderr from make cloud-up ENV=dev, ensure make cloud-init and make images PUSH=1 published REL=latest, and re-run make cloud-up ENV=dev."
+      },
+      "ready": {
+        "owner": "INF-READY",
+        "action": "Run make doctor ENV=dev and make ready ENV=dev, resolve every failing row in dev ready.json, and re-run scripts/gates/g0.sh."
+      },
+      "version": {
+        "owner": "INF-VERSION",
+        "action": "Verify make version and dev ready.json report matching 5-part build versions (Major.Minor.Rel.Build.Hash)."
+      },
+      "healthz-fleet": {
+        "owner": "INF-FLEET",
+        "action": "Query GET https://api.<domain>/api/v1/healthz?all=true, confirm allUp && allVersionMatch, and inspect kubectl -n hugo get pods."
+      }
+    }
+  },
+  "checks": {
+    "ingress": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Run make up and inspect make logs S=caddy for https://hugo.localtest.me/_ready/ingress."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify GKE Gateway hugo-edge and Cloud DNS / Certificate Manager state for ENV=dev."
+      }
+    },
+    "edge": {
+      "owner": "INF-TF-EDGE",
+      "action": "Verify Terraform module.edge, GKE Gateway hugo-edge, HTTPRoutes, DNS zone, and Certificate Manager via make tf-apply ENV=dev and scripts/ready.d/50-edge.sh."
+    },
+    "edge-tls": {
+      "owner": "INF-TF-EDGE",
+      "action": "Wait for Certificate Manager DNS authorization and certificate ACTIVE state (gcloud certificate-manager certificates describe <cert> --location=global), then re-run make ready ENV=dev."
+    },
+    "edge-config": {
+      "owner": "INF-TF-EDGE",
+      "action": "Run make tf-apply ENV=dev (or export EDGE_BASE_DOMAIN / EDGE_*_URL) so public edge hostnames resolve from Terraform outputs."
+    },
+    "scim": {
+      "owner": "INF-TF-EDGE",
+      "action": "Verify HTTPRoute hugo-api-route /scim/ rule, Gateway hugo-edge, and hugo-cloud-api pods in namespace hugo."
+    },
+    "tunnel": {
+      "owner": "INF-TF-EDGE",
+      "action": "Verify HTTPRoute hugo-hub-tunnel-route, GCPBackendPolicy hugo-cloud-hub-policy, and hugo-cloud-hub pods in namespace hugo."
+    },
+    "web": {
+      "local": {
+        "owner": "INF-WEB-WORKSPACE",
+        "action": "Run make up and inspect make logs S=hugo-web so GET / returns 200 HTML with ui-version and X-Hugo-Version."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify Gateway hugo-edge, HTTPRoute hugo-web-route, TLS activation, and hugo-web pods in namespace hugo."
+      }
+    },
+    "web-health-page": {
+      "local": {
+        "owner": "INF-WEB-WORKSPACE",
+        "action": "Run make up and inspect make logs S=hugo-web and make logs S=caddy so GET /health returns 200 with X-Hugo-Version."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-web-route /health rule, TLS certificate state, and hugo-web pods in namespace hugo."
+      }
+    },
+    "web-healthz": {
+      "local": {
+        "owner": "INF-WEB-WORKSPACE",
+        "action": "Run make up and inspect make logs S=hugo-web so GET /healthz returns 200 JSON with matching X-Hugo-Version and Cache-Control: no-store."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-web-route /healthz, HealthCheckPolicy hugo-web, and hugo-web deployment version parity."
+      }
+    },
+    "api-healthz": {
+      "local": {
+        "owner": "INF-CLOUD-SKELETON",
+        "action": "Run make up and inspect make logs S=hugo-cloud-api for GET /api/v1/healthz."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-api-route, HealthCheckPolicy hugo-cloud-api, TLS state, and hugo-cloud-api pods in namespace hugo."
+      }
+    },
+    "api-fleet": {
+      "owner": "INF-FLEET",
+      "action": "Inspect GET /api/v1/healthz?all=true and reconcile any DOWN or version-drifted service row."
+    },
+    "api-planned": {
+      "local": {
+        "owner": "INF-CLOUD-SKELETON",
+        "action": "Verify local Caddy /api/ routing and inspect make logs S=hugo-cloud-api for GET /api/v1/bots (501 or 401 with X-Hugo-Version)."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-api-route /api/ rule, TLS state, and hugo-cloud-api planned/auth middleware in namespace hugo."
+      }
+    },
+    "hub-tunnel": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Verify /api/v1/tunnel ingress routing and inspect hugo-cloud-hub logs (make logs S=hugo-cloud-hub or kubectl -n hugo logs deploy/hugo-cloud-hub)."
+    },
+    "cloud-expected-version": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Ensure scripts/buildinfo.sh --version or EXPECTED_VERSION supplies a valid 5-part version before running make ready."
+    },
+    "cloud-api-healthz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-api /healthz and version stamp (make logs S=hugo-cloud-api or kubectl -n hugo logs deploy/hugo-cloud-api)."
+    },
+    "cloud-api-readyz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-api /readyz dependencies (Postgres, Redis, migrations) and logs."
+    },
+    "cloud-hub-healthz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-hub /healthz and version stamp (make logs S=hugo-cloud-hub or kubectl -n hugo logs deploy/hugo-cloud-hub)."
+    },
+    "cloud-hub-readyz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-hub /readyz dependencies (Redis) and logs."
+    },
+    "cloud-scheduler-healthz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-scheduler /healthz and version stamp (make logs S=hugo-cloud-scheduler or kubectl -n hugo logs deploy/hugo-cloud-scheduler)."
+    },
+    "cloud-scheduler-readyz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-scheduler /readyz dependencies (Postgres, Redis) and logs."
+    },
+    "cloud-worker-healthz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-worker /healthz and version stamp (make logs S=hugo-cloud-worker or kubectl -n hugo logs deploy/hugo-cloud-worker)."
+    },
+    "cloud-worker-readyz": {
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect hugo-cloud-worker /readyz dependencies (Postgres, Redis) and logs."
+    },
+    "healthshim": {
+      "owner": "INF-HEALTHSHIM",
+      "action": "Run make up and inspect make logs S=hugo-healthshim for /_shim/bifrost/healthz and /_shim/healthshim/healthz."
+    },
+    "postgres": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Restart local Postgres with make up and inspect make logs S=postgres."
+      },
+      "dev": {
+        "owner": "INF-TF-DATA",
+        "action": "Verify Cloud SQL Postgres 17 instance, private VPC peering, hugo-database-url secret, and hugo-cloud-api /readyz via make kube ENV=dev."
+      }
+    },
+    "redis": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Restart local Redis with make up and inspect make logs S=redis."
+      },
+      "dev": {
+        "owner": "INF-TF-DATA",
+        "action": "Verify Memorystore Redis instance, TLS CA in hugo-redis-url secret, and hugo-cloud-api /readyz via make kube ENV=dev."
+      }
+    },
+    "bucket-blobs": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Restart local fake-gcs-server with make up and inspect make logs S=fake-gcs-server."
+      },
+      "dev": {
+        "owner": "INF-TF-DATA",
+        "action": "Run make tf-apply ENV=dev and verify GCS blobs bucket existence and IAM bindings."
+      }
+    },
+    "bucket-releases": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Restart local fake-gcs-server with make up and inspect make logs S=fake-gcs-server."
+      },
+      "dev": {
+        "owner": "INF-TF-DATA",
+        "action": "Run make tf-apply ENV=dev and verify GCS releases bucket existence and IAM bindings."
+      }
+    },
+    "bucket-plugins": {
+      "local": {
+        "owner": "INF-COMPOSE-CORE",
+        "action": "Restart local fake-gcs-server with make up and inspect make logs S=fake-gcs-server."
+      },
+      "dev": {
+        "owner": "INF-TF-DATA",
+        "action": "Run make tf-apply ENV=dev and verify GCS plugins bucket existence and IAM bindings."
+      }
+    },
+    "mail": {
+      "owner": "INF-COMPOSE-CORE",
+      "action": "Restart local Mailpit with make up and inspect make logs S=mailpit."
+    },
+    "migrations": {
+      "owner": "INF-MIGRATE",
+      "action": "Run make migrate (local) or inspect job/hugo-cloud-migrate and hugo-cloud-api /readyz (dev) until 0 pending migrations remain."
+    },
+    "secrets": {
+      "owner": "INF-SECRETS",
+      "action": "Run bash scripts/secrets/bootstrap.sh ENV=<env> and verify every required key in scripts/secrets/manifest.yaml has an enabled latest version."
+    },
+    "token-mint": {
+      "owner": "INF-TOKENS",
+      "action": "Run bash scripts/secrets/bootstrap.sh ENV=<env>, verify SESSION_SIGNING_KEY / hugo-session-signing-key, and test go run ./cmd/hugo dev token."
+    },
+    "fakes": {
+      "owner": "INF-FAKES-IDP",
+      "action": "Run make up and inspect make logs S=hugo-fakes for /fake/idp/.well-known/openid-configuration."
+    },
+    "fakes-healthz": {
+      "owner": "INF-FAKES-LLM",
+      "action": "Run make up and inspect make logs S=hugo-fakes for /_shim/fakes/healthz version parity."
+    },
+    "fakes-llm": {
+      "owner": "INF-FAKES-LLM",
+      "action": "Run make up and inspect make logs S=hugo-fakes for /fake/llm/v1/models (fake-fast, fake-smart)."
+    },
+    "fakes-providers": {
+      "owner": "INF-FAKES-PROVIDERS",
+      "action": "Run make up and inspect make logs S=hugo-fakes for /fake/providers/fly and /fake/providers/e2b."
+    },
+    "bifrost-healthz": {
+      "owner": "INF-COMPOSE-BIFROST",
+      "action": "Run make up and inspect make logs S=hugo-bifrost for /_shim/bifrost/healthz."
+    },
+    "bifrost": {
+      "owner": "INF-COMPOSE-BIFROST",
+      "action": "Run make up and make bifrost-bootstrap; inspect make logs S=hugo-bifrost and make logs S=hugo-fakes."
+    },
+    "hugod": {
+      "owner": "INF-HUGOD-SKELETON",
+      "action": "Run make up and inspect make logs S=hugod; verify socket /run/hugo/hugod.sock, 127.0.0.1:7717, and hugo --socket version parity."
+    },
+    "otel-healthz": {
+      "owner": "INF-COMPOSE-OTEL",
+      "action": "Run make up and inspect make logs S=hugo-otel-collector for /_shim/otel/healthz."
+    },
+    "collector-file": {
+      "owner": "INF-COMPOSE-OTEL",
+      "action": "Run make verify-otel and verify .local/otel/*.jsonl receives spans and metrics from local services."
+    },
+    "otlp": {
+      "local": {
+        "owner": "INF-COMPOSE-OTEL",
+        "action": "Run make up and inspect make logs S=hugo-otel-collector for POST /otlp/v1/traces."
+      },
+      "dev": {
+        "owner": "INF-TF-EDGE",
+        "action": "Verify HTTPRoute hugo-otlp-route, TLS certificate state, and hugo-otel-collector service in namespace hugo-system."
+      }
+    },
+    "otel-cloud-collector": {
+      "owner": "INF-TF-OTEL",
+      "action": "Inspect Deployment hugo-otel-collector in namespace hugo-system and verify /healthz version parity."
+    },
+    "otel-alert-policy": {
+      "owner": "INF-TF-OTEL",
+      "action": "Run make tf-apply ENV=dev and verify Cloud Monitoring alert policy 'HUGO (dev) Fleet Version Drift' is enabled."
+    },
+    "vertex": {
+      "owner": "INF-TF-VERTEX",
+      "action": "Run make vertex ENV=dev, verify roles/aiplatform.user on the Bifrost GSA, and check vertex-models.json and Bifrost virtual key."
+    },
+    "cloud-urls": {
+      "owner": "INF-TF-EDGE",
+      "action": "Run make tf-apply ENV=dev so app./api./otlp. edge hosts resolve from Terraform outputs, or export HUGO_BASE_URL/HUGO_API_URL/HUGO_OTLP_URL."
+    },
+    "cloud-config": {
+      "owner": "INF-READY",
+      "action": "Fix the YAML syntax in config/env/dev.yaml (or READY_ENV_CONFIG) and re-run make ready ENV=dev."
+    }
+  },
+  "prefixes": [
+    {
+      "prefix": "edge-",
+      "owner": "INF-TF-EDGE",
+      "action": "Inspect scripts/ready.d/50-edge.sh and Terraform module.edge for ENV=dev."
+    },
+    {
+      "prefix": "otel-cloud-",
+      "owner": "INF-TF-OTEL",
+      "action": "Inspect scripts/ready.d/41-otel-cloud.sh and Cloud OTel collector deployment in hugo-system."
+    },
+    {
+      "prefix": "otel-",
+      "owner": "INF-COMPOSE-OTEL",
+      "action": "Inspect scripts/ready.d/25-otel.sh and make logs S=hugo-otel-collector."
+    },
+    {
+      "prefix": "vertex-",
+      "owner": "INF-TF-VERTEX",
+      "action": "Inspect scripts/ready.d/60-vertex.sh and re-run make vertex ENV=dev."
+    },
+    {
+      "prefix": "cloud-",
+      "owner": "INF-CLOUD-SKELETON",
+      "action": "Inspect scripts/ready.d/10-cloud.sh and hugo-cloud service logs."
+    },
+    {
+      "prefix": "web-",
+      "owner": "INF-WEB-WORKSPACE",
+      "action": "Inspect scripts/ready.d/10-web.sh and hugo-web logs."
+    },
+    {
+      "prefix": "healthshim-",
+      "owner": "INF-HEALTHSHIM",
+      "action": "Inspect scripts/ready.d/15-healthshim.sh and make logs S=hugo-healthshim."
+    },
+    {
+      "prefix": "fakes-idp-",
+      "owner": "INF-FAKES-IDP",
+      "action": "Inspect scripts/ready.d/21-fakes-idp.sh and make logs S=hugo-fakes."
+    },
+    {
+      "prefix": "fakes-providers-",
+      "owner": "INF-FAKES-PROVIDERS",
+      "action": "Inspect scripts/ready.d/21-fakes-providers.sh and make logs S=hugo-fakes."
+    },
+    {
+      "prefix": "fakes-",
+      "owner": "INF-FAKES-LLM",
+      "action": "Inspect scripts/ready.d/20-fakes.sh and make logs S=hugo-fakes."
+    },
+    {
+      "prefix": "bifrost-",
+      "owner": "INF-COMPOSE-BIFROST",
+      "action": "Inspect scripts/ready.d/22-bifrost.sh and make logs S=hugo-bifrost."
+    },
+    {
+      "prefix": "hugod-",
+      "owner": "INF-HUGOD-SKELETON",
+      "action": "Inspect scripts/ready.d/20-hugod.sh and make logs S=hugod."
+    },
+    {
+      "prefix": "core-",
+      "owner": "INF-READY",
+      "action": "Inspect scripts/ready.d/00-core.sh and re-run make ready."
+    }
+  ],
+  "default": {
+    "owner": "INF-READY",
+    "action": "Run make doctor and inspect the failing readiness check in ready.json."
+  }
+}
