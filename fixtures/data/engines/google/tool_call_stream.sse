@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Calling "}]},"index":0}],"usageMetadata":{"promptTokenCount":24,"candidatesTokenCount":3,"totalTokenCount":27},"modelVersion":"gemini-2.5-flash"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"echo tool."}]},"index":0}],"usageMetadata":{"promptTokenCount":24,"candidatesTokenCount":6,"totalTokenCount":30},"modelVersion":"gemini-2.5-flash"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_gemini_1","name":"echo","args":{"text":"hello"}}}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":24,"candidatesTokenCount":11,"totalTokenCount":35},"modelVersion":"gemini-2.5-flash"}
+

@@ -42,6 +42,7 @@ Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go` (append-only, o
 - `pkg/ports/engine` (`pkg/ports/engine/errors.go`) defines shared engine driver errors `ErrAuth`, `ErrRateLimited`, `RateLimitError` (with `RetryAfter`), `ErrNoToolSupport`, `ErrNoCredit`, and `ErrDisabled`.
 - `pkg/ports/engine/fake` provides a deterministic YAML-scripted `ports.Driver` reading the `fixtures/data/llm/*.yaml` schema with prompt-hash matching, multi-step progression, and injectable errors and delays.
 - `pkg/ports/engine/conformance` provides `conformance.Run` validating metadata/models, streaming order, tool-call shape, pre- and mid-stream cancellation, usage reporting, and nil delta channel handling for any `ports.Driver`.
+- **Google Gemini API driver (`ENG-GOOGLE`, `internal/engine/google/`)**: implements `ports.Driver` (`KindAPI`, ID `"google"`) over `google.golang.org/genai` (`BackendGeminiAPI`, `v1beta`), streaming `generateContent` deltas, mapping system instructions, multi-turn history, inline/URI images, JSON Schema tool specs (`ParametersJsonSchema`), `Effort` (`ThinkingConfig`), `MaxOut`, usage metadata, safety blocks (`StopReasonBlocked` with zero partial tool calls), and sanitized `engine.ErrAuth` / `engine.RateLimitError` (`Retry-After`) errors.
 
 ## Engine registry and model roles (`ENG-CATALOG`)
 
