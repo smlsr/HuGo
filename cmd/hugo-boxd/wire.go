@@ -5,6 +5,7 @@ import (
 	boxexec "github.com/hugo-ai/hugo/internal/box/exec"
 	"github.com/hugo-ai/hugo/internal/box/files"
 	boxpty "github.com/hugo-ai/hugo/internal/box/pty"
+	"github.com/hugo-ai/hugo/internal/box/screen"
 	"github.com/hugo-ai/hugo/internal/boxproto"
 )
 
@@ -43,5 +44,13 @@ func init() {
 	registerServerHandler(func(srv *boxproto.Server) error {
 		_, err := files.Register(srv, files.Config{})
 		return err
+	})
+	registerServerHandler(func(srv *boxproto.Server) error {
+		svc, err := screen.NewService(screen.Config{})
+		if err != nil {
+			return err
+		}
+		svc.Register(srv)
+		return nil
 	})
 }
