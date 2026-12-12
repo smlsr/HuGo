@@ -356,6 +356,20 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  hugo_chat:
+    dependency: "direct main"
+    description:
+      path: "../../packages/hugo_chat"
+      relative: true
+    source: path
+    version: "0.1.0"
+  hugo_ui:
+    dependency: "direct main"
+    description:
+      path: "../../packages/hugo_ui"
+      relative: true
+    source: path
+    version: "0.1.0"
   intl:
     dependency: transitive
     description:
