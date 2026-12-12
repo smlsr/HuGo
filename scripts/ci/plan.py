@@ -98,6 +98,12 @@ def compute_timeout(entries: list[dict[str, Any]]) -> int:
     kinds = {str(e["kind"]) for e in entries}
     non_spec = [e for e in entries if e["segment"] != "spec"]
 
+    if "go" in kinds and len(non_spec) >= 3:
+        return 45
+
+    if "go" in kinds and len(non_spec) == 2:
+        return 35
+
     infra_entries = [e for e in entries if e["kind"] == "infra"]
     if infra_entries:
         if all(int(e["total_shards"]) >= 2 for e in infra_entries):

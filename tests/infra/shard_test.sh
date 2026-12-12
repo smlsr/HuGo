@@ -171,18 +171,30 @@ assert pr_types == ["opened", "synchronize", "reopened", "ready_for_review"], (
     f"fast.yml pull_request.types must include ready_for_review: got {pr_types!r}"
 )
 jobs = fast["jobs"]
-assert set(jobs.keys()) == {"plan", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert set(jobs.keys()) == {"plan", "cloud-build", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
 assert jobs["plan"]["runs-on"] == "ubuntu-slim"
+assert jobs["cloud-build"]["runs-on"] == "ubuntu-slim"
+assert "plan" in jobs["cloud-build"]["needs"]
 assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 assert jobs["fast-required"]["name"] == "fast-required"
 assert jobs["fast-required"]["runs-on"] == "ubuntu-slim"
-assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
+assert set(jobs["fast-required"]["needs"]) == {"plan", "cloud-build", "segment"}
 
 # Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push),
-# and draft PRs skip plan/segment (0 segment VMs) while running fast-required on ubuntu-slim with
-# exit 1 (failure, never skipped) so branch protection never treats an unverified draft as passing.
-def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, plan_res="success", has_segs="true"):
+# draft PRs skip plan/cloud-build/segment (0 Cloud Build jobs, 0 segment VMs) while running
+# fast-required on ubuntu-slim with exit 1 (failure, never skipped), and ready PRs route to
+# cloud-build when ci_backend == 'cloudbuild' and _segment.yml only when ci_backend == 'github'.
+def _eval_fast_if(
+    expr,
+    *,
+    event_name="pull_request",
+    main_ci="",
+    draft=False,
+    plan_res="success",
+    has_segs="true",
+    ci_backend="cloudbuild",
+):
     s = str(expr).strip()
     if s.startswith("${{") and s.endswith("}}"):
         s = s[3:-2].strip()
@@ -192,6 +204,7 @@ def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, p
     s = s.replace("vars.HUGO_MAIN_CI_ENABLED", repr(main_ci))
     s = s.replace("needs.plan.result", repr(plan_res))
     s = s.replace("needs.plan.outputs.has_segments", repr(has_segs))
+    s = s.replace("needs.plan.outputs.ci_backend", repr(ci_backend))
     s = re.sub(r"!\s*\(", " not (", s)
     s = re.sub(r"\btrue\b", "True", s)
     s = re.sub(r"\bfalse\b", "False", s)
@@ -199,6 +212,7 @@ def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, p
     return bool(eval(s, {"__builtins__": {}}, {}))
 
 plan_if = jobs["plan"].get("if", "")
+cb_if = jobs["cloud-build"].get("if", "")
 req_if = jobs["fast-required"].get("if", "")
 seg_if = jobs["segment"].get("if", "")
 assert "vars.HUGO_MAIN_CI_ENABLED == 'true'" in plan_if, f"plan job must gate push behind HUGO_MAIN_CI_ENABLED: {plan_if!r}"
@@ -206,13 +220,19 @@ assert "always()" in req_if and "vars.HUGO_MAIN_CI_ENABLED == 'true'" in req_if,
 for ev in ("pull_request", "merge_group", "workflow_dispatch"):
     assert _eval_fast_if(plan_if, event_name=ev) is True
     assert _eval_fast_if(req_if, event_name=ev) is True
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="cloudbuild") is True
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="cloudbuild") is False, "segment must NOT run when ci_backend=cloudbuild"
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="github") is False, "cloud-build must NOT run when ci_backend=github"
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="github") is True
 assert _eval_fast_if(plan_if, event_name="push", main_ci="") is False, "push to main must skip plan when HUGO_MAIN_CI_ENABLED unset"
 assert _eval_fast_if(req_if, event_name="push", main_ci="") is False, "push to main must skip fast-required when HUGO_MAIN_CI_ENABLED unset"
+assert _eval_fast_if(cb_if, event_name="push", main_ci="", plan_res="skipped") is False, "cloud-build must skip when plan is skipped"
 assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") is False, "segment must skip when plan is skipped"
 assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(plan_if, event_name="pull_request", draft=True) is False, "draft PR must skip plan"
-assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment"
+assert _eval_fast_if(cb_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip cloud-build (0 Cloud Build jobs)"
+assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment (0 segment VMs)"
 assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is True, "draft PR must run fast-required on ubuntu-slim and fail closed (not skipped)"
 assert _eval_fast_if(req_if, event_name="pull_request", draft=False) is True, "ready PR must run fast-required"
 req_step_run = "\n".join(str(s.get("run", "")) for s in jobs["fast-required"]["steps"])
@@ -223,7 +243,10 @@ assert "exit 1" in req_step_run, "fast-required step must exit 1 on draft PRs"
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
-        assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
+        if jname == "cloud-build":
+            assert 45 <= int(jdef["timeout-minutes"]) <= 60, f"cloud-build timeout out of expected 45..60m range: {jdef['timeout-minutes']}"
+        else:
+            assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
 seg_inputs = (((seg_wf.get("on") or seg_wf.get(True)) or {}).get("workflow_call") or {}).get("inputs") or {}
@@ -288,7 +311,7 @@ PYEOF
       python3 "$py_script" "origin/main" "$gomod_infra_segs_json" "$gomod_infra_out" >/dev/null
   )
 
-  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" <<'PYEOF'
+  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" "${REPO_ROOT}/scripts/ci/plan.py" <<'PYEOF'
 import json, sys
 
 def load_kv(path):
@@ -329,7 +352,7 @@ for lane in all_matrix:
 assert sorted(covered) == sorted(s for s in all_segs if s != "spec"), (
     f"4-lane plan must cover every non-spec segment exactly once: got {sorted(covered)}"
 )
-assert all_timeouts == {"go": 30, "clients": 25, "openapi": 25, "infra": 25}, (
+assert all_timeouts == {"go": 45, "clients": 25, "openapi": 25, "infra": 25}, (
     f"unexpected all-segments lane timeouts: {all_timeouts}"
 )
 
@@ -340,15 +363,29 @@ assert len(flutter_matrix) == 1 and flutter_matrix[0]["lane"] == "flutter" and f
 gomod_kv = load_kv(sys.argv[5])
 gomod_matrix = json.loads(gomod_kv["matrix"])
 assert len(gomod_matrix) == 2, f"go.mod must pack into 2 pure-Go lanes, got {gomod_matrix}"
-assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 25 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 25m timeout: {gomod_matrix}"
+assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 35 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 35m timeout: {gomod_matrix}"
 
 gomod_infra_kv = load_kv(sys.argv[6])
 gomod_infra_matrix = json.loads(gomod_infra_kv["matrix"])
 assert len(gomod_infra_matrix) == 3, f"go.mod + infra must use 3 lanes (2 Go + 1 infra), got {gomod_infra_matrix}"
 gi_go = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",go,"]
 gi_infra = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",infra,"]
-assert len(gi_go) == 2 and all(l["timeout_minutes"] == 25 for l in gi_go), f"expected 2 Go lanes @25m: {gi_go}"
+assert len(gi_go) == 2 and all(l["timeout_minutes"] == 35 for l in gi_go), f"expected 2 Go lanes @35m: {gi_go}"
 assert len(gi_infra) == 1 and gi_infra[0]["timeout_minutes"] == 25, f"expected 1 infra lane @25m: {gi_infra}"
+
+import importlib.util
+_plan_spec = importlib.util.spec_from_file_location("ci_plan", sys.argv[7])
+_ci_plan = importlib.util.module_from_spec(_plan_spec)
+_plan_spec.loader.exec_module(_ci_plan)
+assert _ci_plan.compute_timeout([
+    {"segment": "go-core", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-cloud", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-bot", "kind": "go", "shard": 1, "total_shards": 1},
+]) == 45, "3-segment combined Go lane must get 45m timeout"
+assert _ci_plan.compute_timeout([
+    {"segment": "go-core", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-cloud", "kind": "go", "shard": 1, "total_shards": 1},
+]) == 35, "2-segment combined Go lane must get 35m timeout"
 PYEOF
 }
 
