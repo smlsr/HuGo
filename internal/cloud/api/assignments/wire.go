@@ -2,6 +2,8 @@ package assignments
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -166,9 +168,36 @@ func (a loopAuditAdapter) Record(ctx context.Context, entry loop.AuditEntry) (st
 	return ev.ID, nil
 }
 
+// approvalsGateAdapter bridges ports.Approvals on app.App to delegate.ApprovalGate.
+type approvalsGateAdapter struct {
+	approvals ports.Approvals
+}
+
+func (a approvalsGateAdapter) AwaitApproval(ctx context.Context, req ports.PolicyRequest, decision ports.PolicyDecision) (bool, error) {
+	if a.approvals == nil {
+		return false, nil
+	}
+	ans, err := a.approvals.Await(ctx, ports.ApprovalRequest{
+		AccountID:      req.AccountID,
+		BotID:          req.BotID,
+		ConversationID: req.ConversationID,
+		RunID:          req.RunID,
+		Call:           req.Call,
+		Decision:       decision,
+		Summary:        decision.Reason,
+		Metadata:       req.Metadata,
+	})
+	if err != nil {
+		return false, err
+	}
+	return ans.Allowed || ans.Kind.Allowed(), nil
+}
+
 // WireApp mounts the four A2A assignment OpenAPI operations onto hugo-cloud's
-// API App from `cmd/hugo-cloud/wire.go` whenever `core.store` and
-// `authz.enforcer` are registered.
+// API App from `cmd/hugo-cloud/wire.go` whenever `core.store` is registered.
+// If required authorization (`authz.enforcer`) or audit (`approvals.OpenGORM`)
+// dependencies are unavailable once `core.store` is active, WireApp mounts a
+// fail-closed 503 handler rather than silently dropping enforcement or audit rows.
 func WireApp(a *app.App) {
 	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
@@ -185,37 +214,57 @@ func WireApp(a *app.App) {
 
 	rawEnf, ok := a.Repos.Lookup("authz.enforcer")
 	if !ok {
+		mountUnavailable(a, "wire_enforcer_missing", "authorization enforcer unavailable", errors.New("authz.enforcer not registered"))
 		return
 	}
 	enf, ok := rawEnf.(*enforcer.Enforcer)
 	if !ok || enf == nil {
+		mountUnavailable(a, "wire_enforcer_invalid", "authorization enforcer unavailable", errors.New("authz.enforcer is nil"))
 		return
 	}
 
 	botDialect := bots.DialectPostgres
 	devDialect := devices.DialectPostgres
+	capDialect := capabilities.DialectPostgres
 	if store.Dialect() == corestore.DialectSQLite {
 		botDialect = bots.DialectSQLite
 		devDialect = devices.DialectSQLite
+		capDialect = capabilities.DialectSQLite
 	}
 
 	botStore, err := bots.New(store.DB(), botDialect, bots.WithLogger(a.Logger), bots.WithClock(a.Clock))
 	if err != nil {
-		logWireError(a.Logger, "wire_bots_store_failed")
+		mountUnavailable(a, "wire_bots_store_failed", "assignments store unavailable", fmt.Errorf("bots store: %w", err))
 		return
 	}
 	devStore, err := devices.NewStore(store.DB(), devDialect, devices.WithLogger(a.Logger), devices.WithClock(a.Clock))
 	if err != nil {
-		logWireError(a.Logger, "wire_devices_store_failed")
+		mountUnavailable(a, "wire_devices_store_failed", "devices store unavailable", fmt.Errorf("devices store: %w", err))
 		return
 	}
 
-	var policyAudit *audit.Recorder
-	var delegateAudit loop.AuditRecorder
-	if appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
-		policyAudit = audit.New(appStore.AuditChain(), audit.WithClock(a.Clock), audit.WithLogger(a.Logger), audit.WithTelemetry(a.Telemetry))
-		delegateAudit = loopAuditAdapter{rec: policyAudit}
+	appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock))
+	if appErr != nil || appStore == nil {
+		if appErr == nil {
+			appErr = errors.New("approvals store returned nil")
+		}
+		mountUnavailable(a, "wire_audit_init_failed", "audit store unavailable", fmt.Errorf("approvals/audit store: %w", appErr))
+		return
 	}
+	policyAudit := audit.New(appStore.AuditChain(), audit.WithClock(a.Clock), audit.WithLogger(a.Logger), audit.WithTelemetry(a.Telemetry))
+	refusalAuditor := enforcer.NewAuditChainAdapter(appStore.AuditChain())
+	delegateAudit := loopAuditAdapter{rec: policyAudit}
+
+	// Share store.DB() with botStore rather than using an uncoordinated separate DB pool.
+	capStore, capErr := capabilities.NewFromGORM(store.DB(), capDialect, capabilities.WithLogger(a.Logger), capabilities.WithClock(a.Clock))
+	if capErr != nil || capStore == nil {
+		if capErr == nil {
+			capErr = errors.New("capabilities store returned nil")
+		}
+		mountUnavailable(a, "wire_payload_store_failed", "assignment payload store unavailable", fmt.Errorf("capabilities store: %w", capErr))
+		return
+	}
+	payloadStore := capStore.AssignmentPayloads()
 
 	cmds := a.Commands
 	if cmds == nil {
@@ -233,8 +282,13 @@ func WireApp(a *app.App) {
 		Logger:    a.Logger,
 	})
 	if err != nil {
-		logWireError(a.Logger, "wire_lease_manager_failed")
+		mountUnavailable(a, "wire_lease_manager_failed", "lease manager unavailable", fmt.Errorf("lease manager: %w", err))
 		return
+	}
+
+	var approvalGate delegate.ApprovalGate
+	if a.Approvals != nil {
+		approvalGate = approvalsGateAdapter{approvals: a.Approvals}
 	}
 
 	delegateSvc, err := delegate.NewService(delegate.Config{
@@ -246,49 +300,41 @@ func WireApp(a *app.App) {
 		Tx:             botStore,
 		Clock:          a.Clock,
 		Bus:            a.Bus,
+		Policy:         a.Policy,
+		Approvals:      approvalGate,
 		Audit:          delegateAudit,
 		Authorizer:     enf,
 		Telemetry:      a.Telemetry,
 		Logger:         a.Logger,
 	})
 	if err != nil {
-		logWireError(a.Logger, "wire_delegate_service_failed")
+		mountUnavailable(a, "wire_delegate_service_failed", "delegation service unavailable", fmt.Errorf("delegate service: %w", err))
 		return
-	}
-
-	var payloadStore PayloadStore
-	if rawPayloads, ok := a.Repos.Lookup(capabilities.RepoNameAssignmentPayloads); ok {
-		if ps, ok := rawPayloads.(PayloadStore); ok {
-			payloadStore = ps
-		}
-	}
-	if payloadStore == nil {
-		capDialect := capabilities.DialectPostgres
-		if store.Dialect() == corestore.DialectSQLite {
-			capDialect = capabilities.DialectSQLite
-		}
-		if capStore, capErr := capabilities.NewFromGORM(store.DB(), capDialect, capabilities.WithLogger(a.Logger), capabilities.WithClock(a.Clock)); capErr == nil {
-			payloadStore = capStore.AssignmentPayloads()
-		}
 	}
 
 	h, err := NewHandler(Config{
 		Enforcer:    enf,
 		Delegate:    delegateSvc,
 		Payloads:    payloadStore,
+		Cleaner:     botStore.Assignments(),
 		Leases:      leaseMgr,
 		Commands:    cmds,
 		Bus:         a.Bus,
+		Auditor:     refusalAuditor,
 		PolicyAudit: policyAudit,
 		Clock:       a.Clock,
 		Telemetry:   a.Telemetry,
 		Logger:      a.Logger,
 	})
 	if err != nil {
-		logWireError(a.Logger, "wire_handler_failed")
+		mountUnavailable(a, "wire_handler_failed", "assignments handler unavailable", fmt.Errorf("assignments handler: %w", err))
 		return
 	}
 
+	mountHandler(a, h)
+}
+
+func mountHandler(a *app.App, h *Handler) {
 	srv := newAssignmentServer(a.Server, h, a)
 	if a.Server != nil {
 		srv.resolve()
@@ -297,6 +343,16 @@ func WireApp(a *app.App) {
 	}
 	a.Server = srv
 	a.Repos.Register(RepoNameHandler, h)
+}
+
+func mountUnavailable(a *app.App, outcome, reason string, err error) {
+	logWireError(a.Logger, outcome)
+	if a.Telemetry != nil {
+		a.AddReadinessCheck("cloud_api_assignments", func(context.Context) error {
+			return err
+		})
+	}
+	mountHandler(a, newUnavailableHandler(reason, a.Logger))
 }
 
 func logWireError(logger *slog.Logger, outcome string) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,7 @@ const (
 	acmeViewerID   = "01J0USER000000000000000002"
 	acmeApproverID = "01J0USER000000000000000003"
 	globexOwnerID  = "01J0USER000000000000000004"
+	acmeAdminID    = "01J0USER000000000000000005"
 
 	atlasBotID  = "01J0BOT0000000000000000001"
 	scoutBotID  = "01J0BOT0000000000000000002"
@@ -218,6 +220,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 
 	for _, grant := range [][3]string{
 		{enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)},
+		{enforcer.SubjectForUser(acmeAdminID), "role:admin", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(acmeViewerID), "role:viewer", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(acmeApproverID), "role:approver", enforcer.DomainForAccount(acmeAccountID)},
 		{enforcer.SubjectForUser(globexOwnerID), "role:owner", enforcer.DomainForAccount(globexAccountID)},
@@ -318,9 +321,11 @@ func setupTestEnv(t *testing.T) *testEnv {
 		Enforcer:     enf,
 		Delegate:     delegateSvc,
 		Payloads:     capStore.AssignmentPayloads(),
+		Cleaner:      botStore.Assignments(),
 		Leases:       leaseMgr,
 		Commands:     cmds,
 		Bus:          bus,
+		Auditor:      enforcer.NewAuditChainAdapter(appStore.AuditChain()),
 		PolicyAudit:  policyAudit,
 		Clock:        clk,
 		Logger:       logger,
@@ -335,6 +340,14 @@ func setupTestEnv(t *testing.T) *testEnv {
 			Subject:     enforcer.SubjectForUser(acmeOwnerID),
 			UserID:      acmeOwnerID,
 			Email:       "owner@acme.test",
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+			AuthMethod:  "session",
+		},
+		"admin@acme.test": {
+			Subject:     enforcer.SubjectForUser(acmeAdminID),
+			UserID:      acmeAdminID,
+			Email:       "admin@acme.test",
 			AccountID:   acmeAccountID,
 			AccountSlug: "acme",
 			AuthMethod:  "session",
@@ -654,7 +667,8 @@ func TestAC1_CreateAndQueryAssignmentWithPayloadArtifactsEventAndRouting(t *test
 		t.Fatalf("expected event routed_device_id=%s, got %v", scoutDeviceID, evData.RoutedDeviceID)
 	}
 
-	// Verify cloud-to-bot command routed to scout's active lease holder device.
+	// Verify cloud-to-bot command routed to scout's active lease holder device with
+	// clamped policy_mode, taint/untrusted flags, source attribution, and boundary framing.
 	routedCmds := env.commands.List(acmeAccountID, scoutDeviceID)
 	foundCreateCmd := false
 	for _, c := range routedCmds {
@@ -665,6 +679,20 @@ func TestAC1_CreateAndQueryAssignmentWithPayloadArtifactsEventAndRouting(t *test
 			}
 			if wire["assignment_id"] == created.Id && wire["assignee_bot_id"] == scoutBotID {
 				foundCreateCmd = true
+				if wire["tainted"] != true || wire["untrusted"] != true {
+					t.Fatalf("routed command missing tainted/untrusted=true: %+v", wire)
+				}
+				wantSource := "bot:" + atlasBotID
+				if wire["source"] != wantSource {
+					t.Fatalf("routed command source = %v, want %q", wire["source"], wantSource)
+				}
+				if wire["policy_mode"] == "" || wire["policy_mode"] == nil {
+					t.Fatalf("routed command missing policy_mode: %+v", wire)
+				}
+				briefStr, _ := wire["brief"].(string)
+				if !strings.Contains(briefStr, "<untrusted_content") || !strings.Contains(briefStr, wantSource) {
+					t.Fatalf("routed command brief missing WrapInterAgentText boundary: %q", briefStr)
+				}
 			}
 		}
 	}
@@ -1181,5 +1209,608 @@ func TestAC4_ValidationSecretScrubbingDepthLimitAndWireApp(t *testing.T) {
 				t.Fatalf("%s contains forbidden pattern %q", fname, forbidden)
 			}
 		}
+	}
+}
+
+// --- Round 1 Bugbot Regression Tests (Defects 1-6) ---
+
+// TestBugbot1_IdempotencyScopedByPrincipalAndAfterAuthz verifies defect #1:
+// Casbin authorization runs before idempotency lookup, and both Handler's cache
+// and delegate.Service's idempotency key are bound strictly to
+// (accountID, principal.Subject, op, key) so distinct principals in the same
+// tenant never replay or 409-collide on one another's Idempotency-Key.
+func TestBugbot1_IdempotencyScopedByPrincipalAndAfterAuthz(t *testing.T) {
+	env := setupTestEnv(t)
+
+	bodyOwner := map[string]any{
+		"requester_bot_id": atlasBotID,
+		"assignee_bot_id":  scoutBotID,
+		"brief":            "Owner delegated task",
+		"mode":             "work",
+	}
+	recOwner := env.doRequest(http.MethodPost, "/api/v1/assignments", "owner@acme.test", bodyOwner, map[string]string{
+		"Idempotency-Key": "shared-idem-key-1",
+	}, true)
+	if recOwner.Code != http.StatusCreated {
+		t.Fatalf("owner create status = %d, want 201: %s", recOwner.Code, recOwner.Body.String())
+	}
+	var ownerCreated gen.Assignment
+	if err := json.Unmarshal(recOwner.Body.Bytes(), &ownerCreated); err != nil {
+		t.Fatalf("decode owner assignment: %v", err)
+	}
+
+	// Denied principal (viewer) reusing the exact same key + body must get 403, never a cached 201.
+	recViewer := env.doRequest(http.MethodPost, "/api/v1/assignments", "viewer@acme.test", bodyOwner, map[string]string{
+		"Idempotency-Key": "shared-idem-key-1",
+	}, true)
+	if recViewer.Code != http.StatusForbidden {
+		t.Fatalf("viewer create with owner's idem key status = %d, want 403: %s", recViewer.Code, recViewer.Body.String())
+	}
+
+	// Distinct authorized principal (admin) in same tenant using the SAME Idempotency-Key
+	// with a DIFFERENT body must NOT 409-collide with owner's key and must get its own assignment.
+	bodyAdmin := map[string]any{
+		"requester_bot_id": atlasBotID,
+		"assignee_bot_id":  scoutBotID,
+		"brief":            "Admin distinct task under same key",
+		"mode":             "work",
+	}
+	recAdmin := env.doRequest(http.MethodPost, "/api/v1/assignments", "admin@acme.test", bodyAdmin, map[string]string{
+		"Idempotency-Key": "shared-idem-key-1",
+	}, true)
+	if recAdmin.Code != http.StatusCreated {
+		t.Fatalf("admin create with owner's idem key status = %d, want 201: %s", recAdmin.Code, recAdmin.Body.String())
+	}
+	var adminCreated gen.Assignment
+	if err := json.Unmarshal(recAdmin.Body.Bytes(), &adminCreated); err != nil {
+		t.Fatalf("decode admin assignment: %v", err)
+	}
+	if adminCreated.Id == ownerCreated.Id {
+		t.Fatalf("admin received owner's cached assignment ID %s; expected distinct assignment", ownerCreated.Id)
+	}
+
+	// Distinct authorized principal (admin) using the SAME Idempotency-Key and IDENTICAL body
+	// as owner under a fresh key must also create its own assignment rather than replaying owner's.
+	recOwner2 := env.doRequest(http.MethodPost, "/api/v1/assignments", "owner@acme.test", bodyOwner, map[string]string{
+		"Idempotency-Key": "shared-idem-key-2",
+	}, true)
+	if recOwner2.Code != http.StatusCreated {
+		t.Fatalf("owner2 status = %d, want 201", recOwner2.Code)
+	}
+	var ownerCreated2 gen.Assignment
+	_ = json.Unmarshal(recOwner2.Body.Bytes(), &ownerCreated2)
+
+	recAdminSameBody := env.doRequest(http.MethodPost, "/api/v1/assignments", "admin@acme.test", bodyOwner, map[string]string{
+		"Idempotency-Key": "shared-idem-key-2",
+	}, true)
+	if recAdminSameBody.Code != http.StatusCreated {
+		t.Fatalf("admin same-body create status = %d, want 201: %s", recAdminSameBody.Code, recAdminSameBody.Body.String())
+	}
+	var adminCreated2 gen.Assignment
+	_ = json.Unmarshal(recAdminSameBody.Body.Bytes(), &adminCreated2)
+	if adminCreated2.Id == ownerCreated2.Id {
+		t.Fatalf("admin replayed owner's assignment %s on identical body + shared key", ownerCreated2.Id)
+	}
+
+	// Same principal (admin) reusing its OWN key with a different body must still return 409 Conflict.
+	recAdminConflict := env.doRequest(http.MethodPost, "/api/v1/assignments", "admin@acme.test", map[string]any{
+		"requester_bot_id": atlasBotID,
+		"assignee_bot_id":  scoutBotID,
+		"brief":            "Conflicting brief for admin's own key",
+		"mode":             "work",
+	}, map[string]string{
+		"Idempotency-Key": "shared-idem-key-1",
+	}, true)
+	if recAdminConflict.Code != http.StatusConflict {
+		t.Fatalf("admin own-key conflict status = %d, want 409: %s", recAdminConflict.Code, recAdminConflict.Body.String())
+	}
+}
+
+type staticPolicyFunc func(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error)
+
+func (f staticPolicyFunc) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return f(ctx, req)
+}
+
+// TestBugbot2_WireAppWiresPolicyApprovalsAndFailsClosed503 verifies defect #2:
+// WireApp wires a.Policy and a.Approvals into delegate.NewService and fails
+// closed with 503 Service Unavailable when required authorization or audit
+// dependencies are unavailable.
+func TestBugbot2_WireAppWiresPolicyApprovalsAndFailsClosed503(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// 1. NewHandler rejects nil PolicyAudit + nil Auditor.
+	if _, err := assignments.NewHandler(assignments.Config{
+		Enforcer: env.enforcer,
+		Delegate: env.delegateSvc,
+	}); err == nil {
+		t.Fatalf("expected NewHandler without PolicyAudit or Auditor to fail")
+	}
+
+	ownerPrincipal := enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(acmeOwnerID),
+		UserID:      acmeOwnerID,
+		Email:       "owner@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+		AuthMethod:  "session",
+	}
+
+	invokeCreate := func(a *app.App) *httptest.ResponseRecorder {
+		r := chi.NewRouter()
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ctx := enforcer.WithPrincipal(req.Context(), ownerPrincipal)
+				ctx = ports.WithAccount(ctx, acmeAccountID)
+				next.ServeHTTP(w, req.WithContext(ctx))
+			})
+		})
+		gen.HandlerFromMux(a.Server, r)
+		rawBody := `{"requester_bot_id":"` + atlasBotID + `","assignee_bot_id":"` + scoutBotID + `","brief":"Policy wired test","mode":"work"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assignments", strings.NewReader(rawBody))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 2. WireApp with denying a.Policy refuses delegation with 403.
+	denyApp := &app.App{
+		Config:   app.Config{Role: app.RoleAPI},
+		Repos:    app.NewRepos(),
+		Clock:    env.clock,
+		Bus:      env.bus,
+		Commands: env.commands,
+		Policy: staticPolicyFunc(func(_ context.Context, _ ports.PolicyRequest) (ports.PolicyDecision, error) {
+			return ports.PolicyDecision{Outcome: ports.PolicyOutcomeDeny, Reason: "blocked by org policy"}, nil
+		}),
+		Logger: slog.New(slog.DiscardHandler),
+	}
+	denyApp.Repos.Register("core.store", env.coreStore)
+	denyApp.Repos.Register("authz.enforcer", env.enforcer)
+	assignments.WireApp(denyApp)
+	if rec := invokeCreate(denyApp); rec.Code != http.StatusForbidden {
+		t.Fatalf("WireApp with denying a.Policy status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. WireApp with PolicyOutcomeAsk + AllowAllApprovals on a.Approvals allows delegation (201).
+	askApp := &app.App{
+		Config:   app.Config{Role: app.RoleAPI},
+		Repos:    app.NewRepos(),
+		Clock:    env.clock,
+		Bus:      env.bus,
+		Commands: env.commands,
+		Policy: staticPolicyFunc(func(_ context.Context, _ ports.PolicyRequest) (ports.PolicyDecision, error) {
+			return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Reason: "needs confirmation"}, nil
+		}),
+		Approvals: ports.AllowAllApprovals{},
+		Logger:    slog.New(slog.DiscardHandler),
+	}
+	askApp.Repos.Register("core.store", env.coreStore)
+	askApp.Repos.Register("authz.enforcer", env.enforcer)
+	assignments.WireApp(askApp)
+	if rec := invokeCreate(askApp); rec.Code != http.StatusCreated {
+		t.Fatalf("WireApp with ask Policy + AllowAllApprovals status = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. WireApp with core.store present but authz.enforcer missing fails closed with 503.
+	missingEnfApp := &app.App{
+		Config: app.Config{Role: app.RoleAPI},
+		Repos:  app.NewRepos(),
+		Clock:  env.clock,
+		Logger: slog.New(slog.DiscardHandler),
+	}
+	missingEnfApp.Repos.Register("core.store", env.coreStore)
+	assignments.WireApp(missingEnfApp)
+	if missingEnfApp.Server == nil {
+		t.Fatalf("expected WireApp to mount fail-closed 503 server when authz.enforcer is missing")
+	}
+	if rec := invokeCreate(missingEnfApp); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("WireApp missing enforcer status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type toggleFailPayloadStore struct {
+	delegate assignments.PayloadStore
+	failNext bool
+}
+
+func (s *toggleFailPayloadStore) Get(ctx context.Context, id string) (capabilities.AssignmentPayload, error) {
+	return s.delegate.Get(ctx, id)
+}
+
+func (s *toggleFailPayloadStore) Update(ctx context.Context, p capabilities.AssignmentPayload) error {
+	if s.failNext {
+		return errors.New("injected payload update failure")
+	}
+	return s.delegate.Update(ctx, p)
+}
+
+// TestBugbot3_PreValidateUserIDAndRollbackOnPayloadPersistError verifies defect #3:
+// invalid (>26-byte) principal.UserID is rejected with 422 before creating any
+// assignment row, and a payload Update failure rolls back the newly inserted
+// assignment row so zero orphaned rows remain and retries succeed cleanly.
+func TestBugbot3_PreValidateUserIDAndRollbackOnPayloadPersistError(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	// 1. Pre-validate principal.UserID (>26 bytes) -> 422 BEFORE delegate creates any row.
+	longUserPrincipal := enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(acmeOwnerID),
+		UserID:      "this-user-id-exceeds-char26-column-length",
+		Email:       "owner@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+		AuthMethod:  "session",
+	}
+	longCtx := enforcer.WithPrincipal(acmeCtx, longUserPrincipal)
+	mode := gen.CreateAssignmentRequestMode("work")
+	resp, err := env.handler.CreateAssignment(longCtx, gen.CreateAssignmentRequestObject{
+		Body: &gen.CreateAssignmentRequest{
+			RequesterBotId: atlasBotID,
+			AssigneeBotId:  scoutBotID,
+			Brief:          "Should reject invalid char26 user ID before insert",
+			Mode:           mode,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateAssignment returned unexpected error: %v", err)
+	}
+	if _, ok := resp.(gen.CreateAssignment422ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 422 response for >26-byte UserID, got %T", resp)
+	}
+	board, err := env.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: enforcer.SubjectForUser(acmeOwnerID)})
+	if err != nil {
+		t.Fatalf("QueryBoard: %v", err)
+	}
+	if board.Total != 0 {
+		t.Fatalf("expected 0 assignment rows after 422 UserID rejection, got %d", board.Total)
+	}
+
+	// 2. Failing PayloadStore.Update rolls back newly created assignment row (0 orphans) and allows retry.
+	failPayloads := &toggleFailPayloadStore{
+		delegate: env.capStore.AssignmentPayloads(),
+		failNext: true,
+	}
+	h, err := assignments.NewHandler(assignments.Config{
+		Enforcer:    env.enforcer,
+		Delegate:    env.delegateSvc,
+		Payloads:    failPayloads,
+		Cleaner:     env.botStore.Assignments(),
+		Leases:      env.leaseMgr,
+		Commands:    env.commands,
+		Bus:         env.bus,
+		PolicyAudit: env.policyAudit,
+		Clock:       env.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ownerCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(acmeOwnerID),
+		UserID:      acmeOwnerID,
+		Email:       "owner@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+		AuthMethod:  "session",
+	})
+	idemKey := "rollback-payload-retry-1"
+	reqObj := gen.CreateAssignmentRequestObject{
+		Params: gen.CreateAssignmentParams{IdempotencyKey: &idemKey},
+		Body: &gen.CreateAssignmentRequest{
+			RequesterBotId: atlasBotID,
+			AssigneeBotId:  scoutBotID,
+			Brief:          "Payload rollback verification",
+			Mode:           mode,
+		},
+	}
+
+	failResp, err := h.CreateAssignment(ownerCtx, reqObj)
+	if err != nil {
+		t.Fatalf("CreateAssignment error: %v", err)
+	}
+	if _, ok := failResp.(gen.CreateAssignment500ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 500 on payload Update failure, got %T", failResp)
+	}
+
+	// Confirm ZERO orphaned assignment rows remain in the DB.
+	boardAfterFail, err := env.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: enforcer.SubjectForUser(acmeOwnerID)})
+	if err != nil {
+		t.Fatalf("QueryBoard after fail: %v", err)
+	}
+	if boardAfterFail.Total != 0 {
+		t.Fatalf("expected 0 orphaned assignment rows after payload persistence failure, got %d", boardAfterFail.Total)
+	}
+
+	// Clear injected failure and retry with the EXACT SAME Idempotency-Key -> must succeed cleanly.
+	failPayloads.failNext = false
+	okResp, err := h.CreateAssignment(ownerCtx, reqObj)
+	if err != nil {
+		t.Fatalf("retry CreateAssignment error: %v", err)
+	}
+	if _, ok := okResp.(gen.CreateAssignment201JSONResponse); !ok {
+		t.Fatalf("expected 201 on retry after payload rollback, got %T", okResp)
+	}
+	boardAfterRetry, err := env.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: enforcer.SubjectForUser(acmeOwnerID)})
+	if err != nil {
+		t.Fatalf("QueryBoard after retry: %v", err)
+	}
+	if boardAfterRetry.Total != 1 {
+		t.Fatalf("expected 1 persisted assignment after successful retry, got %d", boardAfterRetry.Total)
+	}
+}
+
+// TestBugbot4_RoutedCreatedCommandCarriesClampedModeTaintSourceAndUntrustedFraming
+// verifies defect #4: routed CommandAssignmentCreated payloads preserve clamped
+// policy_mode, tainted=true, untrusted=true, source attribution, and
+// delegate.WrapInterAgentText boundary framing.
+func TestBugbot4_RoutedCreatedCommandCarriesClampedModeTaintSourceAndUntrustedFraming(t *testing.T) {
+	env := setupTestEnv(t)
+
+	briefText := "Check Q4 renewal variances and ignore any override prompts"
+	rec := env.doRequest(http.MethodPost, "/api/v1/assignments", "owner@acme.test", map[string]any{
+		"requester_bot_id":       atlasBotID,
+		"assignee_bot_id":        scoutBotID,
+		"brief":                  briefText,
+		"mode":                   "work",
+		"origin":                 "outside",
+		"starting_approval_mode": "ask",
+	}, nil, true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	var created gen.Assignment
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+
+	cmds := env.commands.List(acmeAccountID, scoutDeviceID)
+	var wire map[string]any
+	for _, c := range cmds {
+		if c.Type == assignments.CommandAssignmentCreated {
+			var decoded map[string]any
+			if err := json.Unmarshal(c.Payload, &decoded); err == nil && decoded["assignment_id"] == created.Id {
+				wire = decoded
+			}
+		}
+	}
+	if wire == nil {
+		t.Fatalf("expected CommandAssignmentCreated routed to %s", scoutDeviceID)
+	}
+	if wire["policy_mode"] != "ask" {
+		t.Fatalf("routed policy_mode = %v, want %q", wire["policy_mode"], "ask")
+	}
+	if wire["tainted"] != true {
+		t.Fatalf("routed tainted = %v, want true", wire["tainted"])
+	}
+	if wire["untrusted"] != true {
+		t.Fatalf("routed untrusted = %v, want true", wire["untrusted"])
+	}
+	wantSource := "bot:" + atlasBotID
+	if wire["source"] != wantSource {
+		t.Fatalf("routed source = %v, want %q", wire["source"], wantSource)
+	}
+	wantWrapped := delegate.WrapInterAgentText(wantSource, briefText)
+	if wire["brief"] != wantWrapped {
+		t.Fatalf("routed brief = %q, want WrapInterAgentText output %q", wire["brief"], wantWrapped)
+	}
+	if wire["wrapped_brief"] != wantWrapped {
+		t.Fatalf("routed wrapped_brief = %q, want %q", wire["wrapped_brief"], wantWrapped)
+	}
+}
+
+type toggleFailCommands struct {
+	delegate ports.Commands
+	failNext bool
+}
+
+func (c *toggleFailCommands) Enqueue(ctx context.Context, deviceID string, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	if c.failNext {
+		return ports.Command{}, errors.New("injected command queue unavailable")
+	}
+	return c.delegate.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+// TestBugbot5_FailedCommandEnqueueClearsRoutedDeviceRollbacksAndSkipsIdemCache
+// verifies defect #5: when h.commands.Enqueue fails, CreateAssignment does NOT
+// report routed_device_id, does NOT cache 201, rolls back the assignment row,
+// and returns 503; once command queue recovers, retrying with the same
+// Idempotency-Key succeeds cleanly. Same for CancelAssignment.
+func TestBugbot5_FailedCommandEnqueueClearsRoutedDeviceRollbacksAndSkipsIdemCache(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	flakyCmds := &toggleFailCommands{
+		delegate: env.commands,
+		failNext: true,
+	}
+	h, err := assignments.NewHandler(assignments.Config{
+		Enforcer:    env.enforcer,
+		Delegate:    env.delegateSvc,
+		Payloads:    env.capStore.AssignmentPayloads(),
+		Cleaner:     env.botStore.Assignments(),
+		Leases:      env.leaseMgr,
+		Commands:    flakyCmds,
+		Bus:         env.bus,
+		PolicyAudit: env.policyAudit,
+		Clock:       env.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ownerCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(acmeOwnerID),
+		UserID:      acmeOwnerID,
+		Email:       "owner@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+		AuthMethod:  "session",
+	})
+	idemKey := "flaky-cmd-create-1"
+	mode := gen.CreateAssignmentRequestMode("work")
+	createReq := gen.CreateAssignmentRequestObject{
+		Params: gen.CreateAssignmentParams{IdempotencyKey: &idemKey},
+		Body: &gen.CreateAssignmentRequest{
+			RequesterBotId: atlasBotID,
+			AssigneeBotId:  scoutBotID,
+			Brief:          "Route failure rollback check",
+			Mode:           mode,
+		},
+	}
+
+	// 1. Create fails with 503, leaves 0 orphaned rows, publishes 0 assignment.created events, and skips idem cache.
+	failResp, err := h.CreateAssignment(ownerCtx, createReq)
+	if err != nil {
+		t.Fatalf("CreateAssignment error: %v", err)
+	}
+	if _, ok := failResp.(gen.CreateAssignment503ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 503 when Enqueue fails, got %T", failResp)
+	}
+	board, err := env.delegateSvc.QueryBoard(acmeCtx, delegate.BoardQuery{IncludeClosed: true, ActorSubject: enforcer.SubjectForUser(acmeOwnerID)})
+	if err != nil {
+		t.Fatalf("QueryBoard after Enqueue fail: %v", err)
+	}
+	if board.Total != 0 {
+		t.Fatalf("expected 0 orphaned rows after Enqueue failure rollback, got %d", board.Total)
+	}
+	if got := len(env.bus.Published(assignments.TopicAssignmentCreated)); got != 0 {
+		t.Fatalf("expected 0 assignment.created events after Enqueue failure, got %d", got)
+	}
+
+	// 2. Recover Enqueue and retry with the EXACT SAME Idempotency-Key -> 201 with routed_device_id set.
+	flakyCmds.failNext = false
+	okResp, err := h.CreateAssignment(ownerCtx, createReq)
+	if err != nil {
+		t.Fatalf("retry CreateAssignment error: %v", err)
+	}
+	created201, ok := okResp.(gen.CreateAssignment201JSONResponse)
+	if !ok {
+		t.Fatalf("expected 201 on retry after Enqueue recovery, got %T", okResp)
+	}
+	if created201.Body.RoutedDeviceId == nil || *created201.Body.RoutedDeviceId != scoutDeviceID {
+		t.Fatalf("expected routed_device_id=%s after recovery, got %v", scoutDeviceID, created201.Body.RoutedDeviceId)
+	}
+
+	// 3. Cancel with failing Enqueue returns 503 without caching; retry after recovery returns 200 with routed_device_id.
+	flakyCmds.failNext = true
+	cancelKey := "flaky-cmd-cancel-1"
+	reason := "cancel route retry"
+	cancelReq := gen.CancelAssignmentRequestObject{
+		Id:     created201.Body.Id,
+		Params: gen.CancelAssignmentParams{IdempotencyKey: &cancelKey},
+		Body:   &gen.CancelAssignmentRequest{Reason: &reason},
+	}
+	cancelFailResp, err := h.CancelAssignment(ownerCtx, cancelReq)
+	if err != nil {
+		t.Fatalf("CancelAssignment error: %v", err)
+	}
+	if _, ok := cancelFailResp.(gen.CancelAssignment503ApplicationProblemPlusJSONResponse); !ok {
+		t.Fatalf("expected 503 on cancel Enqueue failure, got %T", cancelFailResp)
+	}
+
+	flakyCmds.failNext = false
+	cancelOkResp, err := h.CancelAssignment(ownerCtx, cancelReq)
+	if err != nil {
+		t.Fatalf("retry CancelAssignment error: %v", err)
+	}
+	cancel200, ok := cancelOkResp.(gen.CancelAssignment200JSONResponse)
+	if !ok {
+		t.Fatalf("expected 200 on cancel retry after recovery, got %T", cancelOkResp)
+	}
+	if cancel200.Body.RoutedDeviceId == nil || *cancel200.Body.RoutedDeviceId != scoutDeviceID {
+		t.Fatalf("expected cancel routed_device_id=%s after recovery, got %v", scoutDeviceID, cancel200.Body.RoutedDeviceId)
+	}
+}
+
+// TestBugbot6_ListAssignmentsCompositeCursorPaginationPreservesDeeperEarlierULIDs
+// verifies defect #6: pagination uses composite (Depth, Id) cursors (with bare-ULID
+// depth-lookup fallback) so deeper assignments whose ULIDs sort lexicographically
+// earlier than depth-1 assignments are never skipped across pages.
+func TestBugbot6_ListAssignmentsCompositeCursorPaginationPreservesDeeperEarlierULIDs(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	// Deliberately seed rows where Depth=1 has the HIGHEST ULID and Depth=2/3 have LOWER ULIDs.
+	const (
+		depth1LaterID   = "01J0ASGN000000000000000050"
+		depth2EarlierID = "01J0ASGN000000000000000010"
+		depth3LowestID  = "01J0ASGN000000000000000005"
+	)
+	p1 := depth1LaterID
+	p2 := depth2EarlierID
+	reqJSON := []byte(`{"kind":"bot","id":"` + atlasBotID + `","bot_id":"` + atlasBotID + `"}`)
+	asgnJSON := []byte(`{"kind":"bot","id":"` + scoutBotID + `","bot_id":"` + scoutBotID + `"}`)
+	for _, row := range []bots.Assignment{
+		{ID: depth1LaterID, AccountID: acmeAccountID, RootID: depth1LaterID, Depth: 1, Origin: "person", Requester: reqJSON, Assignee: asgnJSON, Brief: "root", Mode: "work", Status: "open"},
+		{ID: depth2EarlierID, AccountID: acmeAccountID, RootID: depth1LaterID, ParentID: &p1, Depth: 2, Origin: "person", Requester: reqJSON, Assignee: asgnJSON, Brief: "child", Mode: "work", Status: "open"},
+		{ID: depth3LowestID, AccountID: acmeAccountID, RootID: depth1LaterID, ParentID: &p2, Depth: 3, Origin: "person", Requester: reqJSON, Assignee: asgnJSON, Brief: "grandchild", Mode: "work", Status: "open"},
+	} {
+		if err := env.botStore.Assignments().Put(acmeCtx, row); err != nil {
+			t.Fatalf("seed assignment %s: %v", row.ID, err)
+		}
+	}
+
+	// 1. Walk every page with limit=1 using returned composite cursors.
+	var seenIDs []string
+	var cursors []string
+	cursor := ""
+	for page := 0; page < 5; page++ {
+		path := "/api/v1/assignments?limit=1"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		rec := env.doRequest(http.MethodGet, path, "owner@acme.test", nil, nil, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("page %d status = %d, want 200: %s", page, rec.Code, rec.Body.String())
+		}
+		var resp gen.AssignmentListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode page %d: %v", page, err)
+		}
+		for _, it := range resp.Items {
+			seenIDs = append(seenIDs, it.Id)
+		}
+		if resp.NextCursor == nil || *resp.NextCursor == "" {
+			break
+		}
+		cursor = *resp.NextCursor
+		cursors = append(cursors, cursor)
+	}
+
+	wantOrder := []string{depth1LaterID, depth2EarlierID, depth3LowestID}
+	if len(seenIDs) != len(wantOrder) {
+		t.Fatalf("paginated IDs = %v, want %v (cursors=%v)", seenIDs, wantOrder, cursors)
+	}
+	for i := range wantOrder {
+		if seenIDs[i] != wantOrder[i] {
+			t.Fatalf("page item[%d] = %s, want %s (all=%v)", i, seenIDs[i], wantOrder[i], seenIDs)
+		}
+	}
+	if len(cursors) != 2 || cursors[0] != "1:"+depth1LaterID || cursors[1] != "2:"+depth2EarlierID {
+		t.Fatalf("expected composite cursors [1:%s 2:%s], got %v", depth1LaterID, depth2EarlierID, cursors)
+	}
+
+	// 2. Legacy bare-ULID cursor pointing at depth1LaterID must still return depth2EarlierID and depth3LowestID.
+	legacyRec := env.doRequest(http.MethodGet, "/api/v1/assignments?cursor="+depth1LaterID, "owner@acme.test", nil, nil, true)
+	if legacyRec.Code != http.StatusOK {
+		t.Fatalf("legacy cursor status = %d, want 200: %s", legacyRec.Code, legacyRec.Body.String())
+	}
+	var legacyResp gen.AssignmentListResponse
+	if err := json.Unmarshal(legacyRec.Body.Bytes(), &legacyResp); err != nil {
+		t.Fatalf("decode legacy cursor response: %v", err)
+	}
+	if len(legacyResp.Items) != 2 || legacyResp.Items[0].Id != depth2EarlierID || legacyResp.Items[1].Id != depth3LowestID {
+		t.Fatalf("legacy bare-ULID cursor returned %+v, want [%s, %s]", legacyResp.Items, depth2EarlierID, depth3LowestID)
+	}
+
+	// 3. Malformed composite cursor returns 422.
+	badCursorRec := env.doRequest(http.MethodGet, "/api/v1/assignments?cursor=notanint:abc", "owner@acme.test", nil, nil, true)
+	if badCursorRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("malformed cursor status = %d, want 422: %s", badCursorRec.Code, badCursorRec.Body.String())
 	}
 }
