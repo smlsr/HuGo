@@ -1572,7 +1572,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Search registry */
+        /**
+         * Search registry
+         * @description Searches published plugin registry listings with cursor-based pagination.
+         *
+         *     - Returns public listings (`first_party`, `featured`, `community`) plus any
+         *       `private` listings owned by the caller's tenant account (never leaking
+         *       other tenants' private listings).
+         *     - Supports case-insensitive substring matching via `q` across plugin name,
+         *       description, keywords, and publisher namespace, plus optional `publisher`,
+         *       `listing`, and `keyword` filters.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+         */
         get: operations["searchRegistry"];
         put?: never;
         post?: never;
@@ -1589,7 +1600,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get registry plugin */
+        /**
+         * Get registry plugin
+         * @description Returns metadata, publisher verification badge, latest active release
+         *     digest/blob reference, and version summaries for one registry plugin.
+         *
+         *     - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+         *       example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+         *     - Private listings belonging to another tenant always return `404
+         *       not_found` without leaking existence.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+         */
         get: operations["getRegistryPlugin"];
         put?: never;
         post?: never;
@@ -1606,7 +1627,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List registry versions */
+        /**
+         * List registry versions
+         * @description Lists published versions for one registry plugin with cursor pagination,
+         *     including canonical bundle digests, Ed25519 signatures, content-addressed
+         *     blob digests, declared permissions, monetization price hook, and
+         *     revocation timestamps.
+         *
+         *     - Revoked versions omit `download_url` and set `revoked: true` with
+         *       `revoked_at`.
+         *     - Pass `include_revoked=false` to omit revoked releases.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+         */
         get: operations["listRegistryVersions"];
         put?: never;
         post?: never;
@@ -1625,7 +1657,24 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Publish plugin */
+        /**
+         * Publish plugin
+         * @description Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+         *     signature against the caller publisher's active (non-revoked) signing
+         *     keys, stores the archive blob by SHA-256 digest in object storage, and
+         *     atomically records `registry_plugins` and `registry_versions`.
+         *
+         *     - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
+         *       from the caller account's blob store (both bounded at 20 MiB).
+         *     - Signatures that fail verification, use a revoked key, or belong to a
+         *       different key return `422 Unprocessable Entity` with `code:
+         *       "bad_signature"` and persist neither blob nor database rows.
+         *     - Re-publishing an already existing `(name, version)` returns `409
+         *       conflict` (safe retry with `Idempotency-Key` replays the original 200).
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+         *       `first_party` or `featured` listings additionally requires platform-level
+         *       `registry:admin` authorization.
+         */
         post: operations["publishPlugin"];
         delete?: never;
         options?: never;
@@ -1640,7 +1689,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get my publisher */
+        /**
+         * Get my publisher
+         * @description Returns the authenticated caller account's claimed publisher profile,
+         *     domain verification status, and registered Ed25519 signing keys.
+         *
+         *     - Returns `404 not_found` when the caller's account has not yet claimed a
+         *       publisher namespace.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+         */
         get: operations["getMyPublisher"];
         put?: never;
         post?: never;
@@ -1659,7 +1716,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Claim publisher */
+        /**
+         * Claim publisher
+         * @description Claims a unique lowercase publisher namespace for the caller's tenant
+         *     account and optionally verifies DNS domain ownership via a TXT record at
+         *     `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+         *
+         *     - Claiming a namespace already owned by another account returns `409
+         *       conflict`.
+         *     - Re-calling for the account's own publisher with `domain` checks DNS TXT
+         *       and marks `verified: true` once the matching TXT record is observed
+         *       (returning `verification_txt_host` and `verification_txt_value` when
+         *       pending, or `422 validation_failed` if `verify_domain: true` fails).
+         *     - Safe to retry with `Idempotency-Key`.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+         */
         post: operations["claimPublisher"];
         delete?: never;
         options?: never;
@@ -1676,7 +1747,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Add publisher key */
+        /**
+         * Add publisher key
+         * @description Registers a new Ed25519 signing public key for `publisherId` or revokes
+         *     an existing key belonging to `publisherId`.
+         *
+         *     - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+         *       key) to add a signing key; duplicate active keys return `409 conflict`.
+         *     - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+         *       an existing key so future publishes signed by it fail with `422
+         *       bad_signature`.
+         *     - Addressing another tenant's `publisherId` returns `404 not_found`
+         *       without leaking existence (unless platform-authorized via Casbin).
+         *     - Safe to retry with `Idempotency-Key`.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+         */
         post: operations["addPublisherKey"];
         delete?: never;
         options?: never;
@@ -1693,7 +1778,20 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke registry version */
+        /**
+         * Revoke registry version
+         * @description Marks one published plugin version digest as revoked so fresh installs
+         *     are refused and existing installations disable the plugin on next sync.
+         *
+         *     - Idempotent: revoking an already-revoked version returns `200 OK`
+         *       preserving the original `revoked_at` timestamp; safe to retry with
+         *       `Idempotency-Key`.
+         *     - Addressing another tenant's plugin returns `404 not_found` without
+         *       leaking existence unless the caller is platform-authorized via Casbin
+         *       `(*, registry, admin)`.
+         *     - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+         *     - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+         */
         post: operations["revokeRegistryVersion"];
         delete?: never;
         options?: never;
@@ -2654,13 +2752,145 @@ export interface components {
             /** Format: date-time */
             installed_at?: string;
         };
-        /** @description Projection of table `registry_plugins` (secret and tenant columns never returned). */
+        /**
+         * @description Plugin registry listing visibility and review tier (`first_party`, `featured`, `community`, or tenant-private `private`).
+         * @enum {string}
+         */
+        RegistryListing: "first_party" | "featured" | "community" | "private";
+        /** @description Projection of table `publisher_keys` describing one Ed25519 signing key belonging to a publisher. */
+        PublisherKeyInfo: {
+            /** @description Publisher key ULID. */
+            id: string;
+            /** @description Owning publisher ULID. */
+            publisher_id: string;
+            /** @description Standard base64-encoded 32-byte Ed25519 public key. */
+            public_key: string;
+            /** @description PKIX PEM-encoded Ed25519 public key. */
+            public_key_pem?: string;
+            /** @description Canonical lowercase `sha256:<hex>` fingerprint of the 32-byte Ed25519 public key. */
+            fingerprint: string;
+            /** @description True when this signing key has been revoked and can no longer sign new releases. */
+            revoked: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the key was revoked.
+             */
+            revoked_at?: string;
+        };
+        /** @description Summary projection of one `registry_versions` row attached to a plugin metadata response. */
+        RegistryVersionSummary: {
+            /** @description SemVer 2.0.0 release version string. */
+            version: string;
+            /** @description Canonical `sha256:<hex>` bundle digest computed over sorted bundle files. */
+            digest: string;
+            /** @description Standard base64-encoded 64-byte Ed25519 signature over the canonical digest. */
+            signature?: string;
+            /** @description Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive in object storage. */
+            blob_sha: string;
+            permissions?: unknown;
+            /**
+             * Format: int64
+             * @description Optional monetization price in micro-USD (`0` for free plugins).
+             */
+            price_micros: number;
+            /** @description True when this version digest has been revoked. */
+            revoked: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when this version was revoked.
+             */
+            revoked_at?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when this version was published.
+             */
+            published_at: string;
+            /**
+             * Format: uri
+             * @description Optional short-lived pre-signed GET URL for downloading a non-revoked bundle archive.
+             */
+            download_url?: string;
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `download_url`.
+             */
+            download_expires_at?: string;
+        };
+        /** @description Projection of `registry_plugins`, `registry_versions`, `publishers`, and `publisher_keys` (secret and tenant columns never returned). */
         RegistryPlugin: {
+            /** @description Canonical registry plugin name (`<namespace>/<plugin>`). */
             name?: string;
+            /** @description Owning publisher ULID. */
             publisher_id?: string;
+            /** @description Short human-readable plugin description. */
             description?: string;
             keywords?: unknown;
+            /** @description Listing visibility and review tier (`first_party`, `featured`, `community`, or `private`). */
             listing?: string;
+            /** @description Unique lowercase publisher namespace (`acme`, `hugo`, etc.). */
+            namespace?: string;
+            /** @description True when the publisher has verified domain ownership via DNS TXT (`_hugo-publisher.<domain>`). */
+            verified?: boolean;
+            /** @description Verified DNS domain conferring the publisher verified badge. */
+            verified_domain?: string;
+            /** @description Domain requested for DNS TXT verification when verification is pending. */
+            verification_domain?: string;
+            /** @description DNS TXT hostname (`_hugo-publisher.<domain>`) where the verification token must be published. */
+            verification_txt_host?: string;
+            /** @description Expected DNS TXT record value (`hugo-publisher-verify=<token>`) proving domain ownership. */
+            verification_txt_value?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the publisher namespace was claimed.
+             */
+            created_at?: string;
+            /** @description Highest non-revoked SemVer version currently published for this plugin. */
+            latest_version?: string;
+            /** @description SemVer 2.0.0 version of the release returned by version, publish, or revoke operations. */
+            version?: string;
+            /** @description Canonical `sha256:<hex>` digest of the plugin bundle contents. */
+            digest?: string;
+            /** @description Standard base64-encoded 64-byte Ed25519 signature over the canonical bundle digest. */
+            signature?: string;
+            /** @description Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive stored in object storage. */
+            blob_sha?: string;
+            permissions?: unknown;
+            /**
+             * Format: int64
+             * @description Monetization price hook in micro-USD (`0` for free plugins).
+             */
+            price_micros?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the plugin version was published.
+             */
+            published_at?: string;
+            /** @description True when this plugin version has been revoked and must be refused on install/sync. */
+            revoked?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the plugin version was revoked.
+             */
+            revoked_at?: string;
+            /** @description Optional human-readable revocation reason recorded on revoke. */
+            reason?: string;
+            /** @description Publisher key ULID that verified a published signature or was modified. */
+            key_id?: string;
+            key?: components["schemas"]["PublisherKeyInfo"];
+            /** @description Ed25519 signing keys registered to this publisher. */
+            keys?: components["schemas"]["PublisherKeyInfo"][];
+            /** @description Published versions associated with this plugin. */
+            versions?: components["schemas"]["RegistryVersionSummary"][];
+            /**
+             * Format: uri
+             * @description Optional short-lived pre-signed GET URL for downloading a non-revoked `.hugoplugin` archive.
+             */
+            download_url?: string;
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `download_url`.
+             */
+            download_expires_at?: string;
         };
         /** @description Projection of table `memory_files` (secret and tenant columns never returned). */
         MemoryFile: {
@@ -7582,6 +7812,14 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Case-insensitive substring filter matched against plugin name, description, keywords, and publisher namespace. */
+                q?: string;
+                /** @description Filter results to a single publisher namespace (for example `acme`) or publisher ULID. */
+                publisher?: string;
+                /** @description Filter results by listing visibility/review tier (`first_party`, `featured`, `community`, or `private`). */
+                listing?: components["schemas"]["RegistryListing"];
+                /** @description Filter results to plugins declaring a matching case-insensitive keyword. */
+                keyword?: string;
             };
             header?: never;
             path?: never;
@@ -7589,19 +7827,18 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Paginated plugin registry search results. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 next-page link (`<...>; rel="next"`) when more results are available. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["RegistryPlugin"][];
                         next_cursor?: string;
@@ -7624,21 +7861,26 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
+                 * @example acme%2Facme-crm
+                 */
                 name: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Registry plugin metadata and latest active version details. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };
@@ -7658,28 +7900,33 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description When `false`, excludes revoked versions from the listing (defaults to `true`). */
+                include_revoked?: boolean;
             };
             header?: never;
             path: {
+                /**
+                 * @description Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
+                 * @example acme%2Facme-crm
+                 */
                 name: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Paginated list of published versions for the plugin. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 next-page link (`<...>; rel="next"`) when more versions exist. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["RegistryPlugin"][];
                         next_cursor?: string;
@@ -7706,24 +7953,27 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Plugin publish payload: `signature` (required Ed25519 signature over the canonical bundle digest as base64, hex, or JSON `SignatureEnvelope`), plus either `bundle` (base64 `.hugoplugin` tar.zst archive) or `blob_sha` (64-char hex SHA-256 of an uploaded blob); optional `namespace`, `listing` (`community|private|first_party|featured`, default `community`), `price_micros` (>= 0), `description`, `keywords`. */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Plugin bundle verified, stored by digest, and published. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };
@@ -7747,15 +7997,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Authenticated account's publisher profile and signing keys. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };
@@ -7779,24 +8030,27 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Publisher claim / domain-verification payload: `namespace` (required on initial claim; 2–63 lowercase ASCII letters, digits, and hyphens), optional `domain` (DNS domain to verify via `_hugo-publisher.<domain>` TXT), and optional `verify_domain` (boolean; when `true`, fails with `422` if the expected DNS TXT record is not yet present). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Claimed or updated publisher profile with verification status. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };
@@ -7818,28 +8072,35 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Publisher ULID whose signing keys are managed.
+                 * @example 01J00000000000000000009001
+                 */
                 publisherId: string;
             };
             cookie?: never;
         };
+        /** @description Publisher key add or revoke payload: for adding a key provide `public_key` (Ed25519 public key in PKIX PEM, base64, or 64-char hex); for revoking a key provide `action: "revoke"` with `key_id` (or `revoke_key_id`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Updated publisher profile with the added or revoked signing key. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };
@@ -7861,29 +8122,40 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
+                 * @example acme%2Facme-crm
+                 */
                 name: string;
+                /**
+                 * @description SemVer 2.0.0 release version to revoke.
+                 * @example 1.0.0
+                 */
                 version: string;
             };
             cookie?: never;
         };
+        /** @description Optional JSON object carrying a human-readable revocation `reason` (max 500 characters); `{}` is valid. */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Revoked plugin version metadata. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["RegistryPlugin"];
                 };
             };

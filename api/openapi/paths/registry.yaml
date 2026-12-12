@@ -4,8 +4,18 @@
     tags:
     - registry
     summary: Search registry
+    description: |
+      Searches published plugin registry listings with cursor-based pagination.
+
+      - Returns public listings (`first_party`, `featured`, `community`) plus any
+        `private` listings owned by the caller's tenant account (never leaking
+        other tenants' private listings).
+      - Supports case-insensitive substring matching via `q` across plugin name,
+        description, keywords, and publisher namespace, plus optional `publisher`,
+        `listing`, and `keyword` filters.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -16,14 +26,46 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: q
+      in: query
+      required: false
+      description: Case-insensitive substring filter matched against plugin name, description, keywords, and publisher namespace.
+      schema:
+        type: string
+    - name: publisher
+      in: query
+      required: false
+      description: Filter results to a single publisher namespace (for example `acme`) or publisher ULID.
+      schema:
+        type: string
+    - name: listing
+      in: query
+      required: false
+      description: Filter results by listing visibility/review tier (`first_party`, `featured`, `community`, or `private`).
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/RegistryListing'
+    - name: keyword
+      in: query
+      required: false
+      description: Filter results to plugins declaring a matching case-insensitive keyword.
+      schema:
+        type: string
     responses:
       '200':
-        description: OK
+        description: Paginated plugin registry search results.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 next-page link (`<...>; rel="next"`) when more results are available.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -37,8 +79,28 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              searchResults:
+                summary: Search returning a verified publisher plugin
+                value:
+                  items:
+                  - name: acme/acme-crm
+                    publisher_id: 01J00000000000000000009001
+                    namespace: acme
+                    verified: true
+                    verified_domain: acme.test
+                    description: Acme CRM integration plugin
+                    keywords:
+                    - crm
+                    - sales
+                    listing: community
+                    latest_version: 1.0.0
+                    version: 1.0.0
+                    digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                    blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    price_micros: 0
+                    revoked: false
+                    published_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +125,17 @@
     tags:
     - registry
     summary: Get registry plugin
+    description: |
+      Returns metadata, publisher verification badge, latest active release
+      digest/blob reference, and version summaries for one registry plugin.
+
+      - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+        example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+      - Private listings belonging to another tenant always return `404
+        not_found` without leaking existence.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -76,21 +147,55 @@
     - name: name
       in: path
       required: true
+      description: Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
       schema:
         type: string
+      example: acme%2Facme-crm
     responses:
       '200':
-        description: OK
+        description: Registry plugin metadata and latest active version details.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              pluginDetail:
+                summary: Plugin metadata with verified publisher badge and versions
+                value:
+                  name: acme/acme-crm
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  description: Acme CRM integration plugin
+                  keywords:
+                  - crm
+                  listing: community
+                  latest_version: 1.0.0
+                  version: 1.0.0
+                  digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                  permissions: {}
+                  price_micros: 0
+                  revoked: false
+                  published_at: '2026-12-12T12:00:00Z'
+                  versions:
+                  - version: 1.0.0
+                    digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                    blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    permissions: {}
+                    price_micros: 0
+                    revoked: false
+                    published_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -115,8 +220,18 @@
     tags:
     - registry
     summary: List registry versions
+    description: |
+      Lists published versions for one registry plugin with cursor pagination,
+      including canonical bundle digests, Ed25519 signatures, content-addressed
+      blob digests, declared permissions, monetization price hook, and
+      revocation timestamps.
+
+      - Revoked versions omit `download_url` and set `revoked: true` with
+        `revoked_at`.
+      - Pass `include_revoked=false` to omit revoked releases.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -128,18 +243,34 @@
     - name: name
       in: path
       required: true
+      description: Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
       schema:
         type: string
+      example: acme%2Facme-crm
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: include_revoked
+      in: query
+      required: false
+      description: When `false`, excludes revoked versions from the listing (defaults to `true`).
+      schema:
+        type: boolean
     responses:
       '200':
-        description: OK
+        description: Paginated list of published versions for the plugin.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 next-page link (`<...>; rel="next"`) when more versions exist.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -153,8 +284,25 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              versionsList:
+                summary: Published version entries including signature and blob digest
+                value:
+                  items:
+                  - name: acme/acme-crm
+                    publisher_id: 01J00000000000000000009001
+                    namespace: acme
+                    verified: true
+                    verified_domain: acme.test
+                    listing: community
+                    version: 1.0.0
+                    digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                    signature: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+                    blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    permissions: {}
+                    price_micros: 0
+                    revoked: false
+                    published_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -179,8 +327,24 @@
     tags:
     - registry
     summary: Publish plugin
+    description: |
+      Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+      signature against the caller publisher's active (non-revoked) signing
+      keys, stores the archive blob by SHA-256 digest in object storage, and
+      atomically records `registry_plugins` and `registry_versions`.
+
+      - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
+        from the caller account's blob store (both bounded at 20 MiB).
+      - Signatures that fail verification, use a revoked key, or belong to a
+        different key return `422 Unprocessable Entity` with `code:
+        "bad_signature"` and persist neither blob nor database rows.
+      - Re-publishing an already existing `(name, version)` returns `409
+        conflict` (safe retry with `Idempotency-Key` replays the original 200).
+      - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+        `first_party` or `featured` listings additionally requires platform-level
+        `registry:admin` authorization.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -192,25 +356,77 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: >
+        Plugin publish payload: `signature` (required Ed25519 signature over the
+        canonical bundle digest as base64, hex, or JSON `SignatureEnvelope`),
+        plus either `bundle` (base64 `.hugoplugin` tar.zst archive) or
+        `blob_sha` (64-char hex SHA-256 of an uploaded blob); optional
+        `namespace`, `listing` (`community|private|first_party|featured`,
+        default `community`), `price_micros` (>= 0), `description`, `keywords`.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            publishInlineBundle:
+              summary: Publish a signed inline .hugoplugin bundle
+              value:
+                namespace: acme
+                bundle: KLUv/QRY...
+                signature: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+                listing: community
+                price_micros: 0
+            publishUploadedBlob:
+              summary: Publish a signed bundle already uploaded by SHA-256 digest
+              value:
+                namespace: acme
+                blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                signature: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+                listing: community
     responses:
       '200':
-        description: OK
+        description: Plugin bundle verified, stored by digest, and published.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              published:
+                summary: Published plugin version metadata
+                value:
+                  name: acme/acme-crm
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  description: Acme CRM integration plugin
+                  keywords:
+                  - crm
+                  listing: community
+                  latest_version: 1.0.0
+                  version: 1.0.0
+                  digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  signature: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+                  blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                  key_id: 01J00000000000000000009011
+                  permissions: {}
+                  price_micros: 0
+                  revoked: false
+                  published_at: '2026-12-12T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -235,8 +451,15 @@
     tags:
     - registry
     summary: Get my publisher
+    description: |
+      Returns the authenticated caller account's claimed publisher profile,
+      domain verification status, and registered Ed25519 signing keys.
+
+      - Returns `404 not_found` when the caller's account has not yet claimed a
+        publisher namespace.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -246,17 +469,35 @@
       act: read
     responses:
       '200':
-        description: OK
+        description: Authenticated account's publisher profile and signing keys.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              myPublisher:
+                summary: Claimed publisher with verified domain and active key
+                value:
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  created_at: '2026-12-12T12:00:00Z'
+                  keys:
+                  - id: 01J00000000000000000009011
+                    publisher_id: 01J00000000000000000009001
+                    public_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+                    fingerprint: sha256:66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925
+                    revoked: false
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -281,8 +522,21 @@
     tags:
     - registry
     summary: Claim publisher
+    description: |
+      Claims a unique lowercase publisher namespace for the caller's tenant
+      account and optionally verifies DNS domain ownership via a TXT record at
+      `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+
+      - Claiming a namespace already owned by another account returns `409
+        conflict`.
+      - Re-calling for the account's own publisher with `domain` checks DNS TXT
+        and marks `verified: true` once the matching TXT record is observed
+        (returning `verification_txt_host` and `verification_txt_value` when
+        pending, or `422 validation_failed` if `verify_domain: true` fails).
+      - Safe to retry with `Idempotency-Key`.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -294,25 +548,70 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: >
+        Publisher claim / domain-verification payload: `namespace` (required on
+        initial claim; 2–63 lowercase ASCII letters, digits, and hyphens),
+        optional `domain` (DNS domain to verify via `_hugo-publisher.<domain>`
+        TXT), and optional `verify_domain` (boolean; when `true`, fails with
+        `422` if the expected DNS TXT record is not yet present).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            claimNamespace:
+              summary: Claim a publisher namespace and request DNS TXT challenge
+              value:
+                namespace: acme
+                domain: acme.test
+            verifyDomain:
+              summary: Verify DNS TXT ownership for an existing publisher namespace
+              value:
+                namespace: acme
+                domain: acme.test
+                verify_domain: true
     responses:
       '200':
-        description: OK
+        description: Claimed or updated publisher profile with verification status.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              claimedPendingVerification:
+                summary: Claimed namespace with pending DNS TXT challenge
+                value:
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: false
+                  verification_domain: acme.test
+                  verification_txt_host: _hugo-publisher.acme.test
+                  verification_txt_value: hugo-publisher-verify=0123456789abcdef0123456789abcdef
+                  created_at: '2026-12-12T12:00:00Z'
+                  keys: []
+              verifiedPublisher:
+                summary: Claimed namespace with DNS TXT verified badge
+                value:
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  created_at: '2026-12-12T12:00:00Z'
+                  keys: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -337,8 +636,21 @@
     tags:
     - registry
     summary: Add publisher key
+    description: |
+      Registers a new Ed25519 signing public key for `publisherId` or revokes
+      an existing key belonging to `publisherId`.
+
+      - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+        key) to add a signing key; duplicate active keys return `409 conflict`.
+      - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+        an existing key so future publishes signed by it fail with `422
+        bad_signature`.
+      - Addressing another tenant's `publisherId` returns `404 not_found`
+        without leaking existence (unless platform-authorized via Casbin).
+      - Safe to retry with `Idempotency-Key`.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -350,30 +662,74 @@
     - name: publisherId
       in: path
       required: true
+      description: Publisher ULID whose signing keys are managed.
       schema:
         type: string
+      example: 01J00000000000000000009001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: >
+        Publisher key add or revoke payload: for adding a key provide
+        `public_key` (Ed25519 public key in PKIX PEM, base64, or 64-char hex);
+        for revoking a key provide `action: "revoke"` with `key_id` (or
+        `revoke_key_id`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            addKey:
+              summary: Register an Ed25519 public signing key
+              value:
+                public_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            revokeKey:
+              summary: Revoke an existing publisher signing key
+              value:
+                action: revoke
+                key_id: 01J00000000000000000009011
     responses:
       '200':
-        description: OK
+        description: Updated publisher profile with the added or revoked signing key.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              keyAdded:
+                summary: Newly registered Ed25519 key returned on publisher profile
+                value:
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  key_id: 01J00000000000000000009011
+                  key:
+                    id: 01J00000000000000000009011
+                    publisher_id: 01J00000000000000000009001
+                    public_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+                    fingerprint: sha256:66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925
+                    revoked: false
+                  keys:
+                  - id: 01J00000000000000000009011
+                    publisher_id: 01J00000000000000000009001
+                    public_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+                    fingerprint: sha256:66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925
+                    revoked: false
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -398,8 +754,20 @@
     tags:
     - registry
     summary: Revoke registry version
+    description: |
+      Marks one published plugin version digest as revoked so fresh installs
+      are refused and existing installations disable the plugin on next sync.
+
+      - Idempotent: revoking an already-revoked version returns `200 OK`
+        preserving the original `revoked_at` timestamp; safe to retry with
+        `Idempotency-Key`.
+      - Addressing another tenant's plugin returns `404 not_found` without
+        leaking existence unless the caller is platform-authorized via Casbin
+        `(*, registry, admin)`.
+      - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+      - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: PLG-REGISTRY-API
     security:
     - session: []
@@ -411,35 +779,72 @@
     - name: name
       in: path
       required: true
+      description: Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
       schema:
         type: string
+      example: acme%2Facme-crm
     - name: version
       in: path
       required: true
+      description: SemVer 2.0.0 release version to revoke.
       schema:
         type: string
+      example: 1.0.0
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional JSON object carrying a human-readable revocation `reason` (max 500 characters); `{}` is valid.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            revokeWithReason:
+              summary: Revoke a compromised release version
+              value:
+                reason: Compromised dependency; upgrade to 1.0.1
+            revokeMinimal:
+              summary: Revoke without additional reason text
+              value: {}
     responses:
       '200':
-        description: OK
+        description: Revoked plugin version metadata.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/RegistryPlugin'
-            example: {}
+            examples:
+              revoked:
+                summary: Revoked version response
+                value:
+                  name: acme/acme-crm
+                  publisher_id: 01J00000000000000000009001
+                  namespace: acme
+                  verified: true
+                  verified_domain: acme.test
+                  listing: community
+                  version: 1.0.0
+                  digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  blob_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                  price_micros: 0
+                  revoked: true
+                  revoked_at: '2026-12-12T12:30:00Z'
+                  published_at: '2026-12-12T12:00:00Z'
+                  reason: Compromised dependency; upgrade to 1.0.1
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

@@ -1108,20 +1108,193 @@ components:
         installed_at:
           type: string
           format: date-time
-    RegistryPlugin:
+    RegistryListing:
+      type: string
+      enum:
+        - first_party
+        - featured
+        - community
+        - private
+      description: Plugin registry listing visibility and review tier (`first_party`, `featured`, `community`, or tenant-private `private`).
+    PublisherKeyInfo:
       type: object
-      description: Projection of table `registry_plugins` (secret and tenant columns never returned).
+      description: Projection of table `publisher_keys` describing one Ed25519 signing key belonging to a publisher.
+      required:
+        - id
+        - publisher_id
+        - public_key
+        - fingerprint
+        - revoked
       properties:
-        name:
+        id:
           type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Publisher key ULID.
         publisher_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning publisher ULID.
+        public_key:
+          type: string
+          description: Standard base64-encoded 32-byte Ed25519 public key.
+        public_key_pem:
+          type: string
+          description: PKIX PEM-encoded Ed25519 public key.
+        fingerprint:
+          type: string
+          description: Canonical lowercase `sha256:<hex>` fingerprint of the 32-byte Ed25519 public key.
+        revoked:
+          type: boolean
+          description: True when this signing key has been revoked and can no longer sign new releases.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the key was revoked.
+    RegistryVersionSummary:
+      type: object
+      description: Summary projection of one `registry_versions` row attached to a plugin metadata response.
+      required:
+        - version
+        - digest
+        - blob_sha
+        - price_micros
+        - revoked
+        - published_at
+      properties:
+        version:
+          type: string
+          description: SemVer 2.0.0 release version string.
+        digest:
+          type: string
+          description: Canonical `sha256:<hex>` bundle digest computed over sorted bundle files.
+        signature:
+          type: string
+          description: Standard base64-encoded 64-byte Ed25519 signature over the canonical digest.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive in object storage.
+        permissions: {}
+        price_micros:
+          type: integer
+          format: int64
+          description: Optional monetization price in micro-USD (`0` for free plugins).
+        revoked:
+          type: boolean
+          description: True when this version digest has been revoked.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when this version was revoked.
+        published_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when this version was published.
+        download_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed GET URL for downloading a non-revoked bundle archive.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
+    RegistryPlugin:
+      type: object
+      description: Projection of `registry_plugins`, `registry_versions`, `publishers`, and `publisher_keys` (secret and tenant columns never returned).
+      properties:
+        name:
+          type: string
+          description: Canonical registry plugin name (`<namespace>/<plugin>`).
+        publisher_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning publisher ULID.
         description:
           type: string
+          description: Short human-readable plugin description.
         keywords: {}
         listing:
           type: string
+          description: Listing visibility and review tier (`first_party`, `featured`, `community`, or `private`).
+        namespace:
+          type: string
+          description: Unique lowercase publisher namespace (`acme`, `hugo`, etc.).
+        verified:
+          type: boolean
+          description: True when the publisher has verified domain ownership via DNS TXT (`_hugo-publisher.<domain>`).
+        verified_domain:
+          type: string
+          description: Verified DNS domain conferring the publisher verified badge.
+        verification_domain:
+          type: string
+          description: Domain requested for DNS TXT verification when verification is pending.
+        verification_txt_host:
+          type: string
+          description: DNS TXT hostname (`_hugo-publisher.<domain>`) where the verification token must be published.
+        verification_txt_value:
+          type: string
+          description: Expected DNS TXT record value (`hugo-publisher-verify=<token>`) proving domain ownership.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the publisher namespace was claimed.
+        latest_version:
+          type: string
+          description: Highest non-revoked SemVer version currently published for this plugin.
+        version:
+          type: string
+          description: SemVer 2.0.0 version of the release returned by version, publish, or revoke operations.
+        digest:
+          type: string
+          description: Canonical `sha256:<hex>` digest of the plugin bundle contents.
+        signature:
+          type: string
+          description: Standard base64-encoded 64-byte Ed25519 signature over the canonical bundle digest.
+        blob_sha:
+          type: string
+          description: Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive stored in object storage.
+        permissions: {}
+        price_micros:
+          type: integer
+          format: int64
+          description: Monetization price hook in micro-USD (`0` for free plugins).
+        published_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the plugin version was published.
+        revoked:
+          type: boolean
+          description: True when this plugin version has been revoked and must be refused on install/sync.
+        revoked_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the plugin version was revoked.
+        reason:
+          type: string
+          description: Optional human-readable revocation reason recorded on revoke.
+        key_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Publisher key ULID that verified a published signature or was modified.
+        key:
+          $ref: '#/components/schemas/PublisherKeyInfo'
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublisherKeyInfo'
+          description: Ed25519 signing keys registered to this publisher.
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/RegistryVersionSummary'
+          description: Published versions associated with this plugin.
+        download_url:
+          type: string
+          format: uri
+          description: Optional short-lived pre-signed GET URL for downloading a non-revoked `.hugoplugin` archive.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
     MemoryFile:
       type: object
       description: Projection of table `memory_files` (secret and tenant columns never returned).
