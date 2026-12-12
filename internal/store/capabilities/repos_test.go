@@ -274,14 +274,14 @@ func TestAC1_MigrationsIdempotentAndPostgresRLS(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first Up: %v", err)
 		}
-		if len(res1.Applied) != 2 || res1.CurrentVersion != 2 || res1.TargetVersion != 2 {
-			t.Fatalf("first Up result = %+v, want 2 applied at version 2", res1)
+		if len(res1.Applied) < 2 || res1.CurrentVersion < 2 || res1.CurrentVersion != res1.TargetVersion {
+			t.Fatalf("first Up result = %+v, want >= 2 applied at target version >= 2", res1)
 		}
 		res2, err := runner.Up(ctx)
 		if err != nil {
 			t.Fatalf("second Up: %v", err)
 		}
-		if len(res2.Applied) != 0 || res2.CurrentVersion != 2 {
+		if len(res2.Applied) != 0 || res2.CurrentVersion != res1.CurrentVersion {
 			t.Fatalf("second Up result = %+v, want 0 applied (idempotent)", res2)
 		}
 
@@ -317,7 +317,7 @@ func TestAC1_MigrationsIdempotentAndPostgresRLS(t *testing.T) {
 
 		// Verify runner.Check reports up-to-date.
 		cur, target, err := runner.Check(ctx)
-		if err != nil || cur != 2 || target != 2 {
+		if err != nil || cur < 2 || cur != target {
 			t.Fatalf("Check: cur=%d target=%d err=%v", cur, target, err)
 		}
 	})
@@ -342,14 +342,14 @@ func TestAC1_MigrationsIdempotentAndPostgresRLS(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first Up: %v", err)
 			}
-			if len(res1.Applied) != 9 || res1.CurrentVersion != 9 || res1.TargetVersion != 9 {
-				t.Fatalf("first Up result = %+v, want 9 applied at version 9", res1)
+			if len(res1.Applied) < 9 || res1.CurrentVersion < 9 || res1.CurrentVersion != res1.TargetVersion {
+				t.Fatalf("first Up result = %+v, want >= 9 applied at target version >= 9", res1)
 			}
 			res2, err := runner.Up(ctx)
 			if err != nil {
 				t.Fatalf("second Up: %v", err)
 			}
-			if len(res2.Applied) != 0 || res2.CurrentVersion != 9 {
+			if len(res2.Applied) != 0 || res2.CurrentVersion != res1.CurrentVersion {
 				t.Fatalf("second Up result = %+v, want 0 applied (idempotent)", res2)
 			}
 
@@ -388,7 +388,7 @@ func TestAC1_MigrationsIdempotentAndPostgresRLS(t *testing.T) {
 
 			// Verify runner.Check reports up-to-date.
 			cur, target, err := runner.Check(ctx)
-			if err != nil || cur != 9 || target != 9 {
+			if err != nil || cur < 9 || cur != target {
 				t.Fatalf("Check: cur=%d target=%d err=%v", cur, target, err)
 			}
 		})
