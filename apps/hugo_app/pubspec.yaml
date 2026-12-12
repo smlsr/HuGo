@@ -25,6 +25,8 @@ dependencies:
   meta: ^1.19.0
   path: ^1.9.1
   uuid: ^4.7.0
+  crypto: ^3.0.8
+  cryptography: ^2.9.0
 
 dev_dependencies:
   flutter_test:
