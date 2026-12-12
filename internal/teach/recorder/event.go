@@ -114,9 +114,8 @@ type FieldMeta struct {
 	AriaLabel    string `json:"aria_label,omitempty"`
 }
 
-// wireEvent is the unexported JSON envelope delivered through __hugoTeach.
+// wireEvent is the unexported JSON envelope delivered after "<nonce>\n" through __hugoTeach.
 type wireEvent struct {
-	Nonce     string     `json:"nonce,omitempty"`
 	Kind      string     `json:"kind"`
 	URL       string     `json:"url,omitempty"`
 	Target    *Target    `json:"target,omitempty"`

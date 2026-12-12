@@ -8,13 +8,14 @@
     return;
   }
 
-  // Guard against double-injection using a non-enumerable boolean marker with
-  // zero secret value; NONCE and CONTROL_TOKEN never touch window or document.
+  // Guard against double-injection using a non-configurable, non-enumerable
+  // boolean marker with zero secret value; NONCE and CONTROL_TOKEN never touch
+  // window, document, or any serialized JS object.
   if (window.__hugoTeachActive === true) {
     return;
   }
   Object.defineProperty(window, "__hugoTeachActive", {
-    configurable: true,
+    configurable: false,
     enumerable: false,
     writable: false,
     value: true,
@@ -83,8 +84,9 @@
   const send = (payload) => {
     if (stopped) return;
     try {
-      payload.nonce = NONCE;
-      BINDING(STRINGIFY(payload));
+      // Prefix NONCE outside JSON so Object.prototype.nonce setters or
+      // Object.prototype.toJSON traps can never observe the session secret.
+      BINDING(NONCE + "\n" + STRINGIFY(payload, (k, v) => v));
     } catch (_) {
       // Never disrupt host page execution.
     }
@@ -812,11 +814,12 @@
   addEventListener("beforeunload", onPageHide, true);
 
   Object.defineProperty(window, "__hugoTeachControl", {
-    configurable: true,
+    configurable: false,
     enumerable: false,
     writable: false,
     value: (token, cmd, arg) => {
       if (typeof token !== "string" || token !== CONTROL_TOKEN) return false;
+      if (stopped) return false;
       if (cmd === "set_protected") {
         const next = Boolean(arg);
         if (next) {
@@ -842,8 +845,6 @@
         }
         stopped = true;
         cleanupListeners();
-        delete window.__hugoTeachActive;
-        delete window.__hugoTeachControl;
         return true;
       }
       return false;

@@ -605,12 +605,7 @@ func (b *mockCDPBox) EmitBinding(t *testing.T, payload map[string]any, nonceOver
 	if nonceOverride != "" {
 		nonce = nonceOverride
 	}
-	cp := make(map[string]any, len(payload)+1)
-	for k, v := range payload {
-		cp[k] = v
-	}
-	cp["nonce"] = nonce
-	raw, err := json.Marshal(cp)
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal binding payload: %v", err)
 	}
@@ -619,7 +614,7 @@ func (b *mockCDPBox) EmitBinding(t *testing.T, payload map[string]any, nonceOver
 		"sessionId": sid,
 		"params": map[string]any{
 			"name":               "__hugoTeach",
-			"payload":            string(raw),
+			"payload":            nonce + "\n" + string(raw),
 			"executionContextId": 1,
 		},
 	}); err != nil {
@@ -1553,13 +1548,74 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 				t.Fatalf("navigate and focus: %v", err)
 			}
 
+			// Arm prototype setter & descriptor hijack traps BEFORE generating real
+			// recorded events so recorder.js send(payload) executes under hostile
+			// Object.prototype.nonce and descriptor-override attacks.
+			const armTrapsJS = `(() => {
+				window.__stolenNonces = [];
+				Object.defineProperty(Object.prototype, "nonce", {
+					configurable: true,
+					set(v) { window.__stolenNonces.push(String(v)); },
+					get() { return undefined; }
+				});
+				let controlRedefineThrewTypeError = false;
+				try {
+					Object.defineProperty(window, "__hugoTeachControl", { value: () => true });
+				} catch (e) {
+					controlRedefineThrewTypeError = e instanceof TypeError;
+				}
+				let activeRedefineThrewTypeError = false;
+				try {
+					Object.defineProperty(window, "__hugoTeachActive", { value: false });
+				} catch (e) {
+					activeRedefineThrewTypeError = e instanceof TypeError;
+				}
+				const controlDeleted = delete window.__hugoTeachControl;
+				const controlDesc = Object.getOwnPropertyDescriptor(window, "__hugoTeachControl");
+				return JSON.stringify({
+					controlRedefineThrewTypeError,
+					activeRedefineThrewTypeError,
+					controlDeleted,
+					controlNonConfigurable: Boolean(controlDesc && controlDesc.configurable === false && controlDesc.writable === false && controlDesc.enumerable === false)
+				});
+			})()`
+
+			rawTrapReport, err := session.RunAction(acctCtx, sess, chromedp.Evaluate[string](armTrapsJS))
+			if err != nil {
+				t.Fatalf("armTrapsJS: %v", err)
+			}
+			var trapRep struct {
+				ControlRedefineThrewTypeError bool `json:"controlRedefineThrewTypeError"`
+				ActiveRedefineThrewTypeError  bool `json:"activeRedefineThrewTypeError"`
+				ControlDeleted                bool `json:"controlDeleted"`
+				ControlNonConfigurable        bool `json:"controlNonConfigurable"`
+			}
+			if err := json.Unmarshal([]byte(rawTrapReport), &trapRep); err != nil {
+				t.Fatalf("unmarshal trap report: %v (%s)", err, rawTrapReport)
+			}
+			if !trapRep.ControlRedefineThrewTypeError || !trapRep.ActiveRedefineThrewTypeError || trapRep.ControlDeleted || !trapRep.ControlNonConfigurable {
+				t.Fatalf("expected non-configurable locked descriptors throwing TypeError, got %+v", trapRep)
+			}
+
+			// Trigger a real DOM click while Object.prototype.nonce setter is armed
+			// so send(payload) runs and proves NONCE is never assigned onto any object.
+			if err := sess.Run(
+				chromedp.Click(chromedp.ID("reset-pw-btn")),
+				chromedp.Focus(chromedp.ID("secret-note")),
+			); err != nil {
+				t.Fatalf("click under prototype trap: %v", err)
+			}
+
 			// Untrusted page script enumerates every own property name and symbol
-			// on window and document, checks that no nonce property or hex secret
-			// is exposed, tries every harvested candidate to forge __hugoTeach
-			// events and disable Protected Input via __hugoTeachControl.
+			// on window and document, checks zero tokens were captured by the
+			// Object.prototype.nonce setter, and tries every harvested candidate to
+			// forge __hugoTeach events and disable Protected Input via __hugoTeachControl.
 			const attackJS = `(() => {
 				const candidates = new Set(["", "forged", "true", "__HUGO_TEACH_NONCE__", "__HUGO_TEACH_CONTROL_TOKEN__"]);
 				const hex32 = /\b[0-9a-f]{32}\b/gi;
+				for (const stolen of (window.__stolenNonces || [])) {
+					candidates.add(stolen);
+				}
 				const harvest = (obj) => {
 					for (const name of Object.getOwnPropertyNames(obj)) {
 						if (name.toLowerCase().includes("hugo")) {
@@ -1602,17 +1658,18 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 					}
 					if (typeof window.__hugoTeach === "function") {
 						forgedAttempts++;
-						window.__hugoTeach(JSON.stringify({
-							nonce: cand,
+						const body = JSON.stringify({
 							kind: "click",
 							url: location.href,
 							target: { role: "button", name: "Enumerated Spoof" }
-						}));
+						});
+						window.__hugoTeach(cand + "\n" + body);
 					}
 				}
 				return JSON.stringify({
 					hadSessionNonceProp: Object.prototype.hasOwnProperty.call(window, "__hugoTeachSessionNonce"),
-					activeIsNonEnumBool: Boolean(activeDesc && activeDesc.enumerable === false && activeDesc.value === true),
+					activeIsNonEnumBool: Boolean(activeDesc && activeDesc.enumerable === false && activeDesc.configurable === false && activeDesc.value === true),
+					stolenNonceCount: (window.__stolenNonces || []).length,
 					controlSucceeded,
 					forgedAttempts
 				});
@@ -1621,6 +1678,7 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 			type attackReport struct {
 				HadSessionNonceProp bool `json:"hadSessionNonceProp"`
 				ActiveIsNonEnumBool bool `json:"activeIsNonEnumBool"`
+				StolenNonceCount    int  `json:"stolenNonceCount"`
 				ControlSucceeded    int  `json:"controlSucceeded"`
 				ForgedAttempts      int  `json:"forgedAttempts"`
 			}
@@ -1642,8 +1700,11 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 			if rep1.HadSessionNonceProp {
 				t.Fatalf("window.__hugoTeachSessionNonce must not exist on window")
 			}
+			if rep1.StolenNonceCount != 0 {
+				t.Fatalf("Object.prototype.nonce setter captured %d value(s), want 0", rep1.StolenNonceCount)
+			}
 			if !rep1.ActiveIsNonEnumBool {
-				t.Fatalf("expected non-enumerable boolean __hugoTeachActive marker, got %+v", rep1)
+				t.Fatalf("expected non-configurable non-enumerable boolean __hugoTeachActive marker, got %+v", rep1)
 			}
 			if rep1.ControlSucceeded != 0 || rep1.ForgedAttempts == 0 {
 				t.Fatalf("expected 0 control hijack successes and >0 forge attempts, got %+v", rep1)
@@ -1682,7 +1743,7 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 			if err := json.Unmarshal([]byte(rawReport2), &rep2); err != nil {
 				t.Fatalf("unmarshal attack report 2: %v (%s)", err, rawReport2)
 			}
-			if rep2.HadSessionNonceProp || rep2.ControlSucceeded != 0 || rep2.ForgedAttempts == 0 {
+			if rep2.HadSessionNonceProp || rep2.StolenNonceCount != 0 || rep2.ControlSucceeded != 0 || rep2.ForgedAttempts == 0 {
 				t.Fatalf("unexpected post-protected attack report: %+v", rep2)
 			}
 

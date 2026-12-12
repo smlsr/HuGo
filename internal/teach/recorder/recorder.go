@@ -1329,17 +1329,18 @@ func (r *Recorder) ingestBindingPayload(payload string, at time.Time) {
 		return
 	}
 
-	var wire wireEvent
-	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
-		return
-	}
-
-	// Verify per-session closure nonce (fail closed when empty) so untrusted
-	// page scripts cannot forge events through window.__hugoTeach.
+	// Wire format is "<nonce>\n<json>"; verify per-session closure nonce before
+	// JSON decoding and fail closed when expectedNonce is empty.
+	gotNonce, jsonBody, ok := strings.Cut(payload, "\n")
 	r.mu.Lock()
 	expectedNonce := r.nonce
 	r.mu.Unlock()
-	if expectedNonce == "" || subtle.ConstantTimeCompare([]byte(wire.Nonce), []byte(expectedNonce)) != 1 {
+	if !ok || expectedNonce == "" || subtle.ConstantTimeCompare([]byte(gotNonce), []byte(expectedNonce)) != 1 {
+		return
+	}
+
+	var wire wireEvent
+	if err := json.Unmarshal([]byte(jsonBody), &wire); err != nil {
 		return
 	}
 
