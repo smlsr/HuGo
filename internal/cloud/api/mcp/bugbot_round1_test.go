@@ -288,17 +288,30 @@ func TestBugbotR1_01_FailClosedCasbinAndLocalModeTunnelGuard(t *testing.T) {
 		t.Fatalf("spoofed loopback X-Hugo-* headers: status=%d, want 401; body=%s", spoofRec.Code, spoofRec.Body.String())
 	}
 
-	// Verified local owner identity -> 200.
+	// Local identity with IsOwner=true WITHOUT a Casbin grant MUST NOT bypass Casbin -> 403.
+	ungrantedOwnerReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/mcp/servers", nil)
+	ungrantedOwnerReq = ungrantedOwnerReq.WithContext(localapi.WithIdentity(ungrantedOwnerReq.Context(), localapi.Identity{
+		Actor:     localapi.LocalOwnerActor,
+		AccountID: acmeAccountID,
+		IsOwner:   true,
+	}))
+	ungrantedOwnerRec := httptest.NewRecorder()
+	localMux.ServeHTTP(ungrantedOwnerRec, ungrantedOwnerReq)
+	if ungrantedOwnerRec.Code != http.StatusForbidden {
+		t.Fatalf("local IsOwner without Casbin grant: status=%d, want 403; body=%s", ungrantedOwnerRec.Code, ungrantedOwnerRec.Body.String())
+	}
+
+	// Verified local identity WITH a Casbin grant -> 200.
 	ownerLocalReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/mcp/servers", nil)
 	ownerLocalReq = ownerLocalReq.WithContext(localapi.WithIdentity(ownerLocalReq.Context(), localapi.Identity{
-		Actor:     localapi.LocalOwnerActor,
+		Actor:     enforcer.SubjectForUser(acmeOwnerID),
 		AccountID: acmeAccountID,
 		IsOwner:   true,
 	}))
 	ownerLocalRec := httptest.NewRecorder()
 	localMux.ServeHTTP(ownerLocalRec, ownerLocalReq)
 	if ownerLocalRec.Code != http.StatusOK {
-		t.Fatalf("verified local owner: status=%d, want 200; body=%s", ownerLocalRec.Code, ownerLocalRec.Body.String())
+		t.Fatalf("verified local identity with Casbin grant: status=%d, want 200; body=%s", ownerLocalRec.Code, ownerLocalRec.Body.String())
 	}
 
 	// Verified TransportTunnel with X-Hugo-* headers: denied scope -> 403; allowed scope -> 200.
@@ -694,19 +707,21 @@ func TestBugbotR1_06_PreserveEnvHeadersAndOAuthConnectedAcrossUpdatesAndRestart(
 	// 2. Simulate full process restart: brand-new Handler with EMPTY in-memory metaByID over same DB!
 	restartedCommands := fakes.NewMemoryCommands(st.clock)
 	restartedHandler := apimcp.NewHandler(apimcp.Config{
-		Servers:            st.mcpStore.MCPServers(),
-		GatewayConnections: st.mcpStore.MCPGatewayConnections(),
-		DomainPolicies:     st.prodStore.IntegrationDomainPolicies(),
-		Devices:            st.devStore.Devices,
-		Bots:               st.botStore.Bots(),
-		Tx:                 st.mcpStore,
-		Enforcer:           st.enforcer,
-		AuthzAuditor:       st.authzAuditor,
-		Commands:           restartedCommands,
-		Secrets:            st.secrets,
-		Audit:              st.audit,
-		Clock:              st.clock,
-		DefaultDeviceID:    deviceIDOne,
+		Servers:               st.mcpStore.MCPServers(),
+		GatewayConnections:    st.mcpStore.MCPGatewayConnections(),
+		DomainPolicies:        st.prodStore.IntegrationDomainPolicies(),
+		Devices:               st.devStore.Devices,
+		Bots:                  st.botStore.Bots(),
+		Tx:                    st.mcpStore,
+		Enforcer:              st.enforcer,
+		AuthzAuditor:          st.authzAuditor,
+		Commands:              restartedCommands,
+		Secrets:               st.secrets,
+		Audit:                 st.audit,
+		Clock:                 st.clock,
+		DefaultDeviceID:       deviceIDOne,
+		BotLeases:             st.devStore.BotLeases,
+		AllowPrivateEndpoints: true,
 	})
 	restartedMux := chi.NewRouter()
 	gen.HandlerWithOptions(apimcp.WrapServer(gen.Unimplemented{}, restartedHandler), gen.ChiServerOptions{

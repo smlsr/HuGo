@@ -100,61 +100,67 @@ type AuditRecorder interface {
 // Config configures a Handler serving all 17 API-MCP operations (11 MCP server
 // operations plus 6 CR-009 integration catalog/discovery/policy operations).
 type Config struct {
-	Servers            ports.VersionedRepo[mcpskills.MCPServer]
-	GatewayConnections ports.Repo[mcpskills.MCPGatewayConnection]
-	Directory          KnownConnectorDirectoryStore
-	DomainPolicies     IntegrationDomainPolicyStore
-	Discoveries        DiscoveredIntegrationStore
-	Devices            ports.DeviceRepo[devices.Device]
-	Bots               ports.BotRepo[bots.Bot]
-	Tx                 ports.Tx
-	IntegrationsTx     ports.Tx
-	Enforcer           app.Enforcer
-	AuthzAuditor       authzenforcer.AuditRecorder
-	Catalog            registry.IntegrationCatalog
-	Detectors          []portprodcap.IntegrationDetector
-	Commands           ports.Commands
-	Forwarder          ports.Forwarder
-	RegistryManager    *registry.Manager
-	OAuthFlows         *mcpoauth.FlowManager
-	Secrets            ports.Secrets
-	Audit              AuditRecorder
-	IdempotencyRepo    ports.Repo[httpx.IdempotencyRecord]
-	Clock              ports.Clock
-	Logger             *slog.Logger
-	CloudCallbackURL   string
-	DefaultDeviceID    string
-	LocalMode          bool
+	Servers               ports.VersionedRepo[mcpskills.MCPServer]
+	GatewayConnections    ports.Repo[mcpskills.MCPGatewayConnection]
+	Directory             KnownConnectorDirectoryStore
+	DomainPolicies        IntegrationDomainPolicyStore
+	Discoveries           DiscoveredIntegrationStore
+	Devices               ports.DeviceRepo[devices.Device]
+	BotLeases             ports.BotLeaseRepo[devices.BotLease]
+	Bots                  ports.BotRepo[bots.Bot]
+	Tx                    ports.Tx
+	IntegrationsTx        ports.Tx
+	Enforcer              app.Enforcer
+	AuthzAuditor          authzenforcer.AuditRecorder
+	Catalog               registry.IntegrationCatalog
+	Detectors             []portprodcap.IntegrationDetector
+	Commands              ports.Commands
+	Forwarder             ports.Forwarder
+	RegistryManager       *registry.Manager
+	OAuthFlows            *mcpoauth.FlowManager
+	Secrets               ports.Secrets
+	Audit                 AuditRecorder
+	IdempotencyRepo       ports.Repo[httpx.IdempotencyRecord]
+	Clock                 ports.Clock
+	Logger                *slog.Logger
+	CloudCallbackURL      string
+	DefaultDeviceID       string
+	LocalMode             bool
+	AllowPrivateEndpoints bool
+	OAuthStateSigningKey  []byte
 }
 
 // Handler serves the API-MCP OpenAPI operations.
 type Handler struct {
-	servers            ports.VersionedRepo[mcpskills.MCPServer]
-	gatewayConnections ports.Repo[mcpskills.MCPGatewayConnection]
-	directory          KnownConnectorDirectoryStore
-	domainPolicies     IntegrationDomainPolicyStore
-	discoveries        DiscoveredIntegrationStore
-	devices            ports.DeviceRepo[devices.Device]
-	bots               ports.BotRepo[bots.Bot]
-	tx                 ports.Tx
-	integrationsTx     ports.Tx
-	enforcer           app.Enforcer
-	authzAuditor       authzenforcer.AuditRecorder
-	app                *app.App
-	catalog            registry.IntegrationCatalog
-	detectors          []portprodcap.IntegrationDetector
-	commands           ports.Commands
-	forwarder          ports.Forwarder
-	registryMgr        *registry.Manager
-	oauthFlows         *mcpoauth.FlowManager
-	secrets            ports.Secrets
-	audit              AuditRecorder
-	idempotency        *httpx.IdempotencyMiddleware
-	clock              ports.Clock
-	logger             *slog.Logger
-	cloudCallbackURL   string
-	defaultDeviceID    string
-	localMode          bool
+	servers               ports.VersionedRepo[mcpskills.MCPServer]
+	gatewayConnections    ports.Repo[mcpskills.MCPGatewayConnection]
+	directory             KnownConnectorDirectoryStore
+	domainPolicies        IntegrationDomainPolicyStore
+	discoveries           DiscoveredIntegrationStore
+	devices               ports.DeviceRepo[devices.Device]
+	botLeases             ports.BotLeaseRepo[devices.BotLease]
+	bots                  ports.BotRepo[bots.Bot]
+	tx                    ports.Tx
+	integrationsTx        ports.Tx
+	enforcer              app.Enforcer
+	authzAuditor          authzenforcer.AuditRecorder
+	app                   *app.App
+	catalog               registry.IntegrationCatalog
+	detectors             []portprodcap.IntegrationDetector
+	commands              ports.Commands
+	forwarder             ports.Forwarder
+	registryMgr           *registry.Manager
+	oauthFlows            *mcpoauth.FlowManager
+	secrets               ports.Secrets
+	audit                 AuditRecorder
+	idempotency           *httpx.IdempotencyMiddleware
+	clock                 ports.Clock
+	logger                *slog.Logger
+	cloudCallbackURL      string
+	defaultDeviceID       string
+	localMode             bool
+	allowPrivateEndpoints bool
+	oauthStateKey         []byte
 
 	metaMu         sync.RWMutex
 	metaByID       map[string]serverSecretMeta
@@ -178,6 +184,7 @@ type serverSecretMeta struct {
 	envKeys        []string
 	headerKeys     []string
 	domain         string
+	domainExplicit bool
 	connectorID    string
 	oauthConnected bool
 	oauthExpiresAt *time.Time
@@ -216,44 +223,55 @@ func NewHandler(cfg Config) *Handler {
 	scopedSecrets := wrapTenantSecrets(cfg.Secrets)
 	oauthFlows := cfg.OAuthFlows
 	if oauthFlows == nil && scopedSecrets != nil {
-		tm := mcpoauth.NewTokenManager(scopedSecrets, mcpoauth.WithTokenClock(clk), mcpoauth.WithTokenLogger(logger))
+		probeHTTP := NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+		tm := mcpoauth.NewTokenManager(scopedSecrets,
+			mcpoauth.WithTokenClock(clk),
+			mcpoauth.WithTokenLogger(logger),
+			mcpoauth.WithTokenHTTPClient(probeHTTP),
+			mcpoauth.WithTokenAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
+		)
 		oauthFlows = mcpoauth.NewFlowManager(tm,
 			mcpoauth.WithFlowClock(clk),
 			mcpoauth.WithFlowLogger(logger),
+			mcpoauth.WithFlowHTTPClient(probeHTTP),
+			mcpoauth.WithAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
 			mcpoauth.WithCloudCallbackURL(cbURL),
 			mcpoauth.WithFlowSecrets(scopedSecrets),
 		)
 	}
 
 	return &Handler{
-		servers:            cfg.Servers,
-		gatewayConnections: cfg.GatewayConnections,
-		directory:          cfg.Directory,
-		domainPolicies:     cfg.DomainPolicies,
-		discoveries:        cfg.Discoveries,
-		devices:            cfg.Devices,
-		bots:               cfg.Bots,
-		tx:                 cfg.Tx,
-		integrationsTx:     cfg.IntegrationsTx,
-		enforcer:           cfg.Enforcer,
-		authzAuditor:       cfg.AuthzAuditor,
-		catalog:            cat,
-		detectors:          slices.Clone(cfg.Detectors),
-		commands:           cfg.Commands,
-		forwarder:          cfg.Forwarder,
-		registryMgr:        cfg.RegistryManager,
-		oauthFlows:         oauthFlows,
-		secrets:            scopedSecrets,
-		audit:              cfg.Audit,
-		idempotency:        idemMW,
-		clock:              clk,
-		logger:             logger,
-		cloudCallbackURL:   cbURL,
-		defaultDeviceID:    strings.TrimSpace(cfg.DefaultDeviceID),
-		localMode:          cfg.LocalMode,
-		metaByID:           make(map[string]serverSecretMeta),
-		oauthStateAcct:     make(map[string]oauthStateEntry),
-		domainPolicyMu:     make(map[string]*sync.Mutex),
+		servers:               cfg.Servers,
+		gatewayConnections:    cfg.GatewayConnections,
+		directory:             cfg.Directory,
+		domainPolicies:        cfg.DomainPolicies,
+		discoveries:           cfg.Discoveries,
+		devices:               cfg.Devices,
+		botLeases:             cfg.BotLeases,
+		bots:                  cfg.Bots,
+		tx:                    cfg.Tx,
+		integrationsTx:        cfg.IntegrationsTx,
+		enforcer:              cfg.Enforcer,
+		authzAuditor:          cfg.AuthzAuditor,
+		catalog:               cat,
+		detectors:             slices.Clone(cfg.Detectors),
+		commands:              cfg.Commands,
+		forwarder:             cfg.Forwarder,
+		registryMgr:           cfg.RegistryManager,
+		oauthFlows:            oauthFlows,
+		secrets:               scopedSecrets,
+		audit:                 cfg.Audit,
+		idempotency:           idemMW,
+		clock:                 clk,
+		logger:                logger,
+		cloudCallbackURL:      cbURL,
+		defaultDeviceID:       strings.TrimSpace(cfg.DefaultDeviceID),
+		localMode:             cfg.LocalMode,
+		allowPrivateEndpoints: cfg.AllowPrivateEndpoints,
+		oauthStateKey:         defaultOAuthStateKey(cfg.OAuthStateSigningKey),
+		metaByID:              make(map[string]serverSecretMeta),
+		oauthStateAcct:        make(map[string]oauthStateEntry),
+		domainPolicyMu:        make(map[string]*sync.Mutex),
 	}
 }
 
@@ -352,10 +370,26 @@ func WireApp(a *app.App) {
 			cfg.AuthzAuditor = aud
 		}
 	}
-	for _, key := range []string{"devices", "devices.devices", "sync.devices", "core.devices"} {
+	for _, key := range []string{"devices", "devices.devices", "sync.devices", "core.devices", "devices.store", "sync.store"} {
 		if raw, ok := a.Repos.Lookup(key); ok {
 			if repo, ok := raw.(ports.DeviceRepo[devices.Device]); ok {
 				cfg.Devices = repo
+				break
+			}
+			if store, ok := raw.(*devices.Store); ok && store != nil && store.Devices != nil {
+				cfg.Devices = store.Devices
+				break
+			}
+		}
+	}
+	for _, key := range []string{"bot_leases", "devices.bot_leases", "sync.bot_leases", "core.bot_leases", "devices.store", "sync.store"} {
+		if raw, ok := a.Repos.Lookup(key); ok {
+			if repo, ok := raw.(ports.BotLeaseRepo[devices.BotLease]); ok {
+				cfg.BotLeases = repo
+				break
+			}
+			if store, ok := raw.(*devices.Store); ok && store != nil && store.BotLeases != nil {
+				cfg.BotLeases = store.BotLeases
 				break
 			}
 		}
@@ -440,6 +474,24 @@ func WireApp(a *app.App) {
 		if raw, ok := a.Repos.Lookup("secrets.store"); ok {
 			if sec, ok := raw.(ports.Secrets); ok {
 				cfg.Secrets = sec
+			}
+		}
+	}
+	if cfg.Secrets == nil && a.Secrets != nil {
+		cfg.Secrets = a.Secrets
+	}
+	if len(cfg.OAuthStateSigningKey) == 0 {
+		if raw, ok := a.Repos.Lookup("mcp.oauth.state_signing_key"); ok {
+			if keyBytes, ok := raw.([]byte); ok && len(keyBytes) >= 16 {
+				cfg.OAuthStateSigningKey = keyBytes
+			}
+		}
+	}
+	if len(cfg.OAuthStateSigningKey) == 0 && cfg.Secrets != nil {
+		for _, ref := range []string{"env:HUGO_MCP_OAUTH_STATE_KEY", "gsm:HUGO_MCP_OAUTH_STATE_KEY"} {
+			if v, err := cfg.Secrets.Get(context.Background(), ref); err == nil && len(strings.TrimSpace(v)) >= 16 {
+				cfg.OAuthStateSigningKey = []byte(strings.TrimSpace(v))
+				break
 			}
 		}
 	}
@@ -643,7 +695,7 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 			return
 		}
 
-		cfg, meta, deviceID, err := parseCreateServerInput(acct, rawBody)
+		cfg, meta, deviceID, err := parseCreateServerInput(acct, rawBody, h.allowPrivateEndpoints)
 		if err != nil {
 			h.logOutcome(r.Context(), acct, "", "validation_failed", "createMcpServer")
 			httpx.FromError(w, r, err)
@@ -655,14 +707,14 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 				return
 			}
 		}
-		target := ""
+		var targets []string
 		if deviceID != "" {
 			if !h.validateTargetDevice(w, r, acct, principal, deviceID, "mcp_server", "write", "createMcpServer") {
 				return
 			}
-			target = deviceID
-		} else if cfg.RunsOn == registry.RunsOnHost || cfg.RunsOn == registry.RunsOnComputer {
-			target = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+			targets = []string{deviceID}
+		} else if isBotHostedPlacement(cfg.RunsOn) {
+			targets = h.resolveActiveDevicesForAccount(r.Context(), acct, botIDFromScope(cfg.Scope))
 		}
 
 		row, err := serverConfigToStoreModel(cfg)
@@ -672,7 +724,25 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 			return
 		}
 
-		queued := false
+		var cmdPayload []byte
+		if len(targets) > 0 && h.commands != nil {
+			cmdCfg, tErr := translateServerConfigRefsForRegistry(acct, cfg, isBotHostedPlacement(cfg.RunsOn))
+			if tErr != nil {
+				h.logOutcome(r.Context(), acct, "", "validation_failed", "createMcpServer")
+				httpx.FromError(w, r, &httpx.FieldError{Field: "/env", Message: tErr.Error()})
+				return
+			}
+			cmdPayload, err = json.Marshal(registry.CreateServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				Server:         cmdCfg,
+			})
+			if err != nil {
+				h.logOutcome(r.Context(), acct, botIDFromScope(cfg.Scope), "marshal_error", "createMcpServer")
+				httpx.FromError(w, r, err)
+				return
+			}
+		}
+
 		if err := h.runInTx(r.Context(), func(txCtx context.Context) error {
 			if err := h.servers.PutIfVersion(txCtx, row, 0); err != nil {
 				return err
@@ -680,24 +750,28 @@ func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params
 			if err := h.persistServerMetaTx(txCtx, acct, row.ID, meta, nil); err != nil {
 				return err
 			}
-			if target != "" && h.commands != nil {
-				payload, mErr := json.Marshal(registry.CreateServerCommand{
-					IdempotencyKey: idemKeyString(params.IdempotencyKey),
-					Server:         cfg,
-				})
-				if mErr != nil {
-					return mErr
-				}
-				if _, qErr := h.commands.Enqueue(txCtx, target, registry.CmdServerCreate, payload); qErr != nil {
-					return qErr
-				}
-				queued = true
-			}
 			return h.appendAudit(txCtx, acct, "mcp_server.create", "mcp_server", row.ID, "allow")
 		}); err != nil {
 			h.logOutcome(r.Context(), acct, botIDFromScope(cfg.Scope), "put_error", "createMcpServer")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		queued := false
+		if len(targets) > 0 && h.commands != nil {
+			var qErr error
+			queued, qErr = h.enqueueCommandsToDevices(r.Context(), targets, registry.CmdServerCreate, cmdPayload)
+			if qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInTx(cleanupCtx, func(txCtx context.Context) error {
+					_ = h.deleteServerMetaTx(txCtx, acct, row.ID)
+					return h.servers.Delete(txCtx, row.ID)
+				})
+				h.logOutcome(r.Context(), acct, botIDFromScope(cfg.Scope), "enqueue_error", "createMcpServer")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		h.recordServerMeta(row.ID, meta)
@@ -819,7 +893,7 @@ func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, server
 		existingMeta := h.loadServerMeta(r.Context(), acct, existing.ID)
 		hydrateConfigFromMeta(&baseCfg, existingMeta)
 
-		updatedCfg, updatedMeta, baseVersion, deviceID, enabledOnly, err := applyUpdateServerInput(acct, baseCfg, existingMeta, rawBody)
+		updatedCfg, updatedMeta, baseVersion, deviceID, enabledOnly, err := applyUpdateServerInput(acct, baseCfg, existingMeta, rawBody, h.allowPrivateEndpoints)
 		if err != nil {
 			h.logOutcome(r.Context(), acct, "", "validation_failed", "updateMcpServer")
 			httpx.FromError(w, r, err)
@@ -831,14 +905,14 @@ func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, server
 				return
 			}
 		}
-		target := ""
+		var targets []string
 		if deviceID != "" {
 			if !h.validateTargetDevice(w, r, acct, principal, deviceID, "mcp_server", "write", "updateMcpServer") {
 				return
 			}
-			target = deviceID
-		} else if updatedCfg.RunsOn == registry.RunsOnHost || updatedCfg.RunsOn == registry.RunsOnComputer {
-			target = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+			targets = []string{deviceID}
+		} else if isBotHostedPlacement(updatedCfg.RunsOn) {
+			targets = h.resolveActiveDevicesForAccount(r.Context(), acct, botIDFromScope(updatedCfg.Scope))
 		}
 
 		expectVersion := existing.Version
@@ -860,7 +934,41 @@ func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, server
 			return
 		}
 
-		queued := false
+		var cmdType string
+		var cmdPayload []byte
+		if len(targets) > 0 && h.commands != nil {
+			var mErr error
+			if enabledOnly {
+				cmdType = registry.CmdServerEnable
+				bv := expectVersion
+				cmdPayload, mErr = json.Marshal(registry.EnableServerCommand{
+					IdempotencyKey: idemKeyString(params.IdempotencyKey),
+					ServerID:       row.ID,
+					Enabled:        row.Enabled,
+					BaseVersion:    &bv,
+				})
+			} else {
+				cmdType = registry.CmdServerUpdate
+				bv := expectVersion
+				cmdCfg, tErr := translateServerConfigRefsForRegistry(acct, updatedCfg, isBotHostedPlacement(updatedCfg.RunsOn))
+				if tErr != nil {
+					h.logOutcome(r.Context(), acct, "", "validation_failed", "updateMcpServer")
+					httpx.FromError(w, r, &httpx.FieldError{Field: "/env", Message: tErr.Error()})
+					return
+				}
+				cmdPayload, mErr = json.Marshal(registry.UpdateServerCommand{
+					IdempotencyKey: idemKeyString(params.IdempotencyKey),
+					BaseVersion:    &bv,
+					Server:         cmdCfg,
+				})
+			}
+			if mErr != nil {
+				h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "marshal_error", "updateMcpServer")
+				httpx.FromError(w, r, mErr)
+				return
+			}
+		}
+
 		if err := h.runInTx(r.Context(), func(txCtx context.Context) error {
 			if err := h.servers.PutIfVersion(txCtx, row, expectVersion); err != nil {
 				return err
@@ -868,41 +976,30 @@ func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, server
 			if err := h.persistServerMetaTx(txCtx, acct, row.ID, updatedMeta, updatedMeta.oauthExpiresAt); err != nil {
 				return err
 			}
-			if target != "" && h.commands != nil {
-				var cmdType string
-				var payload []byte
-				var mErr error
-				if enabledOnly {
-					cmdType = registry.CmdServerEnable
-					bv := expectVersion
-					payload, mErr = json.Marshal(registry.EnableServerCommand{
-						IdempotencyKey: idemKeyString(params.IdempotencyKey),
-						ServerID:       row.ID,
-						Enabled:        row.Enabled,
-						BaseVersion:    &bv,
-					})
-				} else {
-					cmdType = registry.CmdServerUpdate
-					bv := expectVersion
-					payload, mErr = json.Marshal(registry.UpdateServerCommand{
-						IdempotencyKey: idemKeyString(params.IdempotencyKey),
-						BaseVersion:    &bv,
-						Server:         updatedCfg,
-					})
-				}
-				if mErr != nil {
-					return mErr
-				}
-				if _, qErr := h.commands.Enqueue(txCtx, target, cmdType, payload); qErr != nil {
-					return qErr
-				}
-				queued = true
-			}
 			return h.appendAudit(txCtx, acct, "mcp_server.update", "mcp_server", row.ID, "allow")
 		}); err != nil {
 			h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "put_error", "updateMcpServer")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		queued := false
+		if len(targets) > 0 && h.commands != nil {
+			var qErr error
+			queued, qErr = h.enqueueCommandsToDevices(r.Context(), targets, cmdType, cmdPayload)
+			if qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInTx(cleanupCtx, func(txCtx context.Context) error {
+					if err := h.servers.PutIfVersion(txCtx, existing, row.Version); err != nil {
+						return err
+					}
+					return h.persistServerMetaTx(txCtx, acct, existing.ID, existingMeta, existingMeta.oauthExpiresAt)
+				})
+				h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "enqueue_error", "updateMcpServer")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		h.recordServerMeta(row.ID, updatedMeta)
@@ -939,9 +1036,23 @@ func (h *Handler) DeleteMcpServer(w http.ResponseWriter, r *http.Request, server
 			return
 		}
 
-		target := ""
-		if registry.Placement(existing.RunsOn) == registry.RunsOnHost || registry.Placement(existing.RunsOn) == registry.RunsOnComputer {
-			target = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+		existingMeta := h.loadServerMeta(r.Context(), acct, id)
+		var targets []string
+		if isBotHostedPlacement(registry.Placement(existing.RunsOn)) {
+			targets = h.resolveActiveDevicesForAccount(r.Context(), acct, botIDFromScope(existing.Scope))
+		}
+
+		var cmdPayload []byte
+		if len(targets) > 0 && h.commands != nil {
+			cmdPayload, err = json.Marshal(registry.DeleteServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				ServerID:       id,
+			})
+			if err != nil {
+				h.logOutcome(r.Context(), acct, botIDFromScope(existing.Scope), "marshal_error", "deleteMcpServer")
+				httpx.FromError(w, r, err)
+				return
+			}
 		}
 
 		if err := h.runInTx(r.Context(), func(txCtx context.Context) error {
@@ -951,23 +1062,27 @@ func (h *Handler) DeleteMcpServer(w http.ResponseWriter, r *http.Request, server
 			if err := h.servers.Delete(txCtx, id); err != nil {
 				return err
 			}
-			if target != "" && h.commands != nil {
-				payload, mErr := json.Marshal(registry.DeleteServerCommand{
-					IdempotencyKey: idemKeyString(params.IdempotencyKey),
-					ServerID:       id,
-				})
-				if mErr != nil {
-					return mErr
-				}
-				if _, qErr := h.commands.Enqueue(txCtx, target, registry.CmdServerDelete, payload); qErr != nil {
-					return qErr
-				}
-			}
 			return h.appendAudit(txCtx, acct, "mcp_server.delete", "mcp_server", id, "allow")
 		}); err != nil {
 			h.logOutcome(r.Context(), acct, botIDFromScope(existing.Scope), "delete_error", "deleteMcpServer")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		if len(targets) > 0 && h.commands != nil {
+			if _, qErr := h.enqueueCommandsToDevices(r.Context(), targets, registry.CmdServerDelete, cmdPayload); qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInTx(cleanupCtx, func(txCtx context.Context) error {
+					if err := h.servers.PutIfVersion(txCtx, existing, 0); err != nil {
+						return err
+					}
+					return h.persistServerMetaTx(txCtx, acct, existing.ID, existingMeta, existingMeta.oauthExpiresAt)
+				})
+				h.logOutcome(r.Context(), acct, botIDFromScope(existing.Scope), "enqueue_error", "deleteMcpServer")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		h.deleteServerMeta(id)
@@ -1090,37 +1205,42 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 		// device_id) forward over the live tunnel and return 503 bot_offline when
 		// the target bot is disconnected or unreachable (docs/spec/DOMAIN-FLOWS.md F4).
 		reqDevice := strings.TrimSpace(testReq.DeviceID)
-		isBotHosted := cfg.RunsOn == registry.RunsOnHost || cfg.RunsOn == registry.RunsOnComputer
+		isBotHosted := isBotHostedPlacement(cfg.RunsOn)
 		if reqDevice != "" || isBotHosted {
-			targetDevice := ""
+			var candidates []string
 			if reqDevice != "" {
 				if !h.validateTargetDevice(w, r, acct, principal, reqDevice, "mcp_server", "write", "testMcpServer") {
 					return
 				}
-				targetDevice = reqDevice
+				candidates = []string{reqDevice}
 			} else {
-				targetDevice = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+				candidates = h.resolveActiveDevicesForAccount(r.Context(), acct, botID)
 			}
 			if !h.localMode || reqDevice != "" {
-				if h.forwarder == nil || targetDevice == "" {
+				if h.forwarder == nil || len(candidates) == 0 {
 					h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
 					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 					return
 				}
-				// Rewind request body for the forwarder.
-				r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-				err := h.forwarder.Forward(w, r, targetDevice)
-				if err == nil {
-					h.logOutcome(r.Context(), acct, botID, "forwarded", "testMcpServer")
-					return
+				var lastErr error
+				for _, targetDevice := range candidates {
+					// Rewind request body for each candidate device attempt.
+					r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+					err := h.forwarder.Forward(w, r, targetDevice)
+					if err == nil {
+						h.logOutcome(r.Context(), acct, botID, "forwarded", "testMcpServer")
+						return
+					}
+					lastErr = err
+					if !errors.Is(err, ports.ErrBotOffline) {
+						h.logOutcome(r.Context(), acct, botID, "forward_error", "testMcpServer")
+						httpx.FromError(w, r, err)
+						return
+					}
 				}
-				if errors.Is(err, ports.ErrBotOffline) {
-					h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
-					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-					return
-				}
-				h.logOutcome(r.Context(), acct, botID, "forward_error", "testMcpServer")
-				httpx.FromError(w, r, err)
+				_ = lastErr
+				h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
+				httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 				return
 			}
 		}
@@ -1158,23 +1278,46 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 				probeCtx, cancel = context.WithTimeout(probeCtx, time.Duration(*testReq.TimeoutMS)*time.Millisecond)
 				defer cancel()
 			}
-			probeCfg := cfg.Clone()
-			probeCfg.Env = nil
-			probeCfg.Headers = nil
-			sess, cErr := h.registryMgr.Connect(probeCtx, probeCfg)
-			if cErr != nil {
+			// Preserve validated tenant Env/Headers (translated to ports.SecretRef
+			// format, never permitting platform env: or cross-tenant refs) and
+			// dial under an isolated ephemeral probe ID so live sessions cached
+			// under cfg.ID are never closed, restarted, or overwritten.
+			probeCfg, tErr := translateServerConfigRefsForRegistry(acct, cfg, isBotHostedPlacement(cfg.RunsOn))
+			if tErr != nil {
 				okResult = false
 				health = string(registry.HealthUnhealthy)
-				detail = "connection failed"
-			} else if listed, lErr := sess.Tools(probeCtx); lErr != nil {
-				okResult = false
-				health = string(registry.HealthUnhealthy)
-				detail = "tool discovery failed"
+				detail = "invalid secret reference configuration"
 			} else {
-				okResult = true
-				health = string(registry.HealthHealthy)
-				detail = "connectivity check passed"
-				tools = projectMCPTools(cfg, listed)
+				unlockProbe := h.lockDomainPolicy(acct, "probe:"+cfg.ID)
+				defer unlockProbe()
+				probeCfg.ID = cfg.ID + ":probe"
+				probeCfg.Enabled = true
+				cleanupProbe := func() {
+					cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(probeCtx), acct), 5*time.Second)
+					defer cancel()
+					_ = h.registryMgr.Delete(cleanupCtx, probeCfg.ID)
+					_ = h.registryMgr.Close(cleanupCtx, probeCfg.ID)
+				}
+				sess, cErr := h.registryMgr.Connect(probeCtx, probeCfg)
+				if cErr != nil {
+					cleanupProbe()
+					okResult = false
+					health = string(registry.HealthUnhealthy)
+					detail = "connection failed"
+				} else {
+					listed, lErr := sess.Tools(probeCtx)
+					cleanupProbe()
+					if lErr != nil {
+						okResult = false
+						health = string(registry.HealthUnhealthy)
+						detail = "tool discovery failed"
+					} else {
+						okResult = true
+						health = string(registry.HealthHealthy)
+						detail = "connectivity check passed"
+						tools = projectMCPTools(cfg, listed)
+					}
+				}
 			}
 		}
 		if tools == nil {
@@ -1333,14 +1476,14 @@ func (h *Handler) PutMcpToolPolicy(w http.ResponseWriter, r *http.Request, serve
 		existingMeta := h.loadServerMeta(r.Context(), acct, existing.ID)
 		hydrateConfigFromMeta(&cfg, existingMeta)
 
-		target := ""
+		var targets []string
 		if deviceID != "" {
 			if !h.validateTargetDevice(w, r, acct, principal, deviceID, "mcp_server", "write", "putMcpToolPolicy") {
 				return
 			}
-			target = deviceID
-		} else if cfg.RunsOn == registry.RunsOnHost || cfg.RunsOn == registry.RunsOnComputer {
-			target = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+			targets = []string{deviceID}
+		} else if isBotHostedPlacement(cfg.RunsOn) {
+			targets = h.resolveActiveDevicesForAccount(r.Context(), acct, botIDFromScope(cfg.Scope))
 		}
 
 		if cfg.Tools == nil {
@@ -1356,7 +1499,26 @@ func (h *Handler) PutMcpToolPolicy(w http.ResponseWriter, r *http.Request, serve
 			return
 		}
 
-		queued := false
+		var cmdPayload []byte
+		if len(targets) > 0 && h.commands != nil {
+			bv := expectVersion
+			cmdCfg, tErr := translateServerConfigRefsForRegistry(acct, cfg, isBotHostedPlacement(cfg.RunsOn))
+			if tErr != nil {
+				httpx.FromError(w, r, &httpx.FieldError{Field: "/env", Message: tErr.Error()})
+				return
+			}
+			cmdPayload, err = json.Marshal(registry.UpdateServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				BaseVersion:    &bv,
+				Server:         cmdCfg,
+			})
+			if err != nil {
+				h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "marshal_error", "putMcpToolPolicy")
+				httpx.FromError(w, r, err)
+				return
+			}
+		}
+
 		if err := h.runInTx(r.Context(), func(txCtx context.Context) error {
 			if err := h.servers.PutIfVersion(txCtx, row, expectVersion); err != nil {
 				return err
@@ -1364,26 +1526,30 @@ func (h *Handler) PutMcpToolPolicy(w http.ResponseWriter, r *http.Request, serve
 			if err := h.persistServerMetaTx(txCtx, acct, row.ID, existingMeta, existingMeta.oauthExpiresAt); err != nil {
 				return err
 			}
-			if target != "" && h.commands != nil {
-				bv := expectVersion
-				payload, mErr := json.Marshal(registry.UpdateServerCommand{
-					IdempotencyKey: idemKeyString(params.IdempotencyKey),
-					BaseVersion:    &bv,
-					Server:         cfg,
-				})
-				if mErr != nil {
-					return mErr
-				}
-				if _, qErr := h.commands.Enqueue(txCtx, target, registry.CmdServerUpdate, payload); qErr != nil {
-					return qErr
-				}
-				queued = true
-			}
 			return h.appendAudit(txCtx, acct, "mcp_server.tool_policy.put", "mcp_server", row.ID, "allow")
 		}); err != nil {
 			h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "put_error", "putMcpToolPolicy")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		queued := false
+		if len(targets) > 0 && h.commands != nil {
+			var qErr error
+			queued, qErr = h.enqueueCommandsToDevices(r.Context(), targets, registry.CmdServerUpdate, cmdPayload)
+			if qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInTx(cleanupCtx, func(txCtx context.Context) error {
+					if err := h.servers.PutIfVersion(txCtx, existing, row.Version); err != nil {
+						return err
+					}
+					return h.persistServerMetaTx(txCtx, acct, existing.ID, existingMeta, existingMeta.oauthExpiresAt)
+				})
+				h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "enqueue_error", "putMcpToolPolicy")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		h.recordServerMeta(row.ID, existingMeta)
@@ -1475,6 +1641,15 @@ func (h *Handler) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId
 			httpx.FromError(w, r, err)
 			return
 		} else if rmURL != "" {
+			if uErr := validateURLNoInlineSecrets(rmURL, h.allowPrivateEndpoints); uErr != nil {
+				var fe *httpx.FieldError
+				if errors.As(uErr, &fe) {
+					httpx.FromError(w, r, &httpx.FieldError{Field: "/resource_metadata_url", Message: fe.Message})
+					return
+				}
+				httpx.FromError(w, r, uErr)
+				return
+			}
 			startReq.ResourceMetadataURL = rmURL
 		}
 		if modeStr, err := optionalStringField(rawBody, "callback_mode"); err != nil {
@@ -1514,7 +1689,7 @@ func (h *Handler) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId
 		}
 		var resolvedClientSecret string
 		if clientSecretRef != "" {
-			canonicalRef, sErr := validateTenantSecretRef(acct, clientSecretRef)
+			canonicalRef, sErr := validateTenantSecretRef(acct, clientSecretRef, false)
 			if sErr != nil {
 				httpx.FromError(w, r, &httpx.FieldError{
 					Field:   "/client_secret_ref",
@@ -1557,6 +1732,8 @@ func (h *Handler) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId
 			return
 		}
 		h.recordOAuthStateAccount(res.State, acct, res.ExpiresAt)
+		sealedState := h.sealOAuthState(acct, res.State, res.ExpiresAt)
+		authURL := rewriteAuthURLState(res.AuthorizationURL, sealedState)
 
 		if err := h.appendAudit(r.Context(), acct, "mcp_server.oauth.start", "mcp_server", row.ID, "allow"); err != nil {
 			h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "audit_error", "startMcpOAuth")
@@ -1571,8 +1748,8 @@ func (h *Handler) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId
 		dyn := res.DynamicClient
 		resp := gen.McpOAuthStartResponse{
 			ServerId:         res.ServerID,
-			AuthorizationUrl: res.AuthorizationURL,
-			State:            res.State,
+			AuthorizationUrl: authURL,
+			State:            sealedState,
 			RedirectUri:      res.RedirectURI,
 			CallbackMode:     cbMode,
 			DynamicClient:    &dyn,
@@ -1618,12 +1795,44 @@ func (h *Handler) McpOAuthCallback(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 
-	cbCtx := withOAuthCallbackScope(r.Context())
-	if stateAcct, ok := h.consumeOAuthStateAccount(state); ok && stateAcct != "" {
-		cbCtx = ports.WithAccount(cbCtx, stateAcct)
+	ctxAcct, _ := ports.AccountFromContext(r.Context())
+	ctxAcct = strings.TrimSpace(ctxAcct)
+
+	var (
+		stateAcct string
+		rawState  = state
+	)
+	if strings.HasPrefix(state, oauthStatePrefix) {
+		acctFromSeal, innerState, ok := h.unsealOAuthState(state)
+		if !ok {
+			h.logOutcome(r.Context(), "", "", "invalid_sealed_state", "mcpOAuthCallback")
+			h.writeOAuthError(w, r, mcpoauth.ErrInvalidState)
+			return
+		}
+		stateAcct = acctFromSeal
+		rawState = innerState
+		_, _ = h.consumeOAuthStateAccount(rawState)
+	} else if acctFromMem, ok := h.consumeOAuthStateAccount(state); ok && acctFromMem != "" {
+		stateAcct = acctFromMem
+	} else {
+		stateAcct = ctxAcct
 	}
+
+	if stateAcct == "" || validateSecretAccountID(stateAcct) != nil {
+		h.logOutcome(r.Context(), "", "", "missing_state_account", "mcpOAuthCallback")
+		h.writeOAuthError(w, r, mcpoauth.ErrInvalidState)
+		return
+	}
+	if ctxAcct != "" && !strings.EqualFold(ctxAcct, stateAcct) {
+		h.logOutcome(r.Context(), ctxAcct, "", "state_account_mismatch", "mcpOAuthCallback")
+		h.writeOAuthError(w, r, mcpoauth.ErrInvalidState)
+		return
+	}
+
+	cbCtx := ports.WithAccount(r.Context(), stateAcct)
 	res, err := h.oauthFlows.HandleCallback(cbCtx, mcpoauth.CallbackRequest{
-		State:            state,
+		AccountID:        stateAcct,
+		State:            rawState,
 		Code:             code,
 		Error:            errParam,
 		ErrorDescription: errDesc,
@@ -1756,7 +1965,7 @@ func hydrateConfigFromMeta(cfg *registry.ServerConfig, meta serverSecretMeta) {
 	if len(meta.headerRefs) > 0 && len(cfg.Headers) == 0 {
 		cfg.Headers = cloneStringMap(meta.headerRefs)
 	}
-	if meta.domain != "" && cfg.Domain == "" {
+	if meta.domainExplicit && meta.domain != "" && cfg.Domain == "" {
 		cfg.Domain = meta.domain
 	}
 	if meta.connectorID != "" && cfg.ConnectorID == "" {
@@ -1969,7 +2178,7 @@ func projectStoredTools(cfg registry.ServerConfig) []gen.McpTool {
 	return out
 }
 
-func parseCreateServerInput(acct string, body map[string]any) (registry.ServerConfig, serverSecretMeta, string, error) {
+func parseCreateServerInput(acct string, body map[string]any, allowPrivate bool) (registry.ServerConfig, serverSecretMeta, string, error) {
 	name, ok := stringField(body, "name")
 	if !ok || strings.TrimSpace(name) == "" {
 		return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/name", Message: "name is required"}
@@ -2099,14 +2308,16 @@ func parseCreateServerInput(acct string, body map[string]any) (registry.ServerCo
 	}
 
 	// Secret-ref maps: accept both "env"/"env_refs" and "headers"/"header_refs",
-	// strictly enforcing tenant-scoped vault:/secret: references belonging to acct.
-	envMap, err := parseSecretRefMapField(acct, body, "env", "env_refs", false)
+	// enforcing tenant-scoped vault:/secret:/gsm:<acct>/ references (plus local
+	// keychain: refs for host/computer bot-hosted servers).
+	allowLocalKeychain := isBotHostedPlacement(cfg.RunsOn)
+	envMap, err := parseSecretRefMapField(acct, body, "env", "env_refs", false, allowLocalKeychain)
 	if err != nil {
 		return registry.ServerConfig{}, serverSecretMeta{}, "", err
 	}
 	cfg.Env = envMap
 
-	hdrMap, err := parseSecretRefMapField(acct, body, "headers", "header_refs", true)
+	hdrMap, err := parseSecretRefMapField(acct, body, "headers", "header_refs", true, allowLocalKeychain)
 	if err != nil {
 		return registry.ServerConfig{}, serverSecretMeta{}, "", err
 	}
@@ -2125,26 +2336,24 @@ func parseCreateServerInput(acct string, body map[string]any) (registry.ServerCo
 		return registry.ServerConfig{}, serverSecretMeta{}, "", err
 	}
 
-	if err := validateServerConfigWithPointers(cfg); err != nil {
+	if err := validateServerConfigWithPointers(acct, cfg, allowPrivate); err != nil {
 		return registry.ServerConfig{}, serverSecretMeta{}, "", err
 	}
 
 	meta := serverSecretMeta{
-		accountID:   acct,
-		envRefs:     cloneStringMap(cfg.Env),
-		headerRefs:  cloneStringMap(cfg.Headers),
-		envKeys:     sortedMapKeys(cfg.Env),
-		headerKeys:  sortedMapKeys(cfg.Headers),
-		domain:      cfg.Domain,
-		connectorID: cfg.ConnectorID,
-	}
-	if meta.domain == "" {
-		meta.domain = cfg.EffectiveDomain()
+		accountID:      acct,
+		envRefs:        cloneStringMap(cfg.Env),
+		headerRefs:     cloneStringMap(cfg.Headers),
+		envKeys:        sortedMapKeys(cfg.Env),
+		headerKeys:     sortedMapKeys(cfg.Headers),
+		domain:         cfg.Domain,
+		domainExplicit: cfg.Domain != "",
+		connectorID:    cfg.ConnectorID,
 	}
 	return cfg.Normalized(), meta, deviceID, nil
 }
 
-func applyUpdateServerInput(acct string, base registry.ServerConfig, meta serverSecretMeta, body map[string]any) (registry.ServerConfig, serverSecretMeta, *int64, string, bool, error) {
+func applyUpdateServerInput(acct string, base registry.ServerConfig, meta serverSecretMeta, body map[string]any, allowPrivate bool) (registry.ServerConfig, serverSecretMeta, *int64, string, bool, error) {
 	if len(body) == 0 {
 		return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/", Message: "at least one field must be provided for update"}
 	}
@@ -2263,8 +2472,9 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 		cfg.Sampling = b
 		changedFields++
 	}
+	allowLocalKeychain := isBotHostedPlacement(cfg.RunsOn)
 	if _, exists := body["env"]; exists {
-		m, err := parseSecretRefMapField(acct, body, "env", "", false)
+		m, err := parseSecretRefMapField(acct, body, "env", "", false, allowLocalKeychain)
 		if err != nil {
 			return registry.ServerConfig{}, meta, nil, "", false, err
 		}
@@ -2274,7 +2484,7 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 		changedFields++
 	}
 	if _, exists := body["env_refs"]; exists {
-		m, err := parseSecretRefMapField(acct, body, "env_refs", "", false)
+		m, err := parseSecretRefMapField(acct, body, "env_refs", "", false, allowLocalKeychain)
 		if err != nil {
 			return registry.ServerConfig{}, meta, nil, "", false, err
 		}
@@ -2284,7 +2494,7 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 		changedFields++
 	}
 	if _, exists := body["headers"]; exists {
-		m, err := parseSecretRefMapField(acct, body, "headers", "", true)
+		m, err := parseSecretRefMapField(acct, body, "headers", "", true, allowLocalKeychain)
 		if err != nil {
 			return registry.ServerConfig{}, meta, nil, "", false, err
 		}
@@ -2294,7 +2504,7 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 		changedFields++
 	}
 	if _, exists := body["header_refs"]; exists {
-		m, err := parseSecretRefMapField(acct, body, "header_refs", "", true)
+		m, err := parseSecretRefMapField(acct, body, "header_refs", "", true, allowLocalKeychain)
 		if err != nil {
 			return registry.ServerConfig{}, meta, nil, "", false, err
 		}
@@ -2318,6 +2528,8 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 	if raw, exists := body["domain"]; exists {
 		if raw == nil {
 			cfg.Domain = ""
+			meta.domain = ""
+			meta.domainExplicit = false
 		} else {
 			s, ok := raw.(string)
 			if !ok {
@@ -2328,6 +2540,8 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 				return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/domain", Message: "domain must be a valid DNS hostname"}
 			}
 			cfg.Domain = dom
+			meta.domain = dom
+			meta.domainExplicit = dom != ""
 		}
 		changedFields++
 	}
@@ -2349,7 +2563,7 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 		return registry.ServerConfig{}, meta, nil, "", false, err
 	}
 
-	if err := validateServerConfigWithPointers(cfg); err != nil {
+	if err := validateServerConfigWithPointers(acct, cfg, allowPrivate); err != nil {
 		return registry.ServerConfig{}, meta, nil, "", false, err
 	}
 
@@ -2357,16 +2571,17 @@ func applyUpdateServerInput(acct string, base registry.ServerConfig, meta server
 	meta.headerRefs = cloneStringMap(cfg.Headers)
 	meta.envKeys = sortedMapKeys(cfg.Env)
 	meta.headerKeys = sortedMapKeys(cfg.Headers)
-	meta.domain = cfg.Domain
-	if meta.domain == "" {
-		meta.domain = cfg.EffectiveDomain()
+	if meta.domainExplicit {
+		meta.domain = cfg.Domain
+	} else {
+		meta.domain = ""
 	}
 	meta.connectorID = cfg.ConnectorID
 	enabledOnly := enabledChanged && changedFields == 1
 	return cfg.Normalized(), meta, baseVersion, deviceID, enabledOnly, nil
 }
 
-func validateServerConfigWithPointers(cfg registry.ServerConfig) error {
+func validateServerConfigWithPointers(acct string, cfg registry.ServerConfig, allowPrivate bool) error {
 	if strings.TrimSpace(cfg.Name) == "" {
 		return &httpx.FieldError{Field: "/name", Message: "name is required"}
 	}
@@ -2397,17 +2612,31 @@ func validateServerConfigWithPointers(cfg registry.ServerConfig) error {
 		if strings.TrimSpace(cfg.URL) == "" {
 			return &httpx.FieldError{Field: "/url", Message: "remote server requires url"}
 		}
-		if err := validateURLNoInlineSecrets(cfg.URL); err != nil {
+		if err := validateURLNoInlineSecrets(cfg.URL, allowPrivate); err != nil {
 			return err
 		}
 	}
-	// Strip tenant-scoped vault:/secret: Env and Headers (already validated by
-	// parseSecretRefMapField) before delegating non-secret invariants to
-	// registry.ServerConfig.Validate.
-	check := cfg.Normalized()
-	check.Env = nil
-	check.Headers = nil
-	if err := check.Validate(); err != nil {
+	// Re-validate every secret ref against the final placement so updating
+	// runs_on from host/computer to cloud/gateway cannot retain local keychain
+	// refs, then validate the translated config directly through
+	// registry.ServerConfig.Validate so env/header key names and ports.SecretRef
+	// compatibility are guaranteed before enqueueing bot commands.
+	allowLocalKeychain := isBotHostedPlacement(cfg.RunsOn)
+	for k, v := range cfg.Env {
+		if _, err := validateTenantSecretRef(acct, v, allowLocalKeychain); err != nil {
+			return &httpx.FieldError{Field: "/env/" + escapeJSONPointer(k), Message: err.Error()}
+		}
+	}
+	for k, v := range cfg.Headers {
+		if _, err := translateHeaderSecretRefForRegistry(acct, v, allowLocalKeychain); err != nil {
+			return &httpx.FieldError{Field: "/headers/" + escapeJSONPointer(k), Message: err.Error()}
+		}
+	}
+	translated, err := translateServerConfigRefsForRegistry(acct, cfg.Normalized(), allowLocalKeychain)
+	if err != nil {
+		return mapRegistryValidationError(err)
+	}
+	if err := translated.Validate(); err != nil {
 		return mapRegistryValidationError(err)
 	}
 	return nil
@@ -2449,7 +2678,7 @@ func mapRegistryValidationError(err error) error {
 	return &httpx.FieldError{Field: field, Message: msg}
 }
 
-func parseSecretRefMapField(acct string, body map[string]any, primary, secondary string, allowBearerPrefix bool) (map[string]string, error) {
+func parseSecretRefMapField(acct string, body map[string]any, primary, secondary string, allowBearerPrefix, allowLocalKeychain bool) (map[string]string, error) {
 	key := primary
 	raw, exists := body[primary]
 	if (!exists || raw == nil) && secondary != "" {
@@ -2468,7 +2697,7 @@ func parseSecretRefMapField(acct string, body map[string]any, primary, secondary
 		ptr := "/" + key + "/" + escapeJSONPointer(k)
 		s, ok := v.(string)
 		if !ok || strings.TrimSpace(s) == "" {
-			return nil, &httpx.FieldError{Field: ptr, Message: "value must be a non-empty tenant-scoped secret reference (vault: or secret:)"}
+			return nil, &httpx.FieldError{Field: ptr, Message: "value must be a non-empty tenant-scoped secret reference"}
 		}
 		trimmed := strings.TrimSpace(s)
 		hasBearer := false
@@ -2477,7 +2706,7 @@ func parseSecretRefMapField(acct string, body map[string]any, primary, secondary
 			hasBearer = true
 			check = strings.TrimSpace(trimmed[len("bearer "):])
 		}
-		canonical, err := validateTenantSecretRef(acct, check)
+		canonical, err := validateTenantSecretRef(acct, check, allowLocalKeychain)
 		if err != nil {
 			return nil, &httpx.FieldError{Field: ptr, Message: err.Error()}
 		}

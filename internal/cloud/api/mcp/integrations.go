@@ -465,13 +465,17 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("integration domain policy store unavailable"))
 			return
 		}
-		targetDevice := ""
+		var targets []string
 		if decision == "deny_and_force_browser" {
-			targetDevice = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+			targets = h.resolveActiveDevicesForAccount(r.Context(), acct, botID)
 		}
 
+		priorDiscovery := row
 		row.Status = string(nextStatus)
 		var updatedPolicy *gen.IntegrationDomainPolicy
+		var polRow prodcap.IntegrationDomainPolicy
+		var priorPolicy prodcap.IntegrationDomainPolicy
+		var hadPriorPolicy bool
 
 		var unlock func()
 		if decision == "deny_and_force_browser" {
@@ -505,7 +509,8 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 					}
 				}
 
-				polRow, pErr := h.upsertDomainPolicyLocked(txCtx, acct, domainPolicyInput{
+				var pErr error
+				polRow, priorPolicy, hadPriorPolicy, pErr = h.upsertDomainPolicyLocked(txCtx, acct, domainPolicyInput{
 					id:                 existingID,
 					botID:              botID,
 					domain:             domain,
@@ -517,18 +522,6 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 				if pErr != nil {
 					return pErr
 				}
-				if targetDevice != "" && h.commands != nil {
-					payload, mErr := json.Marshal(PutDomainPolicyCommand{
-						IdempotencyKey: idemKeyString(params.IdempotencyKey),
-						Policy:         polRow,
-					})
-					if mErr != nil {
-						return mErr
-					}
-					if _, qErr := h.commands.Enqueue(txCtx, targetDevice, CmdIntegrationDomainPolicyPut, payload); qErr != nil {
-						return qErr
-					}
-				}
 				projected := projectDomainPolicy(polRow)
 				updatedPolicy = &projected
 			}
@@ -537,6 +530,38 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 			h.logOutcome(r.Context(), acct, botID, "put_error", "decideDiscoveredIntegration")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		if decision == "deny_and_force_browser" && len(targets) > 0 && h.commands != nil {
+			payload, mErr := json.Marshal(PutDomainPolicyCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				Policy:         polRow,
+			})
+			var qErr error
+			if mErr != nil {
+				qErr = mErr
+			} else {
+				_, qErr = h.enqueueCommandsToDevices(r.Context(), targets, CmdIntegrationDomainPolicyPut, payload)
+			}
+			if qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInIntegrationsTx(cleanupCtx, func(txCtx context.Context) error {
+					if err := h.discoveries.Put(txCtx, priorDiscovery); err != nil {
+						return err
+					}
+					if hadPriorPolicy {
+						return h.domainPolicies.Put(txCtx, priorPolicy)
+					}
+					if polRow.ID != "" {
+						return h.domainPolicies.Delete(txCtx, polRow.ID)
+					}
+					return nil
+				})
+				h.logOutcome(r.Context(), acct, botID, "enqueue_error", "decideDiscoveredIntegration")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		resp := gen.IntegrationDecisionResponse{
@@ -655,29 +680,19 @@ func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request,
 				return
 			}
 		}
-		targetDevice := h.resolveDefaultDeviceForAccount(r.Context(), acct)
+		targets := h.resolveActiveDevicesForAccount(r.Context(), acct, in.botID)
 
 		unlock := h.lockDomainPolicy(acct, in.domain)
 		defer unlock()
 
 		var row prodcap.IntegrationDomainPolicy
+		var priorPolicy prodcap.IntegrationDomainPolicy
+		var hadPrior bool
 		if err := h.runInIntegrationsTx(r.Context(), func(txCtx context.Context) error {
 			var uErr error
-			row, uErr = h.upsertDomainPolicyLocked(txCtx, acct, in)
+			row, priorPolicy, hadPrior, uErr = h.upsertDomainPolicyLocked(txCtx, acct, in)
 			if uErr != nil {
 				return uErr
-			}
-			if targetDevice != "" && h.commands != nil {
-				payload, mErr := json.Marshal(PutDomainPolicyCommand{
-					IdempotencyKey: idemKeyString(params.IdempotencyKey),
-					Policy:         row,
-				})
-				if mErr != nil {
-					return mErr
-				}
-				if _, qErr := h.commands.Enqueue(txCtx, targetDevice, CmdIntegrationDomainPolicyPut, payload); qErr != nil {
-					return qErr
-				}
 			}
 			return h.appendAudit(txCtx, acct, "integration.domain_policy.put", "integration_domain_policy", row.ID, row.RoutingMode)
 		}); err != nil {
@@ -688,6 +703,32 @@ func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request,
 			h.logOutcome(r.Context(), acct, in.botID, "put_error", "putDomainRoutingPolicy")
 			httpx.FromError(w, r, err)
 			return
+		}
+
+		if len(targets) > 0 && h.commands != nil {
+			payload, mErr := json.Marshal(PutDomainPolicyCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				Policy:         row,
+			})
+			var qErr error
+			if mErr != nil {
+				qErr = mErr
+			} else {
+				_, qErr = h.enqueueCommandsToDevices(r.Context(), targets, CmdIntegrationDomainPolicyPut, payload)
+			}
+			if qErr != nil {
+				cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(r.Context()), acct), 5*time.Second)
+				defer cancel()
+				_ = h.runInIntegrationsTx(cleanupCtx, func(txCtx context.Context) error {
+					if hadPrior {
+						return h.domainPolicies.Put(txCtx, priorPolicy)
+					}
+					return h.domainPolicies.Delete(txCtx, row.ID)
+				})
+				h.logOutcome(r.Context(), acct, in.botID, "enqueue_error", "putDomainRoutingPolicy")
+				httpx.FromError(w, r, qErr)
+				return
+			}
 		}
 
 		h.logOutcome(r.Context(), acct, in.botID, "ok", "putDomainRoutingPolicy")
@@ -846,30 +887,36 @@ func (h *Handler) lookupDomainPolicy(ctx context.Context, botID, domain string) 
 	return prodcap.IntegrationDomainPolicy{}, ports.ErrNotFound
 }
 
-func (h *Handler) upsertDomainPolicyLocked(ctx context.Context, acct string, in domainPolicyInput) (prodcap.IntegrationDomainPolicy, error) {
+func (h *Handler) upsertDomainPolicyLocked(ctx context.Context, acct string, in domainPolicyInput) (prodcap.IntegrationDomainPolicy, prodcap.IntegrationDomainPolicy, bool, error) {
 	id := in.id
+	var prior prodcap.IntegrationDomainPolicy
+	var hadPrior bool
 	if id != "" {
 		// Explicit ID update must target a row owned by this tenant; never leak
 		// another tenant's policy ID.
 		existing, err := h.domainPolicies.Get(ctx, id)
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
-				return prodcap.IntegrationDomainPolicy{}, errCrossTenantAccess
+				return prodcap.IntegrationDomainPolicy{}, prior, false, errCrossTenantAccess
 			}
-			return prodcap.IntegrationDomainPolicy{}, err
+			return prodcap.IntegrationDomainPolicy{}, prior, false, err
 		}
 		if existing.AccountID != acct {
-			return prodcap.IntegrationDomainPolicy{}, errCrossTenantAccess
+			return prodcap.IntegrationDomainPolicy{}, prior, false, errCrossTenantAccess
 		}
+		prior = existing
+		hadPrior = true
 	} else {
 		// Reuse existing ID for the exact (account_id, bot_id, domain) scope so
 		// repeated PUTs upsert cleanly against uq_integration_domain_policies_scope.
 		existing, found, err := h.findExactPolicy(ctx, acct, in.botID, in.domain)
 		if err != nil {
-			return prodcap.IntegrationDomainPolicy{}, err
+			return prodcap.IntegrationDomainPolicy{}, prior, false, err
 		}
 		if found {
 			id = existing.ID
+			prior = existing
+			hadPrior = true
 		} else {
 			id = prodcap.NewULID()
 		}
@@ -877,11 +924,11 @@ func (h *Handler) upsertDomainPolicyLocked(ctx context.Context, acct string, in 
 
 	deniedJSON, err := json.Marshal(nonNilSlice(in.deniedConnectors))
 	if err != nil {
-		return prodcap.IntegrationDomainPolicy{}, err
+		return prodcap.IntegrationDomainPolicy{}, prior, hadPrior, err
 	}
 	approvedJSON, err := json.Marshal(nonNilSlice(in.approvedConnectors))
 	if err != nil {
-		return prodcap.IntegrationDomainPolicy{}, err
+		return prodcap.IntegrationDomainPolicy{}, prior, hadPrior, err
 	}
 
 	row := prodcap.IntegrationDomainPolicy{
@@ -906,9 +953,9 @@ func (h *Handler) upsertDomainPolicyLocked(ctx context.Context, acct string, in 
 	// Preserve same-tenant ports.ErrConflict (409 Conflict) — cross-tenant
 	// explicit IDs were already rejected above with errCrossTenantAccess (404).
 	if err := h.domainPolicies.Put(ctx, row); err != nil {
-		return prodcap.IntegrationDomainPolicy{}, err
+		return prodcap.IntegrationDomainPolicy{}, prior, hadPrior, err
 	}
-	return row, nil
+	return row, prior, hadPrior, nil
 }
 
 // findExactPolicy paginates through all pages matching domain/botID so exact

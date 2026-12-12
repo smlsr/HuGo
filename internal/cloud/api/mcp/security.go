@@ -2,15 +2,23 @@ package mcp
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -19,6 +27,7 @@ import (
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
@@ -59,6 +68,7 @@ type persistedServerMeta struct {
 	EnvRefs        map[string]string `json:"env_refs,omitempty"`
 	HeaderRefs     map[string]string `json:"header_refs,omitempty"`
 	Domain         string            `json:"domain,omitempty"`
+	DomainExplicit bool              `json:"domain_explicit,omitempty"`
 	ConnectorID    string            `json:"connector_id,omitempty"`
 	OAuthConnected bool              `json:"oauth_connected,omitempty"`
 }
@@ -125,18 +135,11 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, obj, act, op
 		return "", authzenforcer.Principal{}, r, false
 	}
 
-	// Reject any cross-tenant account mismatch in context or X-Hugo-Account header.
-	if ctxAcct, ok := ports.AccountFromContext(r.Context()); ok && strings.TrimSpace(ctxAcct) != "" {
-		if !sameAccountIdentifier(principal, ctxAcct) {
-			h.rejectCrossTenant(w, r, principal, obj, act, op)
-			return "", authzenforcer.Principal{}, r, false
-		}
-	}
-	if hdrAcct := strings.TrimSpace(r.Header.Get(headerTargetAccount)); hdrAcct != "" {
-		if !sameAccountIdentifier(principal, hdrAcct) {
-			h.rejectCrossTenant(w, r, principal, obj, act, op)
-			return "", authzenforcer.Principal{}, r, false
-		}
+	// Reject any cross-tenant account mismatch in context, X-Hugo-Account header,
+	// or query params account_id / account (matching authzenforcer.DefaultTargetAccountResolver).
+	if !requestTargetMatchesPrincipal(r, principal) {
+		h.rejectCrossTenant(w, r, principal, obj, act, op)
+		return "", authzenforcer.Principal{}, r, false
 	}
 
 	allowed, err := enf.Enforce(r.Context(), principal.Subject, principal.Domain(), obj, act)
@@ -153,17 +156,29 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, obj, act, op
 	}
 
 	acct := strings.TrimSpace(principal.AccountID)
-	r = r.WithContext(ports.WithAccount(r.Context(), acct))
+	ctx := authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acct), principal)
+	r = r.WithContext(ctx)
 	return acct, principal, r, true
 }
 
 // authorizeLocal handles hugod local-mode requests:
+//   - Always fails closed when no Casbin enforcer is wired (never fails open on
+//     TransportTunnel or loopback/Unix socket, and never bypasses Casbin via
+//     IsOwner or role checks in code).
 //   - Only trusts X-Hugo-Actor / X-Hugo-Scopes / X-Hugo-Account over verified
-//     botapp.TransportTunnel streams.
-//   - On loopback / Unix socket, ignores spoofed X-Hugo-* headers; allows
-//     verified local install owners (localapi.Identity.IsOwner) and enforces
-//     Casbin fail-closed for all non-owner callers.
+//     botapp.TransportTunnel streams; ignores spoofed X-Hugo-* headers on
+//     loopback / Unix socket.
+//   - Attaches both ports.WithAccount and authzenforcer.WithPrincipal onto the
+//     returned request context so downstream audit and policy attribution
+//     preserve the authenticated actor.
 func (h *Handler) authorizeLocal(w http.ResponseWriter, r *http.Request, obj, act, op string) (string, authzenforcer.Principal, *http.Request, bool) {
+	enf, _ := h.resolveEnforcer()
+	if enf == nil {
+		h.logOutcome(r.Context(), "", "", "enforcer_unavailable", op)
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return "", authzenforcer.Principal{}, r, false
+	}
+
 	transport := botapp.TransportFromContext(r.Context())
 
 	if transport == botapp.TransportTunnel {
@@ -198,14 +213,23 @@ func (h *Handler) authorizeLocal(w http.ResponseWriter, r *http.Request, obj, ac
 			httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
 			return "", authzenforcer.Principal{}, r, false
 		}
+		if strings.HasPrefix(acct, authzenforcer.AccountDomainPrefix) {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(acct, authzenforcer.AccountDomainPrefix))
+			if trimmed == "" {
+				h.rejectCrossTenant(w, r, authzenforcer.Principal{Subject: actor, AccountID: acct}, obj, act, op)
+				return "", authzenforcer.Principal{}, r, false
+			}
+			acct = trimmed
+		}
 
 		principal := authzenforcer.Principal{
 			Subject:   actor,
 			AccountID: acct,
 		}
-		if (ctxAcct != "" && hdrAcct != "" && !strings.EqualFold(ctxAcct, hdrAcct)) ||
-			(idAcct != "" && hdrAcct != "" && !strings.EqualFold(idAcct, hdrAcct)) ||
-			(ctxAcct != "" && idAcct != "" && !strings.EqualFold(ctxAcct, idAcct)) {
+		if !sameAccountIdentifier(principal, ctxAcct) ||
+			!sameAccountIdentifier(principal, idAcct) ||
+			!sameAccountIdentifier(principal, hdrAcct) ||
+			!requestTargetMatchesPrincipal(r, principal) {
 			h.rejectCrossTenant(w, r, principal, obj, act, op)
 			return "", authzenforcer.Principal{}, r, false
 		}
@@ -223,59 +247,65 @@ func (h *Handler) authorizeLocal(w http.ResponseWriter, r *http.Request, obj, ac
 			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 			return "", authzenforcer.Principal{}, r, false
 		}
-		if enf, _ := h.resolveEnforcer(); enf != nil {
-			allowed, err := enf.Enforce(r.Context(), principal.Subject, principal.Domain(), obj, act)
-			if err != nil {
-				h.logOutcome(r.Context(), acct, "", "authz_error", op)
-				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return "", authzenforcer.Principal{}, r, false
-			}
-			if !allowed {
-				h.recordAuthzRefusal(r.Context(), principal, obj, act, op, "forbidden", http.StatusForbidden)
-				h.logOutcome(r.Context(), acct, "", "forbidden", op)
-				httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
-				return "", authzenforcer.Principal{}, r, false
-			}
+		allowed, err := enf.Enforce(r.Context(), principal.Subject, principal.Domain(), obj, act)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "authz_error", op)
+			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return "", authzenforcer.Principal{}, r, false
+		}
+		if !allowed {
+			h.recordAuthzRefusal(r.Context(), principal, obj, act, op, "forbidden", http.StatusForbidden)
+			h.logOutcome(r.Context(), acct, "", "forbidden", op)
+			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+			return "", authzenforcer.Principal{}, r, false
 		}
 
-		r = r.WithContext(ports.WithAccount(r.Context(), acct))
+		ctx := authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acct), principal)
+		r = r.WithContext(ctx)
 		return acct, principal, r, true
 	}
 
 	// Non-tunnel transport (loopback / Unix socket): NEVER trust X-Hugo-Actor,
-	// X-Hugo-Scopes, or X-Hugo-Account headers.
-	if id, ok := localapi.IdentityFromContext(r.Context()); ok && id.IsOwner {
-		acct := strings.TrimSpace(id.AccountID)
-		if acct == "" {
-			if ctxAcct, ok := ports.AccountFromContext(r.Context()); ok {
-				acct = strings.TrimSpace(ctxAcct)
-			}
-		}
-		if acct == "" {
-			acct = localapi.DefaultAccountID
-		}
-		actor := strings.TrimSpace(id.Actor)
-		if actor == "" {
-			actor = localapi.LocalOwnerActor
-		}
-		principal := authzenforcer.Principal{Subject: actor, AccountID: acct}
-		r = r.WithContext(ports.WithAccount(r.Context(), acct))
-		return acct, principal, r, true
-	}
-
-	// Non-owner local caller: require Casbin enforcer and authenticated principal.
-	enf, _ := h.resolveEnforcer()
-	if enf == nil {
-		h.logOutcome(r.Context(), "", "", "enforcer_unavailable", op)
-		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
-		return "", authzenforcer.Principal{}, r, false
-	}
+	// X-Hugo-Scopes, or X-Hugo-Account headers, and NEVER bypass Casbin.
 	principal, hasPrincipal := authzenforcer.PrincipalFromContext(r.Context())
+	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+		if id, ok := localapi.IdentityFromContext(r.Context()); ok && strings.TrimSpace(id.Actor) != "" {
+			acct := strings.TrimSpace(id.AccountID)
+			if acct == "" {
+				if ctxAcct, ok := ports.AccountFromContext(r.Context()); ok {
+					acct = strings.TrimSpace(ctxAcct)
+				}
+			}
+			if acct == "" {
+				acct = localapi.DefaultAccountID
+			}
+			principal = authzenforcer.Principal{
+				Subject:   strings.TrimSpace(id.Actor),
+				AccountID: acct,
+			}
+			hasPrincipal = true
+		}
+	}
 	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
 		h.logOutcome(r.Context(), "", "", "unauthenticated", op)
 		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
 		return "", authzenforcer.Principal{}, r, false
 	}
+
+	if ctxAcct, ok := ports.AccountFromContext(r.Context()); ok && strings.TrimSpace(ctxAcct) != "" {
+		if !sameAccountIdentifier(principal, ctxAcct) {
+			h.rejectCrossTenant(w, r, principal, obj, act, op)
+			return "", authzenforcer.Principal{}, r, false
+		}
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if !sameAccountIdentifier(principal, q.Get("account_id")) || !sameAccountIdentifier(principal, q.Get("account")) {
+			h.rejectCrossTenant(w, r, principal, obj, act, op)
+			return "", authzenforcer.Principal{}, r, false
+		}
+	}
+
 	allowed, err := enf.Enforce(r.Context(), principal.Subject, principal.Domain(), obj, act)
 	if err != nil {
 		h.logOutcome(r.Context(), principal.AccountID, "", "authz_error", op)
@@ -289,16 +319,44 @@ func (h *Handler) authorizeLocal(w http.ResponseWriter, r *http.Request, obj, ac
 		return "", authzenforcer.Principal{}, r, false
 	}
 	acct := strings.TrimSpace(principal.AccountID)
-	r = r.WithContext(ports.WithAccount(r.Context(), acct))
+	ctx := authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acct), principal)
+	r = r.WithContext(ctx)
 	return acct, principal, r, true
 }
 
-func sameAccountIdentifier(principal authzenforcer.Principal, target string) bool {
-	t := strings.TrimSpace(target)
-	t = strings.TrimPrefix(t, authzenforcer.AccountDomainPrefix)
-	t = strings.TrimSpace(t)
-	if t == "" {
+func requestTargetMatchesPrincipal(r *http.Request, principal authzenforcer.Principal) bool {
+	if r == nil {
 		return true
+	}
+	if ctxAcct, ok := ports.AccountFromContext(r.Context()); ok && !sameAccountIdentifier(principal, ctxAcct) {
+		return false
+	}
+	if !sameAccountIdentifier(principal, r.Header.Get(headerTargetAccount)) {
+		return false
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if !sameAccountIdentifier(principal, q.Get("account_id")) {
+			return false
+		}
+		if !sameAccountIdentifier(principal, q.Get("account")) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameAccountIdentifier(principal authzenforcer.Principal, target string) bool {
+	raw := strings.TrimSpace(target)
+	if raw == "" {
+		return true
+	}
+	t := raw
+	if strings.HasPrefix(t, authzenforcer.AccountDomainPrefix) {
+		t = strings.TrimSpace(strings.TrimPrefix(t, authzenforcer.AccountDomainPrefix))
+		if t == "" {
+			return false
+		}
 	}
 	if principal.AccountID != "" && strings.EqualFold(t, principal.AccountID) {
 		return true
@@ -438,10 +496,32 @@ func (h *Handler) resolveDevices() ports.DeviceRepo[devices.Device] {
 		return h.devices
 	}
 	if h.app != nil && h.app.Repos != nil {
-		for _, key := range []string{"devices", "devices.devices", "sync.devices", "core.devices"} {
+		for _, key := range []string{"devices", "devices.devices", "sync.devices", "core.devices", "devices.store", "sync.store"} {
 			if raw, ok := h.app.Repos.Lookup(key); ok {
 				if repo, ok := raw.(ports.DeviceRepo[devices.Device]); ok && repo != nil {
 					return repo
+				}
+				if store, ok := raw.(*devices.Store); ok && store != nil && store.Devices != nil {
+					return store.Devices
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) resolveBotLeases() ports.BotLeaseRepo[devices.BotLease] {
+	if h.botLeases != nil {
+		return h.botLeases
+	}
+	if h.app != nil && h.app.Repos != nil {
+		for _, key := range []string{"bot_leases", "devices.bot_leases", "sync.bot_leases", "core.bot_leases", "devices.store", "sync.store"} {
+			if raw, ok := h.app.Repos.Lookup(key); ok {
+				if repo, ok := raw.(ports.BotLeaseRepo[devices.BotLease]); ok && repo != nil {
+					return repo
+				}
+				if store, ok := raw.(*devices.Store); ok && store != nil && store.BotLeases != nil {
+					return store.BotLeases
 				}
 			}
 		}
@@ -497,6 +577,153 @@ func (h *Handler) runInIntegrationsTx(ctx context.Context, fn func(txCtx context
 	return fn(ctx)
 }
 
+// resolveActiveDevicesForAccount resolves active unrevoked target device IDs
+// for acct in deterministic priority order:
+//  1. Active bot_leases (fence >= 1 && expires_at > now) matching botID (when
+//     botID != ""), joined with unrevoked devices belonging to acct.
+//  2. Other active bot_leases for acct joined with unrevoked devices.
+//  3. Remaining unrevoked paired devices for acct from ports.DeviceRepo
+//     (ordered by LastSeenAt desc, then ID asc).
+//  4. Static h.defaultDeviceID only when verified to belong to acct and not
+//     revoked (or in localMode when no DeviceRepo is configured).
+func (h *Handler) resolveActiveDevicesForAccount(ctx context.Context, acct, botID string) []string {
+	acct = strings.TrimSpace(acct)
+	botID = strings.TrimSpace(botID)
+	if acct == "" {
+		return nil
+	}
+	acctCtx := ports.WithAccount(ctx, acct)
+	now := h.clock.Now().UTC()
+
+	devRepo := h.resolveDevices()
+	unrevokedByID := make(map[string]devices.Device)
+	var pairedDevices []devices.Device
+	if devRepo != nil {
+		var cursor string
+		seenCursors := make(map[string]struct{})
+		for {
+			page, err := devRepo.List(acctCtx, ports.ListOpts{Limit: 100, Cursor: cursor})
+			if err != nil {
+				break
+			}
+			for _, dev := range page.Items {
+				if dev.AccountID != acct || dev.RevokedAt != nil || strings.TrimSpace(dev.ID) == "" {
+					continue
+				}
+				if _, dup := unrevokedByID[dev.ID]; !dup {
+					unrevokedByID[dev.ID] = dev
+					pairedDevices = append(pairedDevices, dev)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			if _, dup := seenCursors[page.NextCursor]; dup {
+				break
+			}
+			seenCursors[page.NextCursor] = struct{}{}
+			cursor = page.NextCursor
+		}
+		sort.Slice(pairedDevices, func(i, j int) bool {
+			li, lj := pairedDevices[i].LastSeenAt, pairedDevices[j].LastSeenAt
+			switch {
+			case li != nil && lj != nil && !li.Equal(*lj):
+				return li.After(*lj)
+			case li != nil && lj == nil:
+				return true
+			case li == nil && lj != nil:
+				return false
+			default:
+				return pairedDevices[i].ID < pairedDevices[j].ID
+			}
+		})
+	}
+
+	var matchedLeases []devices.BotLease
+	var otherLeases []devices.BotLease
+	if leaseRepo := h.resolveBotLeases(); leaseRepo != nil {
+		var cursor string
+		seenCursors := make(map[string]struct{})
+		for {
+			page, err := leaseRepo.List(acctCtx, ports.ListOpts{Limit: 100, Cursor: cursor})
+			if err != nil {
+				break
+			}
+			for _, lease := range page.Items {
+				if lease.AccountID != acct || lease.Fence < 1 || !lease.ExpiresAt.After(now) {
+					continue
+				}
+				devID := strings.TrimSpace(lease.DeviceID)
+				if devID == "" {
+					continue
+				}
+				// Join with unrevoked devices whenever DeviceRepo is available so
+				// revoked or cross-tenant devices can never be selected via a lease.
+				if devRepo != nil {
+					if _, ok := unrevokedByID[devID]; !ok {
+						continue
+					}
+				}
+				if botID != "" && strings.TrimSpace(lease.BotID) == botID {
+					matchedLeases = append(matchedLeases, lease)
+				} else {
+					otherLeases = append(otherLeases, lease)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			if _, dup := seenCursors[page.NextCursor]; dup {
+				break
+			}
+			seenCursors[page.NextCursor] = struct{}{}
+			cursor = page.NextCursor
+		}
+		sortLeases := func(list []devices.BotLease) {
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].Fence != list[j].Fence {
+					return list[i].Fence > list[j].Fence
+				}
+				if !list[i].ExpiresAt.Equal(list[j].ExpiresAt) {
+					return list[i].ExpiresAt.After(list[j].ExpiresAt)
+				}
+				return list[i].DeviceID < list[j].DeviceID
+			})
+		}
+		sortLeases(matchedLeases)
+		sortLeases(otherLeases)
+	}
+
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(matchedLeases)+len(otherLeases)+len(pairedDevices)+1)
+	appendUnique := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+
+	for _, l := range matchedLeases {
+		appendUnique(l.DeviceID)
+	}
+	for _, l := range otherLeases {
+		appendUnique(l.DeviceID)
+	}
+	for _, dev := range pairedDevices {
+		appendUnique(dev.ID)
+	}
+
+	if defID := h.resolveDefaultDeviceForAccount(acctCtx, acct); defID != "" {
+		appendUnique(defID)
+	}
+	return out
+}
+
 // resolveDefaultDeviceForAccount returns h.defaultDeviceID only when it is
 // verified to belong to acct and is not revoked (or in localMode when no
 // cloud DeviceRepo is present). Never forwards or enqueues to another tenant's device.
@@ -517,6 +744,26 @@ func (h *Handler) resolveDefaultDeviceForAccount(ctx context.Context, acct strin
 		return ""
 	}
 	return id
+}
+
+// enqueueCommandsToDevices enqueues cmdType/payload to every device in targets
+// strictly OUTSIDE any store SQL transaction so single-connection SQLite pools
+// never deadlock across distinct store tx context keys.
+func (h *Handler) enqueueCommandsToDevices(ctx context.Context, targets []string, cmdType string, payload []byte) (bool, error) {
+	if h.commands == nil || len(targets) == 0 {
+		return false, nil
+	}
+	queued := false
+	for _, devID := range targets {
+		if strings.TrimSpace(devID) == "" {
+			continue
+		}
+		if _, err := h.commands.Enqueue(ctx, devID, cmdType, payload); err != nil {
+			return queued, err
+		}
+		queued = true
+	}
+	return queued, nil
 }
 
 // validateTargetDevice ensures deviceID exists under acct and has not been
@@ -608,11 +855,63 @@ func (h *Handler) validateTargetBot(
 	return true
 }
 
-// validateTenantSecretRef validates that raw is strictly a tenant-scoped
-// `vault:` or `secret:` reference belonging to acct. Process-global/host-global
-// schemes (`env:`, `gsm:`, `keychain:`), plaintext secrets, placeholders
-// (`${...}`), path traversal, and cross-tenant prefixes are rejected.
-func validateTenantSecretRef(acct, raw string) (string, error) {
+func validateSecretAccountID(acct string) error {
+	if acct == "" || acct != strings.TrimSpace(acct) {
+		return errors.New("account id must be non-empty without surrounding whitespace")
+	}
+	if acct == "." || acct == ".." {
+		return errors.New("account id must not be a relative path segment")
+	}
+	for _, r := range acct {
+		if r == '/' || r == '\\' || r == '%' || r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("invalid character in account id")
+		}
+	}
+	return nil
+}
+
+func validateSecretSegment(seg string) error {
+	if seg == "" || seg == "." || seg == ".." {
+		return errors.New("invalid secret reference path segment")
+	}
+	lower := strings.ToLower(seg)
+	if strings.Contains(lower, "%2f") || strings.Contains(lower, "%2e") || strings.Contains(lower, "%5c") {
+		return errors.New("percent-encoded path separators are forbidden in secret reference")
+	}
+	for _, r := range seg {
+		if r == '/' || r == '\\' || r == '%' || r == ':' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("invalid character in secret reference")
+		}
+	}
+	return nil
+}
+
+func validateSecretKeyPath(key string) error {
+	if key == "" || strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || strings.Contains(key, "//") {
+		return errors.New("invalid secret reference path")
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if err := validateSecretSegment(seg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTenantSecretRef validates that raw is strictly a tenant-safe secret
+// reference belonging to acct:
+//   - vault:<key> or vault:<acct>/<key>
+//   - secret:<key> or secret:<acct>/<key>
+//   - gsm:<acct>/<key> (explicit tenant prefix REQUIRED; platform/unscoped gsm:<key> rejected)
+//   - keychain:<key> ONLY when allowLocalKeychain is true (local/host/computer
+//     bot servers), rejecting cross-tenant ULID prefixes and internal mcp/oauth/ paths.
+//
+// Process-global env: refs, plaintext secrets, placeholders (${...}), path
+// traversal (., .., \, %2f, %2e, %5c), and cross-tenant prefixes are always rejected.
+func validateTenantSecretRef(acct, raw string, allowLocalKeychain bool) (string, error) {
+	if err := validateSecretAccountID(acct); err != nil {
+		return "", err
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", errors.New("secret reference must not be empty")
@@ -623,43 +922,145 @@ func validateTenantSecretRef(acct, raw string) (string, error) {
 
 	schemeRaw, key, ok := strings.Cut(trimmed, ":")
 	if !ok || key == "" {
-		return "", errors.New("plaintext secrets are forbidden; value must be a tenant-scoped vault: or secret: reference")
+		return "", errors.New("plaintext secrets are forbidden; value must be a tenant-scoped secret reference")
 	}
+	if err := validateSecretKeyPath(key); err != nil {
+		return "", err
+	}
+
 	scheme := strings.ToLower(strings.TrimSpace(schemeRaw))
 	switch scheme {
 	case "vault", "secret":
-	case "env", "gsm", "keychain":
-		return "", fmt.Errorf("scheme %q is forbidden in tenant MCP configuration; use a tenant-scoped vault: or secret: reference", scheme)
+		if seg, rest, hasSlash := strings.Cut(key, "/"); hasSlash {
+			if rest == "" {
+				return "", errors.New("secret name must not be empty")
+			}
+			if seg != acct {
+				return "", errors.New("secret reference must belong to the caller's tenant account")
+			}
+			return scheme + ":" + acct + "/" + rest, nil
+		}
+		return scheme + ":" + acct + "/" + key, nil
+
+	case "gsm":
+		// GSM refs MUST explicitly start with "<acct>/" so tenant configs can
+		// never access platform/cloud-wide secrets like gsm:CLOUD_MASTER_KEY.
+		seg, rest, hasSlash := strings.Cut(key, "/")
+		if !hasSlash || rest == "" || seg != acct {
+			return "", errors.New("gsm secret reference must be tenant-scoped as gsm:<account_id>/<name>")
+		}
+		return "gsm:" + acct + "/" + rest, nil
+
+	case "keychain":
+		if !allowLocalKeychain {
+			return "", errors.New("scheme \"keychain\" is only permitted for local host/computer MCP servers; use a tenant-scoped vault:, secret:, or gsm:<account_id>/ reference")
+		}
+		lowerKey := strings.ToLower(key)
+		if strings.HasPrefix(lowerKey, "mcp/oauth/") {
+			return "", errors.New("keychain reference cannot access internal mcp/oauth token paths")
+		}
+		if strings.HasPrefix(lowerKey, "tenant/") || strings.HasPrefix(lowerKey, "tenants/") {
+			_, afterPrefix, _ := strings.Cut(key, "/")
+			tenantSeg, rest, hasSlash := strings.Cut(afterPrefix, "/")
+			if !hasSlash || rest == "" || tenantSeg != acct {
+				return "", errors.New("tenant keychain reference must belong to the caller's tenant account")
+			}
+			return "keychain:" + key, nil
+		}
+		if seg, rest, hasSlash := strings.Cut(key, "/"); hasSlash {
+			if rest == "" {
+				return "", errors.New("secret name must not be empty")
+			}
+			if isValidULID(seg) && seg != acct {
+				return "", errors.New("keychain reference must belong to the caller's tenant account")
+			}
+		}
+		return "keychain:" + key, nil
+
+	case "env":
+		return "", errors.New("scheme \"env\" is forbidden in tenant MCP configuration; use a tenant-scoped vault:, secret:, gsm:<account_id>/, or local keychain: reference")
+
 	default:
-		return "", fmt.Errorf("unsupported secret reference scheme %q; use a tenant-scoped vault: or secret: reference", scheme)
+		return "", fmt.Errorf("unsupported secret reference scheme %q", scheme)
 	}
+}
 
-	if strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") || strings.Contains(key, "..") || strings.Contains(key, "//") {
-		return "", errors.New("invalid secret reference path")
+// toRegistrySecretRef validates raw for acct and translates tenant vault:/secret:
+// references into ports.ParseSecretRef-compatible keychain:tenant/<acct>/<scheme>/<name>
+// references so registry.ServerConfig.Validate and bot-side registry.Manager
+// accept and resolve them without invalid_input rejections.
+func toRegistrySecretRef(acct, raw string, allowLocalKeychain bool) (string, error) {
+	canonical, err := validateTenantSecretRef(acct, raw, allowLocalKeychain)
+	if err != nil {
+		return "", err
 	}
-	for _, r := range key {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || r == ':' {
-			return "", errors.New("invalid character in secret reference")
-		}
+	scheme, rest, _ := strings.Cut(canonical, ":")
+	switch scheme {
+	case "vault", "secret":
+		name := strings.TrimPrefix(rest, acct+"/")
+		return "keychain:tenant/" + acct + "/" + scheme + "/" + name, nil
+	case "gsm", "keychain":
+		return canonical, nil
+	default:
+		return "", ports.ErrInvalidSecretRef
 	}
+}
 
-	// Optional explicit tenant prefix: "<acct>/<name>". If a slash is present,
-	// its leading segment MUST match acct (preventing cross-tenant vault reads).
-	if seg, rest, hasSlash := strings.Cut(key, "/"); hasSlash {
-		if rest == "" {
-			return "", errors.New("secret name must not be empty")
-		}
-		if seg != acct {
-			return "", errors.New("secret reference must belong to the caller's tenant account")
-		}
-		return scheme + ":" + acct + "/" + rest, nil
+func translateHeaderSecretRefForRegistry(acct, raw string, allowLocalKeychain bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("header secret reference must not be empty")
 	}
-	return scheme + ":" + acct + "/" + key, nil
+	prefix := ""
+	refPart := trimmed
+	if sp := strings.IndexByte(trimmed, ' '); sp > 0 && sp < len(trimmed)-1 {
+		prefix = trimmed[:sp] + " "
+		refPart = strings.TrimSpace(trimmed[sp+1:])
+	}
+	translated, err := toRegistrySecretRef(acct, refPart, allowLocalKeychain)
+	if err != nil {
+		return "", err
+	}
+	return prefix + translated, nil
+}
+
+// translateServerConfigRefsForRegistry returns a clone of cfg whose Env and
+// Headers secret references are strictly validated for acct and translated into
+// ports.ParseSecretRef-compatible refs (keychain:/gsm:<acct>/...).
+func translateServerConfigRefsForRegistry(acct string, cfg registry.ServerConfig, allowLocalKeychain bool) (registry.ServerConfig, error) {
+	out := cfg.Clone()
+	if len(out.Env) > 0 {
+		translatedEnv := make(map[string]string, len(out.Env))
+		for k, v := range out.Env {
+			ref, err := toRegistrySecretRef(acct, v, allowLocalKeychain)
+			if err != nil {
+				return registry.ServerConfig{}, fmt.Errorf("env %q: %w", k, err)
+			}
+			translatedEnv[k] = ref
+		}
+		out.Env = translatedEnv
+	}
+	if len(out.Headers) > 0 {
+		translatedHeaders := make(map[string]string, len(out.Headers))
+		for k, v := range out.Headers {
+			ref, err := translateHeaderSecretRefForRegistry(acct, v, allowLocalKeychain)
+			if err != nil {
+				return registry.ServerConfig{}, fmt.Errorf("header %q: %w", k, err)
+			}
+			translatedHeaders[k] = ref
+		}
+		out.Headers = translatedHeaders
+	}
+	return out, nil
+}
+
+func isBotHostedPlacement(runsOn registry.Placement) bool {
+	return runsOn == registry.RunsOnHost || runsOn == registry.RunsOnComputer
 }
 
 // tenantScopedSecrets wraps a ports.Secrets backend so tenant MCP/OAuth
-// operations can NEVER access unscoped env:, gsm:, or cross-tenant keychain:
-// entries from the cloud process environment.
+// operations can NEVER access unscoped env:, platform gsm:, or cross-tenant
+// keychain: entries from the cloud process environment.
 type tenantScopedSecrets struct {
 	inner ports.Secrets
 }
@@ -674,62 +1075,181 @@ func wrapTenantSecrets(inner ports.Secrets) ports.Secrets {
 	return &tenantScopedSecrets{inner: inner}
 }
 
-func (s *tenantScopedSecrets) allowRef(ctx context.Context, ref string) (canonical, mapped string, ok bool) {
+func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]string, bool) {
 	acct, err := ports.RequireAccount(ctx)
-	if err != nil || strings.TrimSpace(acct) == "" {
-		return "", "", false
+	if err != nil {
+		return nil, false
+	}
+	acct = strings.TrimSpace(acct)
+	if err := validateSecretAccountID(acct); err != nil {
+		return nil, false
 	}
 	trimmed := strings.TrimSpace(ref)
+
 	// 1. Internal MCP OAuth token records scoped strictly to this tenant account:
 	//    "keychain:mcp/oauth/<acct>/<serverID>"
 	oauthPrefix := "keychain:mcp/oauth/" + acct + "/"
 	if strings.HasPrefix(trimmed, oauthPrefix) {
-		rest := strings.TrimPrefix(trimmed, oauthPrefix)
-		if rest != "" && !strings.Contains(rest, "/") && !strings.Contains(rest, "..") {
-			return trimmed, trimmed, true
+		srvSeg := strings.TrimPrefix(trimmed, oauthPrefix)
+		if err := validateSecretSegment(srvSeg); err != nil {
+			return nil, false
 		}
-		return "", "", false
+		return []string{
+			"gsm:tenants/" + acct + "/mcp/oauth/" + srvSeg,
+			"keychain:mcp/oauth/" + acct + "/" + srvSeg,
+			"env:tenants/" + acct + "/mcp/oauth/" + srvSeg,
+		}, true
 	}
-	// 2. Tenant-scoped vault: / secret: credentials belonging strictly to acct.
-	//    Always resolve only tenant-prefixed canonical or tenant-isolated mapped
-	//    refs — never pass unscoped refs to s.inner.
-	if canon, err := validateTenantSecretRef(acct, trimmed); err == nil {
+
+	// 2. Translated tenant-isolated keychain namespace:
+	//    "keychain:tenant/<acct>/(vault|secret)/<name>" or
+	//    "keychain:tenants/<acct>/(vault|secret)/<name>"
+	for _, pfx := range []string{"keychain:tenant/" + acct + "/", "keychain:tenants/" + acct + "/"} {
+		if strings.HasPrefix(trimmed, pfx) {
+			rest := strings.TrimPrefix(trimmed, pfx)
+			scheme, name, ok := strings.Cut(rest, "/")
+			if !ok || (scheme != "vault" && scheme != "secret") || validateSecretKeyPath(name) != nil {
+				return nil, false
+			}
+			return []string{
+				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
+				"keychain:tenant/" + acct + "/" + scheme + "/" + name,
+				"env:tenants/" + acct + "/" + scheme + "/" + name,
+			}, true
+		}
+	}
+
+	// 3. Tenant-scoped vault:, secret:, or gsm:<acct>/<name> belonging strictly to acct.
+	//    Never pass unsupported vault:/secret: or unscoped refs to s.inner.
+	if canon, err := validateTenantSecretRef(acct, trimmed, false); err == nil {
 		scheme, rest, _ := strings.Cut(canon, ":")
 		name := strings.TrimPrefix(rest, acct+"/")
-		return canon, "keychain:tenant/" + acct + "/" + scheme + "/" + name, true
+		switch scheme {
+		case "vault", "secret":
+			return []string{
+				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
+				"keychain:tenant/" + acct + "/" + scheme + "/" + name,
+				"env:tenants/" + acct + "/" + scheme + "/" + name,
+			}, true
+		case "gsm":
+			return []string{
+				"gsm:tenants/" + acct + "/" + name,
+				"gsm:" + acct + "/" + name,
+				"env:tenants/" + acct + "/" + name,
+			}, true
+		}
 	}
-	return "", "", false
+	return nil, false
 }
 
 func (s *tenantScopedSecrets) Get(ctx context.Context, ref string) (string, error) {
 	if s == nil || s.inner == nil {
 		return "", errSecretsUnavailable
 	}
-	canonical, mapped, ok := s.allowRef(ctx, ref)
+	candidates, ok := s.candidateRefs(ctx, ref)
 	if !ok {
 		return "", ports.ErrInvalidSecretRef
 	}
-	if val, err := s.inner.Get(ctx, canonical); err == nil {
-		return val, nil
-	} else if mapped != canonical {
-		return s.inner.Get(ctx, mapped)
-	} else {
-		return "", err
+	var lastErr error
+	for _, cand := range candidates {
+		val, err := s.inner.Get(ctx, cand)
+		if err == nil {
+			return val, nil
+		}
+		lastErr = err
+		if !errors.Is(err, ports.ErrNotFound) && !errors.Is(err, ports.ErrInvalidSecretRef) {
+			return "", err
+		}
 	}
+	if lastErr == nil {
+		return "", ports.ErrNotFound
+	}
+	return "", lastErr
 }
 
-type oauthCallbackScopeKey struct{}
+const oauthStatePrefix = "h1."
 
-func withOAuthCallbackScope(ctx context.Context) context.Context {
-	return context.WithValue(ctx, oauthCallbackScopeKey{}, true)
+func defaultOAuthStateKey(configured []byte) []byte {
+	if len(configured) >= 16 {
+		cp := make([]byte, len(configured))
+		copy(cp, configured)
+		return cp
+	}
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	return key[:]
 }
 
-func isOAuthCallbackScope(ctx context.Context) bool {
-	if ctx == nil {
-		return false
+func (h *Handler) sealOAuthState(acct, rawState string, expiresAt time.Time) string {
+	exp := expiresAt.UTC().Unix()
+	mac := computeOAuthStateMAC(h.oauthStateKey, acct, rawState, exp)
+	return oauthStatePrefix +
+		base64.RawURLEncoding.EncodeToString([]byte(acct)) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(rawState)) + "." +
+		strconv.FormatInt(exp, 10) + "." +
+		base64.RawURLEncoding.EncodeToString(mac)
+}
+
+func (h *Handler) unsealOAuthState(sealed string) (acct, rawState string, ok bool) {
+	if !strings.HasPrefix(sealed, oauthStatePrefix) {
+		return "", "", false
 	}
-	v, _ := ctx.Value(oauthCallbackScopeKey{}).(bool)
-	return v
+	body := strings.TrimPrefix(sealed, oauthStatePrefix)
+	parts := strings.Split(body, ".")
+	if len(parts) != 4 {
+		return "", "", false
+	}
+	acctBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", "", false
+	}
+	rawBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(rawBytes) == 0 {
+		return "", "", false
+	}
+	expUnix, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return "", "", false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || len(gotMAC) != sha256.Size {
+		return "", "", false
+	}
+	acct = string(acctBytes)
+	rawState = string(rawBytes)
+	if err := validateSecretAccountID(acct); err != nil {
+		return "", "", false
+	}
+	wantMAC := computeOAuthStateMAC(h.oauthStateKey, acct, rawState, expUnix)
+	if !hmac.Equal(gotMAC, wantMAC) {
+		return "", "", false
+	}
+	if expUnix > 0 && h.clock.Now().UTC().Unix() > expUnix {
+		return "", "", false
+	}
+	return acct, rawState, true
+}
+
+func computeOAuthStateMAC(key []byte, acct, rawState string, expUnix int64) []byte {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("h1|"))
+	_, _ = mac.Write([]byte(acct))
+	_, _ = mac.Write([]byte("|"))
+	_, _ = mac.Write([]byte(rawState))
+	_, _ = mac.Write([]byte("|"))
+	_, _ = mac.Write([]byte(strconv.FormatInt(expUnix, 10)))
+	return mac.Sum(nil)
+}
+
+func rewriteAuthURLState(rawURL, newState string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	q := u.Query()
+	q.Set("state", newState)
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func isValidOAuthTokenRef(ref string) bool {
@@ -740,24 +1260,14 @@ func isValidOAuthTokenRef(ref string) bool {
 	}
 	rest := strings.TrimPrefix(trimmed, prefix)
 	acctSeg, srvSeg, ok := strings.Cut(rest, "/")
-	if !ok || acctSeg == "" || srvSeg == "" || strings.Contains(srvSeg, "/") {
+	if !ok {
 		return false
 	}
-	for _, seg := range []string{acctSeg, srvSeg} {
-		if seg == "." || seg == ".." || strings.Contains(seg, "..") {
-			return false
-		}
-		for _, r := range seg {
-			if unicode.IsControl(r) || unicode.IsSpace(r) || r == ':' {
-				return false
-			}
-		}
-	}
-	return true
+	return validateSecretAccountID(acctSeg) == nil && validateSecretSegment(srvSeg) == nil
 }
 
 func (h *Handler) recordOAuthStateAccount(state, acct string, expiresAt time.Time) {
-	if strings.TrimSpace(state) == "" || strings.TrimSpace(acct) == "" {
+	if strings.TrimSpace(state) == "" || validateSecretAccountID(strings.TrimSpace(acct)) != nil {
 		return
 	}
 	now := h.clock.Now().UTC()
@@ -771,7 +1281,7 @@ func (h *Handler) recordOAuthStateAccount(state, acct string, expiresAt time.Tim
 			delete(h.oauthStateAcct, k)
 		}
 	}
-	h.oauthStateAcct[state] = oauthStateEntry{accountID: acct, expiresAt: expiresAt}
+	h.oauthStateAcct[state] = oauthStateEntry{accountID: strings.TrimSpace(acct), expiresAt: expiresAt}
 }
 
 func (h *Handler) consumeOAuthStateAccount(state string) (string, bool) {
@@ -795,22 +1305,27 @@ func (s *tenantScopedSecrets) Put(ctx context.Context, ref, value string) error 
 	if s == nil || s.inner == nil {
 		return errSecretsUnavailable
 	}
-	canonical, mapped, ok := s.allowRef(ctx, ref)
+	// Strictly require a valid bound tenant account in ctx matching ref;
+	// never bypass tenant isolation on OAuth callback or unbound contexts.
+	candidates, ok := s.candidateRefs(ctx, ref)
 	if !ok {
-		// Public OAuth callback writes the single-use server OAuth token after
-		// state verification inside FlowManager.HandleCallback. Only strictly
-		// shaped keychain:mcp/oauth/<acct>/<serverID> writes are permitted here.
-		if isOAuthCallbackScope(ctx) && isValidOAuthTokenRef(ref) {
-			return s.inner.Put(ctx, strings.TrimSpace(ref), value)
-		}
 		return ports.ErrInvalidSecretRef
 	}
-	if mapped != canonical {
-		if err := s.inner.Put(ctx, mapped, value); err == nil {
+	var lastErr error
+	for _, cand := range candidates {
+		err := s.inner.Put(ctx, cand, value)
+		if err == nil {
 			return nil
 		}
+		lastErr = err
+		if !errors.Is(err, ports.ErrInvalidSecretRef) {
+			return err
+		}
 	}
-	return s.inner.Put(ctx, canonical, value)
+	if lastErr == nil {
+		return ports.ErrInvalidSecretRef
+	}
+	return lastErr
 }
 
 func (h *Handler) resolveTenantSecret(ctx context.Context, acct, canonicalRef string) (string, error) {
@@ -841,7 +1356,10 @@ func (h *Handler) loadServerMeta(ctx context.Context, acct, serverID string) ser
 				loaded.headerRefs = cloneStringMap(persisted.HeaderRefs)
 				loaded.envKeys = sortedMapKeys(loaded.envRefs)
 				loaded.headerKeys = sortedMapKeys(loaded.headerRefs)
-				loaded.domain = normalizeDomain(persisted.Domain)
+				if persisted.DomainExplicit {
+					loaded.domain = normalizeDomain(persisted.Domain)
+					loaded.domainExplicit = loaded.domain != ""
+				}
 				loaded.connectorID = strings.TrimSpace(persisted.ConnectorID)
 				loaded.oauthConnected = persisted.OAuthConnected
 			}
@@ -864,13 +1382,18 @@ func (h *Handler) persistServerMetaTx(txCtx context.Context, acct, serverID stri
 	}
 	// Delete any stale companion metadata row when all metadata is cleared and
 	// OAuth is not connected so cleared refs never resurrect across restarts.
-	if len(meta.envRefs) == 0 && len(meta.headerRefs) == 0 && meta.domain == "" && meta.connectorID == "" && !meta.oauthConnected {
+	explicitDomain := ""
+	if meta.domainExplicit {
+		explicitDomain = normalizeDomain(meta.domain)
+	}
+	if len(meta.envRefs) == 0 && len(meta.headerRefs) == 0 && explicitDomain == "" && meta.connectorID == "" && !meta.oauthConnected {
 		return h.deleteServerMetaTx(txCtx, acct, serverID)
 	}
 	payload, err := json.Marshal(persistedServerMeta{
 		EnvRefs:        meta.envRefs,
 		HeaderRefs:     meta.headerRefs,
-		Domain:         meta.domain,
+		Domain:         explicitDomain,
+		DomainExplicit: explicitDomain != "",
 		ConnectorID:    meta.connectorID,
 		OAuthConnected: meta.oauthConnected,
 	})
@@ -915,6 +1438,7 @@ func cloneServerSecretMeta(m serverSecretMeta) serverSecretMeta {
 		envKeys:        slices.Clone(m.envKeys),
 		headerKeys:     slices.Clone(m.headerKeys),
 		domain:         m.domain,
+		domainExplicit: m.domainExplicit,
 		connectorID:    m.connectorID,
 		oauthConnected: m.oauthConnected,
 		oauthExpiresAt: exp,
@@ -1035,15 +1559,76 @@ func isSecretKeyName(key string) bool {
 	return false
 }
 
-// validateURLNoInlineSecrets rejects remote MCP URLs containing embedded
-// userinfo or secret-bearing query parameters.
-func validateURLNoInlineSecrets(rawURL string) error {
+var ssrfBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+func isBlockedSSRFIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	ip := addr.WithZone("").Unmap()
+	if ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() {
+		return true
+	}
+	for _, pfx := range ssrfBlockedPrefixes {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func validatePublicHost(host string) error {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return &httpx.FieldError{Field: "/url", Message: "url must include a non-empty hostname"}
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		h == "metadata" || h == "metadata.google.internal" || strings.HasSuffix(h, ".internal") {
+		return &httpx.FieldError{Field: "/url", Message: "url host is blocked by SSRF guard"}
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		if isBlockedSSRFIP(addr) {
+			return &httpx.FieldError{Field: "/url", Message: "url IP address is blocked by SSRF guard"}
+		}
+	}
+	return nil
+}
+
+// validateURLNoInlineSecrets rejects remote MCP URLs missing a hostname,
+// embedding userinfo or secret-bearing query/fragment parameters, or targeting
+// private/loopback/link-local/unspecified/multicast/IPv4-mapped-private IPs
+// unless allowPrivate is explicitly enabled for local/unit-test loopbacks.
+func validateURLNoInlineSecrets(rawURL string, allowPrivate bool) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return &httpx.FieldError{Field: "/url", Message: "url must be a valid http or https URL"}
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Hostname()) == "" {
+		return &httpx.FieldError{Field: "/url", Message: "url must be a valid http or https URL with a hostname"}
 	}
 	if u.User != nil {
 		return &httpx.FieldError{Field: "/url", Message: "url must not embed credentials in userinfo"}
+	}
+	if !allowPrivate {
+		if err := validatePublicHost(u.Hostname()); err != nil {
+			return err
+		}
 	}
 	for k, vals := range u.Query() {
 		if isSecretKeyName(k) {
@@ -1073,6 +1658,85 @@ func validateURLNoInlineSecrets(rawURL string) error {
 		}
 	}
 	return nil
+}
+
+// NewSSRFSafeHTTPClient returns an HTTP client for outbound MCP/connectivity
+// probes that validates target hostnames and resolved netip.Addr addresses at
+// dial time (both DialContext and socket Control) and refuses redirects with
+// http.ErrUseLastResponse unless allowPrivate is enabled for unit tests.
+func NewSSRFSafeHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
+	var c http.Client
+	if base != nil {
+		c = *base
+	}
+	if c.Timeout == 0 {
+		c.Timeout = 10 * time.Second
+	}
+	var tr *http.Transport
+	if baseTr, ok := c.Transport.(*http.Transport); ok && baseTr != nil {
+		tr = baseTr.Clone()
+	} else {
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	if !allowPrivate {
+		dialer := &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control: func(_ string, address string, _ syscall.RawConn) error {
+				host, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return errors.New("ssrf_blocked: invalid dial address")
+				}
+				addr, err := netip.ParseAddr(host)
+				if err != nil || isBlockedSSRFIP(addr) {
+					return errors.New("ssrf_blocked: private or non-public IP address rejected")
+				}
+				return nil
+			},
+		}
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, errors.New("ssrf_blocked: invalid target host:port")
+			}
+			if err := validatePublicHost(host); err != nil {
+				return nil, err
+			}
+			if parsed, ipErr := netip.ParseAddr(host); ipErr == nil {
+				if isBlockedSSRFIP(parsed) {
+					return nil, errors.New("ssrf_blocked: private or non-public IP address rejected")
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, fmt.Errorf("resolve host: %w", err)
+			}
+			if len(ips) == 0 {
+				return nil, errors.New("ssrf_blocked: host resolved to no IP addresses")
+			}
+			for _, ip := range ips {
+				if isBlockedSSRFIP(ip) {
+					return nil, errors.New("ssrf_blocked: hostname resolved to private or non-public IP address")
+				}
+			}
+			var dialErr error
+			for _, ip := range ips {
+				conn, cErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+				if cErr == nil {
+					return conn, nil
+				}
+				dialErr = cErr
+			}
+			return nil, dialErr
+		}
+	}
+	c.Transport = tr
+	c.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &c
 }
 
 // scrubPasteArgs redacts literal secrets passed via CLI flags, headers,

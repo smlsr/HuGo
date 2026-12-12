@@ -354,8 +354,16 @@ CREATE TABLE IF NOT EXISTS mcp_gateway_connections (
   status TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_gateway_connections_account ON mcp_gateway_connections (account_id);
+CREATE TABLE IF NOT EXISTS bot_leases (
+  bot_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  device_id TEXT NOT NULL REFERENCES devices(id),
+  fence INTEGER NOT NULL,
+  expires_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_leases_account ON bot_leases (account_id);
 `); err != nil {
-		t.Fatalf("create mcp_gateway_connections table: %v", err)
+		t.Fatalf("create cloud test tables: %v", err)
 	}
 
 	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
@@ -551,18 +559,18 @@ CREATE INDEX IF NOT EXISTS idx_mcp_gateway_connections_account ON mcp_gateway_co
 
 	regMgr := registry.NewManager(
 		registry.WithRepo(mcpStore.MCPServers()),
+		registry.WithSecrets(secrets),
 		registry.WithClock(clock),
 		registry.WithLogger(logger),
 		registry.WithRequireExplicitGrants(false),
 	)
-	fakeSess := mcpfake.New()
 	if err := regMgr.RegisterDialer(registry.TransportStreamableHTTP, func(context.Context, registry.ServerConfig, map[string]string, map[string]string) (ports.MCPSession, error) {
-		return fakeSess, nil
+		return mcpfake.New(), nil
 	}); err != nil {
 		t.Fatalf("RegisterDialer: %v", err)
 	}
 	if err := regMgr.RegisterDialer(registry.TransportStdio, func(context.Context, registry.ServerConfig, map[string]string, map[string]string) (ports.MCPSession, error) {
-		return fakeSess, nil
+		return mcpfake.New(), nil
 	}); err != nil {
 		t.Fatalf("RegisterDialer stdio: %v", err)
 	}
@@ -570,29 +578,31 @@ CREATE INDEX IF NOT EXISTS idx_mcp_gateway_connections_account ON mcp_gateway_co
 	idemRepo := fakes.NewMemoryRepo[httpx.IdempotencyRecord](func(r httpx.IdempotencyRecord) string { return r.Key })
 
 	handler := apimcp.NewHandler(apimcp.Config{
-		Servers:            mcpStore.MCPServers(),
-		GatewayConnections: mcpStore.MCPGatewayConnections(),
-		Directory:          prodStore.KnownConnectorDirectory(),
-		DomainPolicies:     prodStore.IntegrationDomainPolicies(),
-		Discoveries:        prodStore.DiscoveredIntegrations(),
-		Devices:            devStore.Devices,
-		Bots:               botStore.Bots(),
-		Tx:                 mcpStore,
-		IntegrationsTx:     prodStore,
-		Enforcer:           enf,
-		AuthzAuditor:       authzAuditor,
-		Detectors:          []portprodcap.IntegrationDetector{detector},
-		Commands:           commands,
-		Forwarder:          forwarder,
-		RegistryManager:    regMgr,
-		OAuthFlows:         flowMgr,
-		Secrets:            secrets,
-		Audit:              audit,
-		IdempotencyRepo:    idemRepo,
-		Clock:              clock,
-		Logger:             logger,
-		CloudCallbackURL:   "https://hugo.localtest.me/api/v1/mcp/oauth/callback",
-		DefaultDeviceID:    deviceIDOne,
+		Servers:               mcpStore.MCPServers(),
+		GatewayConnections:    mcpStore.MCPGatewayConnections(),
+		Directory:             prodStore.KnownConnectorDirectory(),
+		DomainPolicies:        prodStore.IntegrationDomainPolicies(),
+		Discoveries:           prodStore.DiscoveredIntegrations(),
+		Devices:               devStore.Devices,
+		BotLeases:             devStore.BotLeases,
+		Bots:                  botStore.Bots(),
+		Tx:                    mcpStore,
+		IntegrationsTx:        prodStore,
+		Enforcer:              enf,
+		AuthzAuditor:          authzAuditor,
+		Detectors:             []portprodcap.IntegrationDetector{detector},
+		Commands:              commands,
+		Forwarder:             forwarder,
+		RegistryManager:       regMgr,
+		OAuthFlows:            flowMgr,
+		Secrets:               secrets,
+		Audit:                 audit,
+		IdempotencyRepo:       idemRepo,
+		Clock:                 clock,
+		Logger:                logger,
+		CloudCallbackURL:      "https://hugo.localtest.me/api/v1/mcp/oauth/callback",
+		DefaultDeviceID:       deviceIDOne,
+		AllowPrivateEndpoints: true,
 	})
 
 	srv := apimcp.WrapServer(gen.Unimplemented{}, handler)

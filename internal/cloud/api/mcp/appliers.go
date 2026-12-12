@@ -37,8 +37,16 @@ func RegisterAppliers(appliers ports.Appliers, deps ApplierDeps) error {
 		return fmt.Errorf("%w: appliers registry must not be nil", ports.ErrInvalidInput)
 	}
 	if deps.RegistryManager != nil {
-		if err := registry.RegisterAppliers(appliers, deps.RegistryManager); err != nil {
+		capture := &applierCapture{handlers: make(map[string]ports.CommandApplier)}
+		if err := registry.RegisterAppliers(capture, deps.RegistryManager); err != nil {
 			return err
+		}
+		for _, cmdType := range capture.order {
+			inner := capture.handlers[cmdType]
+			wrapped := wrapRegistryServerApplier(cmdType, inner)
+			if err := appliers.Register(cmdType, wrapped); err != nil {
+				return fmt.Errorf("api mcp: register applier %q: %w", cmdType, err)
+			}
 		}
 	}
 	if deps.DomainPolicies != nil || deps.PolicyRouter != nil {
@@ -51,6 +59,83 @@ func RegisterAppliers(appliers ports.Appliers, deps ApplierDeps) error {
 		}
 	}
 	return nil
+}
+
+type applierCapture struct {
+	order    []string
+	handlers map[string]ports.CommandApplier
+}
+
+func (c *applierCapture) Register(cmdType string, applier ports.CommandApplier) error {
+	if _, exists := c.handlers[cmdType]; !exists {
+		c.order = append(c.order, cmdType)
+	}
+	c.handlers[cmdType] = applier
+	return nil
+}
+
+func wrapRegistryServerApplier(cmdType string, inner ports.CommandApplier) ports.CommandApplier {
+	return func(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
+		ctxAcct, _ := ports.AccountFromContext(ctx)
+		ctxAcct = strings.TrimSpace(ctxAcct)
+		cmdAcct := strings.TrimSpace(cmd.AccountID)
+		if ctxAcct != "" && cmdAcct != "" && ctxAcct != cmdAcct {
+			return ports.CommandResult{Rejected: true, Reason: "account_mismatch"}, nil
+		}
+		acct := ctxAcct
+		if acct == "" {
+			acct = cmdAcct
+		}
+		if acct == "" {
+			return ports.CommandResult{Rejected: true, Reason: "missing_account"}, nil
+		}
+		ctx = ports.WithAccount(ctx, acct)
+		cmd.AccountID = acct
+
+		switch cmdType {
+		case registry.CmdServerCreate:
+			var payload registry.CreateServerCommand
+			if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_payload"}, nil
+			}
+			if srvAcct := strings.TrimSpace(payload.Server.AccountID); srvAcct != "" && srvAcct != acct {
+				return ports.CommandResult{Rejected: true, Reason: "account_mismatch"}, nil
+			}
+			payload.Server.AccountID = acct
+			translated, err := translateServerConfigRefsForRegistry(acct, payload.Server, isBotHostedPlacement(payload.Server.RunsOn))
+			if err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_input"}, nil
+			}
+			payload.Server = translated
+			rewritten, err := json.Marshal(payload)
+			if err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_payload"}, nil
+			}
+			cmd.Payload = rewritten
+
+		case registry.CmdServerUpdate:
+			var payload registry.UpdateServerCommand
+			if err := json.Unmarshal(cmd.Payload, &payload); err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_payload"}, nil
+			}
+			if srvAcct := strings.TrimSpace(payload.Server.AccountID); srvAcct != "" && srvAcct != acct {
+				return ports.CommandResult{Rejected: true, Reason: "account_mismatch"}, nil
+			}
+			payload.Server.AccountID = acct
+			translated, err := translateServerConfigRefsForRegistry(acct, payload.Server, isBotHostedPlacement(payload.Server.RunsOn))
+			if err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_input"}, nil
+			}
+			payload.Server = translated
+			rewritten, err := json.Marshal(payload)
+			if err != nil {
+				return ports.CommandResult{Rejected: true, Reason: "invalid_payload"}, nil
+			}
+			cmd.Payload = rewritten
+		}
+
+		return inner(ctx, cmd)
+	}
 }
 
 // WrapLocalServer composes a local-mode Handler onto base so hugod can serve
