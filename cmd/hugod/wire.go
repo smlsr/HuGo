@@ -3,6 +3,7 @@ package main
 import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/companion"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/service"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
@@ -48,4 +49,5 @@ func init() {
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
 	register(tunnelclient.Wire)
+	register(companion.Wire)
 }

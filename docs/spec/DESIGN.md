@@ -1102,6 +1102,8 @@ What each placement can reach:
 
 The direct `hugod` to `hugo-boxd` link is an optimization for when both are up. With the host down, clients reach the companion's screen, files and runs through `hugo-cloud` on the companion's own tunnel. Idle sleep still applies to a companion with no routines due and no open sessions; set `always_on: true` to keep it running, which costs provider time.
 
+Implementation (`HA-COMPANION`, `internal/bot/companion/`): `link.go` handles idempotent first-boot headless enrollment from `HUGO_COMPANION_LINK` with `kind: "companion"` into `ports.Secrets` + `device.json` (`0600`) without logging link codes or credentials; `activate.go` handles `bot.activate` and `routine.fire` commands by pulling cloud state (config, instructions, memory, skills, recent history, MCP servers, routines), hydrating local SQLite + `memstore.FileStore` + `skills/loader.Index`, advancing `eventlog.SetFence`, and starting per-bot runs and routines; `hostoffline.go` wraps host-only local stdio MCP servers (`runs_on=host`) and host built-ins to deterministically return `host_offline` with an actionable message while leaving companion and remote/gateway MCP tools active.
+
 ## 10. Browser control, Teach mode and the browser extension
 
 Each bot owns one Chrome profile and drives it over the Chrome DevTools Protocol. A person can watch, take over to sign in, or record a demonstration that HUGO compiles into a skill. An optional browser extension brings the same bot into the person's own browser.
