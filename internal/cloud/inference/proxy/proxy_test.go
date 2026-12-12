@@ -1519,11 +1519,17 @@ func TestAC9_BYOKSeparationAndF22StagedSelectionAndWireApp(t *testing.T) {
 // TestBugbot1_IdempotencyKeyPreventsFreeInference verifies that:
 // (a) malformed/overlong Idempotency-Key returns 400 before calling Bifrost;
 // (b) repeated Idempotency-Key with identical non-streaming payload replays the
-//     cached JSON response without calling Bifrost again or double-debiting;
+//
+//	cached JSON response without calling Bifrost again or double-debiting;
+//
 // (c) repeated Idempotency-Key with a DIFFERENT payload returns 409 Conflict
-//     without calling Bifrost (preventing free unlimited inference);
+//
+//	without calling Bifrost (preventing free unlimited inference);
+//
 // (d) repeated Idempotency-Key on a streaming request (in-flight or completed)
-//     returns 409 Conflict without calling Bifrost;
+//
+//	returns 409 Conflict without calling Bifrost;
+//
 // (e) keys are isolated by (accountID, principalID, Idempotency-Key).
 func TestBugbot1_IdempotencyKeyPreventsFreeInference(t *testing.T) {
 	t.Run("invalid_key_rejected_400_without_bifrost", func(t *testing.T) {
@@ -2034,11 +2040,16 @@ func TestBugbot5_CatalogFiltersOutNonInferenceSKUKinds(t *testing.T) {
 
 // TestBugbot6_StagedPromptValidationOrderAndPayloadTyping verifies that:
 // (a) invalid non-staged params (e.g. stream="yes") and 429 rate limits do NOT
-//     destructively consume a single-use staged selection_id;
+//
+//	destructively consume a single-use staged selection_id;
+//
 // (b) plain-text staged payloads merge as []any (not []map[string]any) and pass
-//     validateEndpointPayload cleanly on /chat/completions;
+//
+//	validateEndpointPayload cleanly on /chat/completions;
+//
 // (c) {"text":"..."} staged payloads map cleanly into messages (chat) and input
-//     (responses) without failing validation with 422.
+//
+//	(responses) without failing validation with 422.
 func TestBugbot6_StagedPromptValidationOrderAndPayloadTyping(t *testing.T) {
 	t.Run("validation_and_rate_limit_do_not_consume_staged_prompt", func(t *testing.T) {
 		fx := newTestFixture(t, fixtureOpts{
@@ -2277,11 +2288,14 @@ func TestBugbot7_WireAppWiresRealAuditRecorderAndEmitsCrossTenantAuditRow(t *tes
 
 // TestBugbotRound2_StagedPromptStreamAndResponsesTextConfig verifies:
 // (a) a staged prompt payload carrying "stream": true (and even "stream_options": {"include_usage": false})
-//     re-evaluates isStream after merge, forcing stream_options.include_usage=true,
-//     SSE streaming passthrough, accurate billing, and streaming 409 idempotency on replay;
+//
+//	re-evaluates isStream after merge, forcing stream_options.include_usage=true,
+//	SSE streaming passthrough, accurate billing, and streaming 409 idempotency on replay;
+//
 // (b) a staged {"text": "..."} prompt on /responses maps into "input" WITHOUT
-//     overwriting or deleting caller-supplied Responses API "text" structured-output
-//     / verbosity configuration objects.
+//
+//	overwriting or deleting caller-supplied Responses API "text" structured-output
+//	/ verbosity configuration objects.
 func TestBugbotRound2_StagedPromptStreamAndResponsesTextConfig(t *testing.T) {
 	t.Run("staged_stream_true_forces_include_usage_and_stream_idempotency", func(t *testing.T) {
 		var (

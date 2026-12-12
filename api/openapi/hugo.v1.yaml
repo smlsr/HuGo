@@ -1433,6 +1433,10 @@ components:
             - cloud
             - profile
             - manual
+          x-enumNames:
+            - ModelSelectionModeCloud
+            - ModelSelectionModeProfile
+            - ModelSelectionModeManual
           description: Routing mode (`cloud`, `profile`, or `manual`).
         profile_id:
           type: string

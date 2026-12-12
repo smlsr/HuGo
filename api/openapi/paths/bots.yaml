@@ -37,13 +37,15 @@
         - companion
         - host_with_failover
         - local
+        - cloud
+        - hybrid
         x-enumNames:
         - ListBotsParamsPlacementHost
         - ListBotsParamsPlacementCompanion
         - ListBotsParamsPlacementHostWithFailover
         - ListBotsParamsPlacementLocal
-        - cloud
-        - hybrid
+        - ListBotsParamsPlacementCloud
+        - ListBotsParamsPlacementHybrid
     - name: approval_mode
       in: query
       required: false

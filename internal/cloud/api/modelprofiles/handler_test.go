@@ -964,7 +964,7 @@ func TestAC2_PolicyCRUDStrictestWinsAndCatalog(t *testing.T) {
 //     -> emits model.selection.resolved AsyncAPI event with ZERO prompt text
 //   - Step 2A POST /api/v1/bots/{botId}/conversations/{conversationId}/runs with ONLY {selection_id}
 //     -> consumes staged prompt without re-upload, persists Message + Run with CR-010 metadata,
-//        calls receipts.AttachRun, forwards to online bot (200) or queues offline (202 + X-Hugo-Command-Id)
+//     calls receipts.AttachRun, forwards to online bot (200) or queues offline (202 + X-Hugo-Command-Id)
 //   - Consumed selection replay -> 410 stage_already_consumed
 //   - Expired selection (clock advanced past TTL) -> 410 stage_expired
 //   - DELETE /api/v1/inference/selections/{selectionId} -> 204 + immediate eviction (subsequent Step 2A -> 410)
@@ -1063,10 +1063,10 @@ func TestAC3_F22TwoStepSelectStageConsumeExpiryAndEvict(t *testing.T) {
 
 	// 4. Expired selection_id -> 410 stage_expired!
 	recExpSel := env.do(owner, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/runs/select", map[string]any{
-		"conversation_id": convID,
-		"selection":       map[string]any{"mode": "cloud"},
-		"prompt_payload":  map[string]any{"text": "Expiring prompt"},
-		"stage_prompt":    true,
+		"conversation_id":   convID,
+		"selection":         map[string]any{"mode": "cloud"},
+		"prompt_payload":    map[string]any{"text": "Expiring prompt"},
+		"stage_prompt":      true,
 		"stage_ttl_seconds": 60,
 	}, nil)
 	if recExpSel.Code != http.StatusOK {
@@ -1139,10 +1139,10 @@ func TestAC3_F22TwoStepSelectStageConsumeExpiryAndEvict(t *testing.T) {
 
 	// 9. POST /api/v1/inference/select with Idempotency-Key replay (200) and body conflict (409).
 	infReq := map[string]any{
-		"bot_id":        atlasBotID,
-		"selection":     map[string]any{"mode": "cloud"},
-		"task_excerpt":  "Summarize changelog",
-		"stage_prompt":  false,
+		"bot_id":       atlasBotID,
+		"selection":    map[string]any{"mode": "cloud"},
+		"task_excerpt": "Summarize changelog",
+		"stage_prompt": false,
 	}
 	recInf1 := env.do(owner, http.MethodPost, "/api/v1/inference/select", infReq, map[string]string{
 		httpx.HeaderIdempotencyKey: "idem-inf-select-1",

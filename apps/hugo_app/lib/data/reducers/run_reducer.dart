@@ -849,6 +849,9 @@ class RunStreamState {
       case McpReconnectNeededEvent():
       case McpServerHealthEvent():
       case MemoryChangedEvent():
+      case ModelPolicyChangedEvent():
+      case ModelProfileChangedEvent():
+      case ModelSelectionResolvedEvent():
       case PluginInstalledEvent():
       case PluginRevokedEvent():
       case RoutineFiredEvent():

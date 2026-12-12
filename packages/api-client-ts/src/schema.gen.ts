@@ -8217,7 +8217,7 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
                 /** @description Optional exact-match filter on bot placement. */
-                placement?: "host" | "companion" | "host_with_failover" | "local";
+                placement?: "host" | "companion" | "host_with_failover" | "local" | "cloud" | "hybrid";
                 /** @description Optional exact-match filter on bot approval mode. */
                 approval_mode?: "ask" | "auto" | "full" | "safe" | "normal" | "ask_all" | "full_auto";
                 /** @description Optional exact-match filter on bot name. */
