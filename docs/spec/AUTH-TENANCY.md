@@ -46,6 +46,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 - The UI hides actions using `GET /api/v1/me/permissions`; the server always enforces.
 - `internal/authz/matrix` generates a test asserting every cell below for every role, allow and deny (AUTH-MATRIX-TEST).
 - Policy and grant changes are audited.
+- **Model selection governance (`CR-010`, `D-068`):** Casbin authorizes CRUD access to `model_profile` (`read`/`write`/`admin`) and `model_policy` (`read`/`admin`), where `member` may write only own `scope='user'` and `scope='bot'` profiles and `scope='account'` or `locked_by_org=true` mutations require `model_profile:admin`. Independently of role, every run selection passes `account_model_policies` evaluation (strictest-wins across account default, role override, and bot override): under `cloud_auto_only` (Auto Lockdown), both `hugo-cloud` and synced local `hugod` refuse any non-`cloud` mode, custom profile text, or `local:*` model with `403 model_policy_violation` and record an `audit_events` entry. Cross-tenant `profile_id`, `bot_id`, `conversation_id`, or `selection_id` references always return `404`.
 
 ### Role × object × action matrix
 
@@ -77,13 +78,13 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `computer` | `read` | allow | allow | allow | allow | deny | deny | listComputers, getComputer |
 | `computer` | `write` | allow | allow | allow | deny | deny | deny | createComputer, updateComputer, wakeComputer, sleepComputer |
 | `conversation` | `read` | allow | allow | allow | allow | allow | deny | listConversations, getConversation, listMessages |
-| `conversation` | `write` | allow | allow | allow | deny | deny | deny | createConversation, sendMessage |
+| `conversation` | `write` | allow | allow | allow | deny | deny | deny | createConversation, sendMessage, selectRunModel, createConversationRun |
 | `device` | `admin` | allow | allow | deny | deny | deny | deny | revokeDevice |
 | `device` | `read` | allow | allow | allow | allow | deny | deny | listDevices, getDevice |
 | `device` | `write` | allow | allow | allow | deny | deny | deny | approveDeviceLink |
 | `entitlement` | `read` | allow | allow | allow | allow | deny | deny | getEntitlements |
 | `event` | `read` | allow | allow | allow | allow | allow | deny | openEventStream |
-| `inference` | `use` | allow | allow | allow | deny | deny | deny | listInferenceModels, createChatCompletion, createResponse, createEmbedding |
+| `inference` | `use` | allow | allow | allow | deny | deny | deny | listInferenceModels, createChatCompletion, createResponse, createEmbedding, selectInferenceModel, evictStagedSelection |
 | `mcp_gateway` | `use` | allow | allow | allow | deny | deny | deny | mcpGateway |
 | `mcp_server` | `read` | allow | allow | allow | allow | deny | deny | listMcpServers, getMcpServer, listMcpTools |
 | `mcp_server` | `write` | allow | allow | allow | deny | deny | deny | createMcpServer, parseMcpPaste, updateMcpServer, deleteMcpServer, testMcpServer, putMcpToolPolicy, startMcpOAuth |
@@ -91,6 +92,11 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `member` | `read` | allow | allow | allow | allow | deny | deny | listMembers |
 | `memory` | `read` | allow | allow | allow | allow | deny | deny | listMemoryFiles, readMemoryFile, getSharedMemory |
 | `memory` | `write` | allow | allow | allow | deny | deny | deny | writeMemoryFile, undoMemoryChange, putSharedMemory |
+| `model_policy` | `admin` | allow | allow | deny | deny | deny | deny | putAccountModelPolicy, deleteAccountModelPolicyOverride |
+| `model_policy` | `read` | allow | allow | allow | allow | deny | deny | getAccountModelPolicy, getEffectiveModelPolicy |
+| `model_profile` | `admin` | allow | allow | deny | deny | deny | deny | createAccountModelProfile, updateLockedModelProfile, deleteLockedModelProfile |
+| `model_profile` | `read` | allow | allow | allow | allow | deny | deny | listModelProfiles, getModelProfile, listSelectableModels, testModelProfile |
+| `model_profile` | `write` | allow | allow | allow | deny | deny | deny | createModelProfile, updateModelProfile, deleteModelProfile |
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
 | `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan |
 | `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |

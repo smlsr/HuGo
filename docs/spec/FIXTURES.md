@@ -4,7 +4,7 @@ No test calls a live vendor. Doubles live in `hugo-fakes`; data under `fixtures/
 
 | Area | Path | Contents |
 | --- | --- | --- |
-| LLM scripts | `fixtures/data/llm/*.yaml` | `default` (chat), `one-tool-call`, `three-step-browser`, `approval-send`, `injection-follow` keyed by last user message hash; usage 12 in / 7 out; additive `xai.yaml` Grok catalog (`CAP-ENG-GROK`) |
+| LLM scripts | `fixtures/data/llm/*.yaml` | `default` (chat), `one-tool-call`, `three-step-browser`, `approval-send`, `injection-follow` keyed by last user message hash; usage 12 in / 7 out; additive `xai.yaml` Grok catalog (`CAP-ENG-GROK`) and `model_router.yaml` (`fake-router-fast`, `CAP-MDL-FAKES`, CR-010) |
 | xAI double | `/fake/xai` + `fixtures/data/engines/xai/` | deterministic xAI Grok HTTP double emitting `reasoning_content`, `prompt_tokens_details.cached_tokens`, `completion_tokens_details.reasoning_tokens`, 400 on `reasoning_effort` for `grok-4`, and `?error=401` / `?ratelimit=N` (`CAP-ENG-GROK`, CR-008) |
 | IdP | `fixtures/data/idp/users.yaml`, `tokens/` | one subject per persona with groups; recorded id_tokens: good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups |
 | MCP | `/fake/mcp` + `fixtures/data/mcp/pastes/` | tools `echo`, `create_note`, `send_note`, `big_result`; 20 paste samples |
@@ -91,3 +91,8 @@ Added under `cmd/hugo-fakes/` and `fixtures/data/` with zero live vendor calls:
 - `cmd/hugo-fakes/discovery/` (`/fake/discovery/directory.json`, `/fake/discovery/dns`, `/fake/discovery/wellknown/{domain}`): signed Cloud Known Directory feed, deterministic DNS `TXT`/`SRV` records (`_mcp.*`, `_poppy.*`, `_agent.*`), and `/.well-known/{mcp.json,agent.json,openapi.json}` + `Link: rel="mcp"` responses including SSRF/origin-mismatch negative test cases (`fixtures/data/discovery/*.json`, `CAP-MCP-DISCOVERY`).
 - `fixtures/data/mfa/`: RFC 6238 test vectors, fake Mail/SMS OTP fixture envelopes (allowed sender vs. spoofed sender vs. expired >120s), and sign-in takeover challenge pages (`CAP-MFA-BROKER`).
 - `fixtures/data/research/`: multi-source Gatherer web/MCP/doc snapshots containing both agreeing and contradicting claims for offline synthesis and citation verification (`CAP-RESEARCH-GATHERER`).
+
+## Fast Model Classifier fixture (`fixtures/data/llm/model_router.yaml`, `CAP-MDL-FAKES`, `CR-010`)
+
+- Served through `/fake/llm` under logical model `fake-router-fast` (and optional `/fake/router/classify` inspection helper mounted via append-only `cmd/hugo-fakes/wire.go`).
+- Deterministic classification scripts cover: adaptive reasoning effort (`"use NEON model adjusting thinking based on complexity"` → `cloud:google/gemini-4-neon` with `low`/`medium`/`high` effort), tiered complexity routing (`"use haiku for easy, neon for med-large, and opus for anything above"`), local BYOK preference (`local:anthropic/claude-opus-4-6` / `local:ollama/*`), and injectable negative cases (`?fault=inject_escalation` returning an out-of-policy model to prove server-side clamping, `?fault=timeout`, `?fault=malformed`, and `?fault=503` to exercise `fallback_heuristic`).

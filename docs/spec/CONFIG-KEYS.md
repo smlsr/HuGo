@@ -81,3 +81,14 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 | `HUGO_MFA_OTP_MAX_WINDOW_SEC` | Upper bound for opt-in scoped Mail/SMS OTP matcher lookback window | `120` | `CAP-MFA-BROKER` |
 | `HUGO_STORAGE_COMPANION_CAP_BYTES` | Default local cache cap for companion devices | `2147483648` (2 GiB) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_HOST_CAP_BYTES` | Default local cache cap for primary Desktop hosts | `10737418240` (10 GiB) | `CAP-STORAGE-CORE` |
+
+## Planned model selection & staging keys (`CR-010`, `D-065..D-069`)
+
+Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-SELECTOR` and `CAP-MDL-STAGE` land (kept separate from the Wave 0..7 baseline table above until wired):
+
+| Key | Default | Scope | Secret | Owner ticket |
+| --- | --- | --- | --- | --- |
+| `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no | `CAP-MDL-SELECTOR` |
+| `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no | `CAP-MDL-SELECTOR` |
+| `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no | `CAP-MDL-STAGE` |
+| `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no | `CAP-MDL-STAGE` |

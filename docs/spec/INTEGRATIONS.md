@@ -24,6 +24,9 @@
 | Billing provider | `Billing` | provider adapter (A-06) | — | recorder |
 | GitHub (skill import) | HTTP | `internal/skills/importer` | — | recorded HTTP |
 | Google Cloud Monitoring/Trace/Logging | OTel collector exporters | collector config | services keep serving when the collector is down | file exporter |
+| Fast Model Classifier ("JEV" / `hugo/router-fast` via Bifrost) | `ModelSelector` (over `InferenceUpstream`) | `internal/inference/selector` (`CAP-MDL-SELECTOR`, `CR-010`) | deterministic `fallback_heuristic` to permitted profile/org fallback model (never bypasses policy) | `/fake/llm` (`fake-router-fast`, `fixtures/data/llm/model_router.yaml`) |
+| Short-TTL Encrypted Prompt Staging Cache (Redis + KMS) | `StagedPromptStore` | `internal/inference/stage` (`CAP-MDL-STAGE`, `CR-010`) | `410 stage_expired` triggers one transparent client payload retry; local `local:*` choices skip prompt staging | in-memory `pkg/ports/modelselect/fake` + local Compose Redis |
+| Hybrid Cloud / Local BYOK Selection Orchestrator | `ModelSelector` + `ENG-CATALOG` `Driver` | `internal/engine/selection` (`CAP-MDL-RUNTIME`, `CR-010`) | manual `local:*` runs locally when synced policy allows; fails closed (`403`) under `cloud_auto_only` | `pkg/ports/modelselect/fake` + `pkg/ports/engine/fake` |
 
 ## Bifrost upstream adapter (`INFER-BIFROST`)
 
