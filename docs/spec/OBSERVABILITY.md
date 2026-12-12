@@ -46,6 +46,15 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.lease.takeovers` | counter | 1 | reason | failover dashboard |
 | `hugo.inference.tokens` | counter | 1 | model, direction (in/out) | inference dashboard |
 | `hugo.inference.cost_micros` | counter | 1 | model | inference dashboard |
+| `hugo.usage.events` | counter | 1 | kind (llm/router/embedding/multimodal/computer/browser/mcp/routine/storage), call_kind (turn/router/autoreview/computer_mode/upkeep/compaction/subagent/resource), hosted_by (hugo_cloud/byok/local/platform_included), provider, outcome (ok/error/cancelled/rate_limited/budget_exceeded/insufficient_credit/duplicate) | inference dashboard |
+| `hugo.usage.billed_cost_micros` | counter | 1 | kind, call_kind, provider, hosted_by (hugo_cloud) | inference dashboard |
+| `hugo.usage.estimated_cost_micros` | counter | 1 | kind, call_kind, provider, hosted_by (byok) | inference dashboard |
+| `hugo.usage.tokens` | counter | 1 | model, provider, call_kind, hosted_by (hugo_cloud/byok/local), token_kind (uncached_input/cache_read/cache_write/output/reasoning/embedding) | inference dashboard |
+| `hugo.usage.latency` | histogram | ms | kind, call_kind, provider, hosted_by (hugo_cloud/byok/local), outcome | inference dashboard |
+| `hugo.usage.runtime_seconds` | counter | s | kind (computer/browser/routine), provider, hosted_by (hugo_cloud/byok/local) | computers dashboard |
+| `hugo.usage.storage_bytes` | counter | By | op (upload/egress), provider, hosted_by (hugo_cloud/local) | overview |
+| `hugo.billing.budget.events` | counter | 1 | event (threshold/exceeded), hard_stop (true/false) | inference dashboard |
+| `hugo.billing.recon.drift_bps` | gauge | 1 | kind (llm/computer/browser) | inference dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -61,21 +70,9 @@ Promoted into `## Instrument catalog`, `internal/telemetry/instruments.go`, and 
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 
-## Planned CR-012 usage & billing instruments (`CAP-BIL-METER`, `INFER-CREDITS`)
+## CR-012 usage & billing telemetry (`CAP-BIL-METER`, `INFER-CREDITS`)
 
-Promoted into `## Instrument catalog`, `internal/telemetry/instruments.go`, and `deploy/terraform/modules/observability/dashboards.tf` (`hugo-inference`) when `CAP-BIL-METER` and `INFER-CREDITS` land (kept separate from the active table above so `internal/telemetry/catalog` parity stays 1:1 with shipped code until wired; **strictly zero entity IDs** in metric attributes — `account_id`, `bot_id`, `run_id`, and `user_id` belong in spans and structured `slog` logs only):
-
-| Name | Kind | Unit | Attributes (allowed values) | Feeds |
-| --- | --- | --- | --- | --- |
-| `hugo.usage.events` | counter | 1 | kind (llm/router/embedding/multimodal/computer/browser/mcp/routine/storage), call_kind (turn/router/autoreview/computer_mode/upkeep/compaction/subagent/resource), hosted_by (hugo_cloud/byok/local/platform_included), provider, outcome (ok/error/cancelled/rate_limited/budget_exceeded/insufficient_credit/duplicate) | inference dashboard |
-| `hugo.usage.billed_cost_micros` | counter | 1 | kind, call_kind, provider, hosted_by (hugo_cloud) | inference dashboard |
-| `hugo.usage.estimated_cost_micros` | counter | 1 | kind, call_kind, provider, hosted_by (byok) | inference dashboard |
-| `hugo.usage.tokens` | counter | 1 | model, provider, call_kind, hosted_by (hugo_cloud/byok/local), token_kind (uncached_input/cache_read/cache_write/output/reasoning/embedding) | inference dashboard |
-| `hugo.usage.latency` | histogram | ms | kind, call_kind, provider, hosted_by (hugo_cloud/byok/local), outcome | inference dashboard |
-| `hugo.usage.runtime_seconds` | counter | s | kind (computer/browser/routine), provider, hosted_by (hugo_cloud/byok/local) | computers dashboard |
-| `hugo.usage.storage_bytes` | counter | By | op (upload/egress), provider, hosted_by (hugo_cloud/local) | overview |
-| `hugo.billing.budget.events` | counter | 1 | event (threshold/exceeded), hard_stop (true/false) | inference dashboard |
-| `hugo.billing.recon.drift_bps` | gauge | 1 | kind (llm/computer/browser) | inference dashboard |
+All nine CR-012 usage and billing instruments (`hugo.usage.events`, `hugo.usage.billed_cost_micros`, `hugo.usage.estimated_cost_micros`, `hugo.usage.tokens`, `hugo.usage.latency`, `hugo.usage.runtime_seconds`, `hugo.usage.storage_bytes`, `hugo.billing.budget.events`, `hugo.billing.recon.drift_bps`) are promoted into `## Instrument catalog` above and wired in `internal/telemetry/instruments.go` and `internal/billing/meter` (**strictly zero entity IDs** in metric attributes — `account_id`, `bot_id`, `run_id`, and `user_id` belong in spans and structured `slog` logs only).
 
 Structured `slog` usage log event (`usage.recorded`, emitted in-process by `hugo-cloud` and `hugod` via `internal/billing/meter`): includes `ts`, `level`, `msg`, `service`, `version`, `commit`, `trace_id`, `span_id`, `account_id`, `bot_id`, `conversation_id`, `run_id`, `root_run_id`, `user_id`, `kind`, `call_kind`, `provider`, `model`, `model_ref`, `sku`, `hosted_by`, `input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `unit_kind`, `quantity`, `latency_ms`, `outcome`, `provider_cost_micros`, `billed_cost_micros`, `estimated_provider_cost_micros`, and `idempotency_key` — never prompt text, tool arguments, credentials, or email addresses.
 

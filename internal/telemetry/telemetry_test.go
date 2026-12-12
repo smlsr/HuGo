@@ -1074,6 +1074,15 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.LeaseTakeovers.Add(ctx, 1, attribute.String("reason", "expired"))
 		inst.InferenceTokens.Add(ctx, 512, attribute.String("model", "gemini"), attribute.String("direction", "in"))
 		inst.InferenceCostMicros.Add(ctx, 250, attribute.String("model", "gemini"))
+		inst.UsageEvents.Add(ctx, 1, attribute.String("kind", "llm"), attribute.String("call_kind", "turn"), attribute.String("hosted_by", "hugo_cloud"), attribute.String("provider", "openai"), attribute.String("outcome", "ok"))
+		inst.UsageBilledCostMicros.Add(ctx, 1200, attribute.String("kind", "llm"), attribute.String("call_kind", "turn"), attribute.String("provider", "openai"), attribute.String("hosted_by", "hugo_cloud"))
+		inst.UsageEstimatedCostMicros.Add(ctx, 800, attribute.String("kind", "llm"), attribute.String("call_kind", "turn"), attribute.String("provider", "anthropic"), attribute.String("hosted_by", "byok"))
+		inst.UsageTokens.Add(ctx, 400, attribute.String("model", "gpt-5"), attribute.String("provider", "openai"), attribute.String("call_kind", "turn"), attribute.String("hosted_by", "hugo_cloud"), attribute.String("token_kind", "uncached_input"))
+		inst.UsageLatency.Record(ctx, 215.5, attribute.String("kind", "llm"), attribute.String("call_kind", "turn"), attribute.String("provider", "openai"), attribute.String("hosted_by", "hugo_cloud"), attribute.String("outcome", "ok"))
+		inst.UsageRuntimeSeconds.Add(ctx, 60, attribute.String("kind", "computer"), attribute.String("provider", "fly"), attribute.String("hosted_by", "hugo_cloud"))
+		inst.UsageStorageBytes.Add(ctx, 4096, attribute.String("op", "upload"), attribute.String("provider", "gcs"), attribute.String("hosted_by", "hugo_cloud"))
+		inst.BillingBudgetEvents.Add(ctx, 1, attribute.String("event", "threshold"), attribute.Bool("hard_stop", false))
+		inst.BillingReconDriftBPS.Record(ctx, 12, attribute.String("kind", "llm"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

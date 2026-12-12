@@ -1,0 +1,455 @@
+{
+  "schema_version": 1,
+  "vectors": [
+    {
+      "name": "openai_inclusive_cached_reasoning_with_markup",
+      "record": {
+        "idempotency_key": "infer:up-openai-001",
+        "at": "2026-12-12T12:00:00Z",
+        "kind": "llm",
+        "call_kind": "turn",
+        "hosted_by": "hugo_cloud",
+        "provider": "openai",
+        "model": "gpt-5",
+        "model_ref": "cloud:openai/gpt-5",
+        "latency_ms": 420,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 100000,
+          "cache_read_tokens": 60000,
+          "output_tokens": 5000,
+          "reasoning_tokens": 2000,
+          "total_tokens": 105000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 100000,
+          "uncached_input_tokens": 40000,
+          "cache_read_tokens": 60000,
+          "cache_write_tokens": 0,
+          "output_tokens": 3000,
+          "reasoning_tokens": 2000,
+          "total_tokens": 105000
+        },
+        "provider_cost_micros": 165000,
+        "markup_micros": 16500,
+        "billed_cost_micros": 181500,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "anthropic_disjoint_cache_read_and_write_subagent",
+      "record": {
+        "idempotency_key": "infer:up-anthropic-001",
+        "at": "2026-12-12T12:01:00Z",
+        "kind": "llm",
+        "call_kind": "subagent",
+        "hosted_by": "hugo_cloud",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "model_ref": "cloud:anthropic/claude-sonnet-4-6",
+        "latency_ms": 810,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 20000,
+          "cache_read_tokens": 80000,
+          "cache_write_tokens": 10000,
+          "output_tokens": 4000,
+          "reasoning_tokens": 1000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 110000,
+          "uncached_input_tokens": 20000,
+          "cache_read_tokens": 80000,
+          "cache_write_tokens": 10000,
+          "output_tokens": 4000,
+          "reasoning_tokens": 1000,
+          "total_tokens": 115000
+        },
+        "provider_cost_micros": 196500,
+        "markup_micros": 0,
+        "billed_cost_micros": 196500,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "gemini_inclusive_separate_reasoning_rate_computer_mode",
+      "record": {
+        "idempotency_key": "infer:up-gemini-001",
+        "at": "2026-12-12T12:02:00Z",
+        "kind": "llm",
+        "call_kind": "computer_mode",
+        "hosted_by": "hugo_cloud",
+        "provider": "google",
+        "model": "gemini-4-neon",
+        "model_ref": "cloud:google/gemini-4-neon",
+        "latency_ms": 340,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 80000,
+          "cache_read_tokens": 40000,
+          "output_tokens": 2000,
+          "reasoning_tokens": 4000,
+          "total_tokens": 86000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 80000,
+          "uncached_input_tokens": 40000,
+          "cache_read_tokens": 40000,
+          "cache_write_tokens": 0,
+          "output_tokens": 2000,
+          "reasoning_tokens": 4000,
+          "total_tokens": 86000
+        },
+        "provider_cost_micros": 86500,
+        "markup_micros": 4325,
+        "billed_cost_micros": 90825,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "xai_grok_autoreview_call",
+      "record": {
+        "idempotency_key": "infer:up-xai-001",
+        "at": "2026-12-12T12:03:00Z",
+        "kind": "llm",
+        "call_kind": "autoreview",
+        "hosted_by": "hugo_cloud",
+        "provider": "xai",
+        "model": "grok-4",
+        "model_ref": "cloud:xai/grok-4",
+        "latency_ms": 290,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 20000,
+          "cache_read_tokens": 10000,
+          "output_tokens": 1000,
+          "reasoning_tokens": 1000,
+          "total_tokens": 22000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 20000,
+          "uncached_input_tokens": 10000,
+          "cache_read_tokens": 10000,
+          "cache_write_tokens": 0,
+          "output_tokens": 1000,
+          "reasoning_tokens": 1000,
+          "total_tokens": 22000
+        },
+        "provider_cost_micros": 67500,
+        "markup_micros": 0,
+        "billed_cost_micros": 67500,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "router_fast_classification",
+      "record": {
+        "idempotency_key": "router:01J0000000000000000000SEL1",
+        "at": "2026-12-12T12:04:00Z",
+        "kind": "router",
+        "call_kind": "router",
+        "hosted_by": "hugo_cloud",
+        "provider": "google",
+        "model": "hugo/router-fast",
+        "model_ref": "cloud:google/hugo/router-fast",
+        "latency_ms": 120,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 10000,
+          "cache_read_tokens": 4000,
+          "output_tokens": 500
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 10000,
+          "uncached_input_tokens": 6000,
+          "cache_read_tokens": 4000,
+          "cache_write_tokens": 0,
+          "output_tokens": 500,
+          "reasoning_tokens": 0,
+          "total_tokens": 10500
+        },
+        "provider_cost_micros": 900,
+        "markup_micros": 0,
+        "billed_cost_micros": 900,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "embedding_batch_cloud",
+      "record": {
+        "idempotency_key": "infer:up-embed-001",
+        "at": "2026-12-12T12:05:00Z",
+        "kind": "embedding",
+        "call_kind": "upkeep",
+        "hosted_by": "hugo_cloud",
+        "provider": "openai",
+        "model": "text-embedding-3-large",
+        "model_ref": "cloud:openai/text-embedding-3-large",
+        "latency_ms": 95,
+        "outcome": "ok",
+        "tokens": {
+          "embedding_tokens": 100000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 0,
+          "uncached_input_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 100000,
+          "embedding_tokens": 100000
+        },
+        "provider_cost_micros": 13000,
+        "markup_micros": 0,
+        "billed_cost_micros": 13000,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "multimodal_audio_and_images_cloud",
+      "record": {
+        "idempotency_key": "infer:up-multi-001",
+        "at": "2026-12-12T12:06:00Z",
+        "kind": "multimodal",
+        "call_kind": "compaction",
+        "hosted_by": "hugo_cloud",
+        "provider": "openai",
+        "model": "gpt-4o-audio-preview",
+        "model_ref": "cloud:openai/gpt-4o-audio-preview",
+        "latency_ms": 650,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 4000,
+          "output_tokens": 1000
+        },
+        "audio_input_seconds": 30,
+        "audio_output_seconds": 15,
+        "image_count": 2
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 4000,
+          "uncached_input_tokens": 4000,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 1000,
+          "reasoning_tokens": 0,
+          "total_tokens": 5000
+        },
+        "provider_cost_micros": 190000,
+        "markup_micros": 0,
+        "billed_cost_micros": 190000,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "byok_anthropic_zero_cloud_charge_with_reference_estimate",
+      "record": {
+        "idempotency_key": "local:dev1:run1:0:turn",
+        "at": "2026-12-12T12:07:00Z",
+        "kind": "llm",
+        "call_kind": "turn",
+        "hosted_by": "byok",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "model_ref": "local:anthropic/claude-sonnet-4-6",
+        "latency_ms": 510,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 10000,
+          "cache_read_tokens": 50000,
+          "cache_write_tokens": 0,
+          "output_tokens": 2000
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 60000,
+          "uncached_input_tokens": 10000,
+          "cache_read_tokens": 50000,
+          "cache_write_tokens": 0,
+          "output_tokens": 2000,
+          "reasoning_tokens": 0,
+          "total_tokens": 62000
+        },
+        "provider_cost_micros": 75000,
+        "markup_micros": 0,
+        "billed_cost_micros": 0,
+        "estimated_provider_cost_micros": 75000
+      }
+    },
+    {
+      "name": "local_ollama_zero_cost_unlisted_model",
+      "record": {
+        "idempotency_key": "local:dev1:run2:0:turn",
+        "at": "2026-12-12T12:08:00Z",
+        "kind": "llm",
+        "call_kind": "turn",
+        "hosted_by": "local",
+        "provider": "ollama",
+        "model": "qwen2.5-coder:7b",
+        "model_ref": "local:ollama/qwen2.5-coder:7b",
+        "latency_ms": 180,
+        "outcome": "ok",
+        "tokens": {
+          "input_tokens": 2000,
+          "output_tokens": 400
+        }
+      },
+      "expect": {
+        "tokens": {
+          "input_tokens": 2000,
+          "uncached_input_tokens": 2000,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 400,
+          "reasoning_tokens": 0,
+          "total_tokens": 2400
+        },
+        "provider_cost_micros": 0,
+        "markup_micros": 0,
+        "billed_cost_micros": 0,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "fly_cloud_computer_runtime_window",
+      "record": {
+        "idempotency_key": "compute:01J0000000000000000000CMP1:2026-12-12T12:00:00Z",
+        "at": "2026-12-12T12:10:00Z",
+        "kind": "computer",
+        "call_kind": "resource",
+        "hosted_by": "hugo_cloud",
+        "provider": "fly",
+        "sku": "compute:fly:standard",
+        "unit_kind": "second",
+        "seconds": 600,
+        "latency_ms": 0,
+        "outcome": "ok"
+      },
+      "expect": {
+        "provider_cost_micros": 18000,
+        "markup_micros": 0,
+        "billed_cost_micros": 18000,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "browserbase_cloud_platform_secret_session",
+      "record": {
+        "idempotency_key": "browser:01J0000000000000000000BRW1:close",
+        "at": "2026-12-12T12:11:00Z",
+        "kind": "browser",
+        "call_kind": "resource",
+        "hosted_by": "hugo_cloud",
+        "provider": "browserbase",
+        "sku": "browser:browserbase:session",
+        "unit_kind": "second",
+        "seconds": 120,
+        "outcome": "ok"
+      },
+      "expect": {
+        "provider_cost_micros": 4200,
+        "markup_micros": 0,
+        "billed_cost_micros": 4200,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "browserbase_byok_session_zero_cloud_charge",
+      "record": {
+        "idempotency_key": "browser:01J0000000000000000000BRW2:close",
+        "at": "2026-12-12T12:12:00Z",
+        "kind": "browser",
+        "call_kind": "resource",
+        "hosted_by": "byok",
+        "provider": "browserbase",
+        "sku": "browser:browserbase:session",
+        "unit_kind": "second",
+        "seconds": 120,
+        "outcome": "ok"
+      },
+      "expect": {
+        "provider_cost_micros": 4200,
+        "markup_micros": 0,
+        "billed_cost_micros": 0,
+        "estimated_provider_cost_micros": 4200
+      }
+    },
+    {
+      "name": "cloud_routine_dag_step_execution",
+      "record": {
+        "idempotency_key": "routine:fire-001:step-summarize",
+        "at": "2026-12-12T12:13:00Z",
+        "kind": "routine",
+        "call_kind": "resource",
+        "hosted_by": "hugo_cloud",
+        "provider": "hugo-cloud",
+        "sku": "routine:dag:step",
+        "unit_kind": "execution",
+        "quantity": 1,
+        "routine_run_id": "fire-001",
+        "outcome": "ok"
+      },
+      "expect": {
+        "provider_cost_micros": 500,
+        "markup_micros": 0,
+        "billed_cost_micros": 500,
+        "estimated_provider_cost_micros": 0
+      }
+    },
+    {
+      "name": "gcs_blob_egress_250mb",
+      "record": {
+        "idempotency_key": "storage:acct1:sha256abc:egress",
+        "at": "2026-12-12T12:14:00Z",
+        "kind": "storage",
+        "call_kind": "resource",
+        "hosted_by": "hugo_cloud",
+        "provider": "gcs",
+        "sku": "storage:gcs:egress",
+        "unit_kind": "gb_egress",
+        "bytes": 250000000,
+        "storage_op": "egress",
+        "outcome": "ok"
+      },
+      "expect": {
+        "provider_cost_micros": 30000,
+        "markup_micros": 0,
+        "billed_cost_micros": 30000,
+        "estimated_provider_cost_micros": 0
+      }
+    }
+  ],
+  "reconciliation_vectors": [
+    {
+      "name": "llm_within_1pct_pass",
+      "kind": "llm",
+      "ledger_micros": 1000000,
+      "provider_micros": 1005000,
+      "expect_drift_bps": 50,
+      "expect_within_tolerance": true
+    },
+    {
+      "name": "computer_exceeds_1pct_alert",
+      "kind": "computer",
+      "ledger_micros": 1000000,
+      "provider_micros": 1025000,
+      "expect_drift_bps": 244,
+      "expect_within_tolerance": false
+    }
+  ]
+}

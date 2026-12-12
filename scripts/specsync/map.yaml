@@ -444,3 +444,17 @@ rules:
       - "docs/spec/FIXTURES.md"
       - "docs/spec/FRONTEND.md"
       - "docs/technical/**"
+
+  - id: billing-meter
+    api: false
+    paths:
+      - "internal/billing/**"
+      - "fixtures/data/billing/**"
+    targets:
+      - "docs/spec/SCHEMA.md"
+      - "docs/spec/PORTS.md"
+      - "docs/spec/OBSERVABILITY.md"
+      - "docs/spec/FIXTURES.md"
+      - "docs/spec/DOMAIN-FLOWS.md"
+      - "docs/spec/SEED.md"
+      - "docs/technical/**"

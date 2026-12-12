@@ -206,6 +206,7 @@ func New(dialect Dialect, sqlDB *sql.DB, opts ...Option) (*Runner, error) {
 		providerOpts = []goose.ProviderOption{
 			goose.WithDisableGlobalRegistry(true),
 			goose.WithTableName(cfg.tableName),
+			goose.WithAllowOutofOrder(true),
 		}
 	)
 
