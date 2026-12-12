@@ -214,9 +214,8 @@ export async function clearPairedDevice(storage: ExtensionStorage): Promise<void
   await storage.remove(STORAGE_KEYS.pairedDevice);
 }
 
-export async function readPendingPairing(
+export async function readRawPendingPairing(
   sessionStorage: ExtensionStorage,
-  nowMs: number = Date.now(),
 ): Promise<PendingPairingRecord | undefined> {
   const record = await sessionStorage.get<PendingPairingRecord>(
     STORAGE_KEYS.pendingPairing,
@@ -228,6 +227,17 @@ export async function readPendingPairing(
     !record.public_key_base64 ||
     !record.private_key_pkcs8_base64
   ) {
+    return undefined;
+  }
+  return record;
+}
+
+export async function readPendingPairing(
+  sessionStorage: ExtensionStorage,
+  nowMs: number = Date.now(),
+): Promise<PendingPairingRecord | undefined> {
+  const record = await readRawPendingPairing(sessionStorage);
+  if (!record) {
     return undefined;
   }
   if (isTimestampExpired(record.start.expires_at, nowMs)) {

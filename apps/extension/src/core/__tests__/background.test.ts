@@ -9,6 +9,7 @@ import {
   readLastPairingOutcome,
   readPairedDevice,
   readPendingPairing,
+  readRawPendingPairing,
   registerBackgroundRuntime,
   writePairedDevice,
   type BackgroundChromeApi,
@@ -440,6 +441,227 @@ describe('EXT-SHELL background service worker runtime', () => {
       expect(persisted?.message).toContain('expired');
     } finally {
       handle.stop();
+    }
+  });
+
+  it('records expired in lastPairingOutcome when local clock passes expires_at instead of silently returning idle', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const fake = createFakeBackgroundChrome();
+    let nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+    let pollCalls = 0;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_local_exp',
+            user_code: 'EXP1-1234',
+            verification_url: 'https://hugo.localtest.me/link?code=EXP1-1234',
+            expires_at: '2026-12-12T12:10:00.000Z',
+            expires_in: 600,
+            interval_seconds: 60,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        pollCalls += 1;
+        return new Response(
+          JSON.stringify({ status: 'pending', interval_seconds: 60 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      now: () => nowMs,
+    });
+
+    const handle = registerBackgroundRuntime({
+      connection,
+      pairing,
+      chromeApi: fake.chromeApi,
+    });
+    try {
+      await flushMicrotasks();
+
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const firstResult = await handle.pollPendingNow();
+      expect(firstResult.kind).toBe('outcome');
+      expect((await readLastPairingOutcome(sessionStorage))?.status).toBe(
+        'pending',
+      );
+      expect(pollCalls).toBe(1);
+
+      // Advance local clock past expires_at; next poll must detect local expiry,
+      // clear pendingPairing, overwrite prior pending outcome with expired, and avoid HTTP poll.
+      nowMs = Date.parse('2026-12-12T12:11:00.000Z');
+      const expiredResult = await handle.pollPendingNow();
+      expect(expiredResult.kind).toBe('outcome');
+      if (expiredResult.kind === 'outcome') {
+        expect(expiredResult.deviceCode).toBe('dlink_local_exp');
+        expect(expiredResult.outcome.kind).toBe('expired');
+      }
+      expect(pollCalls).toBe(1);
+      expect(await readRawPendingPairing(sessionStorage)).toBeUndefined();
+
+      const persisted = await readLastPairingOutcome(sessionStorage);
+      expect(persisted?.device_code).toBe('dlink_local_exp');
+      expect(persisted?.status).toBe('expired');
+      expect(persisted?.message).toBe(
+        'Pairing code expired. Request a new code to continue.',
+      );
+    } finally {
+      handle.stop();
+    }
+  });
+
+  it('never overwrites cancelled or unpaired state or schedules retry timers when an in-flight poll finishes after cancelPairing/unpair', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const fake = createFakeBackgroundChrome();
+
+    let startSeq = 0;
+    let pollCalls = 0;
+    let releasePoll: ((res: Response) => void) | undefined;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        startSeq += 1;
+        return new Response(
+          JSON.stringify({
+            device_code: `dlink_cancel_${startSeq}`,
+            user_code: `CNL${startSeq}-5678`,
+            verification_url: `https://hugo.localtest.me/link?code=CNL${startSeq}-5678`,
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        pollCalls += 1;
+        return new Promise<Response>((resolve) => {
+          releasePoll = resolve;
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+    });
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const handle = registerBackgroundRuntime({
+      connection,
+      pairing,
+      chromeApi: fake.chromeApi,
+      minPollIntervalMs: 50,
+    });
+    try {
+      await flushMicrotasks();
+
+      // Case 1: cancelPairing() while non-terminal `pending` poll is in flight.
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const pending1 = await readPendingPairing(sessionStorage);
+      fake.emitStorageChange(
+        { [STORAGE_KEYS.pendingPairing]: { newValue: pending1 } },
+        'session',
+      );
+      await vi.waitFor(() => {
+        expect(releasePoll).toBeDefined();
+      });
+
+      const timersBeforeCancel = setTimeoutSpy.mock.calls.length;
+      await pairing.cancelPairing();
+      fake.emitStorageChange(
+        {
+          [STORAGE_KEYS.pendingPairing]: {
+            oldValue: pending1,
+            newValue: undefined,
+          },
+        },
+        'session',
+      );
+
+      releasePoll!(
+        new Response(
+          JSON.stringify({ status: 'pending', interval_seconds: 1 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await flushMicrotasks();
+
+      expect(await readLastPairingOutcome(sessionStorage)).toBeUndefined();
+      expect(await readRawPendingPairing(sessionStorage)).toBeUndefined();
+      expect(setTimeoutSpy.mock.calls.length).toBe(timersBeforeCancel);
+      expect(pollCalls).toBe(1);
+
+      // Case 2: unpair() while terminal `linked` poll is in flight must not write pairedDevice or outcome.
+      releasePoll = undefined;
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const pending2 = await readPendingPairing(sessionStorage);
+      fake.emitStorageChange(
+        { [STORAGE_KEYS.pendingPairing]: { newValue: pending2 } },
+        'session',
+      );
+      await vi.waitFor(() => {
+        expect(releasePoll).toBeDefined();
+      });
+
+      await pairing.unpair();
+      fake.emitStorageChange(
+        {
+          [STORAGE_KEYS.pendingPairing]: {
+            oldValue: pending2,
+            newValue: undefined,
+          },
+        },
+        'session',
+      );
+
+      releasePoll!(
+        new Response(
+          JSON.stringify({
+            status: 'linked',
+            device_id: 'dev_stale_after_unpair',
+            account_id: 'acc_acme',
+            credential: 'stale_jwt',
+            token_type: 'Bearer',
+            expires_at: '2099-01-01T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await flushMicrotasks();
+
+      expect(await readLastPairingOutcome(sessionStorage)).toBeUndefined();
+      expect(await readPairedDevice(storage)).toBeUndefined();
+      expect(fake.badgeHistory.at(-1)).toBe('PAIR');
+    } finally {
+      handle.stop();
+      setTimeoutSpy.mockRestore();
     }
   });
 });

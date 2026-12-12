@@ -1,6 +1,10 @@
 import type { ExtensionConnection } from './connection.ts';
 import type { ExtensionPairingClient, PairingPollOutcome } from './pair.ts';
-import { STORAGE_KEYS, type LastPairingOutcomeRecord } from './storage.ts';
+import {
+  STORAGE_KEYS,
+  readRawPendingPairing,
+  type LastPairingOutcomeRecord,
+} from './storage.ts';
 
 export interface BadgeActionApi {
   setBadgeText(details: { text: string }): void | Promise<void>;
@@ -117,6 +121,7 @@ export function registerBackgroundRuntime(options: {
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let inFlightPromise: Promise<PollPairingResult> | null = null;
   let inFlightDeviceCode: string | null = null;
+  let inFlightCancelled = false;
   let rescheduleNeeded = false;
   let pendingReplacementDeviceCode: string | null = null;
 
@@ -137,14 +142,50 @@ export function registerBackgroundRuntime(options: {
       return inFlightPromise;
     }
     inFlightDeviceCode = expectedDeviceCode ?? null;
+    inFlightCancelled = false;
     clearPollTimer();
 
     const runPoll = async (): Promise<PollPairingResult> => {
       try {
-        const session = await pairing.resumePairing();
-        if (!session || disposed) {
+        const inspected = await pairing.inspectPendingPairing();
+        if (disposed) {
           return { kind: 'idle' };
         }
+        switch (inspected.kind) {
+          case 'none':
+            return { kind: 'idle' };
+          case 'expired': {
+            const replacedByNewer =
+              rescheduleNeeded &&
+              pendingReplacementDeviceCode !== null &&
+              pendingReplacementDeviceCode !== inspected.deviceCode;
+            if (replacedByNewer) {
+              return { kind: 'idle' };
+            }
+            const outcomeRecord: LastPairingOutcomeRecord = {
+              device_code: inspected.deviceCode,
+              status: 'expired',
+              message: formatPairingOutcomeMessage(inspected.outcome),
+              at: new Date(pairing.getNow()).toISOString(),
+            };
+            await pairing.writeLastPairingOutcome(outcomeRecord);
+            return {
+              kind: 'outcome',
+              deviceCode: inspected.deviceCode,
+              outcome: inspected.outcome,
+            };
+          }
+          case 'active':
+            break;
+          default: {
+            const exhaustive: never = inspected;
+            throw new Error(
+              `Unhandled pending pairing inspection: ${String(exhaustive)}`,
+            );
+          }
+        }
+
+        const session = inspected.session;
         inFlightDeviceCode = session.start.device_code;
         if (
           rescheduleNeeded &&
@@ -153,28 +194,47 @@ export function registerBackgroundRuntime(options: {
           rescheduleNeeded = false;
           pendingReplacementDeviceCode = null;
         }
+
         const outcome = await pairing.pollPairing(session);
         const replacedByNewer =
           rescheduleNeeded &&
           pendingReplacementDeviceCode !== null &&
           pendingReplacementDeviceCode !== session.start.device_code;
 
-        if (!disposed && !replacedByNewer) {
-          const outcomeRecord: LastPairingOutcomeRecord = {
-            device_code: session.start.device_code,
-            status: outcome.kind,
-            message: formatPairingOutcomeMessage(outcome),
-            at: new Date().toISOString(),
-            ...(outcome.kind === 'pending'
-              ? { interval_seconds: outcome.intervalSeconds }
-              : {}),
-          };
-          await pairing.writeLastPairingOutcome(outcomeRecord);
+        if (disposed || outcome.stale || replacedByNewer) {
+          return { kind: 'idle' };
         }
+
+        if (
+          outcome.kind === 'pending' ||
+          outcome.kind === 'offline' ||
+          outcome.kind === 'error'
+        ) {
+          const currentPending = await readRawPendingPairing(
+            pairing.getSessionStorage(),
+          );
+          if (
+            inFlightCancelled ||
+            currentPending?.start.device_code !== session.start.device_code
+          ) {
+            return { kind: 'idle' };
+          }
+        }
+
+        const outcomeRecord: LastPairingOutcomeRecord = {
+          device_code: session.start.device_code,
+          status: outcome.kind,
+          message: formatPairingOutcomeMessage(outcome),
+          at: new Date(pairing.getNow()).toISOString(),
+          ...(outcome.kind === 'pending'
+            ? { interval_seconds: outcome.intervalSeconds }
+            : {}),
+        };
+        await pairing.writeLastPairingOutcome(outcomeRecord);
 
         switch (outcome.kind) {
           case 'pending': {
-            if (!disposed && !rescheduleNeeded) {
+            if (!disposed && !rescheduleNeeded && !inFlightCancelled) {
               const delayMs = Math.max(
                 minPollIntervalMs,
                 (outcome.intervalSeconds || 5) * 1000,
@@ -190,7 +250,7 @@ export function registerBackgroundRuntime(options: {
             break;
           }
           case 'offline': {
-            if (!disposed && !rescheduleNeeded) {
+            if (!disposed && !rescheduleNeeded && !inFlightCancelled) {
               const delayMs = Math.max(
                 minPollIntervalMs,
                 (session.start.interval_seconds || 5) * 1000,
@@ -218,6 +278,7 @@ export function registerBackgroundRuntime(options: {
       } finally {
         inFlightPromise = null;
         inFlightDeviceCode = null;
+        inFlightCancelled = false;
         if (!disposed && rescheduleNeeded) {
           const nextDeviceCode = pendingReplacementDeviceCode ?? undefined;
           rescheduleNeeded = false;
@@ -266,6 +327,7 @@ export function registerBackgroundRuntime(options: {
           if (newDeviceCode !== inFlightDeviceCode) {
             rescheduleNeeded = true;
             pendingReplacementDeviceCode = newDeviceCode;
+            inFlightCancelled = false;
           }
         } else {
           void pollPendingNow(newDeviceCode);
@@ -273,6 +335,9 @@ export function registerBackgroundRuntime(options: {
       } else {
         rescheduleNeeded = false;
         pendingReplacementDeviceCode = null;
+        if (inFlightPromise) {
+          inFlightCancelled = true;
+        }
         clearPollTimer();
       }
     }

@@ -58,6 +58,7 @@ export {
   type PairingCrypto,
   type PairingKeyPair,
   type PairingPollOutcome,
+  type PendingPairingInspection,
 } from './pair.ts';
 export {
   ChromeOriginPermissionManager,
@@ -91,6 +92,7 @@ export {
   readLastPairingOutcome,
   readPairedDevice,
   readPendingPairing,
+  readRawPendingPairing,
   writeCloudBaseUrl,
   writeLastPairingOutcome,
   writePairedDevice,
