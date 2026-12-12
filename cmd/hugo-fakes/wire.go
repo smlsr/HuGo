@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/mcp"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/modelrouter"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/providers"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/sink"
 )
@@ -20,7 +21,11 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 	if err != nil {
 		return err
 	}
-	mountFake(mux, "llm", llmHandler)
+	routerHandler, err := modelrouter.NewHandlerFromDir(fixturesDir)
+	if err != nil {
+		return err
+	}
+	mountFake(mux, "llm", routerHandler.WrapLLM(llmHandler))
 
 	idpHandler, err := idp.NewHandlerFromDir(fixturesDir)
 	if err != nil {
@@ -35,5 +40,6 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 	mountFakeWellKnown(mux, "mcp", mcpHandler)
 	mountFake(mux, "sink", sink.NewHandler())
 	mountFake(mux, "browser-mcp", browsermcp.NewHandlerWithConfig(browsermcp.Config{MountPrefix: "/fake/browser-mcp"}))
+	mountFake(mux, "router", routerHandler)
 	return nil
 }

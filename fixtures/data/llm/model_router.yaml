@@ -1,0 +1,116 @@
+# Deterministic fast model classifier fixtures for logical model `fake-router-fast`
+# (CR-010, CAP-MDL-FAKES, D-066; docs/spec/FIXTURES.md).
+# Shared by pkg/ports/engine/fake, cmd/hugo-fakes/llm, and cmd/hugo-fakes/modelrouter.
+models:
+  - id: fake-router-fast
+    display_name: Fake Router Fast
+    vision: false
+    tool_calls: false
+    context_window: 32768
+    input_per_mtok: 0.05
+    output_per_mtok: 0.15
+
+scripts:
+  # 1. Adaptive reasoning effort ("use NEON model adjusting thinking based on complexity")
+  - name: router-adaptive-neon-low
+    match:
+      prompt: "profile: use NEON model adjusting thinking based on complexity\ntask: What is the capital of France?"
+    steps:
+      - text: '{"target":"cloud:google/gemini-4-neon","reasoning_effort":"low","complexity":"easy","rationale_short":"Simple factual lookup routed to NEON with low thinking effort."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-adaptive-neon-medium
+    match:
+      prompt: "profile: use NEON model adjusting thinking based on complexity\ntask: Refactor this Go HTTP handler to add structured validation and table-driven tests."
+    steps:
+      - text: '{"target":"cloud:google/gemini-4-neon","reasoning_effort":"medium","complexity":"medium","rationale_short":"Moderate engineering task routed to NEON with medium thinking effort."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-adaptive-neon-high
+    match:
+      prompt: "profile: use NEON model adjusting thinking based on complexity\ntask: Design a lock-free distributed consensus protocol with formal liveness invariants and failure-mode proofs."
+    steps:
+      - text: '{"target":"cloud:google/gemini-4-neon","reasoning_effort":"high","complexity":"expert","rationale_short":"Deep architectural reasoning task routed to NEON with high thinking effort."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  # 2. Tiered complexity ("use haiku for easy, neon for med-large, and opus for anything above")
+  - name: router-tiered-easy
+    match:
+      prompt: "profile: use haiku for easy, neon for med-large, and opus for anything above\ntask: Summarize these three bullet points."
+    steps:
+      - text: '{"target":"cloud:anthropic/claude-haiku-4-5","reasoning_effort":"low","complexity":"easy","rationale_short":"Easy summarization task routed to Haiku tier."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-tiered-medium
+    match:
+      prompt: "profile: use haiku for easy, neon for med-large, and opus for anything above\ntask: Implement an idempotent Redis Lua compare-and-delete staging cache with unit tests."
+    steps:
+      - text: '{"target":"cloud:google/gemini-4-neon","reasoning_effort":"medium","complexity":"medium","rationale_short":"Medium-large implementation task routed to NEON tier."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-tiered-expert
+    match:
+      prompt: "profile: use haiku for easy, neon for med-large, and opus for anything above\ntask: Audit our multi-tenant KMS envelope encryption and Casbin RLS isolation architecture for subtle bypass vectors."
+    steps:
+      - text: '{"target":"cloud:anthropic/claude-opus-4-6","reasoning_effort":"high","complexity":"expert","rationale_short":"High-complexity security architecture audit routed to Opus tier."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  # 3. Local BYOK / local engine preference
+  - name: router-local-byok-opus
+    match:
+      prompt: "profile: prefer local:anthropic/claude-opus-4-6 for architecture and code reviews, haiku for quick lookups\ntask: Review this pull request for race conditions and tenant isolation leaks."
+    steps:
+      - text: '{"target":"local:anthropic/claude-opus-4-6","reasoning_effort":"high","complexity":"hard","rationale_short":"Code review matches local BYOK Opus preference."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-local-ollama-coder
+    match:
+      prompt: "profile: use local:ollama/qwen3-coder:32b for offline coding tasks\ntask: Write a Go benchmark comparing sync.Map and RWMutex map."
+    steps:
+      - text: '{"target":"local:ollama/qwen3-coder:32b","reasoning_effort":"medium","complexity":"medium","rationale_short":"Offline coding task routed to local Ollama Qwen3 Coder."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  # 4. CLOUD auto classification
+  - name: router-cloud-auto-easy
+    match:
+      prompt: "mode: cloud\ntask: Format this date string as RFC3339."
+    steps:
+      - text: '{"target":"cloud:hugo/fast","reasoning_effort":"low","complexity":"easy","rationale_short":"Routine cloud auto request routed to cloud:hugo/fast."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
+
+  - name: router-cloud-auto-complex
+    match:
+      prompt: "mode: cloud\ntask: Diagnose a production distributed deadlock across Postgres advisory locks and Redis streams."
+    steps:
+      - text: '{"target":"cloud:hugo/smart","reasoning_effort":"high","complexity":"expert","rationale_short":"Complex cloud auto diagnosis routed to cloud:hugo/smart."}'
+        stop_reason: end_turn
+        usage:
+          input_tokens: 12
+          output_tokens: 7
