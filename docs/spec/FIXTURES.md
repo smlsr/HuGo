@@ -107,3 +107,10 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
 - `image_turn.json` — vision turn validating inline base64 and URL image content-block mapping alongside system prompts and untrusted content markers.
 - `auth_error.json` — JSON-RPC authentication refusal (`-32001` / `auth_required`) mapped to `engine.ErrAuth`.
 - `rate_limit_error.json` — JSON-RPC rate-limit refusal (`-32029` / `rate_limited`, `retryAfterMs`) mapped to `*engine.RateLimitError`.
+
+## Usage metering & costing fixtures (`fixtures/data/billing/`, `CAP-BIL-METER`, `CR-012`)
+
+- Deterministic offline test vectors (zero live vendor calls) exercised by `internal/billing/meter` and `INFER-CREDITS` tests:
+  - Granular LLM usage (`input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `latency_ms`, `outcome`) across both inclusive-input (OpenAI/Gemini/xAI) and disjoint-bucket (Anthropic) providers, covering all `call_kind` values (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`), embedding tokens, multimodal audio/image units, and `hugo/router-fast` router calls under `hosted_by = hugo_cloud` (verifying per-bucket integer micro-dollar pricing so cached input is never double-charged at uncached rates + `markup_bps` + idempotent replay on duplicate `(account_id, idempotency_key)`).
+  - Local BYOK and Ollama/vLLM runs under `hosted_by = byok` and `hosted_by = local` asserting `billed_cost_micros = 0` and zero `credit_balances` debit while recording `estimated_provider_cost_micros` for BYOK.
+  - Fly/E2B compute runtime windows (`seconds`), Browserbase/Kernel cloud stealth vs. BYOK browser sessions, cloud routine DAG steps, GCS blob storage/egress bytes, monthly `usage_budgets` threshold + `402 budget_exceeded` hard-stop cases, and multi-kind nightly reconciliation drift (`<= 1%` pass vs. `> 1%` alert).

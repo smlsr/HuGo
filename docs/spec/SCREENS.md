@@ -52,13 +52,14 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT, UIF-FL-CHAT (Flutter composer model selector slot)
 - Job: Talk to a bot with streaming text, tool-activity rows, inline model selection (`CLOUD` / `PROFILE` / `MANUAL` `cloud:*` & `local:*`) and inline cards.
-- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`
+- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`, `getRunUsage`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `composer-send` | posts the message (via 1-RTT or F22 two-step `selectRunModel` → `selection_id` / local BYOK) and shows a streaming reply with resolved model label |
 | `run-cancel` | stops the run |
+| `run-usage-receipt` | expands per-run cost & token/runtime receipt showing Cloud-billed (`billed_cost_micros`) vs BYOK/Local (`$0` cloud charge) breakdown (`CR-012`) |
 | `activity-row` | expands tool detail |
 | `conv-new` | starts a new conversation |
 | `attach-file` | uploads and attaches |
@@ -270,7 +271,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
 - Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
-- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listApiKeys`, `createApiKey`, `revokeApiKey`
+- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -349,14 +350,18 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S23 Billing and usage
 
 - Route: `/portal/billing` · Clients: W · Tickets: WEB-BILLING
-- Job: Balance, usage by model and day, invoices, buy credit.
-- Binds to: `getBalance`, `listUsage`, `createCheckout`, `listInvoices`
+- Job: Balance, Cloud-billed vs. BYOK/Local usage split (`hosted_by` / `billing_mode` filter, `$0` cloud charge on BYOK/local with optional estimated provider cost), full token breakdown (uncached input, cached input hits, cache writes, output, reasoning, total tokens), breakdowns by Model/SKU, Call Kind (`turn`/`router`/`autoreview`/`computer_mode`/`upkeep`/`compaction`/`subagent`), Capability (`kind`), Bot, and Run, monthly spend budget & alert thresholds, CSV/JSON export, invoices, and credit top-up (`CR-012`, `D-071`..`D-074`).
+- Binds to: `getBalance`, `listUsage`, `getUsageSummary`, `exportUsage`, `getBillingBudget`, `putBillingBudget`, `listPriceList`, `createCheckout`, `listInvoices`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `billing-buy` | opens checkout |
-| `usage-range` | usage table updates |
+| `usage-range` | usage table and summary cards update for the selected window |
+| `billing-scope-filter` | switches view between `All`, `HuGo Cloud (Billed)`, and `BYOK / Local ($0 Cloud)` |
+| `usage-group-by` | switches grouped breakdown between `Model / SKU`, `Call Kind`, `Capability`, `Bot`, `Run`, and `Day` |
+| `usage-export` | downloads filtered usage ledger as CSV or JSON |
+| `budget-save` | saves monthly `hugo_cloud` spend limit, alert threshold %, and optional hard-stop toggle (hidden/disabled without `billing:admin`) |
 | `invoice-open` | invoice opens |
 
 ## S24 Plan and limits
@@ -425,14 +430,15 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S29 Operator console
 
 - Route: `/operator` · Clients: W · Tickets: WEB-OPERATOR
-- Job: Fleet detail, plans and per-account entitlement overrides (platform operators).
-- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`
+- Job: Fleet detail, plans, per-account entitlement overrides, and versioned SKU rate-card (`price_list`) management (`CR-012`, `D-071`, `D-074`) (platform operators).
+- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`, `listPriceList`, `putPriceListEntry`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
 | `plan-save` | plan saved |
 | `override-save` | override listed with reason |
+| `sku-price-save` | new versioned `price_list` effective window saved without rewriting historical ledger rows |
 
 ## S30 Link a device
 

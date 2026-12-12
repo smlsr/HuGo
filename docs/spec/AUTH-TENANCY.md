@@ -47,6 +47,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 - `internal/authz/matrix` (`go generate ./internal/authz/matrix/...` via `gen.go` -> `matrix_gen_test.go`) parses every Role × object × action matrix table on this page (main table, CR-003 extensions, and §8 CR-009 extensions) and asserts every cell for all six canonical roles, cross-tenant domain isolation, and zero unmapped `p` rows in `config/casbin/policy.csv` against `config/casbin/model.conf` (AUTH-MATRIX-TEST).
 - Policy and grant changes are audited.
 - **Model selection governance (`CR-010`, `D-068`):** Casbin authorizes CRUD access to `model_profile` (`read`/`write`/`admin`) and `model_policy` (`read`/`admin`), where `member` may write only own `scope='user'` and `scope='bot'` profiles and `scope='account'` or `locked_by_org=true` mutations require `model_profile:admin`. Independently of role, every run selection passes `account_model_policies` evaluation (strictest-wins across account default, role override, and bot override): under `cloud_auto_only` (Auto Lockdown), both `hugo-cloud` and synced local `hugod` refuse any non-`cloud` mode, custom profile text, or `local:*` model with `403 model_policy_violation` and record an `audit_events` entry. Cross-tenant `profile_id`, `bot_id`, `conversation_id`, or `selection_id` references always return `404`.
+- **Usage metering & billing access (`CR-012`, `D-074`):** All CR-012 usage summary, export, budget, per-run receipt, and rate-card endpoints reuse existing Casbin `(obj, act)` pairs (`billing:read`, `billing:admin`, `run:read`, `platform:admin`), keeping `config/casbin/policy.csv` unchanged. Every usage query is scoped strictly by `ports.RequireAccount(ctx)`; cross-tenant `runId` or `botId` filters return `404` (never leaking another tenant's spend or existence), and callers lacking `billing:read`/`billing:admin` receive `403 forbidden`.
 
 ### Role × object × action matrix
 
@@ -58,8 +59,8 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `approval` | `answer` | allow | allow | allow | deny | allow | deny | answerApproval |
 | `approval` | `read` | allow | allow | allow | allow | allow | deny | listApprovals, getApproval |
 | `audit` | `read` | allow | allow | deny | deny | deny | deny | listAuditEvents, exportAuditEvents |
-| `billing` | `admin` | allow | allow | deny | deny | deny | deny | createCheckout |
-| `billing` | `read` | allow | allow | deny | deny | deny | deny | getBalance, listUsage, listInvoices |
+| `billing` | `admin` | allow | allow | deny | deny | deny | deny | createCheckout, putBillingBudget (CR-012) |
+| `billing` | `read` | allow | allow | deny | deny | deny | deny | getBalance, listUsage, listInvoices, getUsageSummary, exportUsage, getBillingBudget, listPriceList (CR-012) |
 | `blob` | `read` | allow | allow | allow | allow | deny | deny | getBlob |
 | `blob` | `write` | allow | allow | allow | deny | deny | deny | createBlobUpload |
 | `bot` | `admin` | allow | allow | deny | deny | deny | deny | deleteBot |
@@ -98,7 +99,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `model_profile` | `read` | allow | allow | allow | allow | deny | deny | listModelProfiles, getModelProfile, listSelectableModels, testModelProfile |
 | `model_profile` | `write` | allow | allow | allow | deny | deny | deny | createModelProfile, updateModelProfile, deleteModelProfile |
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
-| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan |
+| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan, putPriceListEntry (CR-012) |
 | `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
 | `plugin` | `admin` | allow | allow | deny | deny | deny | deny | installPlugin, updatePlugin, uninstallPlugin |
 | `plugin` | `read` | allow | allow | allow | allow | deny | deny | listInstalledPlugins, getInstalledPlugin |
@@ -109,7 +110,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `registry` | `write` | allow | allow | allow | deny | deny | deny | publishPlugin |
 | `routine` | `read` | allow | allow | allow | allow | deny | deny | listRoutines, getRoutine, listRoutineRuns, getRoutineWebhook |
 | `routine` | `write` | allow | allow | allow | deny | deny | deny | createRoutine, updateRoutine, deleteRoutine, runRoutineNow, rotateRoutineWebhook |
-| `run` | `read` | allow | allow | allow | allow | deny | deny | getRun, streamRunEvents |
+| `run` | `read` | allow | allow | allow | allow | deny | deny | getRun, streamRunEvents, getRunUsage (CR-012) |
 | `run` | `write` | allow | allow | allow | deny | deny | deny | cancelRun |
 | `scim` | `admin` | allow | deny | deny | deny | deny | deny | scimListUsers, scimCreateUser, scimGetUser, scimPatchUser, scimDeleteUser, scimListGroups, scimCreateGroup, scimPatchGroup, scimDeleteGroup |
 | `self` | `read` | allow | allow | allow | allow | allow | deny | getMe, getMyPermissions |

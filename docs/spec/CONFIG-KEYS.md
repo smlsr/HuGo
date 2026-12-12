@@ -92,3 +92,13 @@ Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-
 | `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no | `CAP-MDL-SELECTOR` |
 | `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no | `CAP-MDL-STAGE` |
 | `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no | `CAP-MDL-STAGE` |
+
+## Planned usage metering & budget keys (`CR-012`, `D-070`..`D-073`)
+
+Non-secret configuration keys added to `config/local.env.example` when `CAP-BIL-METER` and `INFER-CREDITS` land (all execution runs in-process inside `hugo-cloud` and `hugod` — no new service or port keys):
+
+| Key | Default | Scope | Secret | Owner ticket |
+| --- | --- | --- | --- | --- |
+| `billing.default_markup_bps` (`BILLING_DEFAULT_MARKUP_BPS`) | `0` | cloud | no | `CAP-BIL-METER` |
+| `billing.compute_heartbeat_sec` (`BILLING_COMPUTE_HEARTBEAT_SEC`) | `60` | cloud | no | `SYNC-INGEST` |
+| `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` |
