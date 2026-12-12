@@ -44,6 +44,8 @@ Heartbeat agents (second section, not probed): every linked device (`hugod` on h
 
 **`hugo-cloud` processes (`INF-CLOUD-SKELETON`):** `cmd/hugo-cloud` runs all four cloud roles (`hugo-cloud-api`, `hugo-cloud-hub`, `hugo-cloud-scheduler`, `hugo-cloud-worker`) from the single stamped binary built via `deploy/docker/go.Dockerfile` (`BIN=hugo-cloud`, strict 5-part `VERSION` assert and OCI labels). Every role serves `GET`/`HEAD /healthz` via `buildinfo.Handler("hugo-cloud-<role>")` (`X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store`, `405` problem+json on other methods), `GET /readyz`, and `GET /version`, prints `buildinfo.FullVersion()` on `--version`/`version`, and supports distroless `--healthcheck` verification; the roles map to fleet rows `health-row-hugo-cloud-{api,hub,scheduler,worker}` on `/health`.
 
+**`computer-image` (`BOX-IMAGE`):** `images/computer/Dockerfile` builds the shared Debian Bookworm companion computer image containing build-stamped `/usr/local/bin/hugo-boxd` and `/usr/local/bin/hugod`, enforcing the strict 5-part `VERSION` + `BASE_VERSION` + `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` assert in its `golang:1.26.12-bookworm` build stage, stamping OCI labels (`org.opencontainers.image.title="hugo-computer"`, `.source`, `.version`, `.revision`, `.created`), and writing `/etc/hugo/bundle.json` (`{name: "computer-image", version, baseVersion, build, commit, shortHash, buildDate, items[]}`) from `scripts/buildinfo.sh --env` so downstream fleet corpus reporting and `/health` card 3 read the image's exact 5-part stamp without hard-coding versions.
+
 ---
 
 ### V1. One version string: `Major.Minor.Rel.Build.Hash`
