@@ -30,6 +30,11 @@ var (
 	scrubFlagNameRe   = regexp.MustCompile(`(?i)(--` + scrubSecretKey + `)[ \t]+`)
 	scrubGSMPrefixRe  = regexp.MustCompile(`(?i)\bgsm:`)
 	scrubFSOpPrefixRe = regexp.MustCompile(`\b(?:open|stat|lstat) `)
+
+	// scrubBearerPrefixRe matches where scrubBearerRe can start;
+	// scrubBearerAtRe is scrubBearerRe anchored at the start.
+	scrubBearerPrefixRe = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s`)
+	scrubBearerAtRe     = regexp.MustCompile(`^(?:` + scrubBearerRe.String() + `)`)
 )
 
 const (
@@ -186,6 +191,10 @@ func enclosingSpan(s string, lineStart, at, from, limit int, skip textSpan) (ope
 //     end (nextSecretField), so that field is scrubbed on its own in every
 //     reading, and it is empty when such a field or the end follows the
 //     quote at once.
+//
+// A quoted value in the other cases ends the same way before a field whose
+// value opens with the value's closer (api_key="x,open "sk": err), as that
+// quote may open the field's value instead (quotedField).
 func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	lineEnd := len(s)
 	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
@@ -194,7 +203,7 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	lineStart := strings.LastIndexByte(s[:at], '\n') + 1
 	open, depth, closeAt := enclosingSpan(s, lineStart, at, v, lineEnd, skip)
 	switch {
-	case !open || v >= lineEnd:
+	case v >= lineEnd:
 		return lineEnd, false
 	case closeAt == v:
 		tok, _ := quoteTokenAt(s, v, lineEnd)
@@ -202,16 +211,32 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 		if closed {
 			stop = closeTok.end
 		}
-		if bound := nextSecretField(s, tok.end, stop); bound > tok.end {
-			return bound, false
+		if field := nextSecretField(s, tok.end, stop); field < stop {
+			stop = cutBeforeField(s, tok.end, field)
+		}
+		if stop > tok.end {
+			return stop, false
 		}
 		return v, false
+	}
+	if tok, quoted := quoteTokenAt(s, v, closeAt); quoted {
+		if closeTok, _, closed := closeQuote(s, tok.end, closeAt, tok); closed {
+			if field := quotedField(s, tok.end, closeTok.start); field < closeTok.start {
+				if cut := cutBeforeField(s, tok.end, field); cut > tok.end {
+					return cut, false
+				}
+				return v, false
+			}
+		}
+	}
+	if !open {
+		return lineEnd, false
 	}
 	if _, closed := balancedClose(s, v, closeAt); !closed {
 		if end, closed := balancedClose(s, v, lineEnd); closed {
 			closer := enclosingClose(s, end, depth, lineEnd)
-			if bound := nextSecretField(s, end, closer); bound < closer {
-				return end + len(strings.TrimRight(s[end:bound], scrubSpace)), true
+			if field := nextSecretField(s, end, closer); field < closer {
+				return cutBeforeField(s, end, field), true
 			}
 			return closer, true
 		}
@@ -219,55 +244,99 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	return closeAt, false
 }
 
-// nextSecretField returns the start of the first secret key, secret flag or
-// fs.PathError operation in s[from:limit] whose value its scrubber redacts
-// (assignmentValue, flagValue, fsOperand) and runs past limit, or limit. The
-// scan goes left to right past each value that ends by limit, so a field
-// the scrubbers leave alone (an errorLabel, a flag before a flagNonValues
-// word), a field whose value ends by limit and the text inside that value
-// all lie inside a value that ends at limit.
-func nextSecretField(s string, from, limit int) int {
-	none := []int{len(s), len(s)}
-	// Flags and operations are rare, so each one's next match (or none) is
-	// kept until the scan passes it rather than searched for at every step.
-	// An operation prefix is at most len("lstat ") long, so its search stops
-	// that far past limit.
-	find := func(re *regexp.Regexp, m []int, i, end int) []int {
-		if m != nil && m[0] >= i {
-			return m
-		}
-		if m = re.FindStringIndex(s[i:end]); m == nil {
-			return none
-		}
-		return []int{i + m[0], i + m[1]}
+// cutBeforeField returns where a value in s[floor:field] that runs into the
+// field at field stops: before the whitespace ahead of the field, and
+// before the separator byte ahead of a field that starts with a word byte,
+// so the REDACTED replacing the value does not glue onto the field and hide
+// it from its scrubber's \b.
+func cutBeforeField(s string, floor, field int) int {
+	cut := floor + len(strings.TrimRight(s[floor:field], scrubSpace))
+	if cut == field && cut > floor && isWordByte(s[field]) && !isWordByte(s[field-1]) {
+		cut--
 	}
-	var flag, op []int
-	for i := from; i < limit; {
-		key := scrubAssignKeyRe.FindStringSubmatchIndex(s[i:])
-		if key == nil {
-			key = none
-		} else {
-			shiftIndexes(key, i)
+	return cut
+}
+
+// quotedField returns the start of a secret key, secret flag, fs.PathError
+// operation or gsm: prefix in s[from:q], at from or after whitespace or a
+// separator, whose value opens with the quote at q, or q.
+func quotedField(s string, from, q int) int {
+	field := q
+	for _, re := range [...]*regexp.Regexp{scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe, scrubGSMPrefixRe} {
+		w := q
+		if re == scrubGSMPrefixRe {
+			w = from + len(strings.TrimRight(s[from:q], " \t"))
 		}
-		flag, op = find(scrubFlagNameRe, flag, i, len(s)), find(scrubFSOpPrefixRe, op, i, min(len(s), limit+len("lstat ")))
-		at, next, valueEnd, ok := min(key[0], flag[0], op[0]), 0, 0, false
-		switch {
-		case at >= limit:
+		if ms := re.FindAllStringIndex(s[from:w], -1); len(ms) > 0 && from+ms[len(ms)-1][1] == w {
+			if f := from + ms[len(ms)-1][0]; f == from || strings.IndexByte(scrubSpace+",;|&", s[f-1]) >= 0 {
+				field = min(field, f)
+			}
+		}
+	}
+	return field
+}
+
+// nextSecretField returns the start of the first gsm: reference, Bearer or
+// Basic credential, secret key, secret flag or fs.PathError operation in
+// s[from:limit] whose value its scrubber redacts (gsmRef, scrubBearerRe,
+// assignmentValue, flagValue, fsOperand) and runs past limit, or limit.
+// scrubFreeText runs those scrubbers in that order, so a value that ends by
+// limit hides the fields inside it from its own scrubber and the later ones
+// only: the scan goes on after that field's match, skipping only their
+// matches until the value ends. A field the scrubbers leave alone (an
+// errorLabel, a safe path, a flag before a flagNonValues word) hides
+// nothing.
+func nextSecretField(s string, from, limit int) int {
+	passes := [...]*regexp.Regexp{scrubGSMPrefixRe, scrubBearerPrefixRe, scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe}
+	// A gsm:, Bearer or operation prefix is at most this long, so its search
+	// stops that far past limit.
+	prefixLen := [...]int{len("gsm:"), len("bearer "), len(s), len(s), len("lstat ")}
+	// match[p] is pass p's next match, kept until the scan passes it; keys
+	// are searched for at every step, from where scrubAssignments resumes.
+	// hidden[p] is the end of the last value of pass p.
+	var match [len(passes)][]int
+	var hidden [len(passes)]int
+	for i := from; i < limit; {
+		k, start := 0, i
+		for p, re := range passes {
+			start = max(start, hidden[p])
+			if m := match[p]; m == nil || m[0] < start || re == scrubAssignKeyRe {
+				end := min(len(s), limit+prefixLen[p])
+				if m = re.FindStringSubmatchIndex(s[start:end]); m == nil {
+					m = []int{len(s), len(s)}
+				} else {
+					shiftIndexes(m, start)
+				}
+				match[p] = m
+			}
+			if match[p][0] < match[k][0] {
+				k = p
+			}
+		}
+		m, valueEnd, ok := match[k], 0, true
+		if m[0] >= limit {
 			return limit
-		case at == key[0]:
-			next = key[1]
-			_, valueEnd, _, _, ok = assignmentValue(s, key, textSpan{})
-		case at == flag[0]:
-			next = flag[1]
-			valueEnd, _, ok = flagValue(s, at, next, textSpan{})
+		}
+		switch k {
+		case 0:
+			valueEnd, _ = gsmRef(s, m[0], m[1])
+		case 1:
+			valueEnd = m[0] + len(scrubBearerAtRe.FindString(s[m[0]:]))
+			ok = valueEnd > m[0]
+		case 2:
+			_, valueEnd, _, _, ok = assignmentValue(s, m, textSpan{})
+		case 3:
+			valueEnd, _, ok = flagValue(s, m[0], m[1], textSpan{})
 		default:
-			next = op[1]
-			_, valueEnd, ok = fsOperand(s, at, next)
+			_, valueEnd, ok = fsOperand(s, m[0], m[1])
 		}
 		if ok && valueEnd > limit {
-			return at
+			return m[0]
 		}
-		i = max(next, valueEnd)
+		if ok {
+			hidden[k] = max(hidden[k], valueEnd)
+		}
+		i = m[1]
 	}
 	return limit
 }
@@ -522,42 +591,59 @@ func scrubGSM(s string) string {
 		if loc == nil {
 			break
 		}
-		at, me := from+loc[0], from+loc[1]
-		w := me
-		for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
-			w++
-		}
-		end, repl := me, "gsm:"+redacted
-		if tok, quoted := quoteTokenAt(s, w, len(s)); quoted && closesEnclosing(s, at, tok) {
-			if e := nextSecretField(s, tok.end, plainEnd(s, tok.end, len(s), gsmPlainStops)); e > tok.end {
-				end, repl = e, "gsm:"+s[me:tok.end]+redacted
-			}
-		} else if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
-			_, quoted := quoteTokenAt(s, w, bound)
-			switch {
-			case quoted:
-				end, _, _ = redactValue(s, w, bound, false, gsmPlainStops)
-			case s[w] == '(' || s[w] == '<':
-				closer := byte(')')
-				if s[w] == '<' {
-					closer = '>'
-				}
-				end = bound
-				if i := strings.IndexByte(s[w:bound], closer); i >= 0 {
-					end = w + i + 1
-				}
-			default:
-				if e := plainEnd(s, w, bound, gsmPlainStops); e > w {
-					end = e
-				}
-			}
-		}
+		at := from + loc[0]
+		end, repl := gsmRef(s, at, from+loc[1])
 		b.WriteString(s[prev:at])
 		b.WriteString(repl)
 		prev, from = end, end
 	}
 	b.WriteString(s[prev:])
 	return b.String()
+}
+
+// gsmRef returns the end of the gsm: reference whose prefix is s[at:me] and
+// what scrubGSM replaces s[at:end] with. A body after a quote that closes
+// the enclosing string runs to that quote's own closer, kept, or when it
+// has none, as far as a plain value.
+func gsmRef(s string, at, me int) (end int, repl string) {
+	w := me
+	for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
+		w++
+	}
+	end, repl = me, "gsm:"+redacted
+	if tok, quoted := quoteTokenAt(s, w, len(s)); quoted && closesEnclosing(s, at, tok) {
+		lineEnd := tok.end + strings.IndexByte(s[tok.end:]+"\n", '\n')
+		stop := plainEnd(s, tok.end, lineEnd, gsmPlainStops)
+		if closeTok, _, closed := closeQuote(s, tok.end, lineEnd, tok); closed && stop > tok.end {
+			stop = closeTok.start
+		}
+		if field := nextSecretField(s, tok.end, stop); field < stop {
+			stop = cutBeforeField(s, tok.end, field)
+		}
+		if stop > tok.end {
+			end, repl = stop, "gsm:"+s[me:tok.end]+redacted
+		}
+	} else if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
+		_, quoted := quoteTokenAt(s, w, bound)
+		switch {
+		case quoted:
+			end, _, _ = redactValue(s, w, bound, false, gsmPlainStops)
+		case s[w] == '(' || s[w] == '<':
+			closer := byte(')')
+			if s[w] == '<' {
+				closer = '>'
+			}
+			end = bound
+			if i := strings.IndexByte(s[w:bound], closer); i >= 0 {
+				end = w + i + 1
+			}
+		default:
+			if e := plainEnd(s, w, bound, gsmPlainStops); e > w {
+				end = e
+			}
+		}
+	}
+	return end, repl
 }
 
 // scrubFSOps redacts the operand of "open|stat|lstat <operand>:" (the
