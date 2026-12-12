@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -495,16 +496,43 @@ func (o *Outbox) Run(ctx context.Context, opener StreamOpener) error {
 	}
 }
 
+type sessionDeviceIDKey struct{}
+
+func withSessionDeviceID(ctx context.Context, deviceID string) context.Context {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sessionDeviceIDKey{}, id)
+}
+
+func sessionDeviceIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(sessionDeviceIDKey{}).(string)
+	return strings.TrimSpace(id)
+}
+
 // RunOnSession runs the outbox loop over a connected tunnel/client.Session,
 // opening a bot-initiated yamux stream for each attempt until ctx is cancelled.
+// The authenticated session's DeviceID overrides local placeholder device IDs
+// (such as eventlog.DefaultDeviceID) on outbound sync frames and envelopes.
 func (o *Outbox) RunOnSession(ctx context.Context, sess *tunnelclient.Session) error {
 	if sess == nil {
 		return fmt.Errorf("%w: tunnel session is nil", ports.ErrInvalidInput)
 	}
-	if info := sess.Info(); info.AccountID != "" {
+	info := sess.Info()
+	if info.AccountID != "" {
 		if _, hasAcct := ports.AccountFromContext(ctx); !hasAcct {
 			ctx = ports.WithAccount(ctx, info.AccountID)
 		}
+	}
+	if devID := strings.TrimSpace(info.DeviceID); devID != "" {
+		ctx = withSessionDeviceID(ctx, devID)
 	}
 	return o.Run(ctx, func(openCtx context.Context) (io.ReadWriteCloser, error) {
 		if err := openCtx.Err(); err != nil {
@@ -551,17 +579,25 @@ func (o *Outbox) sendNextBatch(
 		}
 	}
 
-	deviceID := o.deviceID
-	if deviceID == "" {
-		deviceID = batch[0].DeviceID
+	deviceID := o.effectiveDeviceID(batchCtx, batch)
+	outEvents := make([]gen.EventEnvelope, len(batch))
+	copy(outEvents, batch)
+	if deviceID != "" && deviceID != eventlog.DefaultDeviceID {
+		for i := range outEvents {
+			evDev := strings.TrimSpace(outEvents[i].DeviceID)
+			if evDev == "" || evDev == eventlog.DefaultDeviceID {
+				outEvents[i].DeviceID = deviceID
+			}
+		}
 	}
-	maxSentSeq := batch[len(batch)-1].Seq
+
+	maxSentSeq := outEvents[len(outEvents)-1].Seq
 	frame := SyncFrame{
 		Type:      FrameTypeEvents,
 		DeviceID:  deviceID,
 		AccountID: accountID,
-		BatchID:   fmt.Sprintf("%s:%d-%d", deviceID, batch[0].Seq, maxSentSeq),
-		Events:    batch,
+		BatchID:   fmt.Sprintf("%s:%d-%d", deviceID, outEvents[0].Seq, maxSentSeq),
+		Events:    outEvents,
 	}
 
 	if err := o.withStreamDeadline(batchCtx, stream, func() error {
@@ -612,9 +648,16 @@ func (o *Outbox) sendNextBatch(
 		return false, acked, fmt.Errorf("sync/outbox: mark acked up to %d: %w", ack.AckSeq, err)
 	}
 
+	ackedCount := 0
+	for _, ev := range outEvents {
+		if ev.Seq > acked && ev.Seq <= ack.AckSeq {
+			ackedCount++
+		}
+	}
+
 	o.setAcked(ack.AckSeq)
 	o.batchesSent.Add(1)
-	o.eventsSent.Add(int64(len(batch)))
+	o.eventsSent.Add(int64(ackedCount))
 
 	if rec, ok := o.store.(LagRecorder); ok {
 		_, _ = rec.RecordSyncLag(context.WithoutCancel(batchCtx))
@@ -622,17 +665,31 @@ func (o *Outbox) sendNextBatch(
 
 	o.logger.InfoContext(batchCtx, LogEvent,
 		slog.String("account_id", accountID),
-		slog.String("bot_id", batch[0].BotID),
-		slog.String("run_id", batch[0].RunID),
+		slog.String("bot_id", outEvents[0].BotID),
+		slog.String("run_id", outEvents[0].RunID),
 		slog.String("outcome", "batch_acked"),
-		slog.Int("batch_size", len(batch)),
+		slog.Int("batch_size", ackedCount),
+		slog.Int("sent_count", len(outEvents)),
 		slog.Int64("ack_seq", ack.AckSeq),
 	)
 
 	if o.onBatchAcked != nil {
-		o.onBatchAcked(len(batch), ack.AckSeq)
+		o.onBatchAcked(ackedCount, ack.AckSeq)
 	}
 	return true, ack.AckSeq, nil
+}
+
+func (o *Outbox) effectiveDeviceID(ctx context.Context, batch []gen.EventEnvelope) string {
+	if sessDev := sessionDeviceIDFromContext(ctx); sessDev != "" {
+		return sessDev
+	}
+	if o.deviceID != "" {
+		return o.deviceID
+	}
+	if len(batch) > 0 {
+		return strings.TrimSpace(batch[0].DeviceID)
+	}
+	return ""
 }
 
 func (o *Outbox) withStreamDeadline(ctx context.Context, stream io.ReadWriter, fn func() error) error {
@@ -850,31 +907,62 @@ func Wire(a *app.App) error {
 		return nil
 	}
 
-	var blobUploader *BlobUploader
-	var localSource LocalBlobSource
+	var (
+		blobUploader *BlobUploader
+		localSource  LocalBlobSource
+		ownedClients []interface{ CloseIdleConnections() }
+	)
 	if a.Blobs != nil {
 		localSource = a.Blobs
 	} else if dir := strings.TrimSpace(a.Config.DataDir); dir != "" {
 		localSource = NewDirBlobSource(filepath.Join(dir, "blobs"))
 	}
-	if localSource != nil && a.Blobs != nil {
-		if bu, err := NewBlobUploader(BlobUploaderConfig{
-			Local:  localSource,
-			Signer: a.Blobs,
-			Logger: a.Logger,
-		}); err == nil {
-			blobUploader = bu
+
+	cloudBaseURL, credential := resolveCloudSyncConfig(a)
+	if localSource != nil && cloudBaseURL != "" {
+		env := firstNonEmpty(a.Config.Env, os.Getenv("HUGO_ENV"))
+		signerHTTP := newCloudHTTPClient(env, 30*time.Second)
+		uploadHTTP := newCloudHTTPClient(env, DefaultBlobUploadTimeout)
+		ownedClients = append(ownedClients, signerHTTP, uploadHTTP)
+
+		signer, signerErr := NewHTTPSignedURLClient(cloudBaseURL, credential, signerHTTP)
+		if signerErr != nil {
+			signerHTTP.CloseIdleConnections()
+			uploadHTTP.CloseIdleConnections()
+			return fmt.Errorf("sync/outbox wire: signed URL client: %w", signerErr)
 		}
+
+		var tracer trace.Tracer
+		if a.Telemetry != nil && a.Telemetry.TracerProvider != nil {
+			tracer = a.Telemetry.TracerProvider.Tracer(telemetry.InstrumentationName)
+		}
+		bu, buErr := NewBlobUploader(BlobUploaderConfig{
+			Local:      localSource,
+			Signer:     signer,
+			HTTPClient: uploadHTTP,
+			Tracer:     tracer,
+			Logger:     a.Logger,
+		})
+		if buErr != nil {
+			signerHTTP.CloseIdleConnections()
+			uploadHTTP.CloseIdleConnections()
+			return fmt.Errorf("sync/outbox wire: blob uploader: %w", buErr)
+		}
+		blobUploader = bu
 	}
 
 	ob, err := New(Config{
 		Store:        log,
+		DeviceID:     strings.TrimSpace(tc.Status().DeviceID),
 		BlobUploader: blobUploader,
 		Clock:        a.Clock,
 		Telemetry:    a.Telemetry,
 		Logger:       a.Logger,
 	})
 	if err != nil {
+		for _, cl := range ownedClients {
+			cl.CloseIdleConnections()
+		}
 		return fmt.Errorf("sync/outbox wire: %w", err)
 	}
 
@@ -890,6 +978,9 @@ func Wire(a *app.App) error {
 		wiredOutboxesMu.Lock()
 		delete(wiredOutboxes, a)
 		wiredOutboxesMu.Unlock()
+		for _, cl := range ownedClients {
+			cl.CloseIdleConnections()
+		}
 		return nil
 	})
 	return nil

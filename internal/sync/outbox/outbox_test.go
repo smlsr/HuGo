@@ -4,8 +4,11 @@ package outbox_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,11 +26,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
 	_ "modernc.org/sqlite"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/auth/devices"
+	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/sync/outbox"
+	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -902,11 +910,25 @@ func TestProtocolErrorsAndPartialAck(t *testing.T) {
 			cloud.serveConn(sConn)
 		}()
 
+		type ackObs struct {
+			count  int
+			ackSeq int64
+		}
+		var (
+			logBuf bytes.Buffer
+			acks   []ackObs
+		)
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
 		ob, err := outbox.New(outbox.Config{
 			Store:     lg,
 			AccountID: testAcctAcme,
 			DeviceID:  testDeviceID,
 			Clock:     clk,
+			Logger:    logger,
+			OnBatchAcked: func(count int, ackSeq int64) {
+				acks = append(acks, ackObs{count: count, ackSeq: ackSeq})
+			},
 		})
 		if err != nil {
 			t.Fatalf("outbox.New: %v", err)
@@ -923,6 +945,34 @@ func TestProtocolErrorsAndPartialAck(t *testing.T) {
 		unique, _, sizes := cloud.snapshot()
 		if unique != 10 || len(sizes) != 2 || sizes[0] != 10 || sizes[1] != 6 {
 			t.Fatalf("expected [10, 6] batches for partial ack resume, got unique=%d sizes=%v", unique, sizes)
+		}
+		if ob.BatchesSent() != 2 {
+			t.Fatalf("BatchesSent=%d, want 2", ob.BatchesSent())
+		}
+		if ob.EventsSent() != 10 {
+			t.Fatalf("EventsSent=%d, want 10 (must not double-count unacked tail on partial ack)", ob.EventsSent())
+		}
+		wantAcks := []ackObs{{count: 4, ackSeq: 4}, {count: 6, ackSeq: 10}}
+		if len(acks) != len(wantAcks) || acks[0] != wantAcks[0] || acks[1] != wantAcks[1] {
+			t.Fatalf("OnBatchAcked observations=%+v, want %+v", acks, wantAcks)
+		}
+		lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("log lines=%d, want 2", len(lines))
+		}
+		wantBatchSizes := []float64{4, 6}
+		wantSentCounts := []float64{10, 6}
+		for i, line := range lines {
+			var rec map[string]any
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatalf("invalid JSON log line %q: %v", line, err)
+			}
+			if rec["batch_size"] != wantBatchSizes[i] {
+				t.Fatalf("log[%d] batch_size=%v, want %v", i, rec["batch_size"], wantBatchSizes[i])
+			}
+			if rec["sent_count"] != wantSentCounts[i] {
+				t.Fatalf("log[%d] sent_count=%v, want %v", i, rec["sent_count"], wantSentCounts[i])
+			}
 		}
 	})
 
@@ -1053,5 +1103,562 @@ func TestPumpWakesOnLiveAppend(t *testing.T) {
 	<-doneSrv
 	if err := <-pumpDone; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("Pump exited with unexpected error: %v", err)
+	}
+}
+
+type emptyDeviceIDStore struct {
+	inner outbox.EventStore
+}
+
+func (s *emptyDeviceIDStore) EventsAfter(ctx context.Context, afterSeq int64, maxCount, maxBytes int) ([]gen.EventEnvelope, error) {
+	evs, err := s.inner.EventsAfter(ctx, afterSeq, maxCount, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	for i := range evs {
+		if i == 1 {
+			evs[i].DeviceID = ""
+		}
+	}
+	return evs, nil
+}
+
+func (s *emptyDeviceIDStore) MarkAcked(ctx context.Context, ackSeq int64) error {
+	return s.inner.MarkAcked(ctx, ackSeq)
+}
+
+func (s *emptyDeviceIDStore) AckedSeq(ctx context.Context) (int64, error) {
+	return s.inner.AckedSeq(ctx)
+}
+
+// TestRunOnSessionRewritesPlaceholderDeviceID verifies Bugbot Finding 2:
+// RunOnSession stamps sess.Info().DeviceID onto SyncFrame.DeviceID,
+// SyncFrame.BatchID, and rewrites placeholder "hugod-local" and empty
+// EventEnvelope.DeviceID values before sending.
+func TestRunOnSessionRewritesPlaceholderDeviceID(t *testing.T) {
+	t.Parallel()
+
+	const realDeviceID = "01J0000000000000000REALDEV"
+
+	_, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC))
+	dbPath := filepath.Join(t.TempDir(), "placeholder_dev.db")
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)", dbPath)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// DefaultDeviceID ("hugod-local") matches eventlog.Wire before device linking.
+	lg, err := eventlog.New(context.Background(), db, eventlog.Config{
+		DeviceID: eventlog.DefaultDeviceID,
+		Clock:    clk,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+	defer func() { _ = lg.Close() }()
+
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	appendMessagesInTx(t, acctCtx, lg, 3, nil)
+
+	// Confirm SQLite actually holds placeholder "hugod-local".
+	stored, err := lg.EventsAfter(acctCtx, 0, 10, 1<<20)
+	if err != nil || len(stored) != 3 || stored[0].DeviceID != eventlog.DefaultDeviceID {
+		t.Fatalf("expected stored events with %q, got len=%d err=%v dev=%q", eventlog.DefaultDeviceID, len(stored), err, stored[0].DeviceID)
+	}
+
+	var (
+		frameMu  sync.Mutex
+		received []outbox.SyncFrame
+		gotFrame = make(chan struct{}, 1)
+	)
+
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols: []string{tunnelclient.Subprotocol},
+		})
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+
+		ctx := r.Context()
+		nonce, err := devices.GenerateNonce()
+		if err != nil {
+			return
+		}
+		chPayload, _ := json.Marshal(tunnelclient.HandshakeChallenge{
+			Protocol:   tunnelclient.ProtocolVersion,
+			Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+			ServerName: "127.0.0.1",
+		})
+		if err := ws.Write(ctx, websocket.MessageText, chPayload); err != nil {
+			return
+		}
+		_, respBytes, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var chResp tunnelclient.HandshakeResponse
+		if err := json.Unmarshal(respBytes, &chResp); err != nil {
+			return
+		}
+		resBytes, _ := json.Marshal(tunnelclient.HandshakeResult{
+			OK:        true,
+			AccountID: testAcctAcme,
+			SessionID: "sess-1",
+		})
+		if err := ws.Write(ctx, websocket.MessageText, resBytes); err != nil {
+			return
+		}
+
+		netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+		ycfg := yamux.DefaultConfig()
+		ycfg.EnableKeepAlive = false
+		ycfg.LogOutput = io.Discard
+		ymx, err := yamux.Client(netConn, ycfg)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ymx.Close() }()
+
+		stream, err := ymx.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = stream.Close() }()
+
+		dec := json.NewDecoder(stream)
+		enc := json.NewEncoder(stream)
+		for {
+			var f outbox.SyncFrame
+			if err := dec.Decode(&f); err != nil {
+				return
+			}
+			frameMu.Lock()
+			received = append(received, f)
+			frameMu.Unlock()
+			var maxSeq int64
+			for _, ev := range f.Events {
+				if ev.Seq > maxSeq {
+					maxSeq = ev.Seq
+				}
+			}
+			if err := enc.Encode(outbox.SyncFrame{Type: outbox.FrameTypeAck, AckSeq: maxSeq}); err != nil {
+				return
+			}
+			select {
+			case gotFrame <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	defer hubSrv.Close()
+
+	// Outbox intentionally configured with placeholder DeviceID ("hugod-local")
+	// and wrapped store yielding an empty DeviceID on event 2 to verify both
+	// are rewritten to sess.Info().DeviceID.
+	ob, err := outbox.New(outbox.Config{
+		Store:        &emptyDeviceIDStore{inner: lg},
+		DeviceID:     eventlog.DefaultDeviceID,
+		Clock:        clk,
+		PollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("outbox.New: %v", err)
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+
+	tc, err := tunnelclient.New(tunnelclient.Config{
+		URL:          hubSrv.URL + "/api/v1/tunnel",
+		ServerName:   "127.0.0.1",
+		DeviceID:     realDeviceID,
+		AccountID:    testAcctAcme,
+		PrivateKey:   privKey,
+		LocalHandler: http.NotFoundHandler(),
+		HTTPClient:   hubSrv.Client(),
+		OnConnected: func(sessCtx context.Context, sess *tunnelclient.Session) {
+			_ = ob.RunOnSession(sessCtx, sess)
+		},
+	})
+	if err != nil {
+		t.Fatalf("tunnelclient.New: %v", err)
+	}
+
+	tcDone := make(chan error, 1)
+	go func() {
+		tcDone <- tc.Run(runCtx)
+	}()
+
+	select {
+	case <-gotFrame:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RunOnSession frame")
+	}
+
+	// Wait briefly for MarkAcked to complete.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if seq, _ := lg.AckedSeq(acctCtx); seq == 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	runCancel()
+	<-tcDone
+
+	frameMu.Lock()
+	defer frameMu.Unlock()
+	if len(received) != 1 {
+		t.Fatalf("received frames=%d, want 1", len(received))
+	}
+	f := received[0]
+	if f.DeviceID != realDeviceID {
+		t.Fatalf("SyncFrame.DeviceID=%q, want %q", f.DeviceID, realDeviceID)
+	}
+	wantBatchID := realDeviceID + ":1-3"
+	if f.BatchID != wantBatchID {
+		t.Fatalf("SyncFrame.BatchID=%q, want %q", f.BatchID, wantBatchID)
+	}
+	if len(f.Events) != 3 {
+		t.Fatalf("SyncFrame.Events len=%d, want 3", len(f.Events))
+	}
+	for i, ev := range f.Events {
+		if ev.DeviceID != realDeviceID {
+			t.Fatalf("event[%d].DeviceID=%q, want %q (must rewrite placeholder/empty DeviceID)", i, ev.DeviceID, realDeviceID)
+		}
+	}
+}
+
+// TestWireUploadsLocalBlobsViaHTTPSignedURLBeforeEventSend verifies Bugbot
+// Findings 1 & 2 end-to-end through hugod's real Wire composition root:
+//   - a.Blobs == nil reads from <DataDir>/blobs via DirBlobSource and uploads
+//     through HTTPSignedURLClient -> signed PUT URL strictly before sending events
+//   - a.Blobs != nil reads from a.Blobs as LocalBlobSource and NEVER uses a.Blobs
+//     as Signer, so blobs still request signed URLs from cloud and PUT before send
+//   - Wired outbox rewrites eventlog.Wire's placeholder "hugod-local" DeviceID to
+//     the authenticated device ID on SyncFrame and EventEnvelopes.
+func TestWireUploadsLocalBlobsViaHTTPSignedURLBeforeEventSend(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		useMemoryBlobs bool
+	}{
+		{name: "dir_blob_source_when_app_blobs_nil", useMemoryBlobs: false},
+		{name: "memory_blobs_local_source_never_used_as_signer", useMemoryBlobs: true},
+	}
+
+	for _, tcCase := range cases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			const (
+				realDeviceID = "01J0000000000000000WIREDEV"
+				deviceCred   = "test-device-bearer-token"
+			)
+
+			_, privKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatalf("ed25519.GenerateKey: %v", err)
+			}
+
+			blobPayload := []byte("wired-hugod-screenshot-payload-" + tcCase.name)
+			sum := sha256.Sum256(blobPayload)
+			blobSHA := hex.EncodeToString(sum[:])
+
+			var (
+				mu             sync.Mutex
+				timeline       []string
+				signReqs       int
+				gotSignAuth    string
+				gotSignIdemp   string
+				putBody        []byte
+				receivedFrames []outbox.SyncFrame
+				syncedCh       = make(chan struct{}, 1)
+			)
+
+			var srvURL string
+			cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/blobs/uploads":
+					var reqBody struct {
+						SHA256 string `json:"sha256"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&reqBody)
+					mu.Lock()
+					signReqs++
+					gotSignAuth = r.Header.Get("Authorization")
+					gotSignIdemp = r.Header.Get("Idempotency-Key")
+					timeline = append(timeline, "sign:"+reqBody.SHA256)
+					base := srvURL
+					mu.Unlock()
+
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"exists":     false,
+						"upload_url": base + "/signed-put/" + reqBody.SHA256 + "?sig=redacted-token",
+						"method":     http.MethodPut,
+					})
+					return
+
+				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/signed-put/"):
+					sha := strings.TrimPrefix(r.URL.Path, "/signed-put/")
+					body, _ := io.ReadAll(r.Body)
+					mu.Lock()
+					putBody = body
+					timeline = append(timeline, "blob_put:"+sha)
+					mu.Unlock()
+					w.WriteHeader(http.StatusOK)
+					return
+
+				case r.URL.Path == "/api/v1/tunnel":
+					ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+						Subprotocols: []string{tunnelclient.Subprotocol},
+					})
+					if err != nil {
+						return
+					}
+					defer func() { _ = ws.CloseNow() }()
+
+					ctx := r.Context()
+					nonce, err := devices.GenerateNonce()
+					if err != nil {
+						return
+					}
+					chPayload, _ := json.Marshal(tunnelclient.HandshakeChallenge{
+						Protocol:   tunnelclient.ProtocolVersion,
+						Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+						ServerName: "127.0.0.1",
+					})
+					if err := ws.Write(ctx, websocket.MessageText, chPayload); err != nil {
+						return
+					}
+					_, respBytes, err := ws.Read(ctx)
+					if err != nil {
+						return
+					}
+					var chResp tunnelclient.HandshakeResponse
+					if err := json.Unmarshal(respBytes, &chResp); err != nil {
+						return
+					}
+					resBytes, _ := json.Marshal(tunnelclient.HandshakeResult{
+						OK:        true,
+						AccountID: testAcctAcme,
+						SessionID: "wire-sess-1",
+					})
+					if err := ws.Write(ctx, websocket.MessageText, resBytes); err != nil {
+						return
+					}
+
+					netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+					ycfg := yamux.DefaultConfig()
+					ycfg.EnableKeepAlive = false
+					ycfg.LogOutput = io.Discard
+					ymx, err := yamux.Client(netConn, ycfg)
+					if err != nil {
+						return
+					}
+					defer func() { _ = ymx.Close() }()
+
+					stream, err := ymx.Accept()
+					if err != nil {
+						return
+					}
+					defer func() { _ = stream.Close() }()
+
+					dec := json.NewDecoder(stream)
+					enc := json.NewEncoder(stream)
+					for {
+						var f outbox.SyncFrame
+						if err := dec.Decode(&f); err != nil {
+							return
+						}
+						mu.Lock()
+						receivedFrames = append(receivedFrames, f)
+						var maxSeq int64
+						for _, ev := range f.Events {
+							timeline = append(timeline, fmt.Sprintf("event_sent:%d", ev.Seq))
+							if ev.Seq > maxSeq {
+								maxSeq = ev.Seq
+							}
+						}
+						mu.Unlock()
+						if err := enc.Encode(outbox.SyncFrame{Type: outbox.FrameTypeAck, AckSeq: maxSeq}); err != nil {
+							return
+						}
+						select {
+						case syncedCh <- struct{}{}:
+						default:
+						}
+					}
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer cloudSrv.Close()
+			mu.Lock()
+			srvURL = cloudSrv.URL
+			mu.Unlock()
+
+			dataDir := t.TempDir()
+			deviceFileBytes, err := json.Marshal(tunnelclient.DeviceFile{
+				DeviceID:   realDeviceID,
+				AccountID:  testAcctAcme,
+				CloudURL:   cloudSrv.URL,
+				ServerName: "127.0.0.1",
+			})
+			if err != nil {
+				t.Fatalf("marshal device.json: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dataDir, tunnelclient.DeviceConfigFile), deviceFileBytes, 0o600); err != nil {
+				t.Fatalf("write device.json: %v", err)
+			}
+
+			acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+			var appBlobs ports.Blobs
+			if tcCase.useMemoryBlobs {
+				mb := fakes.NewMemoryBlobs(ports.RealClock{})
+				if _, err := mb.Put(acctCtx, bytes.NewReader(blobPayload), "image/png"); err != nil {
+					t.Fatalf("MemoryBlobs.Put: %v", err)
+				}
+				appBlobs = mb
+			} else {
+				blobsDir := filepath.Join(dataDir, "blobs")
+				if err := os.MkdirAll(blobsDir, 0o700); err != nil {
+					t.Fatalf("MkdirAll blobs: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(blobsDir, blobSHA), blobPayload, 0o600); err != nil {
+					t.Fatalf("write local blob file: %v", err)
+				}
+			}
+
+			secrets := fakes.NewMemorySecrets(map[string]string{
+				tunnelclient.DevicePrivateKeySecretRef: base64.StdEncoding.EncodeToString(privKey),
+				tunnelclient.DeviceCredentialSecretRef: deviceCred,
+				app.InstallTokenSecretRef:              "install-token-test",
+			})
+
+			application, err := app.New(context.Background(), app.Config{
+				DataDir:          dataDir,
+				Env:              "local",
+				DisableTelemetry: true,
+				Secrets:          secrets,
+				Blobs:            appBlobs,
+				Logger:           slog.New(slog.DiscardHandler),
+				Registrars: []func(*app.App) error{
+					eventlog.Wire,
+					tunnelclient.Wire,
+					outbox.Wire,
+				},
+			})
+			if err != nil {
+				t.Fatalf("app.New: %v", err)
+			}
+			defer func() {
+				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = application.Close(shutCtx)
+			}()
+
+			lg := eventlog.FromApp(application)
+			if lg == nil {
+				t.Fatal("eventlog.FromApp returned nil")
+			}
+			if outbox.FromApp(application) == nil {
+				t.Fatal("outbox.FromApp returned nil")
+			}
+
+			// Append an event citing blobSHA into hugod's local SQLite event log
+			// (stamped with eventlog.DefaultDeviceID = "hugod-local").
+			if _, err := lg.Append(acctCtx, eventlog.AppendRequest{
+				BotID:          testBotAtlas,
+				ConversationID: testConvID,
+				RunID:          testRunID,
+				Event: gen.MessageCreatedEvent{
+					ID:             "msg_wire_blob",
+					ConversationID: testConvID,
+					RunID:          testRunID,
+					Role:           "assistant",
+					Blocks: []gen.EventMessageBlock{
+						{Kind: "image", MIMEType: "image/png", Ref: "blob://" + blobSHA},
+					},
+				},
+			}); err != nil {
+				t.Fatalf("lg.Append: %v", err)
+			}
+
+			select {
+			case <-syncedCh:
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for wired outbox to upload blob and sync event")
+			}
+
+			// Wait briefly for MarkAcked to persist in SQLite.
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if seq, _ := lg.AckedSeq(acctCtx); seq == 1 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if seq, err := lg.AckedSeq(acctCtx); err != nil || seq != 1 {
+				t.Fatalf("local eventlog AckedSeq=%d err=%v, want 1", seq, err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if signReqs != 1 {
+				t.Fatalf("POST /api/v1/blobs/uploads count=%d, want 1 (must use HTTPSignedURLClient, never local a.Blobs)", signReqs)
+			}
+			if gotSignAuth != "Bearer "+deviceCred {
+				t.Fatalf("signed URL Authorization=%q, want Bearer %s", gotSignAuth, deviceCred)
+			}
+			if gotSignIdemp != "blob-upload:"+blobSHA {
+				t.Fatalf("signed URL Idempotency-Key=%q, want blob-upload:%s", gotSignIdemp, blobSHA)
+			}
+			if !bytes.Equal(putBody, blobPayload) {
+				t.Fatalf("uploaded blob payload mismatch: got %d bytes, want %d", len(putBody), len(blobPayload))
+			}
+
+			idxOf := func(want string) int {
+				for i, v := range timeline {
+					if v == want {
+						return i
+					}
+				}
+				return -1
+			}
+			signIdx := idxOf("sign:" + blobSHA)
+			putIdx := idxOf("blob_put:" + blobSHA)
+			evIdx := idxOf("event_sent:1")
+			if !(signIdx >= 0 && putIdx > signIdx && evIdx > putIdx) {
+				t.Fatalf("expected sign -> blob_put -> event_sent order, got timeline=%v", timeline)
+			}
+
+			if len(receivedFrames) != 1 {
+				t.Fatalf("received frames=%d, want 1", len(receivedFrames))
+			}
+			f := receivedFrames[0]
+			if f.DeviceID != realDeviceID {
+				t.Fatalf("SyncFrame.DeviceID=%q, want %q", f.DeviceID, realDeviceID)
+			}
+			if f.BatchID != realDeviceID+":1-1" {
+				t.Fatalf("SyncFrame.BatchID=%q, want %q", f.BatchID, realDeviceID+":1-1")
+			}
+			if len(f.Events) != 1 || f.Events[0].DeviceID != realDeviceID {
+				t.Fatalf("EventEnvelope.DeviceID=%q, want %q", f.Events[0].DeviceID, realDeviceID)
+			}
+		})
 	}
 }

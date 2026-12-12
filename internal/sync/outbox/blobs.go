@@ -7,16 +7,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +31,9 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/telemetry"
+	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -582,20 +588,228 @@ type HTTPSignedURLClient struct {
 }
 
 // NewHTTPSignedURLClient constructs an HTTPSignedURLClient targeting cloudBaseURL.
+// WS(S) tunnel URLs and trailing `/api/v1` or `/api/v1/tunnel` suffixes are
+// normalized to their HTTP(S) API base URL.
 func NewHTTPSignedURLClient(cloudBaseURL, credential string, httpClient *http.Client) (*HTTPSignedURLClient, error) {
-	trimmed := strings.TrimSpace(cloudBaseURL)
-	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	baseURL, ok := ResolveCloudBaseURL(cloudBaseURL)
+	if !ok {
 		return nil, fmt.Errorf("%w: invalid cloud base URL", ports.ErrInvalidInput)
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &HTTPSignedURLClient{
-		baseURL:    strings.TrimRight(trimmed, "/"),
+		baseURL:    baseURL,
 		credential: strings.TrimSpace(credential),
 		httpClient: httpClient,
 	}, nil
+}
+
+// ResolveCloudBaseURL normalizes an HTTP(S) or WS(S) cloud/API/tunnel URL into
+// its canonical HTTP(S) API base URL (without trailing `/api/v1` or
+// `/api/v1/tunnel`) suitable for calling `POST <base>/api/v1/blobs/uploads`.
+func ResolveCloudBaseURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		u.Scheme = strings.ToLower(u.Scheme)
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	default:
+		return "", false
+	}
+	p := strings.TrimRight(u.Path, "/")
+	switch {
+	case strings.HasSuffix(p, tunnelclient.TunnelPath):
+		p = strings.TrimSuffix(p, tunnelclient.TunnelPath)
+	case strings.HasSuffix(p, "/api/v1"):
+		p = strings.TrimSuffix(p, "/api/v1")
+	}
+	u.Path = strings.TrimRight(p, "/")
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.User = nil
+	return strings.TrimRight(u.String(), "/"), true
+}
+
+type jwtAudienceList []string
+
+func (a *jwtAudienceList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*a = nil
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if strings.TrimSpace(single) != "" {
+			*a = jwtAudienceList{strings.TrimSpace(single)}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	*a = out
+	return nil
+}
+
+type cloudJWTClaims struct {
+	Issuer    string          `json:"iss"`
+	Audience  jwtAudienceList `json:"aud"`
+	TunnelURL string          `json:"tunnel_url"`
+	APIURL    string          `json:"api_url"`
+}
+
+func parseCloudJWTClaims(token string) (cloudJWTClaims, bool) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[1] == "" {
+		return cloudJWTClaims{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return cloudJWTClaims{}, false
+		}
+	}
+	var claims cloudJWTClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return cloudJWTClaims{}, false
+	}
+	return claims, true
+}
+
+// resolveCloudSyncConfig extracts the cloud HTTP(S) base URL and device
+// credential bearer token for hugod's wired outbox blob uploader without
+// touching or logging secret values.
+func resolveCloudSyncConfig(a *app.App) (cloudBaseURL, credential string) {
+	if a == nil {
+		return "", ""
+	}
+	if a.Secrets != nil {
+		if rawCred, err := a.Secrets.Get(context.Background(), tunnelclient.DeviceCredentialSecretRef); err == nil {
+			cred := strings.TrimSpace(rawCred)
+			if cred != "" && cred != tunnelclient.RevokedSecretSentinel {
+				credential = cred
+			}
+		}
+	}
+
+	var meta tunnelclient.DeviceFile
+	if dir := strings.TrimSpace(a.Config.DataDir); dir != "" {
+		if data, err := os.ReadFile(filepath.Join(dir, tunnelclient.DeviceConfigFile)); err == nil {
+			_ = json.Unmarshal(data, &meta)
+		}
+	}
+
+	candidates := []string{
+		meta.CloudURL,
+		meta.TunnelURL,
+		os.Getenv("HUGO_CLOUD_URL"),
+		os.Getenv("HUGO_API_URL"),
+		os.Getenv("HUGO_API_BASE_URL"),
+		os.Getenv("HUGO_TUNNEL_URL"),
+	}
+	if claims, ok := parseCloudJWTClaims(credential); ok {
+		candidates = append(candidates, claims.APIURL)
+		candidates = append(candidates, claims.Audience...)
+		if resolvedIss, ok := tunnelclient.ResolveIssuerTunnelURL(claims.Issuer); ok {
+			candidates = append(candidates, resolvedIss)
+		}
+		candidates = append(candidates, claims.TunnelURL)
+	}
+
+	for _, cand := range candidates {
+		if base, ok := ResolveCloudBaseURL(cand); ok {
+			return base, credential
+		}
+	}
+	return "", credential
+}
+
+func isProdEnv(v string) bool {
+	s := strings.ToLower(strings.TrimSpace(v))
+	return s == "prod" || s == "production"
+}
+
+func isLocalDevHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" ||
+		h == "localtest.me" || strings.HasSuffix(h, ".localtest.me")
+}
+
+type hostScopedTransport struct {
+	isProd bool
+	strict *http.Transport
+	local  *http.Transport
+}
+
+func (t *hostScopedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !t.isProd && req != nil && req.URL != nil && isLocalDevHost(req.URL.Hostname()) {
+		return t.local.RoundTrip(req)
+	}
+	return t.strict.RoundTrip(req)
+}
+
+func (t *hostScopedTransport) CloseIdleConnections() {
+	t.strict.CloseIdleConnections()
+	t.local.CloseIdleConnections()
+}
+
+func newCloudHTTPClient(env string, timeout time.Duration) *http.Client {
+	isProd := isProdEnv(env)
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	strictTr := &http.Transport{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext:     dialer.DialContext,
+	}
+	if isProd {
+		return &http.Client{
+			Transport: strictTr,
+			Timeout:   timeout,
+		}
+	}
+	localTr := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true, // #nosec G402 -- non-prod localtest.me/loopback self-signed TLS only
+		},
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			if h, p, splitErr := net.SplitHostPort(addr); splitErr == nil {
+				lh := strings.ToLower(h)
+				if lh == "localtest.me" || strings.HasSuffix(lh, ".localtest.me") {
+					return dialer.DialContext(dialCtx, network, net.JoinHostPort("127.0.0.1", p))
+				}
+			}
+			return dialer.DialContext(dialCtx, network, addr)
+		},
+	}
+	return &http.Client{
+		Transport: &hostScopedTransport{
+			isProd: isProd,
+			strict: strictTr,
+			local:  localTr,
+		},
+		Timeout: timeout,
+	}
 }
 
 // SignedUploadURL calls `POST /api/v1/blobs/uploads` with an Idempotency-Key
