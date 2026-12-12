@@ -536,9 +536,23 @@ PYEOF
 # AC2: Cancellation (--cancel-from-state + SIGTERM trap), stderr secret redaction, and fast.yml routing.
 test_AC2_cancellation_workflow_routing_and_secret_redaction() {
   local work="${TMPDIR_BASE}/ac2"
-  local fake_bin="${work}/bin" state="${work}/state"
-  mkdir -p "$work"
+  local fake_bin="${work}/bin" state="${work}/state" repo="${work}/repo"
+  mkdir -p "$work" "${repo}/scripts/ci" "${repo}/scripts/deploy"
   make_fake_gcloud "$fake_bin" "$state"
+
+  # Run cloudbuild-run.sh from an isolated synthetic git repo so concurrent workspace activity never collides with tar.
+  cp "$RUN_SH" "${repo}/scripts/ci/cloudbuild-run.sh"
+  cp "$CB_YAML" "${repo}/scripts/ci/cloudbuild-ci.yaml"
+  cp "${ROOT}/scripts/ci/plan.py" "${repo}/scripts/ci/plan.py"
+  cp "${ROOT}/scripts/ci/segments.yaml" "${repo}/scripts/ci/segments.yaml"
+  cp "${ROOT}/scripts/deploy/redact.py" "${repo}/scripts/deploy/redact.py"
+  chmod +x "${repo}/scripts/ci/cloudbuild-run.sh"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email "test@acme.test"
+  git -C "$repo" config user.name "Test"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "seed ac2 isolated repo"
+  local iso_run_sh="${repo}/scripts/ci/cloudbuild-run.sh"
 
   # 1. --cancel-from-state cancels WORKING build and no-ops on terminal SUCCESS build.
   local st_active="${work}/active.env"
@@ -549,7 +563,7 @@ REGION=us-central1
 EOF
   printf 'WORKING\n' > "${state}/builds/cb-working-123.status"
   GCLOUD_BIN="${fake_bin}/gcloud" FAKE_GCLOUD_STATE="$state" \
-    bash "$RUN_SH" --cancel-from-state "$st_active" >/dev/null
+    bash "$iso_run_sh" --cancel-from-state "$st_active" >/dev/null
   assert_contains "$(cat "${state}/cancelled.log")" "cb-working-123" "active build cancelled"
 
   : > "${state}/cancelled.log"
@@ -561,7 +575,7 @@ REGION=us-central1
 EOF
   printf 'SUCCESS\n' > "${state}/builds/cb-done-456.status"
   GCLOUD_BIN="${fake_bin}/gcloud" FAKE_GCLOUD_STATE="$state" \
-    bash "$RUN_SH" --cancel-from-state "$st_done" >/dev/null
+    bash "$iso_run_sh" --cancel-from-state "$st_done" >/dev/null
   assert_eq "$(wc -l < "${state}/cancelled.log" | tr -d '[:space:]')" "0" "terminal build not cancelled"
 
   # 2. SIGTERM while streaming logs immediately cancels the submitted Cloud Build.
@@ -581,7 +595,7 @@ EOF
   SEGMENTS_JSON='["infra"]' \
   MATRIX_JSON="$matrix_json" \
   VERSION="0.1.0.102.cafebabe1" \
-    bash "$RUN_SH" --state-file "$sig_state" --artifacts-dir "${work}/sig-art" --run-key "ac2-sig" >/dev/null 2>&1 &
+    bash "$iso_run_sh" --state-file "$sig_state" --artifacts-dir "${work}/sig-art" --run-key "ac2-sig" >/dev/null 2>&1 &
   local run_pid=$!
 
   local waited=0
@@ -608,7 +622,7 @@ EOF
     SEGMENTS_JSON='["infra"]' \
     MATRIX_JSON="$matrix_json" \
     VERSION="0.1.0.103.feedface2" \
-      bash "$RUN_SH" --state-file "${work}/leak.env" --artifacts-dir "${work}/leak-art" --run-key "ac2-leak" 2>&1 >/dev/null
+      bash "$iso_run_sh" --state-file "${work}/leak.env" --artifacts-dir "${work}/leak-art" --run-key "ac2-leak" 2>&1 >/dev/null
   )"
   leak_rc=$?
   set -e
@@ -702,7 +716,7 @@ PYEOF
   SEGMENTS_JSON='["go-core","spec"]' \
   MATRIX_JSON="" \
   VERSION="0.1.0.104.abcdef998" \
-    bash "$RUN_SH" --dry-run --run-key "ac2-derived-dry" >/dev/null
+    bash "$iso_run_sh" --dry-run --run-key "ac2-derived-dry" >/dev/null
 
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
@@ -713,7 +727,7 @@ PYEOF
   SEGMENTS_JSON='["infra","spec"]' \
   MATRIX_JSON="" \
   VERSION="0.1.0.104.abcdef999" \
-    bash "$RUN_SH" --state-file "${work}/derived.env" --artifacts-dir "${work}/derived-art" --run-key "ac2-derived" >/dev/null
+    bash "$iso_run_sh" --state-file "${work}/derived.env" --artifacts-dir "${work}/derived-art" --run-key "ac2-derived" >/dev/null
   python3 - "${state}/captured-plan.json" <<'PYEOF'
 import json, sys
 plan = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -778,10 +792,12 @@ if [ "${FAKE_FAIL_SEG:-}" = "$seg" ] && [ "$phase" = "unit" ]; then
   exit 1
 fi
 if [ "$phase" = "unit" ]; then
-  # Record overlap timestamps so we verify parallel execution.
-  printf 'start %s %s\n' "$seg" "$(date +%s)" >> "${FAKE_PARALLEL_LOG:?}"
+  # Record overlap timestamps and isolated workspace path so we verify parallel execution + worktree isolation.
+  printf 'start %s %s %s\n' "$seg" "$(date +%s)" "$(pwd -P)" >> "${FAKE_PARALLEL_LOG:?}"
+  # Write an untracked scratch file inside the lane workspace to prove it never leaks into /workspace.
+  printf 'lane-scratch-%s\n' "$seg" > ".lane-scratch-${seg}.tmp"
   sleep 1
-  printf 'end %s %s\n' "$seg" "$(date +%s)" >> "${FAKE_PARALLEL_LOG:?}"
+  printf 'end %s %s %s\n' "$seg" "$(date +%s)" "$(pwd -P)" >> "${FAKE_PARALLEL_LOG:?}"
 fi
 echo "[fake-seg] ${seg}:${phase} OK"
 EOF
@@ -843,20 +859,26 @@ EOF
       bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_pass" --out-dir "$out_pass"
   )"
   assert_contains "$worker_out" "cpu_budget total_cpus=" "worker logs per-lane CPU budget"
+  assert_contains "$worker_out" "isolate_lanes=1" "worker isolates parallel lanes into dedicated git workspaces"
 
-  # Repo working tree stays 100% clean (all outputs written outside /workspace).
+  # Repo working tree stays 100% clean (all outputs and scratch files isolated outside /workspace)
+  # and zero dangling linked worktrees remain after worker exit.
   assert_eq "$(git -C "$repo" status --porcelain)" "" "repo working tree clean after worker"
+  assert_eq "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" "1" "no leftover linked worktrees"
 
-  # Verify parallel execution: both segments started before the second ended.
-  python3 - "$plog" "$state/gcs/hugo-517401-hugo-ci-cache/artifacts/ac3-pass" <<'PYEOF'
+  # Verify parallel execution AND distinct isolated workspaces for infra vs openapi.
+  python3 - "$plog" "$state/gcs/hugo-517401-hugo-ci-cache/artifacts/ac3-pass" "$repo" <<'PYEOF'
 import json, os, sys, xml.etree.ElementTree as ET
 
-plog, art_dir = sys.argv[1], sys.argv[2]
-lines = [l.strip().split() for l in open(plog, encoding="utf-8") if l.strip()]
-starts = {seg: int(ts) for act, seg, ts in lines if act == "start"}
-ends = {seg: int(ts) for act, seg, ts in lines if act == "end"}
+plog, art_dir, repo_root = sys.argv[1], sys.argv[2], os.path.realpath(sys.argv[3])
+lines = [l.strip().split(None, 3) for l in open(plog, encoding="utf-8") if l.strip()]
+starts = {seg: int(ts) for act, seg, ts, _cwd in lines if act == "start"}
+ends = {seg: int(ts) for act, seg, ts, _cwd in lines if act == "end"}
+cwds = {seg: os.path.realpath(cwd) for act, seg, _ts, cwd in lines if act == "start"}
 assert set(starts) == {"infra", "openapi"}, f"expected both lanes to run: {starts}"
 assert max(starts.values()) <= min(ends.values()), f"expected parallel overlap, got starts={starts} ends={ends}"
+assert cwds["infra"] != cwds["openapi"], f"parallel lanes must run in distinct isolated workspaces: {cwds}"
+assert cwds["infra"] != repo_root and cwds["openapi"] != repo_root, f"lanes must not run directly in shared repo root: {cwds}"
 
 # Verify uploaded summary.json, summary.md, and valid JUnit XMLs.
 summary = json.load(open(os.path.join(art_dir, "summary.json"), encoding="utf-8"))
@@ -866,6 +888,20 @@ assert os.path.isfile(os.path.join(art_dir, "summary.md"))
 for xml_name in ("infra-shard-1.xml", "openapi-shard-1.xml"):
     root = ET.parse(os.path.join(art_dir, "junit", xml_name)).getroot()
     assert int(root.get("failures", "1")) == 0, f"expected 0 failures in {xml_name}"
+PYEOF
+
+  # Verify weighted 32-vCPU taskset core partitioning allocates disjoint ranges summing to 32 across 4 lanes.
+  python3 - "$WORKER_SH" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"def lane_weight\(.*?\n\n(?:\s*try:)", src, re.S)
+assert m, "could not extract lane_weight / partition_cores from cloudbuild-worker.sh"
+ns = {}
+exec(m.group(0).rsplit("\ntry:", 1)[0], ns)
+weights = [ns["lane_weight"]({"go"}), ns["lane_weight"]({"node", "flutter"}), ns["lane_weight"]({"contract"}), ns["lane_weight"]({"infra"})]
+alloc = ns["partition_cores"](weights, 32)
+assert sum(alloc) == 32 and all(c >= 2 for c in alloc), f"bad 32-vCPU partition: {alloc}"
+assert alloc == [13, 7, 7, 5], f"expected [13, 7, 7, 5] for go/clients/openapi/infra, got {alloc}"
 PYEOF
 
   # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.

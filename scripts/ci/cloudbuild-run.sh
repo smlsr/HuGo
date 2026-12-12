@@ -535,8 +535,10 @@ tar -C "$REPO_ROOT" \
   --exclude='*/.dart_tool' \
   --exclude='./.terraform' \
   --exclude='*/.terraform' \
+  --exclude='./build' \
   --exclude='./apps/*/build' \
   --exclude='./packages/*/build' \
+  --exclude='*/build/test_cache' \
   --exclude='./.git/worktrees' \
   --exclude='*/.turbo' \
   --exclude='*/.vite' \

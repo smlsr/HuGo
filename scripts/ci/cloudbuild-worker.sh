@@ -78,6 +78,14 @@ upload_artifacts() {
 cleanup() {
   local rc=$?
   upload_artifacts || true
+  if [ -f "${WORK_TMP}/worktrees.list" ] && command -v git >/dev/null 2>&1; then
+    local wt
+    while IFS= read -r wt; do
+      [ -n "$wt" ] || continue
+      git -C "$REPO_ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || true
+    done < "${WORK_TMP}/worktrees.list"
+    git -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
+  fi
   rm -rf "$WORK_TMP"
   return "$rc"
 }
@@ -648,21 +656,6 @@ SHIMEOF
 
 if [ "$SKIP_TOOL_SETUP" != "1" ]; then
   setup_toolchains_and_caches
-
-  # Pre-warm shared workspace dependency trees once in parallel before fanning out lanes so
-  # concurrent Go/Node lanes never contend on module downloads or pnpm installs.
-  prewarm_pids=()
-  if [ "$NEED_GO" -eq 1 ] && [ -f go.mod ]; then
-    ( go mod download ) &
-    prewarm_pids+=($!)
-  fi
-  if [ "$NEED_PNPM" -eq 1 ] && [ -f pnpm-workspace.yaml ] && [ ! -f node_modules/.modules.yaml ]; then
-    ( pnpm install --frozen-lockfile --prefer-offline ) &
-    prewarm_pids+=($!)
-  fi
-  for pid in "${prewarm_pids[@]+"${prewarm_pids[@]}"}"; do
-    wait "$pid"
-  done
 fi
 
 # 3. Segment execution helpers (matching .github/workflows/_segment.yml semantics).
@@ -1033,15 +1026,44 @@ PYEOF
   return "$overall_rc"
 }
 
-# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml.
+# Resolve each lane's concrete segment commands from scripts/ci/segments.yaml and compute
+# weighted disjoint CPU core partitions so parallel lanes on high-CPU workers (e.g. E2_HIGHCPU_32)
+# never contend on the same cores or starve latency-sensitive frame-budget benchmarks.
 RESOLVED_LANES_DIR="${WORK_TMP}/resolved-lanes"
 mkdir -p "$RESOLVED_LANES_DIR"
 LANES_INDEX_TSV="${WORK_TMP}/lanes-index.tsv"
 
-python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" <<'PYEOF'
+REAL_CPUS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+if ! [[ "$REAL_CPUS" =~ ^[0-9]+$ ]] || [ "$REAL_CPUS" -lt 1 ]; then
+  REAL_CPUS=4
+fi
+TOTAL_CPUS="${CLOUDBUILD_TOTAL_CPUS:-$REAL_CPUS}"
+if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
+  TOTAL_CPUS="$REAL_CPUS"
+fi
+CONCURRENT_LANES="${PLAN_LANE_COUNT:-1}"
+if [ "$CONCURRENT_LANES" -gt "$MAX_PARALLEL" ]; then
+  CONCURRENT_LANES="$MAX_PARALLEL"
+fi
+if [ "$CONCURRENT_LANES" -lt 1 ]; then
+  CONCURRENT_LANES=1
+fi
+TASKSET_AVAILABLE=0
+if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$TOTAL_CPUS" -ge 16 ] && command -v taskset >/dev/null 2>&1 && taskset -c 0 true 2>/dev/null; then
+  TASKSET_AVAILABLE=1
+fi
+USE_NICE_FOR_HEAVY=0
+if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$NEED_FLUTTER" -eq 1 ] && [ "$TASKSET_AVAILABLE" -eq 0 ] && command -v nice >/dev/null 2>&1 && nice -n 5 true 2>/dev/null; then
+  USE_NICE_FOR_HEAVY=1
+fi
+
+python3 - "$PLAN_JSON_PATH" "$RESOLVED_LANES_DIR" "$LANES_INDEX_TSV" "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" <<'PYEOF'
 import json, os, sys
 
 plan_path, out_dir, idx_path = sys.argv[1], sys.argv[2], sys.argv[3]
+total_cpus = int(sys.argv[4])
+concurrent_lanes = int(sys.argv[5])
+taskset_available = int(sys.argv[6]) == 1
 cfg_path = "scripts/ci/segments.yaml"
 
 def parse_yaml_fallback(path):
@@ -1074,6 +1096,32 @@ def parse_yaml_fallback(path):
                 segs[cur_seg]["commands"][k.strip()] = v.strip().strip('"').strip("'")
     return {"segments": segs}
 
+def lane_weight(kinds_set):
+    if "go" in kinds_set:
+        return 4
+    if "contract" in kinds_set:
+        return 2
+    if "flutter" in kinds_set or "node" in kinds_set:
+        return 2
+    return 1
+
+def partition_cores(weights, cpus):
+    n = len(weights)
+    if n == 0:
+        return []
+    if n == 1:
+        return [cpus]
+    min_each = 2 if cpus >= 2 * n else 1
+    rem = cpus - min_each * n
+    wsum = sum(weights) or n
+    raw = [(w * rem) / wsum for w in weights]
+    alloc = [min_each + int(x) for x in raw]
+    leftover = cpus - sum(alloc)
+    order = sorted(range(n), key=lambda i: (raw[i] - int(raw[i]), weights[i], -i), reverse=True)
+    for i in order[:leftover]:
+        alloc[i] += 1
+    return alloc
+
 try:
     import yaml  # type: ignore
     with open(cfg_path, "r", encoding="utf-8") as fh:
@@ -1085,41 +1133,136 @@ with open(plan_path, "r", encoding="utf-8") as fh:
     plan = json.load(fh)
 
 matrix = plan.get("matrix") or []
+lanes_meta = []
+for lane_idx, lane in enumerate(matrix):
+    lane_name = str(lane.get("lane") or f"lane-{lane_idx}")
+    lane_slug = str(lane.get("lane_slug") or lane_name).replace("/", "-").replace(" ", "-")
+    raw_segs = lane.get("segments_json", "[]")
+    entries = json.loads(raw_segs) if isinstance(raw_segs, str) else (raw_segs or [])
+    resolved = []
+    kinds_set = set()
+    for entry in entries:
+        seg_name = str(entry["segment"])
+        seg_cfg = (cfg.get("segments") or {}).get(seg_name)
+        if not seg_cfg:
+            raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
+        cmds = seg_cfg.get("commands") or {}
+        kind = str(entry.get("kind") or seg_cfg.get("kind", "infra"))
+        kinds_set.add(kind)
+        item = {
+            "segment": seg_name,
+            "kind": kind,
+            "shard": int(entry.get("shard", 1)),
+            "total_shards": int(entry.get("total_shards", 1)),
+        }
+        for ph in ("lint", "unit", "contract"):
+            val = str(cmds.get(ph, "")).strip()
+            if not val:
+                raise SystemExit(f"segment {seg_name!r} missing commands.{ph}")
+            item[ph] = val
+        resolved.append(item)
+    lane_json = os.path.join(out_dir, f"{lane_idx:02d}-{lane_slug}.json")
+    with open(lane_json, "w", encoding="utf-8") as lfh:
+        json.dump(resolved, lfh)
+    lanes_meta.append((lane_name, lane_slug, lane_json, "," + ",".join(sorted(kinds_set)) + ",", lane_weight(kinds_set)))
+
+pin_enabled = taskset_available and len(lanes_meta) > 1 and total_cpus >= 16 and len(lanes_meta) <= total_cpus
+if pin_enabled:
+    core_counts = partition_cores([m[4] for m in lanes_meta], total_cpus)
+else:
+    per_lane = max(2, total_cpus // max(1, concurrent_lanes)) if concurrent_lanes > 1 else total_cpus
+    core_counts = [per_lane for _ in lanes_meta]
+
+cursor = 0
 with open(idx_path, "w", encoding="utf-8") as idx_fh:
-    for lane_idx, lane in enumerate(matrix):
-        lane_name = str(lane.get("lane") or f"lane-{lane_idx}")
-        lane_slug = str(lane.get("lane_slug") or lane_name).replace("/", "-").replace(" ", "-")
-        raw_segs = lane.get("segments_json", "[]")
-        entries = json.loads(raw_segs) if isinstance(raw_segs, str) else (raw_segs or [])
-        resolved = []
-        for entry in entries:
-            seg_name = str(entry["segment"])
-            seg_cfg = (cfg.get("segments") or {}).get(seg_name)
-            if not seg_cfg:
-                raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
-            cmds = seg_cfg.get("commands") or {}
-            item = {
-                "segment": seg_name,
-                "kind": str(entry.get("kind") or seg_cfg.get("kind", "infra")),
-                "shard": int(entry.get("shard", 1)),
-                "total_shards": int(entry.get("total_shards", 1)),
-            }
-            for ph in ("lint", "unit", "contract"):
-                val = str(cmds.get(ph, "")).strip()
-                if not val:
-                    raise SystemExit(f"segment {seg_name!r} missing commands.{ph}")
-                item[ph] = val
-            resolved.append(item)
-        lane_json = os.path.join(out_dir, f"{lane_idx:02d}-{lane_slug}.json")
-        with open(lane_json, "w", encoding="utf-8") as lfh:
-            json.dump(resolved, lfh)
-        idx_fh.write(f"{lane_name}\t{lane_slug}\t{lane_json}\n")
+    for (lane_name, lane_slug, lane_json, kinds_csv, _weight), ncpus in zip(lanes_meta, core_counts):
+        if pin_enabled:
+            start_c = cursor
+            end_c = cursor + ncpus - 1
+            cpuset = f"{start_c}-{end_c}" if end_c > start_c else f"{start_c}"
+            cursor = end_c + 1
+        else:
+            cpuset = "-"
+        idx_fh.write(f"{lane_name}\t{lane_slug}\t{lane_json}\t{kinds_csv}\t{ncpus}\t{cpuset}\n")
 PYEOF
+
+# Isolate each parallel lane in its own lightweight git workspace under $WORK_TMP/lane-ws/<slug>
+# so concurrent lanes (e.g. flutter test writing packages/*/build, pnpm writing node_modules,
+# openapi creating worktrees, and infra running cloudbuild-run.sh tar) never collide on /workspace.
+LANE_WS_MAP_TSV="${WORK_TMP}/lanes-ws.tsv"
+: > "$LANE_WS_MAP_TSV"
+: > "${WORK_TMP}/worktrees.list"
+
+ISOLATE_LANES=0
+if [ "$CONCURRENT_LANES" -gt 1 ] \
+  && command -v git >/dev/null 2>&1 \
+  && git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1 \
+  && [ -z "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)" ]; then
+  ISOLATE_LANES=1
+  mkdir -p "${WORK_TMP}/lane-ws"
+fi
+
+BASE_REF_SHA=""
+HEAD_SHA=""
+if [ "$ISOLATE_LANES" -eq 1 ]; then
+  HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+  if [[ "${HUGO_CI_BASE_REF:-}" == origin/* ]]; then
+    BASE_REF_SHA="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "${HUGO_CI_BASE_REF}^{commit}" 2>/dev/null || true)"
+  fi
+fi
+
+while IFS=$'\t' read -r lname lslug ljson lkinds lcpus lcpuset; do
+  [ -n "$lslug" ] || continue
+  lws="$REPO_ROOT"
+  if [ "$ISOLATE_LANES" -eq 1 ]; then
+    lws="${WORK_TMP}/lane-ws/${lslug}"
+    if [[ "$lkinds" == *",infra,"* ]]; then
+      # infra runs cloudbuild_ci_test.sh which inspects a real .git/ directory (not a linked-worktree .git file).
+      git clone --quiet --local --no-checkout "$REPO_ROOT" "$lws"
+      if [ -n "$HEAD_SHA" ] && ! git -C "$lws" rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
+        git -C "$lws" fetch --quiet --no-tags "$REPO_ROOT" "$HEAD_SHA"
+      fi
+      git -C "$lws" checkout --quiet --detach "${HEAD_SHA:-HEAD}"
+      if [ -n "$BASE_REF_SHA" ]; then
+        git -C "$lws" update-ref "refs/remotes/${HUGO_CI_BASE_REF}" "$BASE_REF_SHA" 2>/dev/null || true
+      fi
+    else
+      git -C "$REPO_ROOT" worktree add --quiet --detach "$lws" "${HEAD_SHA:-HEAD}"
+      printf '%s\n' "$lws" >> "${WORK_TMP}/worktrees.list"
+    fi
+    if [ "${HUGO_CLOUDBUILD:-0}" = "1" ]; then
+      git config --global --add safe.directory "$lws" 2>/dev/null || true
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$lname" "$lslug" "$ljson" "$lkinds" "$lcpus" "$lcpuset" "$lws" >> "$LANE_WS_MAP_TSV"
+done < "$LANES_INDEX_TSV"
+
+# Pre-warm shared dependency caches (GOMODCACHE + per-node-lane node_modules backed by PNPM_STORE_DIR)
+# in parallel before fanning out lanes, keeping $REPO_ROOT 100% clean.
+if [ "$SKIP_TOOL_SETUP" != "1" ]; then
+  prewarm_pids=()
+  if [ "$NEED_GO" -eq 1 ] && [ -f "${REPO_ROOT}/go.mod" ]; then
+    ( cd "$REPO_ROOT" && go mod download ) &
+    prewarm_pids+=($!)
+  fi
+  while IFS=$'\t' read -r _lname _lslug _ljson lkinds _lcpus _lcpuset lws; do
+    if [[ "$lkinds" == *",node,"* ]] && [ -f "${lws}/pnpm-workspace.yaml" ] && [ ! -f "${lws}/node_modules/.modules.yaml" ]; then
+      ( cd "$lws" && pnpm install --frozen-lockfile --prefer-offline ) &
+      prewarm_pids+=($!)
+    fi
+  done < "$LANE_WS_MAP_TSV"
+  for pid in "${prewarm_pids[@]+"${prewarm_pids[@]}"}"; do
+    wait "$pid"
+  done
+fi
 
 run_lane() {
   local lane_name="$1"
   local lane_slug="$2"
   local lane_json="$3"
+  local lane_cpus="$4"
+  local lane_cpuset="$5"
+  local lane_ws="$6"
   local lane_dir="${OUT_DIR}/lanes/${lane_slug}"
   local lane_log="${OUT_DIR}/logs/${lane_slug}.log"
   local results_tsv="${lane_dir}/results.tsv"
@@ -1127,9 +1270,19 @@ run_lane() {
   : > "$results_tsv"
   : > "$lane_log"
 
-  local seg_count
+  cd "$lane_ws"
+  local pinned_label="all"
+  if [ "$lane_cpuset" != "-" ] && [ "$TOTAL_CPUS" -le "$REAL_CPUS" ] && command -v taskset >/dev/null 2>&1; then
+    if taskset -pc "$lane_cpuset" "$BASHPID" >/dev/null 2>&1; then
+      pinned_label="$lane_cpuset"
+    fi
+  fi
+
+  local seg_count ws_mode="shared"
+  [ "$lane_ws" != "$REPO_ROOT" ] && ws_mode="isolated"
   seg_count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$lane_json")"
-  printf '[cloudbuild-worker] START lane=%s (%s segment entries)\n' "$lane_slug" "$seg_count"
+  printf '[cloudbuild-worker] START lane=%s (entries=%s cpus=%s gomaxprocs=%s ws=%s)\n' \
+    "$lane_slug" "$seg_count" "$pinned_label" "$lane_cpus" "$ws_mode"
 
   local lane_rc=0 idx
   for idx in $(seq 0 $((seg_count - 1))); do
@@ -1161,8 +1314,8 @@ PYEOF
     (
       set -euo pipefail
       if [ "${CONCURRENT_LANES:-1}" -gt 1 ]; then
-        export GOMAXPROCS="${LANE_CPUS}"
-        export UV_THREADPOOL_SIZE="${LANE_CPUS}"
+        export GOMAXPROCS="${lane_cpus}"
+        export UV_THREADPOOL_SIZE="${lane_cpus}"
         if [ "${USE_NICE_FOR_HEAVY:-0}" -eq 1 ] && [ "$seg_kind" != "flutter" ]; then
           export HUGO_NICE_HEAVY="1"
         else
@@ -1190,34 +1343,9 @@ PYEOF
   return "$lane_rc"
 }
 
-# 4. Launch all planned lanes in parallel across available vCPUs, budgeting CPUs per lane so
-# concurrent Go/OpenAPI/Infra lanes never oversubscribe all vCPUs and starve latency-sensitive tests.
-TOTAL_CPUS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
-if ! [[ "$TOTAL_CPUS" =~ ^[0-9]+$ ]] || [ "$TOTAL_CPUS" -lt 1 ]; then
-  TOTAL_CPUS=4
-fi
-CONCURRENT_LANES="${PLAN_LANE_COUNT:-1}"
-if [ "$CONCURRENT_LANES" -gt "$MAX_PARALLEL" ]; then
-  CONCURRENT_LANES="$MAX_PARALLEL"
-fi
-if [ "$CONCURRENT_LANES" -lt 1 ]; then
-  CONCURRENT_LANES=1
-fi
-LANE_CPUS="$TOTAL_CPUS"
-if [ "$CONCURRENT_LANES" -gt 1 ]; then
-  budget_cpus="$TOTAL_CPUS"
-  if [ "$TOTAL_CPUS" -ge 16 ]; then
-    budget_cpus=$((TOTAL_CPUS - 4))
-  fi
-  LANE_CPUS=$((budget_cpus / CONCURRENT_LANES))
-  [ "$LANE_CPUS" -lt 2 ] && LANE_CPUS=2
-fi
-USE_NICE_FOR_HEAVY=0
-if [ "$CONCURRENT_LANES" -gt 1 ] && [ "$NEED_FLUTTER" -eq 1 ] && command -v nice >/dev/null 2>&1 && nice -n 5 true 2>/dev/null; then
-  USE_NICE_FOR_HEAVY=1
-fi
-printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s lane_cpus=%s nice_heavy=%s\n' \
-  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$LANE_CPUS" "$USE_NICE_FOR_HEAVY"
+# 4. Launch all planned lanes in parallel across their isolated workspaces and pinned CPU slices.
+printf '[cloudbuild-worker] cpu_budget total_cpus=%s concurrent_lanes=%s taskset=%s isolate_lanes=%s nice_heavy=%s\n' \
+  "$TOTAL_CPUS" "$CONCURRENT_LANES" "$TASKSET_AVAILABLE" "$ISOLATE_LANES" "$USE_NICE_FOR_HEAVY"
 
 LANE_NAMES=()
 LANE_SLUGS=()
@@ -1225,7 +1353,7 @@ LANE_PIDS=()
 ACTIVE_PIDS=()
 TOTAL_START="$(date +%s)"
 
-while IFS=$'\t' read -r lname lslug ljson; do
+while IFS=$'\t' read -r lname lslug ljson _lkinds lcpus lcpuset lws; do
   [ -n "$lslug" ] || continue
   while [ "${#ACTIVE_PIDS[@]}" -ge "$MAX_PARALLEL" ]; do
     next_active=()
@@ -1238,13 +1366,13 @@ while IFS=$'\t' read -r lname lslug ljson; do
     [ "${#ACTIVE_PIDS[@]}" -ge "$MAX_PARALLEL" ] && sleep 0.2
   done
 
-  run_lane "$lname" "$lslug" "$ljson" &
+  run_lane "$lname" "$lslug" "$ljson" "$lcpus" "$lcpuset" "$lws" &
   lpid=$!
   LANE_NAMES+=("$lname")
   LANE_SLUGS+=("$lslug")
   LANE_PIDS+=("$lpid")
   ACTIVE_PIDS+=("$lpid")
-done < "$LANES_INDEX_TSV"
+done < "$LANE_WS_MAP_TSV"
 
 OVERALL_RC=0
 FAILED_SLUGS=()
