@@ -714,6 +714,7 @@ func WireHugod(a *botapp.App) error {
 		Computers:   compStore.Computers(),
 		Tx:          compStore,
 		DeviceLocal: true,
+		Devices:     &gormDeviceLister{db: compStore.DB()},
 		Bus:         a.Bus,
 		Clock:       a.Clock,
 		Logger:      a.Logger,

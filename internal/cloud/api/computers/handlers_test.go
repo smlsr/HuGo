@@ -2457,3 +2457,139 @@ func TestR1_12_WireHugodScopeEnforcementWithoutLocalServer(t *testing.T) {
 		t.Fatalf("hugod wake state = %v, want running", w.State)
 	}
 }
+
+// -----------------------------------------------------------------------------
+// Bugbot Round 2 Fix Regression Test (R2-1)
+// -----------------------------------------------------------------------------
+
+func TestR2_1_WireHugodDeviceIDValidation(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC))
+
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Clock:            clk,
+		Registrars:       []func(*botapp.App) error{WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	activeDev1 := compstore.NewULID()
+	activeDev2 := compstore.NewULID()
+	revokedDev := compstore.NewULID()
+	globexDev := compstore.NewULID()
+	unknownDev := compstore.NewULID()
+
+	now := clk.Now().UTC()
+	seedDevice := func(id, acctID, name string, revokedAt any) {
+		t.Helper()
+		_, execErr := a.Store.DB().ExecContext(ctx,
+			`INSERT INTO devices (id, account_id, name, kind, public_key, revoked_at, created_at) VALUES (?, ?, ?, 'desktop', X'01020304', ?, ?)`,
+			id, acctID, name, revokedAt, now,
+		)
+		if execErr != nil {
+			t.Fatalf("seed device %s: %v", name, execErr)
+		}
+	}
+	seedDevice(activeDev1, acmeAcctID, "acme-laptop-1", nil)
+	seedDevice(activeDev2, acmeAcctID, "acme-laptop-2", nil)
+	seedDevice(revokedDev, acmeAcctID, "acme-revoked", now)
+	seedDevice(globexDev, globexAcctID, "globex-laptop", nil)
+
+	doTunnel := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(headerActor, "user:"+acmeOwnerUserID)
+		req.Header.Set(authzenforcer.HeaderTargetAccount, acmeAcctID)
+		req.Header.Set(headerScopes, "computer:write")
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		rec := httptest.NewRecorder()
+		a.Router().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Create with active paired device -> 200 OK with device_id persisted.
+	recCreateOK := doTunnel(http.MethodPost, "/api/v1/computers", map[string]any{
+		"name":      "hugod-host-1",
+		"provider":  "host",
+		"device_id": activeDev1,
+	})
+	if recCreateOK.Code != http.StatusOK {
+		t.Fatalf("WireHugod create with active device_id status = %d, want 200; body=%s", recCreateOK.Code, recCreateOK.Body.String())
+	}
+	created := decodeJSON[gen.Computer](t, recCreateOK)
+	if created.Id == nil || created.DeviceId == nil || *created.DeviceId != activeDev1 {
+		t.Fatalf("created computer device_id = %v, want %s", created.DeviceId, activeDev1)
+	}
+	compID := *created.Id
+
+	// 2. Create with unknown, cross-tenant, or revoked device_id -> 422 /device_id.
+	for _, tc := range []struct {
+		name string
+		dev  string
+	}{
+		{"unknown", unknownDev},
+		{"cross-tenant", globexDev},
+		{"revoked", revokedDev},
+	} {
+		rec := doTunnel(http.MethodPost, "/api/v1/computers", map[string]any{
+			"name":      "hugod-bad-" + tc.name,
+			"provider":  "host",
+			"device_id": tc.dev,
+		})
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("WireHugod create %s device_id status = %d, want 422; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if p := decodeJSON[httpx.Problem](t, rec); p.Pointer != "/device_id" {
+			t.Fatalf("WireHugod create %s pointer = %q, want /device_id", tc.name, p.Pointer)
+		}
+	}
+
+	// 3. PATCH to another active paired device -> 200 OK with updated device_id.
+	recPatchOK := doTunnel(http.MethodPatch, "/api/v1/computers/"+compID, map[string]any{
+		"device_id": activeDev2,
+	})
+	if recPatchOK.Code != http.StatusOK {
+		t.Fatalf("WireHugod PATCH active device_id status = %d, want 200; body=%s", recPatchOK.Code, recPatchOK.Body.String())
+	}
+	if patched := decodeJSON[gen.Computer](t, recPatchOK); patched.DeviceId == nil || *patched.DeviceId != activeDev2 {
+		t.Fatalf("patched device_id = %v, want %s", patched.DeviceId, activeDev2)
+	}
+
+	// 4. PATCH to unknown, cross-tenant, or revoked device_id -> 422 /device_id.
+	for _, tc := range []struct {
+		name string
+		dev  string
+	}{
+		{"unknown", unknownDev},
+		{"cross-tenant", globexDev},
+		{"revoked", revokedDev},
+	} {
+		rec := doTunnel(http.MethodPatch, "/api/v1/computers/"+compID, map[string]any{
+			"device_id": tc.dev,
+		})
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("WireHugod PATCH %s device_id status = %d, want 422; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if p := decodeJSON[httpx.Problem](t, rec); p.Pointer != "/device_id" {
+			t.Fatalf("WireHugod PATCH %s pointer = %q, want /device_id", tc.name, p.Pointer)
+		}
+	}
+
+	// 5. PATCH device_id: null clears pin cleanly -> 200 OK.
+	recClear := doTunnel(http.MethodPatch, "/api/v1/computers/"+compID, map[string]any{
+		"device_id": nil,
+	})
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("WireHugod PATCH clear device_id status = %d, want 200; body=%s", recClear.Code, recClear.Body.String())
+	}
+	if cleared := decodeJSON[gen.Computer](t, recClear); cleared.DeviceId != nil {
+		t.Fatalf("cleared device_id = %v, want nil", *cleared.DeviceId)
+	}
+}
