@@ -38,6 +38,10 @@ const (
 	// HeaderCommandID carries the queued command ULID on 202 Accepted responses.
 	HeaderCommandID = "X-Hugo-Command-Id"
 
+	// HeaderConversationID carries the cloud-assigned conversation ULID when
+	// forwarding live requests from hugo-cloud to hugod.
+	HeaderConversationID = "X-Hugo-Conversation-Id"
+
 	// HeaderRunID carries the created run ULID on SendMessage responses.
 	HeaderRunID = "X-Hugo-Run-Id"
 
@@ -247,9 +251,14 @@ type Handler struct {
 }
 
 // NewHandler constructs a Handler from cfg.
+// In cloud mode (LocalMode == false), a non-nil Casbin Enforcer is required
+// so authorization always fails closed.
 func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Bots == nil || cfg.Conversations == nil || cfg.Messages == nil || cfg.Runs == nil {
 		return nil, fmt.Errorf("%w: conversations handler requires bots, conversations, messages, and runs repos", ports.ErrInvalidInput)
+	}
+	if !cfg.LocalMode && cfg.Enforcer == nil {
+		return nil, fmt.Errorf("%w: conversations handler requires a Casbin enforcer in cloud mode", ports.ErrInvalidInput)
 	}
 	clk := cfg.Clock
 	if clk == nil {
@@ -388,11 +397,22 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 	}
 
 	convID := parsed.ID
+	if h.localMode {
+		if hdrID := strings.TrimSpace(r.Header.Get(HeaderConversationID)); hdrID != "" && len(hdrID) <= maxIDLen {
+			convID = hdrID
+		} else if convID == "" {
+			if rawID, ok := body["conversation_id"].(string); ok {
+				if trimmed := strings.TrimSpace(rawID); trimmed != "" && len(trimmed) <= maxIDLen {
+					convID = trimmed
+				}
+			}
+		}
+	}
 	if convID == "" {
 		convID = bots.NewULID(h.clock)
 	}
 
-	selResult, handled := h.resolveConversationSelection(w, r, ctx, principal, bot.ID, convID, parsed.SelectionID, parsed.HasSelection, parsed.Selection, "createConversation")
+	selResult, consumedStaged, handled := h.resolveConversationSelection(w, r, ctx, principal, bot.ID, convID, parsed.SelectionID, parsed.HasSelection, parsed.Selection, "createConversation")
 	if handled {
 		return
 	}
@@ -419,6 +439,47 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		rec.ParentID = &p
 	}
 
+	// Optional remote forward / offline command queue (F4 Sync) MUST run before
+	// persisting cloud rows so a 503 bot_offline refusal leaves zero persisted
+	// rows and restores any consumed selection_id.
+	fwdBody := map[string]any{
+		"id":   rec.ID,
+		"kind": rec.Kind,
+	}
+	if parsed.Title != "" {
+		fwdBody["title"] = parsed.Title
+	}
+	if parsed.ChannelID != "" {
+		fwdBody["channel_id"] = parsed.ChannelID
+	}
+	if parsed.ParentID != "" {
+		fwdBody["parent_id"] = parsed.ParentID
+	}
+	if selResult.HasActiveSelection {
+		fwdBody["selection"] = selectionToMap(selResult.ActiveSelection)
+	}
+	fwdHeaders := map[string]string{
+		HeaderConversationID: rec.ID,
+	}
+	if selResult.SelectionID != "" {
+		fwdHeaders[HeaderSelectionID] = selResult.SelectionID
+	}
+
+	cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindCreateConversation, fwdBody, fwdHeaders, CreateConversationCommandPayload{
+		ConversationID:  rec.ID,
+		BotID:           bot.ID,
+		Kind:            rec.Kind,
+		Title:           parsed.Title,
+		ChannelID:       parsed.ChannelID,
+		ParentID:        parsed.ParentID,
+		ActiveSelection: selResult.activeSelectionPtr(),
+		CreatedAt:       now,
+	}, "createConversation")
+	if handledErr {
+		h.restoreStagedPrompt(ctx, consumedStaged)
+		return
+	}
+
 	persist := func(txCtx context.Context) error {
 		if err := h.conversations.Put(txCtx, rec); err != nil {
 			return err
@@ -431,6 +492,7 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
+		h.restoreStagedPrompt(ctx, consumedStaged)
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -440,19 +502,7 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		w.Header().Set(HeaderSelectionID, selResult.SelectionID)
 	}
 
-	// Optional remote forward / offline command queue (F4 Sync).
-	if cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindCreateConversation, CreateConversationCommandPayload{
-		ConversationID:  rec.ID,
-		BotID:           bot.ID,
-		Kind:            rec.Kind,
-		Title:           parsed.Title,
-		ChannelID:       parsed.ChannelID,
-		ParentID:        parsed.ParentID,
-		ActiveSelection: selResult.activeSelectionPtr(),
-		CreatedAt:       now,
-	}, "createConversation"); handledErr {
-		return
-	} else if queued {
+	if queued {
 		buildinfo.WriteHealthHeader(w)
 		w.Header().Set(HeaderCommandID, cmdID)
 		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, "", "queued_offline", "createConversation", http.StatusAccepted)
@@ -591,6 +641,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 	var activeSel modelselect.ModelSelection
 	var hasActiveSel bool
 	var pin RunSelectionPin
+	var consumedStaged *modelselect.StagedPrompt
 
 	if parsed.SelectionID != "" {
 		if h.stagedPrompts == nil {
@@ -610,6 +661,8 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 			h.handleSelectionError(w, r, principal, bot.ID, "sendMessage", cErr)
 			return
 		}
+		stagedCopy := staged
+		consumedStaged = &stagedCopy
 
 		stagedBlocks, stagedOrigin, stagedParentRun, stagedSel, hasStagedSel, sErr := decodeStagedPromptPayload(staged.PromptPayload)
 		if sErr != nil {
@@ -708,6 +761,17 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 				ReasoningEffort: parsed.Selection.ReasoningEffort,
 			}
 		}
+		// In localMode (hugod receiving a live forward from hugo-cloud), accept
+		// cloud-resolved selection_pin / X-Hugo-Selection-Id metadata so the bot
+		// pins the exact same run selection receipt.
+		if h.localMode {
+			if fwdPin, ok := parseForwardedSelectionPin(body); ok {
+				pin = fwdPin
+			}
+			if hdrSel := strings.TrimSpace(r.Header.Get(HeaderSelectionID)); hdrSel != "" && pin.SelectionID == "" {
+				pin.SelectionID = hdrSel
+			}
+		}
 	}
 
 	if parsed.Origin == "" {
@@ -719,13 +783,35 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 
 	blocksRaw, err := json.Marshal(blocks)
 	if err != nil {
+		h.restoreStagedPrompt(ctx, consumedStaged)
 		httpx.FromError(w, r, err)
 		return
 	}
 
 	now := h.clock.Now().UTC()
-	msgID := bots.NewULID(h.clock)
-	runID := bots.NewULID(h.clock)
+	var msgID, runID string
+	if h.localMode {
+		if hdrMsg := strings.TrimSpace(r.Header.Get(HeaderMessageID)); hdrMsg != "" && len(hdrMsg) <= maxIDLen {
+			msgID = hdrMsg
+		} else if rawMsg, ok := body["message_id"].(string); ok {
+			if trimmed := strings.TrimSpace(rawMsg); trimmed != "" && len(trimmed) <= maxIDLen {
+				msgID = trimmed
+			}
+		}
+		if hdrRun := strings.TrimSpace(r.Header.Get(HeaderRunID)); hdrRun != "" && len(hdrRun) <= maxIDLen {
+			runID = hdrRun
+		} else if rawRun, ok := body["run_id"].(string); ok {
+			if trimmed := strings.TrimSpace(rawRun); trimmed != "" && len(trimmed) <= maxIDLen {
+				runID = trimmed
+			}
+		}
+	}
+	if msgID == "" {
+		msgID = bots.NewULID(h.clock)
+	}
+	if runID == "" {
+		runID = bots.NewULID(h.clock)
+	}
 	runIDCopy := runID
 
 	msgRec := bots.Message{
@@ -755,11 +841,55 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 	if !pin.IsZero() {
 		usageRaw, mErr := marshalRunPinUsage(pin)
 		if mErr != nil {
+			h.restoreStagedPrompt(ctx, consumedStaged)
 			httpx.FromError(w, r, mErr)
 			return
 		}
 		j := bots.JSON(usageRaw)
 		runRec.Usage = &j
+	}
+
+	// Remote forward / offline queue MUST run before persisting cloud rows so a
+	// 503 bot_offline refusal leaves zero persisted rows and restores any
+	// consumed selection_id for retry.
+	fwdBody := map[string]any{
+		"role":   parsed.Role,
+		"blocks": blocks,
+		"origin": parsed.Origin,
+	}
+	if parsed.ParentRun != "" {
+		fwdBody["parent_run"] = parsed.ParentRun
+	}
+	if hasActiveSel {
+		fwdBody["selection"] = selectionToMap(activeSel)
+	}
+	if !pin.IsZero() {
+		fwdBody["selection_pin"] = pin
+	}
+	fwdHeaders := map[string]string{
+		HeaderConversationID: conv.ID,
+		HeaderMessageID:      msgID,
+		HeaderRunID:          runID,
+	}
+	if pin.SelectionID != "" {
+		fwdHeaders[HeaderSelectionID] = pin.SelectionID
+	}
+
+	cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindSendMessage, fwdBody, fwdHeaders, SendMessageCommandPayload{
+		ConversationID: conv.ID,
+		BotID:          bot.ID,
+		MessageID:      msgID,
+		RunID:          runID,
+		Role:           parsed.Role,
+		Blocks:         blocks,
+		Origin:         parsed.Origin,
+		ParentRun:      parsed.ParentRun,
+		SelectionPin:   pinPtr(pin),
+		CreatedAt:      now,
+	}, "sendMessage")
+	if handledErr {
+		h.restoreStagedPrompt(ctx, consumedStaged)
+		return
 	}
 
 	persist := func(txCtx context.Context) error {
@@ -782,6 +912,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
+		h.restoreStagedPrompt(ctx, consumedStaged)
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -808,20 +939,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		w.Header().Set(HeaderSelectionID, pin.SelectionID)
 	}
 
-	if cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindSendMessage, SendMessageCommandPayload{
-		ConversationID: conv.ID,
-		BotID:          bot.ID,
-		MessageID:      msgID,
-		RunID:          runID,
-		Role:           parsed.Role,
-		Blocks:         blocks,
-		Origin:         parsed.Origin,
-		ParentRun:      parsed.ParentRun,
-		SelectionPin:   pinPtr(pin),
-		CreatedAt:      now,
-	}, "sendMessage"); handledErr {
-		return
-	} else if queued {
+	if queued {
 		buildinfo.WriteHealthHeader(w)
 		w.Header().Set(HeaderCommandID, cmdID)
 		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, runID, "queued_offline", "sendMessage", http.StatusAccepted)
@@ -870,33 +988,37 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, act, op stri
 		ctx = ports.WithAccount(ctx, principal.AccountID)
 	}
 
-	if h.enforcer != nil {
-		dom := principal.Domain()
-		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, dom, "conversation", act)
-		if err != nil {
-			h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "enforcer_error", op, http.StatusInternalServerError)
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization check failed"))
-			return ctx, authzenforcer.Principal{}, false
+	if h.enforcer == nil {
+		h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "enforcer_missing", op, http.StatusInternalServerError)
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization enforcer unavailable"))
+		return ctx, authzenforcer.Principal{}, false
+	}
+
+	dom := principal.Domain()
+	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, dom, "conversation", act)
+	if err != nil {
+		h.logEvent(ctx, slog.LevelError, principal.AccountID, "", "", "enforcer_error", op, http.StatusInternalServerError)
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization check failed"))
+		return ctx, authzenforcer.Principal{}, false
+	}
+	if !allowed {
+		if h.auditor != nil {
+			_ = h.auditor.RecordAuthzRefusal(ctx, authzenforcer.RefusalAuditEvent{
+				At:        h.clock.Now().UTC(),
+				AccountID: principal.AccountID,
+				Actor:     principal.Subject,
+				Obj:       "conversation",
+				Act:       act,
+				Operation: op,
+				Target:    "conversation",
+				Outcome:   "deny",
+				Reason:    "forbidden",
+				Status:    http.StatusForbidden,
+			})
 		}
-		if !allowed {
-			if h.auditor != nil {
-				_ = h.auditor.RecordAuthzRefusal(ctx, authzenforcer.RefusalAuditEvent{
-					At:        h.clock.Now().UTC(),
-					AccountID: principal.AccountID,
-					Actor:     principal.Subject,
-					Obj:       "conversation",
-					Act:       act,
-					Operation: op,
-					Target:    "conversation",
-					Outcome:   "deny",
-					Reason:    "forbidden",
-					Status:    http.StatusForbidden,
-				})
-			}
-			h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "forbidden", op, http.StatusForbidden)
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("permission denied"))
-			return ctx, authzenforcer.Principal{}, false
-		}
+		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, "", "", "forbidden", op, http.StatusForbidden)
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("permission denied"))
+		return ctx, authzenforcer.Principal{}, false
 	}
 
 	return ctx, principal, true
@@ -981,7 +1103,9 @@ func (h *Handler) maybeForwardOrQueue(
 	principal authzenforcer.Principal,
 	bot bots.Bot,
 	kind string,
-	payload any,
+	forwardBody any,
+	forwardHeaders map[string]string,
+	commandPayload any,
 	op string,
 ) (cmdID string, queued bool, handledErr bool) {
 	if h.localMode || (h.forwarder == nil && h.commands == nil) {
@@ -1003,7 +1127,7 @@ func (h *Handler) maybeForwardOrQueue(
 	}
 
 	if h.forwarder != nil {
-		fwdReq, err := buildForwardRequest(ctx, r, payload)
+		fwdReq, err := buildForwardRequest(ctx, r, forwardBody, forwardHeaders)
 		if err != nil {
 			httpx.FromError(w, r, err)
 			return "", false, true
@@ -1023,7 +1147,7 @@ func (h *Handler) maybeForwardOrQueue(
 			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 			return "", false, true
 		}
-		rawPayload, mErr := json.Marshal(payload)
+		rawPayload, mErr := json.Marshal(commandPayload)
 		if mErr != nil {
 			httpx.FromError(w, r, mErr)
 			return "", false, true
@@ -1039,6 +1163,33 @@ func (h *Handler) maybeForwardOrQueue(
 	return "", false, false
 }
 
+func (h *Handler) restoreStagedPrompt(ctx context.Context, staged *modelselect.StagedPrompt) {
+	if staged == nil || h.stagedPrompts == nil {
+		return
+	}
+	remaining := staged.ExpiresAt.Sub(h.clock.Now().UTC())
+	if remaining <= 0 {
+		return
+	}
+	_, _ = h.stagedPrompts.Put(ctx, *staged, remaining)
+}
+
+func parseForwardedSelectionPin(body map[string]any) (RunSelectionPin, bool) {
+	raw, ok := body["selection_pin"]
+	if !ok || raw == nil {
+		return RunSelectionPin{}, false
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return RunSelectionPin{}, false
+	}
+	var pin RunSelectionPin
+	if err := json.Unmarshal(encoded, &pin); err != nil || pin.IsZero() {
+		return RunSelectionPin{}, false
+	}
+	return pin, true
+}
+
 type discardResponseWriter struct {
 	header http.Header
 	status int
@@ -1052,7 +1203,7 @@ func (d *discardResponseWriter) Header() http.Header         { return d.header }
 func (d *discardResponseWriter) WriteHeader(code int)        { d.status = code }
 func (d *discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-func buildForwardRequest(ctx context.Context, orig *http.Request, payload any) (*http.Request, error) {
+func buildForwardRequest(ctx context.Context, orig *http.Request, payload any, extraHeaders map[string]string) (*http.Request, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -1066,6 +1217,11 @@ func buildForwardRequest(ctx context.Context, orig *http.Request, payload any) (
 		return nil, err
 	}
 	req.Header.Set("Content-Type", httpx.ContentTypeJSON)
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
 	return req, nil
 }
 
@@ -1140,7 +1296,7 @@ func (h *Handler) resolveConversationSelection(
 	hasSelection bool,
 	sel modelselect.ModelSelection,
 	op string,
-) (resolvedConvSelection, bool) {
+) (resolvedConvSelection, *modelselect.StagedPrompt, bool) {
 	var out resolvedConvSelection
 	if selectionID != "" {
 		if h.stagedPrompts != nil {
@@ -1155,30 +1311,31 @@ func (h *Handler) resolveConversationSelection(
 			})
 			if err != nil {
 				h.handleSelectionError(w, r, principal, botID, op, err)
-				return out, true
+				return out, nil, true
 			}
+			stagedCopy := staged
 			out.SelectionID = staged.SelectionID
 			if derived := selectionFromStaged(staged); derived.Mode.Valid() {
 				out.HasActiveSelection = true
 				out.ActiveSelection = derived
 			}
-			return out, false
+			return out, &stagedCopy, false
 		}
 		if h.receipts != nil {
 			rec, err := h.receipts.Get(ctx, selectionID)
 			if err != nil {
 				h.handleSelectionError(w, r, principal, botID, op, err)
-				return out, true
+				return out, nil, true
 			}
 			out.SelectionID = rec.SelectionID
 			if derived := selectionFromReceipt(rec); derived.Mode.Valid() {
 				out.HasActiveSelection = true
 				out.ActiveSelection = derived
 			}
-			return out, false
+			return out, nil, false
 		}
 		out.SelectionID = selectionID
-		return out, false
+		return out, nil, false
 	}
 
 	if hasSelection {
@@ -1196,14 +1353,14 @@ func (h *Handler) resolveConversationSelection(
 			})
 			if err != nil {
 				h.handleSelectionError(w, r, principal, botID, op, err)
-				return out, true
+				return out, nil, true
 			}
 			out.SelectionID = decision.SelectionID
 		}
 		out.HasActiveSelection = true
 		out.ActiveSelection = sel
 	}
-	return out, false
+	return out, nil, false
 }
 
 func selectionFromStaged(s modelselect.StagedPrompt) modelselect.ModelSelection {
