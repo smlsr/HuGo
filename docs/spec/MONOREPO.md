@@ -27,7 +27,7 @@ pkg/ports/                   every port interface, fakes and conformance suites
 api/openapi/                 hugo.v1.yaml, paths/<tag>.yaml, internal.yaml, .redocly.yaml (single source + Redocly ruleset)
 api/oapi-codegen.yaml        oapi-codegen v2 config (chi strict server, models, client, embedded spec)
 api/gen/                     server.gen.go (generated Go server/models/client), planned.go (501 planned-route router), events.gen.go (generated AsyncAPI events)
-api/asyncapi/events.v1.yaml  AsyncAPI 3.0.0 event catalog (40 events); scripts/events/gen.go generates Go, TS, and Dart event types
+api/asyncapi/events.v1.yaml  AsyncAPI 3.0.0 event catalog (41 events); scripts/events/gen.go generates Go, TS, and Dart event types
 db/migrations/               Postgres; db/migrations/bot/ SQLite
 config/casbin/               model.conf, policy.csv
 seed/manifests/              NNN-<entity>.yaml

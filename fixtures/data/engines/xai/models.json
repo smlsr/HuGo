@@ -1,0 +1,47 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "grok-4",
+      "object": "model",
+      "created": 1752019200,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-4-fast-reasoning",
+      "object": "model",
+      "created": 1758240000,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-4-fast-non-reasoning",
+      "object": "model",
+      "created": 1758240000,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-code-fast-1",
+      "object": "model",
+      "created": 1756252800,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-3",
+      "object": "model",
+      "created": 1743724800,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-3-mini",
+      "object": "model",
+      "created": 1743724800,
+      "owned_by": "xai"
+    },
+    {
+      "id": "grok-2-vision-1212",
+      "object": "model",
+      "created": 1733961600,
+      "owned_by": "xai"
+    }
+  ]
+}

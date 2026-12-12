@@ -58,6 +58,8 @@ channels:
         $ref: '#/components/messages/SkillSaved'
       SkillProposed:
         $ref: '#/components/messages/SkillProposed'
+      SkillScriptExecuted:
+        $ref: '#/components/messages/SkillScriptExecuted'
       TeachStarted:
         $ref: '#/components/messages/TeachStarted'
       TeachStopped:
@@ -76,6 +78,12 @@ channels:
         $ref: '#/components/messages/ComputerState'
       ComputerBrowserRestarted:
         $ref: '#/components/messages/ComputerBrowserRestarted'
+      BrowserRouteSelected:
+        $ref: '#/components/messages/BrowserRouteSelected'
+      BrowserBackendFailover:
+        $ref: '#/components/messages/BrowserBackendFailover'
+      BrowserBackendHealth:
+        $ref: '#/components/messages/BrowserBackendHealth'
       SigninRequested:
         $ref: '#/components/messages/SigninRequested'
       SigninFinished:
@@ -96,6 +104,12 @@ channels:
         $ref: '#/components/messages/UsageRecorded'
       FleetDrift:
         $ref: '#/components/messages/FleetDrift'
+      CredentialUsed:
+        $ref: '#/components/messages/CredentialUsed'
+      CredentialRotated:
+        $ref: '#/components/messages/CredentialRotated'
+      CredentialRevoked:
+        $ref: '#/components/messages/CredentialRevoked'
 
 operations:
   receiveEvents:
@@ -806,6 +820,48 @@ components:
         teach_session_id:
           type: string
 
+    SkillScriptExecutedData:
+      type: object
+      description: Payload for skill.script.executed emitted when a sandboxed Python or Bash skill script finishes. Never carries secrets, tokens, or raw stdout/stderr.
+      required:
+        - skill_id
+        - script_path
+        - script_sha256
+        - runtime
+        - exit_code
+        - duration_ms
+        - decision
+      properties:
+        skill_id:
+          type: string
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+        runtime:
+          type: string
+          enum:
+            - python3
+            - bash
+        exit_code:
+          type: integer
+          format: int32
+        duration_ms:
+          type: integer
+          format: int64
+        decision:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        timed_out:
+          type: boolean
+        truncated:
+          type: boolean
+        output_sha:
+          type: string
+
     TeachStartedData:
       type: object
       description: Payload for teach.started emitted when a teach recording session begins.
@@ -1192,6 +1248,269 @@ components:
           additionalProperties:
             type: string
         detected_at:
+          type: string
+          format: date-time
+
+    BrowserRouteSelectedData:
+      type: object
+      description: Payload for browser.route.selected emitted when BrowserRouter binds a run to a concrete BrowserBackend (zero secrets or raw URLs with query tokens).
+      required:
+        - bot_id
+        - backend_kind
+        - tier
+        - routing_mode
+        - site_origin
+      properties:
+        bot_id:
+          type: string
+        backend_kind:
+          type: string
+          enum:
+            - box-chromedp
+            - playwright-mcp
+            - playwright-persistent-mcp
+            - chrome-devtools-mcp
+            - browserbase-mcp
+            - kernel-mcp
+            - custom-mcp-browser
+        backend_id:
+          type: string
+        tier:
+          type: string
+          enum:
+            - tier1_stateless
+            - tier2_local_portal
+            - tier3_cloud_stealth
+        routing_mode:
+          type: string
+          enum:
+            - auto
+            - local_only
+            - cloud_stateless
+            - cloud_stealth
+        runs_on:
+          type: string
+          enum:
+            - host
+            - computer
+            - cloud
+            - gateway
+        rule_id:
+          type: string
+        matched_scope:
+          type: string
+          enum:
+            - org_locked_rule
+            - bot_rule
+            - org_rule
+            - bot_policy
+            - org_policy
+            - default
+        site_origin:
+          type: string
+        offline_action:
+          type: string
+          enum:
+            - queue_and_notify
+            - fail_host_offline
+            - fallback_cloud_stealth
+        locked:
+          type: boolean
+        reason:
+          type: string
+
+    BrowserBackendFailoverData:
+      type: object
+      description: Payload for browser.backend.failover emitted when ordered backend_order[] fails over or parks on an offline local_only host.
+      required:
+        - bot_id
+        - from_backend
+        - to_backend
+        - reason
+      properties:
+        bot_id:
+          type: string
+        from_backend:
+          type: string
+          enum:
+            - box-chromedp
+            - playwright-mcp
+            - playwright-persistent-mcp
+            - chrome-devtools-mcp
+            - browserbase-mcp
+            - kernel-mcp
+            - custom-mcp-browser
+        to_backend:
+          type: string
+        reason:
+          type: string
+        tier:
+          type: string
+          enum:
+            - tier1_stateless
+            - tier2_local_portal
+            - tier3_cloud_stealth
+        rule_id:
+          type: string
+        site_origin:
+          type: string
+        attempt:
+          type: integer
+          format: int32
+        offline_action:
+          type: string
+          enum:
+            - queue_and_notify
+            - fail_host_offline
+            - fallback_cloud_stealth
+
+    BrowserBackendHealthData:
+      type: object
+      description: Payload for browser.backend.health emitted when a browser backend health probe transitions state.
+      required:
+        - backend_id
+        - backend_kind
+        - health
+      properties:
+        backend_id:
+          type: string
+        backend_kind:
+          type: string
+          enum:
+            - box-chromedp
+            - playwright-mcp
+            - playwright-persistent-mcp
+            - chrome-devtools-mcp
+            - browserbase-mcp
+            - kernel-mcp
+            - custom-mcp-browser
+        health:
+          type: string
+          enum:
+            - unknown
+            - healthy
+            - degraded
+            - unhealthy
+            - disabled
+        previous_health:
+          type: string
+          enum:
+            - unknown
+            - healthy
+            - degraded
+            - unhealthy
+            - disabled
+        latency_ms:
+          type: integer
+          format: int64
+        message:
+          type: string
+
+    CredentialUsedData:
+      type: object
+      description: Payload for credential.used emitted by a bot after domain-verified credential dispatch (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - bot_id
+        - target_origin
+        - action
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        tool:
+          type: string
+        used_at:
+          type: string
+          format: date-time
+
+    CredentialRotatedData:
+      type: object
+      description: Payload for credential.rotated emitted by cloud when a credential secret is rotated or its DEK is re-wrapped (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - action
+        - version
+        - key_version
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        version:
+          type: integer
+          format: int64
+        key_version:
+          type: string
+        actor:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+
+    CredentialRevokedData:
+      type: object
+      description: Payload for credential.revoked emitted by cloud when a credential is revoked and barred from further dispatch (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - action
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        actor:
+          type: string
+        revoked_at:
           type: string
           format: date-time
 
@@ -1629,6 +1948,27 @@ components:
             summary: Export weekly pipeline CSV from CRM
             teach_session_id: 01J00000000000000000000010
 
+    SkillScriptExecuted:
+      name: skill.script.executed
+      title: Skill Script Executed
+      summary: Emitted by a bot when a sandboxed Python or Bash skill script finishes.
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/SkillScriptExecutedData'
+      examples:
+        - name: default
+          summary: Approved Python skill script completed inside sandbox
+          payload:
+            skill_id: 01J0000000000000000000000F
+            script_path: scripts/summarize.py
+            script_sha256: 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+            runtime: python3
+            exit_code: 0
+            duration_ms: 142
+            decision: allow
+            output_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
     TeachStarted:
       name: teach.started
       title: Teach Started
@@ -1964,3 +2304,130 @@ components:
               hugo-cloud-api: 0.1.0.24.abcdef123
               hugo-cloud-worker: 0.1.0.23.987654321
             detected_at: "2026-12-10T15:10:00Z"
+
+    BrowserRouteSelected:
+      name: browser.route.selected
+      title: Browser Route Selected
+      summary: Emitted by bot or router when BrowserRouter binds a browser task to a concrete backend.
+      x-publisher: bot or router
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/BrowserRouteSelectedData'
+      examples:
+        - name: default
+          summary: Locked corporate rule routed strictly to local persistent Chromium
+          payload:
+            bot_id: 01J000000000000000000000CC
+            backend_kind: playwright-persistent-mcp
+            backend_id: 01J00000000000000000000020
+            tier: tier2_local_portal
+            routing_mode: local_only
+            runs_on: host
+            rule_id: rule-corp-locked
+            matched_scope: org_locked_rule
+            site_origin: https://intranet.corp.acme.test
+            locked: true
+            reason: matched_org_locked_rule
+
+    BrowserBackendFailover:
+      name: browser.backend.failover
+      title: Browser Backend Failover
+      summary: Emitted by bot or router when ordered backend_order[] fails over or parks on an offline local_only host.
+      x-publisher: bot or router
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/BrowserBackendFailoverData'
+      examples:
+        - name: default
+          summary: Cloud stealth failover from browserbase-mcp to kernel-mcp after HTTP 429
+          payload:
+            bot_id: 01J000000000000000000000CC
+            from_backend: browserbase-mcp
+            to_backend: kernel-mcp
+            reason: rate_limited
+            tier: tier3_cloud_stealth
+            rule_id: rule-strict-partner
+            site_origin: https://app.strict-partner.test
+            attempt: 1
+
+    BrowserBackendHealth:
+      name: browser.backend.health
+      title: Browser Backend Health
+      summary: Emitted by cloud or bot when a browser backend health probe transitions state.
+      x-publisher: cloud or bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/BrowserBackendHealthData'
+      examples:
+        - name: default
+          summary: Cloud browser backend transitioned to degraded after probe latency spike
+          payload:
+            backend_id: 01J00000000000000000000021
+            backend_kind: browserbase-mcp
+            health: degraded
+            previous_health: healthy
+            latency_ms: 480
+            message: provider returned HTTP 429
+
+    CredentialUsed:
+      name: credential.used
+      title: Credential Used
+      summary: Emitted by a bot when a vault credential is dispatched for a domain-verified action (metadata only).
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialUsedData'
+      examples:
+        - name: default
+          summary: Atlas dispatched Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            bot_id: 01J00000000000000000000020
+            target_origin: https://portal.acme.test
+            action: browser.type_secret
+            tool: browser.type_secret
+            used_at: "2026-12-10T15:12:00Z"
+
+    CredentialRotated:
+      name: credential.rotated
+      title: Credential Rotated
+      summary: Emitted by cloud when a vault credential secret is rotated or its DEK is re-wrapped (metadata only).
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialRotatedData'
+      examples:
+        - name: default
+          summary: Owner rotated Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            target_origin: https://portal.acme.test
+            action: rotate
+            version: 2
+            key_version: kek-v2
+            actor: user:01J00000000000000000000001
+            rotated_at: "2026-12-10T15:15:00Z"
+
+    CredentialRevoked:
+      name: credential.revoked
+      title: Credential Revoked
+      summary: Emitted by cloud when a vault credential is revoked (metadata only).
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialRevokedData'
+      examples:
+        - name: default
+          summary: Owner revoked Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            target_origin: https://portal.acme.test
+            action: revoke
+            actor: user:01J00000000000000000000001
+            revoked_at: "2026-12-10T15:20:00Z"

@@ -7,17 +7,17 @@ part of 'api_key.dart';
 // **************************************************************************
 
 abstract class _$ApiKeyCWProxy {
-  ApiKey id(String? id);
+  ApiKey id(String id);
 
-  ApiKey name(String? name);
+  ApiKey name(String name);
 
-  ApiKey scopes(Object? scopes);
+  ApiKey scopes(List<String> scopes);
 
   ApiKey lastUsedAt(DateTime? lastUsedAt);
 
   ApiKey revokedAt(DateTime? revokedAt);
 
-  ApiKey createdAt(DateTime? createdAt);
+  ApiKey createdAt(DateTime createdAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `ApiKey(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -26,12 +26,12 @@ abstract class _$ApiKeyCWProxy {
   /// ApiKey(...).copyWith(id: 12, name: "My name")
   /// ````
   ApiKey call({
-    String? id,
-    String? name,
-    Object? scopes,
+    String id,
+    String name,
+    List<String> scopes,
     DateTime? lastUsedAt,
     DateTime? revokedAt,
-    DateTime? createdAt,
+    DateTime createdAt,
   });
 }
 
@@ -42,13 +42,13 @@ class _$ApiKeyCWProxyImpl implements _$ApiKeyCWProxy {
   final ApiKey _value;
 
   @override
-  ApiKey id(String? id) => this(id: id);
+  ApiKey id(String id) => this(id: id);
 
   @override
-  ApiKey name(String? name) => this(name: name);
+  ApiKey name(String name) => this(name: name);
 
   @override
-  ApiKey scopes(Object? scopes) => this(scopes: scopes);
+  ApiKey scopes(List<String> scopes) => this(scopes: scopes);
 
   @override
   ApiKey lastUsedAt(DateTime? lastUsedAt) => this(lastUsedAt: lastUsedAt);
@@ -57,7 +57,7 @@ class _$ApiKeyCWProxyImpl implements _$ApiKeyCWProxy {
   ApiKey revokedAt(DateTime? revokedAt) => this(revokedAt: revokedAt);
 
   @override
-  ApiKey createdAt(DateTime? createdAt) => this(createdAt: createdAt);
+  ApiKey createdAt(DateTime createdAt) => this(createdAt: createdAt);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `ApiKey(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -78,15 +78,15 @@ class _$ApiKeyCWProxyImpl implements _$ApiKeyCWProxy {
       id: id == const $CopyWithPlaceholder()
           ? _value.id
           // ignore: cast_nullable_to_non_nullable
-          : id as String?,
+          : id as String,
       name: name == const $CopyWithPlaceholder()
           ? _value.name
           // ignore: cast_nullable_to_non_nullable
-          : name as String?,
+          : name as String,
       scopes: scopes == const $CopyWithPlaceholder()
           ? _value.scopes
           // ignore: cast_nullable_to_non_nullable
-          : scopes as Object?,
+          : scopes as List<String>,
       lastUsedAt: lastUsedAt == const $CopyWithPlaceholder()
           ? _value.lastUsedAt
           // ignore: cast_nullable_to_non_nullable
@@ -98,7 +98,7 @@ class _$ApiKeyCWProxyImpl implements _$ApiKeyCWProxy {
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
-          : createdAt as DateTime?,
+          : createdAt as DateTime,
     );
   }
 }
@@ -117,10 +117,17 @@ ApiKey _$ApiKeyFromJson(Map<String, dynamic> json) => $checkedCreate(
   'ApiKey',
   json,
   ($checkedConvert) {
+    $checkKeys(
+      json,
+      requiredKeys: const ['id', 'name', 'scopes', 'created_at'],
+    );
     final val = ApiKey(
-      id: $checkedConvert('id', (v) => v as String?),
-      name: $checkedConvert('name', (v) => v as String?),
-      scopes: $checkedConvert('scopes', (v) => v),
+      id: $checkedConvert('id', (v) => v as String),
+      name: $checkedConvert('name', (v) => v as String),
+      scopes: $checkedConvert(
+        'scopes',
+        (v) => (v as List<dynamic>).map((e) => e as String).toList(),
+      ),
       lastUsedAt: $checkedConvert(
         'last_used_at',
         (v) => v == null ? null : DateTime.parse(v as String),
@@ -131,7 +138,7 @@ ApiKey _$ApiKeyFromJson(Map<String, dynamic> json) => $checkedCreate(
       ),
       createdAt: $checkedConvert(
         'created_at',
-        (v) => v == null ? null : DateTime.parse(v as String),
+        (v) => DateTime.parse(v as String),
       ),
     );
     return val;
@@ -144,10 +151,10 @@ ApiKey _$ApiKeyFromJson(Map<String, dynamic> json) => $checkedCreate(
 );
 
 Map<String, dynamic> _$ApiKeyToJson(ApiKey instance) => <String, dynamic>{
-  'id': ?instance.id,
-  'name': ?instance.name,
-  'scopes': ?instance.scopes,
+  'id': instance.id,
+  'name': instance.name,
+  'scopes': instance.scopes,
   'last_used_at': ?instance.lastUsedAt?.toIso8601String(),
   'revoked_at': ?instance.revokedAt?.toIso8601String(),
-  'created_at': ?instance.createdAt?.toIso8601String(),
+  'created_at': instance.createdAt.toIso8601String(),
 };

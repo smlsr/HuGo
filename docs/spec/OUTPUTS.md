@@ -16,4 +16,4 @@ Each artifact is a rendering of one source; none is hand-maintained.
 | Release notes, `releases/R*.lock.json` | pack ticket `releaseNotes`, merged PR trailers | `make release-notes`, `make release-cut` |
 | `vertex-models.json`, Bifrost config | Vertex publisher list | `scripts/cloud/vertex_models.sh` |
 | Bot export file, plugin bundle + signature | bot config; plugin folder | `exportBot`; `hugo plugin pack` |
-| Audit CSV | `audit_events` | `exportAuditEvents` |
+| Audit export (CSV / JSON / NDJSON) | `audit_events` | `exportAuditEvents` (`internal/cloud/api/audit`, `API-AUDIT`) |

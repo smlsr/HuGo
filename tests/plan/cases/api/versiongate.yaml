@@ -1,0 +1,78 @@
+# CAP-UPDATE-GATE API contract cases (CR-009 D-051, docs/spec/VERSIONING.md#V11).
+# Uses the exact tests/harness/api.CaseSpec YAML schema.
+cases:
+  - id: versiongate-exempt-healthz-outdated-header
+    name: GET /api/v1/healthz stays 200 even when X-Hugo-Client-Version is outdated
+    operationId: getHealthz
+    area: platform
+    tags: [versiongate, CAP-UPDATE-GATE, CR-009, AC-2]
+    method: GET
+    path: /api/v1/healthz
+    persona: anonymous
+    headers:
+      X-Hugo-Platform: web
+      X-Hugo-Client-Version: "0.0.1"
+    expected_status: 200
+
+  - id: versiongate-exempt-version-policy-outdated-header
+    name: GET /api/v1/client/version-policy stays 200 even when X-Hugo-Client-Version is outdated
+    operationId: getClientVersionPolicy
+    area: platform
+    tags: [versiongate, CAP-UPDATE-GATE, CR-009, AC-2]
+    method: GET
+    path: /api/v1/client/version-policy
+    persona: anonymous
+    query:
+      platform: web
+    headers:
+      X-Hugo-Platform: web
+      X-Hugo-Client-Version: "0.0.1"
+    expected_status: 200
+
+  - id: versiongate-compliant-client-version-passes
+    name: Compliant X-Hugo-Client-Version >= min_supported_version proceeds normally
+    operationId: getMe
+    area: platform
+    tags: [versiongate, CAP-UPDATE-GATE, CR-009, AC-3]
+    method: GET
+    path: /api/v1/me
+    persona: owner@acme.test
+    account: acme
+    headers:
+      X-Hugo-Platform: web
+      X-Hugo-Client-Version: "0.1.0"
+    expected_status: 200
+
+  - id: versiongate-exempt-admin-put-outdated-header
+    name: PUT /api/v1/admin/client-version-policies/{platform} is never blocked by 426 even with outdated X-Hugo-Client-Version
+    operationId: putClientVersionPolicy
+    area: platform
+    tags: [versiongate, CAP-UPDATE-GATE, CR-009, AC-6]
+    method: PUT
+    path: /api/v1/admin/client-version-policies/{platform}
+    path_params:
+      platform: web
+    persona: operator@hugo.test
+    account: acme
+    headers:
+      X-Hugo-Platform: web
+      X-Hugo-Client-Version: "0.0.1"
+    body:
+      min_supported_version: "0.1.0"
+      recommended_version: "0.1.0"
+      force_update: false
+      update_url: "https://hugo.localtest.me/update/web"
+      release_notes_url: "https://hugo.localtest.me/releases/0.1.0"
+      message: "HUGO 0.1.0 is the current supported Web release."
+    expected_status: 200
+
+  - id: versiongate-missing-header-passthrough
+    name: Requests omitting X-Hugo-Client-Version (SSO/OAuth callbacks, webhooks, S2S) are never blocked by 426
+    operationId: getMe
+    area: platform
+    tags: [versiongate, CAP-UPDATE-GATE, CR-009, AC-6]
+    method: GET
+    path: /api/v1/me
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200

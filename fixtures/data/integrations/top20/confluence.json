@@ -1,0 +1,80 @@
+{
+  "id": "confluence",
+  "rank": 8,
+  "display_name": "Confluence",
+  "vendor_name": "Atlassian",
+  "category": "knowledge",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "space": "ACMEOPS",
+    "pages": [
+      { "id": "pg-acme-001", "title": "Incident Response Runbook", "version": 4 },
+      { "id": "pg-acme-002", "title": "Atlas Bot Onboarding Guide", "version": 2 }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_pages",
+      "title": "Search Confluence Pages",
+      "description": "Search wiki pages and spaces using Confluence Query Language (CQL).",
+      "inputSchema": { "type": "object", "properties": { "cql": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "total": 2, "page_ids": ["pg-acme-001", "pg-acme-002"] }
+    },
+    {
+      "name": "get_page",
+      "title": "Read Confluence Page",
+      "description": "Fetch structured content and version metadata for a Confluence page.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page_id"],
+        "properties": { "page_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "id": "pg-acme-001", "title": "Incident Response Runbook", "version": 4 }
+    },
+    {
+      "name": "create_page",
+      "title": "Create Confluence Page",
+      "description": "Create a new Confluence wiki page inside a space.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["space", "title"],
+        "properties": { "space": { "type": "string" }, "title": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "id": "pg-acme-003", "status": "created_offline" }
+    },
+    {
+      "name": "update_page",
+      "title": "Update Confluence Page",
+      "description": "Publish an updated revision of an existing Confluence page.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page_id"],
+        "properties": { "page_id": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "id": "pg-acme-001", "version": 5, "status": "updated_offline" }
+    },
+    {
+      "name": "delete_page",
+      "title": "Delete Confluence Page",
+      "description": "Move a Confluence page to trash or purge it (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page_id"],
+        "properties": { "page_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "id": "pg-acme-002", "status": "trashed_offline" }
+    }
+  ]
+}

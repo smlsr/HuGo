@@ -1068,6 +1068,7 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.ComputerState.Record(ctx, 2, attribute.String("provider", "docker"), attribute.String("state", "running"))
 		inst.ComputerWakeDuration.Record(ctx, 2.4, attribute.String("provider", "docker"))
 		inst.BrowserFrames.Add(ctx, 10)
+		inst.BrowserRouteDecisions.Add(ctx, 1, attribute.String("tier", "tier1_stateless"), attribute.String("backend_kind", "playwright-mcp"), attribute.String("outcome", "ok"))
 		inst.MCPServerHealth.Record(ctx, 1, attribute.String("placement", "cloud"), attribute.String("state", "healthy"))
 		inst.RoutineFires.Add(ctx, 1, attribute.String("result", "ok"), attribute.String("trigger_kind", "cron"))
 		inst.RoutineFireLateness.Record(ctx, 0.4, attribute.String("trigger_kind", "cron"))
@@ -1083,6 +1084,7 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.UsageStorageBytes.Add(ctx, 4096, attribute.String("op", "upload"), attribute.String("provider", "gcs"), attribute.String("hosted_by", "hugo_cloud"))
 		inst.BillingBudgetEvents.Add(ctx, 1, attribute.String("event", "threshold"), attribute.Bool("hard_stop", false))
 		inst.BillingReconDriftBPS.Record(ctx, 12, attribute.String("kind", "llm"))
+		inst.InferenceStageOps.Add(ctx, 1, attribute.String("op", "put"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

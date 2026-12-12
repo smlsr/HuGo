@@ -1,0 +1,113 @@
+schema_version: 1
+rank: 1
+id: mail
+slug: mail
+vendor_name: HuGo Mail
+display_name: Mail (Gmail / Microsoft 365 / IMAP)
+category: communication
+description: Read, search, triage, draft, and send e-mail across Gmail, Microsoft 365 Mail, and IMAP/SMTP accounts with approval required before outbound sends or deletes.
+providers:
+  - Gmail
+  - Microsoft 365 Mail
+  - IMAP/SMTP
+domain_patterns:
+  - mail.google.com
+  - gmail.com
+  - outlook.office.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/mail
+fake_endpoint_path: /fake/integrations/mail
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_first_party
+official_docs_url: https://docs.hugo.ai/integrations/mail
+default_scopes:
+  - mail.read
+  - mail.draft
+  - mail.send
+capabilities:
+  - search_messages
+  - read_message
+  - draft_message
+  - send_message
+  - delete_message
+required_secrets:
+  - name: MAIL_ACCESS_TOKEN
+    label: Mail OAuth 2.1 Token
+    help: Scoped OAuth access token or app credential reference managed by HuGo Keychain, Vault, or Secret Manager.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: search_messages
+    title: Search Messages
+    description: Query inbox and folder messages using provider search syntax.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: read_message
+    title: Read Message
+    description: Fetch message headers, body, and attachment metadata by message ID.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: draft_message
+    title: Create Draft
+    description: Save a draft e-mail without transmitting it to external recipients.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: send_message
+    title: Send Message
+    description: Transmit an e-mail to one or more recipients (always asks for human approval).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: delete_message
+    title: Delete Message
+    description: Move a message to trash or permanently delete it (always asks for human approval).
+    policy: ask
+    action_kind: delete
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  search_messages: allow
+  read_message: allow
+  draft_message: ask
+  send_message: ask
+  delete_message: ask
+  send: ask
+  delete: ask
+setup_card:
+  cta_label: Connect Mail
+  test_id: integration-top20-connect-mail
+  hint: Connect Gmail, Outlook, or IMAP in one click. Inbox reads run immediately; sending or deleting e-mail always asks for approval.
+  auth_flow: oauth21
+  fields:
+    - key: MAIL_ACCESS_TOKEN
+      label: Mail OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:MAIL_ACCESS_TOKEN
+      required: true
+      help: Secret reference populated by OAuth 2.1 consent or app-credential onboarding.

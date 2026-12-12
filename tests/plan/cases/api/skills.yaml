@@ -1,0 +1,399 @@
+# API contract cases for API-SKILLS (base 9 operations + CR-003 8 multi-file
+# bundle, digest-pinned script approval, and per-bot attach/detach operations).
+cases:
+- operationId: listSkills
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: GET
+  path: /api/v1/skills
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+
+- operationId: createSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: POST
+  path: /api/v1/skills
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    source: authored
+    enabled: true
+    skill_md: |
+      ---
+      name: contract-skill
+      description: Contract verification skill
+      ---
+
+      Inspect input and return summary.
+
+- operationId: importSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: POST
+  path: /api/v1/skills/import
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    url: https://github.com/acme/skills/tree/main/invoice-triage
+    preview: true
+
+- operationId: getSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: GET
+  path: /api/v1/skills/{skillId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- operationId: putSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: PUT
+  path: /api/v1/skills/{skillId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    enabled: true
+    skill_md: |
+      ---
+      name: contract-skill
+      description: Updated contract verification skill
+      ---
+
+      Inspect input, validate fields, and return summary.
+
+- operationId: deleteSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: DELETE
+  path: /api/v1/skills/{skillId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- operationId: listSkillRevisions
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: GET
+  path: /api/v1/skills/{skillId}/revisions
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- operationId: rollbackSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: POST
+  path: /api/v1/skills/{skillId}/rollback
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    target_revision: 1
+
+- operationId: testSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: POST
+  path: /api/v1/skills/{skillId}/test
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    mode: validate
+
+- operationId: listSkillFiles
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: GET
+  path: /api/v1/skills/{skillId}/files
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- operationId: getSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: GET
+  path: /api/v1/skills/{skillId}/files/content
+  query:
+    path: SKILL.md
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- operationId: putSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    path: references/schema.md
+    content: "# Schema Reference\n"
+    encoding: utf8
+    content_type: text/markdown; charset=utf-8
+
+- operationId: deleteSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: DELETE
+  path: /api/v1/skills/{skillId}/files/content
+  query:
+    path: references/schema.md
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- id: skills-seed-script-summarize
+  name: putSkillFile writes deterministic scripts/summarize.py content before approveSkillScript
+  operationId: putSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  persona: owner@acme.test
+  account: acme
+  body:
+    path: scripts/summarize.py
+    content: "print('summary ok')\n"
+    encoding: utf8
+    content_type: text/x-python
+    executable: true
+  expected_status: 200
+
+- operationId: approveSkillScript
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: POST
+  path: /api/v1/skills/{skillId}/scripts/approvals
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+  body:
+    script_path: scripts/summarize.py
+    script_sha256: d2cfa2f682adcaa26029ea7a01fc8405a6fa178228f96163cf4ae5ee722d37d6
+    runtime: python3
+
+- operationId: revokeSkillScriptApproval
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: DELETE
+  path: /api/v1/skills/{skillId}/scripts/approvals/{approvalId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- operationId: attachBotSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: PUT
+  path: /api/v1/bots/{botId}/skills/{skillId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- operationId: detachBotSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: DELETE
+  path: /api/v1/bots/{botId}/skills/{skillId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- id: skills-create-validation-422
+  name: createSkill rejects missing SKILL.md with 422 problem+json and JSON pointer
+  operationId: createSkill
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  method: POST
+  path: /api/v1/skills
+  persona: owner@acme.test
+  account: acme
+  body:
+    source: authored
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /skill_md
+
+- id: skills-file-put-traversal-422
+  name: putSkillFile rejects path traversal with 422 problem+json and JSON pointer
+  operationId: putSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  persona: member@acme.test
+  account: acme
+  body:
+    path: ../escape.sh
+    content: echo nope
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /path
+
+- id: skills-script-approve-missing-digest-422
+  name: approveSkillScript rejects omitted script_sha256 with 422 problem+json and JSON pointer
+  operationId: approveSkillScript
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: POST
+  path: /api/v1/skills/{skillId}/scripts/approvals
+  persona: admin@acme.test
+  account: acme
+  body:
+    script_path: scripts/summarize.py
+    runtime: python3
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /script_sha256
