@@ -2376,13 +2376,13 @@ func WireApp(a *app.App) {
 							routineSource = &storeRoutineSource{store: rtnStore}
 						}
 						if routineFirer == nil {
-							dispatcher := newCloudRoutineDispatcher(a)
+							dispatcher := newCloudRoutineDispatcher(a, store.DB(), store.Dialect(), rtnStore.Runs())
 							if f, fErr := fire.New(
 								&storeFireClaimer{runs: rtnStore.Runs()},
 								dispatcher,
 								fire.WithClock(a.Clock),
 								fire.WithLogger(a.Logger),
-								fire.WithInitialStatus(fire.StatusDispatched),
+								fire.WithInitialStatus(fire.StatusPending),
 							); fErr == nil {
 								routineFirer = f
 							}
@@ -2617,7 +2617,127 @@ func (c *storeFireClaimer) ClaimFire(ctx context.Context, run fire.RoutineRun) (
 	})
 }
 
-func newCloudRoutineDispatcher(a *app.App) fire.Dispatcher {
+func resolveBotTargetDevice(
+	ctx context.Context,
+	db *gorm.DB,
+	dialect corestore.Dialect,
+	now time.Time,
+	accountID string,
+	botID string,
+	explicitDeviceID string,
+) (deviceID string, fence int64, ok bool, err error) {
+	accountID = strings.TrimSpace(accountID)
+	botID = strings.TrimSpace(botID)
+	explicitDeviceID = strings.TrimSpace(explicitDeviceID)
+	if accountID == "" {
+		return "", 0, false, nil
+	}
+
+	query := func(qdb *gorm.DB) (string, int64, bool, error) {
+		if explicitDeviceID != "" {
+			if !dbHasTable(qdb, dialect, "devices") {
+				return explicitDeviceID, 0, true, nil
+			}
+			var devID string
+			qErr := qdb.WithContext(ctx).
+				Table("devices").
+				Select("id").
+				Where("id = ? AND account_id = ? AND revoked_at IS NULL", explicitDeviceID, accountID).
+				Take(&devID).Error
+			if qErr == nil {
+				if trimmed := strings.TrimSpace(devID); trimmed != "" {
+					return trimmed, 0, true, nil
+				}
+				return "", 0, false, nil
+			}
+			if errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return "", 0, false, nil
+			}
+			return "", 0, false, qErr
+		}
+
+		if botID == "" || !dbHasTable(qdb, dialect, "devices") {
+			return "", 0, false, nil
+		}
+
+		// Prefer the active writer lease holder (fence >= 1 && expires_at > now)
+		// joined to an unrevoked device in the same account.
+		if dbHasTable(qdb, dialect, "bot_leases") {
+			var leaseRow struct {
+				DeviceID  string    `gorm:"column:device_id"`
+				Fence     int64     `gorm:"column:fence"`
+				ExpiresAt time.Time `gorm:"column:expires_at"`
+			}
+			qErr := qdb.WithContext(ctx).
+				Table("bot_leases AS bl").
+				Select("bl.device_id, bl.fence, bl.expires_at").
+				Joins("JOIN devices AS d ON d.id = bl.device_id AND d.account_id = bl.account_id").
+				Where("bl.account_id = ? AND bl.bot_id = ? AND bl.fence >= 1 AND d.revoked_at IS NULL", accountID, botID).
+				Take(&leaseRow).Error
+			if qErr == nil {
+				devID := strings.TrimSpace(leaseRow.DeviceID)
+				if devID != "" && leaseRow.Fence >= 1 && leaseRow.ExpiresAt.UTC().After(now.UTC()) {
+					return devID, leaseRow.Fence, true, nil
+				}
+			} else if !errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return "", 0, false, qErr
+			}
+		}
+
+		// Fall back to a paired running computer (bots.computer_id -> computers.device_id)
+		// joined to an unrevoked device in the same account. Never fall back to botID.
+		if dbHasTable(qdb, dialect, "bots") && dbHasTable(qdb, dialect, "computers") {
+			var compRow struct {
+				DeviceID string `gorm:"column:device_id"`
+			}
+			qErr := qdb.WithContext(ctx).
+				Table("bots AS b").
+				Select("c.device_id").
+				Joins("JOIN computers AS c ON c.id = b.computer_id AND c.account_id = b.account_id").
+				Joins("JOIN devices AS d ON d.id = c.device_id AND d.account_id = c.account_id").
+				Where(
+					"b.account_id = ? AND b.id = ? AND b.deleted_at IS NULL AND b.computer_id IS NOT NULL AND c.device_id IS NOT NULL AND c.state = ? AND d.revoked_at IS NULL",
+					accountID, botID, string(ports.StateRunning),
+				).
+				Take(&compRow).Error
+			if qErr == nil {
+				if devID := strings.TrimSpace(compRow.DeviceID); devID != "" {
+					return devID, 0, true, nil
+				}
+			} else if !errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return "", 0, false, qErr
+			}
+		}
+
+		return "", 0, false, nil
+	}
+
+	if db == nil {
+		if explicitDeviceID != "" {
+			return explicitDeviceID, 0, true, nil
+		}
+		return "", 0, false, nil
+	}
+	if dialect == corestore.DialectPostgres {
+		txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; err != nil {
+				return err
+			}
+			var qErr error
+			deviceID, fence, ok, qErr = query(tx)
+			return qErr
+		})
+		return deviceID, fence, ok, txErr
+	}
+	return query(db)
+}
+
+func newCloudRoutineDispatcher(
+	a *app.App,
+	db *gorm.DB,
+	dialect corestore.Dialect,
+	runs *routinesstore.RoutineRunRepo,
+) fire.Dispatcher {
 	return fire.DispatchFunc(func(ctx context.Context, claim fire.Claim) error {
 		if a != nil && a.Repos != nil {
 			if raw, ok := a.Repos.Lookup("routines.dispatcher"); ok {
@@ -2626,24 +2746,78 @@ func newCloudRoutineDispatcher(a *app.App) fire.Dispatcher {
 				}
 			}
 		}
-		if a != nil && a.Commands != nil {
-			targetDevice := claim.Routine.BotID
-			if claim.Run.DeviceID != nil && strings.TrimSpace(*claim.Run.DeviceID) != "" {
-				targetDevice = strings.TrimSpace(*claim.Run.DeviceID)
-			}
-			payload, err := json.Marshal(map[string]any{
-				"fire_id":      claim.FireID,
-				"routine_id":   claim.Routine.ID,
-				"trigger_id":   claim.Trigger.ID,
-				"bot_id":       claim.Routine.BotID,
-				"scheduled_at": claim.ScheduledAt.UTC().Format(time.RFC3339),
-				"event_id":     claim.EventID,
-			})
+		if a == nil || a.Commands == nil {
+			// Keep routine_runs in status="pending" so ReconcilePending delivers
+			// the trigger once command transport is wired.
+			return nil
+		}
+
+		accountID := strings.TrimSpace(claim.AccountID)
+		if accountID == "" {
+			var err error
+			accountID, err = ports.RequireAccount(ctx)
 			if err != nil {
 				return err
 			}
-			_, err = a.Commands.Enqueue(ctx, targetDevice, "routine.fire", payload)
+		}
+		explicitDevice := ""
+		if claim.Run.DeviceID != nil {
+			explicitDevice = strings.TrimSpace(*claim.Run.DeviceID)
+		}
+		now := time.Now().UTC()
+		if a.Clock != nil {
+			now = a.Clock.Now().UTC()
+		}
+
+		targetDevice, fence, ok, err := resolveBotTargetDevice(
+			ctx, db, dialect, now, accountID, claim.Routine.BotID, explicitDevice,
+		)
+		if err != nil {
 			return err
+		}
+		if !ok || targetDevice == "" {
+			// No active unrevoked device for this bot right now; leave
+			// routine_runs in status="pending" for ReconcilePending on lease acquisition.
+			return nil
+		}
+
+		payload, err := json.Marshal(map[string]any{
+			"fire_id":      claim.FireID,
+			"routine_id":   claim.Routine.ID,
+			"trigger_id":   claim.Trigger.ID,
+			"bot_id":       claim.Routine.BotID,
+			"trigger_kind": string(claim.Trigger.Kind),
+			"scheduled_at": claim.ScheduledAt.UTC().Format(time.RFC3339),
+			"event_id":     claim.EventID,
+			"fence":        fence,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := a.Commands.Enqueue(ctx, targetDevice, "routine.fire", payload); err != nil {
+			if errors.Is(err, ports.ErrBotOffline) {
+				// Leave routine_runs in status="pending" for ReconcilePending.
+				return nil
+			}
+			return err
+		}
+
+		if runs != nil {
+			devCopy := targetDevice
+			updated := routinesstore.RoutineRun{
+				FireID:      claim.FireID,
+				AccountID:   accountID,
+				RoutineID:   claim.Routine.ID,
+				TriggerID:   claim.Trigger.ID,
+				ScheduledAt: claim.ScheduledAt.UTC(),
+				Status:      string(fire.StatusDispatched),
+				RunID:       claim.Run.RunID,
+				DeviceID:    &devCopy,
+				CreatedAt:   claim.Run.CreatedAt.UTC(),
+			}
+			if err := runs.Put(ctx, updated); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

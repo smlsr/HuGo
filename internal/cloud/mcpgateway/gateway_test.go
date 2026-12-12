@@ -33,6 +33,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	mcphttp "github.com/hugo-ai/hugo/internal/mcp/http"
@@ -42,6 +43,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/browserbackends"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	routinesstore "github.com/hugo-ai/hugo/internal/store/routines"
@@ -2355,6 +2357,16 @@ func TestBugbotRound1Hardening(t *testing.T) {
 			t.Fatalf("rep1 = %+v, want Matched=1 Fired=1 Duplicate=0", rep1)
 		}
 
+		// With a.Commands == nil, routine_runs MUST stay status="pending" (device_id=NULL)
+		// so ReconcilePending delivers it once command transport / lease holder connects.
+		persisted, err := rtnStore.Runs().Get(acmeCtx, rep1.FireIDs[0])
+		if err != nil {
+			t.Fatalf("rtnStore.Runs().Get: %v", err)
+		}
+		if persisted.Status != string(fire.StatusPending) || persisted.DeviceID != nil {
+			t.Fatalf("persisted run with nil Commands = (status=%q, device_id=%v), want (pending, nil)", persisted.Status, persisted.DeviceID)
+		}
+
 		// Redelivery -> deduplicated atomically in routine_runs!
 		rep2, err := gw.Events().DispatchEvent(acmeCtx, ev)
 		if err != nil {
@@ -2472,6 +2484,401 @@ func TestBugbotRound1Hardening(t *testing.T) {
 			t.Fatalf("expected cross_tenant refusal audit for globex -> acme server_id")
 		}
 	})
+}
+
+func TestBugbotRound2_RoutineDispatcherDeviceResolutionAndPendingFallback(t *testing.T) {
+	ctx := context.Background()
+	env := setupSeededEnv(t)
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	sqlDB, err := env.store.DB().DB()
+	if err != nil {
+		t.Fatalf("env.store.DB().DB(): %v", err)
+	}
+	if err := devicesstore.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	devGORM, err := devicesstore.OpenGORM(sqlDB, devicesstore.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devicesstore.OpenGORM: %v", err)
+	}
+	baseNow := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(baseNow)
+	devStore, err := devicesstore.NewStore(devGORM, devicesstore.DialectSQLite, devicesstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("devicesstore.NewStore: %v", err)
+	}
+	rtnStore, err := routinesstore.NewFromGORM(routinesstore.DialectSQLite, env.store.DB())
+	if err != nil {
+		t.Fatalf("routinesstore.NewFromGORM: %v", err)
+	}
+
+	a, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		ServiceName: "hugo-cloud-api",
+		Env:         "local",
+		ListenAddr:  "127.0.0.1:0",
+		BaseURL:     "http://127.0.0.1:8080",
+	}, app.WithClock(clk), app.WithRegistrations(
+		func(a *app.App) {
+			a.Repos.Register("core.store", env.store)
+			a.Commands = lease.NewCommandAdapter(devStore.Commands)
+		},
+		fleet.WireApp,
+		enforcer.WireApp,
+		mcpgateway.WireApp,
+	))
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	rawGW, ok := a.Repos.Lookup("mcp.gateway")
+	if !ok {
+		t.Fatalf("WireApp did not register mcp.gateway")
+	}
+	gw := rawGW.(*mcpgateway.Gateway)
+
+	insertDevice := func(devID, name, kind string, revokedAt *time.Time) {
+		t.Helper()
+		if err := devStore.Devices.Put(acmeCtx, devicesstore.Device{
+			ID:        devID,
+			AccountID: acmeAccountID,
+			Name:      name,
+			Kind:      kind,
+			PublicKey: []byte("ed25519-pub-key-bytes-32-chars!!"),
+			RevokedAt: revokedAt,
+			CreatedAt: baseNow,
+		}); err != nil {
+			t.Fatalf("seed device %s: %v", name, err)
+		}
+	}
+	insertBot := func(botID, name string, computerID *string) {
+		t.Helper()
+		if err := env.store.DB().Exec(
+			`INSERT INTO bots (id, account_id, name, instructions, models, computer_id, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, ?, 'help', '{}', ?, 'cloud', 'auto', 1, 1, ?)`,
+			botID, acmeAccountID, name, computerID, baseNow,
+		).Error; err != nil {
+			t.Fatalf("seed bot %s: %v", name, err)
+		}
+	}
+	insertComputer := func(compID, name, state string, deviceID *string) {
+		t.Helper()
+		if err := env.store.DB().Exec(
+			`INSERT INTO computers (id, account_id, name, provider, size, state, role, always_on, device_id, created_at) VALUES (?, ?, ?, 'docker', 'small', ?, 'companion', 1, ?, ?)`,
+			compID, acmeAccountID, name, state, deviceID, baseNow,
+		).Error; err != nil {
+			t.Fatalf("seed computer %s: %v", name, err)
+		}
+	}
+	seedAppEventRoutine := func(botID, serverName string) (string, string) {
+		t.Helper()
+		rtID := mcpskills.NewULID()
+		trigID := mcpskills.NewULID()
+		if err := rtnStore.Routines().Put(acmeCtx, routinesstore.Routine{
+			ID: rtID, AccountID: acmeAccountID, BotID: botID, Name: "RT-" + serverName,
+			Instruction: "Handle event", Enabled: true, Retry: "none", Version: 1,
+		}); err != nil {
+			t.Fatalf("seed routine %s: %v", serverName, err)
+		}
+		if err := rtnStore.Triggers().Put(acmeCtx, routinesstore.RoutineTrigger{
+			ID: trigID, AccountID: acmeAccountID, RoutineID: rtID,
+			Kind: string(fire.TriggerAppEvent),
+			Spec: routinesstore.JSONB(`{"server_name":"` + serverName + `","event_type":"issue.*"}`),
+		}); err != nil {
+			t.Fatalf("seed trigger %s: %v", serverName, err)
+		}
+		return rtID, trigID
+	}
+
+	// Case 1: Active unrevoked bot_leases holder -> enqueues routine.fire to lease device (NOT botID)
+	// and updates routine_runs to status="dispatched" with device_id=leaseDeviceID.
+	t.Run("OnlineActiveLeaseHolderDispatchesToDevice", func(t *testing.T) {
+		botID := mcpskills.NewULID()
+		leaseDeviceID := mcpskills.NewULID()
+		insertDevice(leaseDeviceID, "mac-host-online", devicesstore.DeviceKindDesktop, nil)
+		insertBot(botID, "AtlasOnline", nil)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botID,
+			AccountID: acmeAccountID,
+			DeviceID:  leaseDeviceID,
+			Fence:     2,
+			ExpiresAt: baseNow.Add(5 * time.Minute),
+		}); err != nil {
+			t.Fatalf("seed bot_lease: %v", err)
+		}
+		rtID, trigID := seedAppEventRoutine(botID, "srv-lease-online")
+
+		rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+			ID:         "evt_lease_online_1",
+			AccountID:  acmeAccountID,
+			ServerID:   "srv_1",
+			ServerName: "srv-lease-online",
+			EventType:  "issue.opened",
+			ReceivedAt: baseNow,
+			Payload:    json.RawMessage(`{"num":1}`),
+			Untrusted:  true,
+		})
+		if err != nil {
+			t.Fatalf("DispatchEvent: %v", err)
+		}
+		if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+			t.Fatalf("rep = %+v, want Matched=1 Fired=1", rep)
+		}
+
+		// Verify real SQL commands row was enqueued on leaseDeviceID (not botID).
+		cmds, err := devStore.Commands.ListPending(acmeCtx, leaseDeviceID, 10)
+		if err != nil {
+			t.Fatalf("ListPending(leaseDeviceID): %v", err)
+		}
+		if len(cmds) != 1 {
+			t.Fatalf("enqueued commands on leaseDeviceID = %d, want 1", len(cmds))
+		}
+		if cmds[0].Type != "routine.fire" || cmds[0].DeviceID != leaseDeviceID {
+			t.Fatalf("unexpected command: %+v", cmds[0])
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(cmds[0].Payload, &payload); err != nil {
+			t.Fatalf("unmarshal command payload: %v", err)
+		}
+		if payload["fire_id"] != rep.FireIDs[0] || payload["routine_id"] != rtID || payload["trigger_id"] != trigID || payload["bot_id"] != botID {
+			t.Fatalf("unexpected routine.fire payload: %+v", payload)
+		}
+		if fenceVal, _ := payload["fence"].(float64); int64(fenceVal) != 2 {
+			t.Fatalf("payload fence = %v, want 2", payload["fence"])
+		}
+
+		// Verify routine_runs transitioned to dispatched with device_id=leaseDeviceID.
+		runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+		if err != nil {
+			t.Fatalf("rtnStore.Runs().Get: %v", err)
+		}
+		if runRow.Status != string(fire.StatusDispatched) {
+			t.Fatalf("routine_runs.status = %q, want %q", runRow.Status, fire.StatusDispatched)
+		}
+		if runRow.DeviceID == nil || *runRow.DeviceID != leaseDeviceID {
+			t.Fatalf("routine_runs.device_id = %v, want %q", runRow.DeviceID, leaseDeviceID)
+		}
+	})
+
+	// Case 2: Paired running computer (bots.computer_id -> computers.device_id, no lease)
+	// resolves computer's unrevoked device_id and transitions routine_runs to dispatched.
+	t.Run("OnlinePairedRunningComputerDispatchesToComputerDevice", func(t *testing.T) {
+		botID := mcpskills.NewULID()
+		compID := mcpskills.NewULID()
+		compDeviceID := mcpskills.NewULID()
+		insertDevice(compDeviceID, "companion-vm-1", devicesstore.DeviceKindCompanion, nil)
+		insertComputer(compID, "comp-1", string(ports.StateRunning), &compDeviceID)
+		insertBot(botID, "AtlasCompanion", &compID)
+		seedAppEventRoutine(botID, "srv-comp-online")
+
+		rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+			ID:         "evt_comp_online_1",
+			AccountID:  acmeAccountID,
+			ServerID:   "srv_2",
+			ServerName: "srv-comp-online",
+			EventType:  "issue.updated",
+			ReceivedAt: baseNow,
+			Payload:    json.RawMessage(`{"num":2}`),
+			Untrusted:  true,
+		})
+		if err != nil {
+			t.Fatalf("DispatchEvent: %v", err)
+		}
+		if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+			t.Fatalf("rep = %+v, want Matched=1 Fired=1", rep)
+		}
+
+		cmds, err := devStore.Commands.ListPending(acmeCtx, compDeviceID, 10)
+		if err != nil {
+			t.Fatalf("ListPending(compDeviceID): %v", err)
+		}
+		if len(cmds) != 1 || cmds[0].Type != "routine.fire" {
+			t.Fatalf("expected 1 routine.fire command on compDeviceID, got %+v", cmds)
+		}
+		runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+		if err != nil {
+			t.Fatalf("rtnStore.Runs().Get: %v", err)
+		}
+		if runRow.Status != string(fire.StatusDispatched) || runRow.DeviceID == nil || *runRow.DeviceID != compDeviceID {
+			t.Fatalf("routine_runs = (status=%q, device_id=%v), want (dispatched, %q)", runRow.Status, runRow.DeviceID, compDeviceID)
+		}
+	})
+
+	// Case 3: Offline bot (no active lease, no paired computer) -> NEVER passes botID to
+	// Commands.Enqueue, enqueues nothing, leaves routine_runs in status="pending" (device_id=NULL).
+	t.Run("OfflineBotStaysPendingWithoutEnqueueFailure", func(t *testing.T) {
+		botID := mcpskills.NewULID()
+		insertBot(botID, "AtlasOffline", nil)
+		seedAppEventRoutine(botID, "srv-bot-offline")
+
+		rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+			ID:         "evt_offline_1",
+			AccountID:  acmeAccountID,
+			ServerID:   "srv_3",
+			ServerName: "srv-bot-offline",
+			EventType:  "issue.closed",
+			ReceivedAt: baseNow,
+			Payload:    json.RawMessage(`{"num":3}`),
+			Untrusted:  true,
+		})
+		if err != nil {
+			t.Fatalf("DispatchEvent: %v", err)
+		}
+		if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+			t.Fatalf("rep = %+v, want Matched=1 Fired=1", rep)
+		}
+		runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+		if err != nil {
+			t.Fatalf("rtnStore.Runs().Get: %v", err)
+		}
+		if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
+			t.Fatalf("offline routine_runs = (status=%q, device_id=%v), want (pending, nil)", runRow.Status, runRow.DeviceID)
+		}
+	})
+
+	// Case 4: Expired lease, revoked lease device, and stopped paired computer -> all stay pending!
+	t.Run("ExpiredLeaseRevokedDeviceAndStoppedComputerStayPending", func(t *testing.T) {
+		// 4a. Expired lease
+		botExpired := mcpskills.NewULID()
+		devExpired := mcpskills.NewULID()
+		insertDevice(devExpired, "mac-expired", devicesstore.DeviceKindDesktop, nil)
+		insertBot(botExpired, "AtlasExpiredLease", nil)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botExpired,
+			AccountID: acmeAccountID,
+			DeviceID:  devExpired,
+			Fence:     3,
+			ExpiresAt: baseNow.Add(-1 * time.Minute),
+		}); err != nil {
+			t.Fatalf("seed expired bot_lease: %v", err)
+		}
+		seedAppEventRoutine(botExpired, "srv-lease-expired")
+
+		// 4b. Active lease on a revoked device
+		botRevoked := mcpskills.NewULID()
+		devRevoked := mcpskills.NewULID()
+		revokedAt := baseNow.Add(-10 * time.Minute)
+		insertDevice(devRevoked, "mac-revoked", devicesstore.DeviceKindDesktop, &revokedAt)
+		insertBot(botRevoked, "AtlasRevokedDev", nil)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botRevoked,
+			AccountID: acmeAccountID,
+			DeviceID:  devRevoked,
+			Fence:     1,
+			ExpiresAt: baseNow.Add(10 * time.Minute),
+		}); err != nil {
+			t.Fatalf("seed revoked-device bot_lease: %v", err)
+		}
+		seedAppEventRoutine(botRevoked, "srv-device-revoked")
+
+		// 4c. Stopped computer with unrevoked device
+		botStopped := mcpskills.NewULID()
+		compStopped := mcpskills.NewULID()
+		devStopped := mcpskills.NewULID()
+		insertDevice(devStopped, "comp-stopped-dev", devicesstore.DeviceKindCompanion, nil)
+		insertComputer(compStopped, "comp-stopped", string(ports.StateStopped), &devStopped)
+		insertBot(botStopped, "AtlasStoppedComp", &compStopped)
+		seedAppEventRoutine(botStopped, "srv-comp-stopped")
+
+		for _, tc := range []struct {
+			srvName string
+			eventID string
+			devID   string
+		}{
+			{"srv-lease-expired", "evt_exp_1", devExpired},
+			{"srv-device-revoked", "evt_rev_1", devRevoked},
+			{"srv-comp-stopped", "evt_stop_1", devStopped},
+		} {
+			rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+				ID:         tc.eventID,
+				AccountID:  acmeAccountID,
+				ServerID:   "srv_x",
+				ServerName: tc.srvName,
+				EventType:  "issue.opened",
+				ReceivedAt: baseNow,
+				Payload:    json.RawMessage(`{}`),
+				Untrusted:  true,
+			})
+			if err != nil {
+				t.Fatalf("%s DispatchEvent: %v", tc.srvName, err)
+			}
+			if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+				t.Fatalf("%s rep = %+v, want Matched=1 Fired=1", tc.srvName, rep)
+			}
+			cmds, err := devStore.Commands.ListPending(acmeCtx, tc.devID, 10)
+			if err != nil {
+				t.Fatalf("%s ListPending: %v", tc.srvName, err)
+			}
+			if len(cmds) != 0 {
+				t.Fatalf("%s unexpectedly enqueued %d commands", tc.srvName, len(cmds))
+			}
+			runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+			if err != nil {
+				t.Fatalf("%s rtnStore.Runs().Get: %v", tc.srvName, err)
+			}
+			if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
+				t.Fatalf("%s routine_runs = (status=%q, device_id=%v), want (pending, nil)", tc.srvName, runRow.Status, runRow.DeviceID)
+			}
+		}
+	})
+
+	// Case 5: Enqueue error leaves routine_runs at status="pending" (never falsely committed as dispatched).
+	t.Run("EnqueueFailureLeavesRunPending", func(t *testing.T) {
+		botFail := mcpskills.NewULID()
+		devFail := mcpskills.NewULID()
+		insertDevice(devFail, "mac-enq-fail", devicesstore.DeviceKindDesktop, nil)
+		insertBot(botFail, "AtlasEnqueueFail", nil)
+		if err := devStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     botFail,
+			AccountID: acmeAccountID,
+			DeviceID:  devFail,
+			Fence:     4,
+			ExpiresAt: baseNow.Add(5 * time.Minute),
+		}); err != nil {
+			t.Fatalf("seed fail bot_lease: %v", err)
+		}
+		rtID, trigID := seedAppEventRoutine(botFail, "srv-enq-fail")
+
+		origCmds := a.Commands
+		a.Commands = errCommandsPort{err: errors.New("simulated transient enqueue error")}
+		t.Cleanup(func() { a.Commands = origCmds })
+
+		evTime := baseNow.Add(1 * time.Second)
+		rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+			ID:         "evt_enq_fail_1",
+			AccountID:  acmeAccountID,
+			ServerID:   "srv_fail",
+			ServerName: "srv-enq-fail",
+			EventType:  "issue.opened",
+			ReceivedAt: evTime,
+			Payload:    json.RawMessage(`{}`),
+			Untrusted:  true,
+		})
+		if err != nil {
+			t.Fatalf("DispatchEvent returned top-level err: %v", err)
+		}
+		if rep.Matched != 1 || rep.Fired != 0 {
+			t.Fatalf("rep = %+v, want Matched=1 Fired=0 on Enqueue error", rep)
+		}
+
+		wantFireID := fire.FireID(rtID, trigID, evTime, "evt_enq_fail_1")
+		runRow, err := rtnStore.Runs().Get(acmeCtx, wantFireID)
+		if err != nil {
+			t.Fatalf("rtnStore.Runs().Get(wantFireID): %v", err)
+		}
+		if runRow.Status != string(fire.StatusPending) || runRow.DeviceID != nil {
+			t.Fatalf("failed-enqueue routine_runs = (status=%q, device_id=%v), want (pending, nil)", runRow.Status, runRow.DeviceID)
+		}
+	})
+}
+
+type errCommandsPort struct {
+	err error
+}
+
+func (e errCommandsPort) Enqueue(context.Context, string, string, json.RawMessage) (ports.Command, error) {
+	return ports.Command{}, e.err
 }
 
 type stubMCPSession struct {

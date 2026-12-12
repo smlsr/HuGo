@@ -497,11 +497,10 @@ func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchR
 			}
 			report.Matched++
 			res, fireErr := firer.Fire(ctx, fire.Request{
-				Routine:       rt,
-				Trigger:       trig,
-				ScheduledAt:   ev.ReceivedAt,
-				EventID:       ev.ID,
-				InitialStatus: fire.StatusDispatched,
+				Routine:     rt,
+				Trigger:     trig,
+				ScheduledAt: ev.ReceivedAt,
+				EventID:     ev.ID,
 			})
 			if fireErr != nil {
 				b.recordRoutineFire(ctx, "error")
@@ -547,7 +546,7 @@ func (b *EventBridge) publishRoutineFired(
 	}
 	status := string(res.Run.Status)
 	if status == "" {
-		status = string(fire.StatusDispatched)
+		status = string(fire.StatusPending)
 	}
 	env := gen.EventEnvelope{
 		Type:      EventTopicRoutineFired,
