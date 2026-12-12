@@ -1421,3 +1421,194 @@ func TestBugbotR2_4_IdempotentReplayEnforcesTightenedMaxCostTierOnLocalTargets(t
 		t.Fatalf("expected audit_events denial row after tightening MaxCostTier on cached local target")
 	}
 }
+
+// TestBugbotR3_1_PriceListResolvesProviderQualifiedBareUpstreamModels verifies Round 3 Fix 1:
+// scanPriceListRows selects the `provider` column and qualifies bare model /
+// upstream_model identifiers (e.g. Vertex bare-model rows or Meter.UpsertPrice
+// rows) with `<provider>/<bareID>` so disables, cost_tier overrides,
+// router_eligible restrictions, and non-default cloud models all resolve
+// accurately instead of being skipped or failing open onto DefaultCloudCatalog.
+func TestBugbotR3_1_PriceListResolvesProviderQualifiedBareUpstreamModels(t *testing.T) {
+	clk := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	coreStore, _, _ := openBugbotCoreSQLite(t, clk)
+
+	if err := coreStore.DB().Exec(`DROP TABLE IF EXISTS price_list`).Error; err != nil {
+		t.Fatalf("drop price_list: %v", err)
+	}
+	ddl := `CREATE TABLE price_list (
+		model TEXT PRIMARY KEY,
+		provider TEXT NOT NULL DEFAULT '',
+		upstream_model TEXT NOT NULL,
+		enabled BOOLEAN NOT NULL DEFAULT 1,
+		aliases TEXT NOT NULL DEFAULT '[]',
+		cost_tier TEXT NOT NULL DEFAULT 'standard',
+		supports_reasoning_effort BOOLEAN NOT NULL DEFAULT 0,
+		router_eligible BOOLEAN NOT NULL DEFAULT 1,
+		sku_kind TEXT NOT NULL DEFAULT 'llm',
+		effective_from DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+		effective_to DATETIME
+	)`
+	if err := coreStore.DB().Exec(ddl).Error; err != nil {
+		t.Fatalf("create price_list: %v", err)
+	}
+
+	inserts := []string{
+		// Non-default bare model qualified by provider='google'.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled, cost_tier, router_eligible) VALUES ('gemini-2.5-pro', 'google', 'gemini-2.5-pro', 1, 'flagship', 0)`,
+		// Bare DefaultCloudCatalog model disabled via provider='google' (must NOT fail open).
+		`INSERT INTO price_list (model, provider, upstream_model, enabled) VALUES ('gemini-4-neon', 'google', 'gemini-4-neon', 0)`,
+		// Bare DefaultCloudCatalog model cost_tier raised via provider='openai'.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled, cost_tier) VALUES ('gpt-5', 'openai', 'gpt-5', 1, 'flagship')`,
+		// Empty model falling back to bare upstream_model qualified by provider='google'.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled, cost_tier) VALUES ('', 'google', 'gemini-2.5-flash', 1, 'economy')`,
+	}
+	for _, stmt := range inserts {
+		if err := coreStore.DB().Exec(stmt).Error; err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+
+	provider := selector.NewPriceListCatalogProvider(coreStore.DB(), selector.DefaultCloudCatalog()).WithClock(clk)
+	cands, err := provider.ListCloudCandidates(context.Background())
+	if err != nil {
+		t.Fatalf("ListCloudCandidates: %v", err)
+	}
+
+	byRef := make(map[string]modelselect.SelectionCandidate, len(cands))
+	for _, c := range cands {
+		byRef[c.Ref] = c
+	}
+
+	pro, ok := byRef["cloud:google/gemini-2.5-pro"]
+	if !ok {
+		t.Fatalf("expected provider-qualified cloud:google/gemini-2.5-pro in catalog")
+	}
+	if pro.CostTier != modelselect.CostTierFlagship || pro.RouterEligible {
+		t.Fatalf("cloud:google/gemini-2.5-pro = %+v, want CostTier=flagship RouterEligible=false", pro)
+	}
+
+	if _, ok := byRef["cloud:google/gemini-4-neon"]; ok {
+		t.Fatalf("disabled bare gemini-4-neon row failed open onto DefaultCloudCatalog")
+	}
+
+	gpt5, ok := byRef["cloud:openai/gpt-5"]
+	if !ok {
+		t.Fatalf("expected cloud:openai/gpt-5 in catalog")
+	}
+	if gpt5.CostTier != modelselect.CostTierFlagship {
+		t.Fatalf("cloud:openai/gpt-5 CostTier = %q, want flagship", gpt5.CostTier)
+	}
+
+	flash, ok := byRef["cloud:google/gemini-2.5-flash"]
+	if !ok || flash.CostTier != modelselect.CostTierEconomy {
+		t.Fatalf("expected empty-model fallback cloud:google/gemini-2.5-flash (economy), got ok=%v cand=%+v", ok, flash)
+	}
+
+	// Verify MaxCostTier: standard rejects raised cloud:openai/gpt-5 and manual-only cloud:google/gemini-2.5-pro.
+	eval := selector.NewPolicyEvaluator(nil)
+	stdPolicy := modelselect.EffectiveModelPolicy{
+		LockMode:    modelselect.LockModeCurated,
+		MaxCostTier: modelselect.CostTierStandard,
+	}
+	acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+	for _, target := range []string{"cloud:openai/gpt-5", "cloud:google/gemini-2.5-pro"} {
+		if _, err := eval.CheckManualCandidate(acmeCtx, stdPolicy, target, cands, nil, conformance.AcmeOwnerUserID, conformance.AcmeAtlasBotID); !errors.Is(err, modelselect.ErrModelNotAllowed) {
+			t.Fatalf("CheckManualCandidate(%s under standard): want ErrModelNotAllowed, got %v", target, err)
+		}
+	}
+}
+
+// TestBugbotR3_2_PriceListKeysLogicalHugoSKUsByModelNotUpstream verifies Round 3 Fix 2:
+// Logical SKU rows such as model="hugo/fast" or model="hugo/smart" whose
+// upstream_model points to a backing provider model (e.g. "google/gemini-2.5-flash"
+// or "google/gemini-4-neon") are keyed strictly by row.Model so active metadata
+// and enabled=false/expiry apply only to cloud:hugo/* and never mutate or
+// disable the backing provider candidate.
+func TestBugbotR3_2_PriceListKeysLogicalHugoSKUsByModelNotUpstream(t *testing.T) {
+	clk := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	coreStore, _, _ := openBugbotCoreSQLite(t, clk)
+
+	if err := coreStore.DB().Exec(`DROP TABLE IF EXISTS price_list`).Error; err != nil {
+		t.Fatalf("drop price_list: %v", err)
+	}
+	ddl := `CREATE TABLE price_list (
+		model TEXT PRIMARY KEY,
+		provider TEXT NOT NULL DEFAULT '',
+		upstream_model TEXT NOT NULL,
+		enabled BOOLEAN NOT NULL DEFAULT 1,
+		aliases TEXT NOT NULL DEFAULT '[]',
+		cost_tier TEXT NOT NULL DEFAULT 'standard',
+		supports_reasoning_effort BOOLEAN NOT NULL DEFAULT 0,
+		router_eligible BOOLEAN NOT NULL DEFAULT 1,
+		sku_kind TEXT NOT NULL DEFAULT 'llm',
+		effective_from DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+		effective_to DATETIME
+	)`
+	if err := coreStore.DB().Exec(ddl).Error; err != nil {
+		t.Fatalf("create price_list: %v", err)
+	}
+
+	inserts := []string{
+		// Active logical SKU pointing to google/gemini-2.5-flash with flagship tier and router_eligible=0.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled, aliases, cost_tier, router_eligible) VALUES ('hugo/fast', 'google', 'google/gemini-2.5-flash', 1, '["fast-custom"]', 'flagship', 0)`,
+		// Backing provider model remains economy & router_eligible=1.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled, cost_tier, router_eligible) VALUES ('google/gemini-2.5-flash', 'google', 'google/gemini-2.5-flash', 1, 'economy', 1)`,
+		// Disabled logical SKU hugo/smart pointing to DefaultCloudCatalog's google/gemini-4-neon.
+		`INSERT INTO price_list (model, provider, upstream_model, enabled) VALUES ('hugo/smart', '', 'google/gemini-4-neon', 0)`,
+	}
+	for _, stmt := range inserts {
+		if err := coreStore.DB().Exec(stmt).Error; err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+
+	provider := selector.NewPriceListCatalogProvider(coreStore.DB(), selector.DefaultCloudCatalog()).WithClock(clk)
+	cands, err := provider.ListCloudCandidates(context.Background())
+	if err != nil {
+		t.Fatalf("ListCloudCandidates: %v", err)
+	}
+
+	byRef := make(map[string]modelselect.SelectionCandidate, len(cands))
+	for _, c := range cands {
+		byRef[c.Ref] = c
+	}
+
+	// Active hugo/fast gets its own metadata without mutating backing google/gemini-2.5-flash.
+	hugoFast, ok := byRef["cloud:hugo/fast"]
+	if !ok {
+		t.Fatalf("expected cloud:hugo/fast in catalog")
+	}
+	if hugoFast.CostTier != modelselect.CostTierFlagship || hugoFast.RouterEligible {
+		t.Fatalf("cloud:hugo/fast = %+v, want CostTier=flagship RouterEligible=false", hugoFast)
+	}
+	hasFastAlias := false
+	for _, a := range hugoFast.Aliases {
+		if a == "fast-custom" {
+			hasFastAlias = true
+		}
+	}
+	if !hasFastAlias {
+		t.Fatalf("expected alias fast-custom on cloud:hugo/fast, got %v", hugoFast.Aliases)
+	}
+
+	backingFlash, ok := byRef["cloud:google/gemini-2.5-flash"]
+	if !ok {
+		t.Fatalf("expected backing cloud:google/gemini-2.5-flash in catalog")
+	}
+	if backingFlash.CostTier != modelselect.CostTierEconomy || !backingFlash.RouterEligible {
+		t.Fatalf("backing cloud:google/gemini-2.5-flash mutated by hugo/fast row: %+v", backingFlash)
+	}
+	for _, a := range backingFlash.Aliases {
+		if a == "fast-custom" {
+			t.Fatalf("backing cloud:google/gemini-2.5-flash absorbed alias fast-custom from hugo/fast")
+		}
+	}
+
+	// Disabled hugo/smart removes ONLY cloud:hugo/smart and leaves backing cloud:google/gemini-4-neon active.
+	if _, ok := byRef["cloud:hugo/smart"]; ok {
+		t.Fatalf("expected disabled cloud:hugo/smart to be excluded from catalog")
+	}
+	if _, ok := byRef["cloud:google/gemini-4-neon"]; !ok {
+		t.Fatalf("disabling hugo/smart unexpectedly disabled backing cloud:google/gemini-4-neon")
+	}
+}

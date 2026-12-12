@@ -229,6 +229,7 @@ func (p *PriceListCatalogProvider) now() time.Time {
 
 type priceListRow struct {
 	Model                   string
+	Provider                string
 	UpstreamModel           string
 	Enabled                 bool
 	Aliases                 string
@@ -290,25 +291,15 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 	seenExtra := make(map[string]bool)
 
 	for _, row := range rows {
-		if isStagedOrVersionedPriceKey(row.Model) || containsStagedKeyMarker(row.UpstreamModel) {
+		if containsStagedKeyMarker(row.Model) {
 			continue
 		}
 		if !isChatLLMSKUKind(row.SKUKind) {
 			continue
 		}
 
-		rawRef := strings.TrimSpace(row.UpstreamModel)
-		if rawRef == "" {
-			rawRef = strings.TrimSpace(row.Model)
-		}
-		if !strings.HasPrefix(strings.ToLower(rawRef), "cloud:") {
-			if !strings.Contains(rawRef, "/") {
-				continue
-			}
-			rawRef = "cloud:" + rawRef
-		}
-		parsed, parseErr := modelselect.ParseModelRef(rawRef)
-		if parseErr != nil || parsed.Scope != modelselect.ProviderScopeCloud {
+		parsed, ok := resolvePriceRowCloudRef(row)
+		if !ok {
 			continue
 		}
 		canon := parsed.String()
@@ -443,6 +434,9 @@ func scanPriceListRows(sqlRows *sql.Rows) ([]priceListRow, error) {
 		if idx, ok := colIdx["model"]; ok {
 			r.Model = sqlValString(raw[idx])
 		}
+		if idx, ok := colIdx["provider"]; ok {
+			r.Provider = sqlValString(raw[idx])
+		}
 		if idx, ok := colIdx["upstream_model"]; ok {
 			r.UpstreamModel = sqlValString(raw[idx])
 		}
@@ -565,12 +559,63 @@ func parseFlexibleSQLTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func isStagedOrVersionedPriceKey(modelKey string) bool {
-	trimmed := strings.TrimSpace(modelKey)
-	if trimmed == "" {
-		return true
+// resolvePriceRowCloudRef derives the canonical cloud:<provider>/<model> ref
+// for a price_list row. It resolves row.Model first (qualifying bare model IDs
+// with row.Provider when present) so logical SKUs such as "hugo/fast" or
+// "hugo/smart" with a backing upstream_model (e.g. "google/gemini-2.5-flash")
+// are always keyed by their own SKU rather than mutating or disabling the
+// backing provider model. It falls back to row.UpstreamModel (likewise
+// qualified with row.Provider when bare) only when row.Model is empty or is a
+// bare alias with no row.Provider.
+func resolvePriceRowCloudRef(row priceListRow) (modelselect.NamespacedModelRef, bool) {
+	provider := strings.ToLower(strings.TrimSpace(row.Provider))
+	model := strings.TrimSpace(row.Model)
+	upstream := strings.TrimSpace(row.UpstreamModel)
+
+	if model != "" {
+		if scopePrefix, _, hasColon := strings.Cut(model, ":"); hasColon && !strings.EqualFold(scopePrefix, string(modelselect.ProviderScopeCloud)) {
+			return modelselect.NamespacedModelRef{}, false
+		}
+		if ref, ok := qualifyCloudModelRef(model, provider); ok {
+			return ref, true
+		}
+		if strings.Contains(model, "/") || strings.Contains(model, ":") {
+			return modelselect.NamespacedModelRef{}, false
+		}
 	}
-	return containsStagedKeyMarker(trimmed)
+
+	if upstream != "" && !containsStagedKeyMarker(upstream) {
+		if ref, ok := qualifyCloudModelRef(upstream, provider); ok {
+			return ref, true
+		}
+	}
+	return modelselect.NamespacedModelRef{}, false
+}
+
+func qualifyCloudModelRef(raw, provider string) (modelselect.NamespacedModelRef, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return modelselect.NamespacedModelRef{}, false
+	}
+	lower := strings.ToLower(trimmed)
+	var candidate string
+	switch {
+	case strings.HasPrefix(lower, "cloud:"):
+		candidate = "cloud:" + trimmed[len("cloud:"):]
+	case strings.Contains(trimmed, ":"):
+		return modelselect.NamespacedModelRef{}, false
+	case strings.Contains(trimmed, "/"):
+		candidate = "cloud:" + trimmed
+	case provider != "":
+		candidate = "cloud:" + provider + "/" + trimmed
+	default:
+		return modelselect.NamespacedModelRef{}, false
+	}
+	parsed, err := modelselect.ParseModelRef(candidate)
+	if err != nil || parsed.Scope != modelselect.ProviderScopeCloud {
+		return modelselect.NamespacedModelRef{}, false
+	}
+	return parsed, true
 }
 
 func containsStagedKeyMarker(s string) bool {
