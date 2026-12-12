@@ -1065,6 +1065,7 @@ submit_args=(
   "--project=${PROJECT_ID}"
   "--region=${REGION}"
   "--config=${CONFIG_PATH}"
+  "--gcs-source-staging-dir=gs://${CI_BUCKET}/staging"
   "--gcs-log-dir=${LOGS_URI}"
   "--async"
   "--format=value(id)"
@@ -1108,7 +1109,7 @@ fi
 
 if [ "$submit_ok" -eq 0 ]; then
   submit_err_text="$(cat "$submit_err_file" 2>/dev/null || true)"
-  if printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|API has not been used|not enabled'; then
+  if printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|storage\.objects\.get|could not resolve source.*403|API has not been used|not enabled'; then
     if [ "$SKIP_BOOTSTRAP" != "1" ] && [ "$IAM_BOOTSTRAPPED" -eq 0 ]; then
       log_info "Cloud Build submit returned PERMISSION_DENIED; attempting idempotent project IAM bootstrap on ${PROJECT_ID}"
       if grant_project_iam_if_needed; then
@@ -1117,7 +1118,7 @@ if [ "$submit_ok" -eq 0 ]; then
         log_info "granted Cloud Build project IAM roles on ${PROJECT_ID}; retrying submit after IAM propagation"
       fi
     fi
-    if [ "$RETRY_SUBMIT_IAM" != "0" ] && { [ "$IAM_BOOTSTRAPPED" -eq 1 ] || [ "$WORKER_SA_CREATED" -eq 1 ] || [ "$APIS_ENABLED_NOW" -eq 1 ]; }; then
+    if [ "$RETRY_SUBMIT_IAM" != "0" ] && { [ "$IAM_BOOTSTRAPPED" -eq 1 ] || [ "$WORKER_SA_CREATED" -eq 1 ] || [ "$BUCKET_CREATED" -eq 1 ] || [ "$APIS_ENABLED_NOW" -eq 1 ]; }; then
       retry_idx=0
       for delay in $SUBMIT_RETRY_DELAYS; do
         retry_idx=$((retry_idx + 1))
@@ -1141,7 +1142,7 @@ if [ "$submit_ok" -eq 0 ]; then
           fi
         fi
         submit_err_text="$(cat "$submit_err_file" 2>/dev/null || true)"
-        if ! printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|API has not been used|not enabled'; then
+        if ! printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|storage\.objects\.get|could not resolve source.*403|API has not been used|not enabled'; then
           break
         fi
       done

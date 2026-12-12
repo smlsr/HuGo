@@ -444,6 +444,7 @@ PYEOF
   assert_contains "$calls" "--role=roles/storage.objectAdmin" "bootstrap bucket objectAdmin grant"
   assert_contains "$calls" "--role=roles/storage.legacyBucketReader" "bootstrap bucket legacyBucketReader grant"
   assert_contains "$calls" "--service-account=projects/hugo-517401/serviceAccounts/hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com" "uses newly created dedicated worker SA"
+  assert_contains "$calls" "--gcs-source-staging-dir=gs://hugo-517401-hugo-ci-cache/staging" "regional GCS source staging dir"
   assert_contains "$calls" "--gcs-log-dir=gs://hugo-517401-hugo-ci-cache/logs/ac1-fresh" "regional GCS log dir"
   assert_contains "$calls" "--async" "async submit"
   assert_contains "$calls" "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/ac1-fresh-source.tar.gz" "EXIT cleanup deletes staged source tarball"
