@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -111,28 +113,96 @@ func RegisterAppliers(appliers ports.Appliers, h *Handler) error {
 	return nil
 }
 
+type tunnelTransportContextKey struct{}
+
+// WithVerifiedTunnelTransport marks ctx as arriving over an authenticated
+// cloud-to-hugod tunnel transport. Untrusted requests lacking this marker are
+// rejected fail-closed if they supply forwarded X-Hugo-* identity/account
+// headers.
+func WithVerifiedTunnelTransport(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, tunnelTransportContextKey{}, true)
+}
+
+// IsVerifiedTunnelTransport reports whether ctx originated from a verified
+// tunnel transport.
+func IsVerifiedTunnelTransport(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(tunnelTransportContextKey{}).(bool)
+	return v
+}
+
+var forwardedIdentityHeaders = []string{
+	authzenforcer.HeaderTargetAccount,
+	"X-Hugo-User",
+	"X-Hugo-Subject",
+	"X-Hugo-Principal",
+}
+
+func hasForwardedIdentityHeaders(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, hdr := range forwardedIdentityHeaders {
+		if strings.TrimSpace(r.Header.Get(hdr)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // NewLocalHandler builds a Handler configured for hugod's local SQLite store
 // (without cloud-to-bot command re-enqueuing) so hugod can serve the same 6
-// OpenAPI account and member operations locally.
+// OpenAPI account and member operations locally. It fails closed unless
+// cfg.Enforcer implements LocalAuthorizer (Enforce) so MountLocal always
+// enforces Casbin x-authz policy.
 func NewLocalHandler(cfg Config) (*Handler, error) {
+	if cfg.Enforcer == nil {
+		return nil, fmt.Errorf("%w: local handler requires a Casbin enforcer", ports.ErrInvalidInput)
+	}
+	if _, ok := cfg.Enforcer.(LocalAuthorizer); !ok {
+		return nil, fmt.Errorf("%w: local handler enforcer must implement Enforce", ports.ErrInvalidInput)
+	}
 	if strings.TrimSpace(cfg.ServiceName) == "" {
 		cfg.ServiceName = "hugod"
 	}
 	cfg.Commands = nil
 	cfg.Devices = nil
-	return NewHandler(cfg)
+	h, err := NewHandler(cfg)
+	if err != nil {
+		return nil, err
+	}
+	h.localMode = true
+	return h, nil
 }
 
 // MountLocal mounts the 6 accounts OpenAPI routes on r using h and optional
-// middleware (for example hugod's local socket/tunnel identity middleware).
+// caller authentication middleware (for example hugod's local socket or
+// verified Ed25519 tunnel identity middleware). MountLocal always installs a
+// fail-closed Casbin x-authz enforcement guard immediately before every route
+// handler: untrusted X-Hugo-* forwarded identity headers without a verified
+// tunnel transport are rejected with 401, missing authenticated Principals are
+// rejected with 401, cross-tenant targets answer 404, and Casbin denials
+// answer 403.
 func MountLocal(r chi.Router, h *Handler, middlewares ...gen.MiddlewareFunc) {
 	if r == nil || h == nil {
 		return
 	}
 	srv := WrapServer(gen.Unimplemented{}, h)
+	allMW := make([]gen.MiddlewareFunc, 0, len(middlewares)+1)
+	// ServerInterfaceWrapper wraps index 0 innermost (closest to the handler),
+	// so caller auth middlewares run first and localAuthzMiddleware always
+	// enforces Casbin x-authz immediately before the route handler.
+	allMW = append(allMW, localAuthzMiddleware(h))
+	allMW = append(allMW, middlewares...)
+
 	wrapper := gen.ServerInterfaceWrapper{
 		Handler:            srv,
-		HandlerMiddlewares: middlewares,
+		HandlerMiddlewares: allMW,
 		ErrorHandlerFunc: func(w http.ResponseWriter, req *http.Request, err error) {
 			httpx.ErrorContext(w, req.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 		},
@@ -143,6 +213,103 @@ func MountLocal(r chi.Router, h *Handler, middlewares ...gen.MiddlewareFunc) {
 	r.Post("/api/v1/accounts/{accountId}/members", wrapper.InviteMember)
 	r.Patch("/api/v1/accounts/{accountId}/members/{userId}", wrapper.UpdateMemberRole)
 	r.Delete("/api/v1/accounts/{accountId}/members/{userId}", wrapper.RemoveMember)
+}
+
+func localAuthzMiddleware(h *Handler) gen.MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hasForwardedIdentityHeaders(r) && !IsVerifiedTunnelTransport(r.Context()) {
+				h.logOutcome(r.Context(), slog.LevelWarn, "", "localAuthz", "untrusted_tunnel_headers")
+				httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("untrusted forwarded headers"))
+				return
+			}
+
+			routePattern := ""
+			if rctx := chi.RouteContext(r.Context()); rctx != nil {
+				routePattern = rctx.RoutePattern()
+			}
+			authzEntry, ok := gen.LookupRouteAuthz(r.Method, routePattern)
+			if !ok || authzEntry.Obj == "" || authzEntry.Act == "" {
+				h.logOutcome(r.Context(), slog.LevelWarn, "", "localAuthz", "missing_x_authz")
+				httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+				return
+			}
+
+			principal, ok := authzenforcer.PrincipalFromContext(r.Context())
+			if !ok || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+				h.logOutcome(r.Context(), slog.LevelWarn, "", authzEntry.OperationID, "unauthenticated")
+				httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
+				return
+			}
+
+			if h.localAuthz == nil {
+				h.logOutcome(r.Context(), slog.LevelWarn, principal.AccountID, authzEntry.OperationID, "missing_enforcer")
+				httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+				return
+			}
+
+			if ctxAcct, hasAcct := ports.AccountFromContext(r.Context()); hasAcct && ctxAcct != "" && ctxAcct != principal.AccountID {
+				h.logOutcome(r.Context(), slog.LevelWarn, principal.AccountID, authzEntry.OperationID, "cross_tenant_not_found")
+				_ = h.recordAudit(r.Context(), principal.AccountID, "authz.cross_tenant", authzEntry.Obj, "not_found")
+				httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+				return
+			}
+
+			if hdrAcct := strings.TrimSpace(r.Header.Get(authzenforcer.HeaderTargetAccount)); hdrAcct != "" {
+				if !h.targetMatchesPrincipalAccount(r.Context(), principal, hdrAcct) {
+					h.logOutcome(r.Context(), slog.LevelWarn, principal.AccountID, authzEntry.OperationID, "cross_tenant_not_found")
+					_ = h.recordAudit(r.Context(), principal.AccountID, "authz.cross_tenant", authzEntry.Obj, "not_found")
+					httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+					return
+				}
+			}
+
+			if pathAcct := strings.TrimSpace(chi.URLParam(r, "accountId")); pathAcct != "" {
+				if !h.targetMatchesPrincipalAccount(r.Context(), principal, pathAcct) {
+					h.logOutcome(r.Context(), slog.LevelWarn, principal.AccountID, authzEntry.OperationID, "cross_tenant_not_found")
+					_ = h.recordAudit(r.Context(), principal.AccountID, "authz.cross_tenant", authzEntry.Obj, "not_found")
+					httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+					return
+				}
+			}
+
+			allowed, err := h.localAuthz.Enforce(r.Context(), principal.Subject, principal.Domain(), authzEntry.Obj, authzEntry.Act)
+			if err != nil {
+				h.logOutcome(r.Context(), slog.LevelError, principal.AccountID, authzEntry.OperationID, "enforcer_error")
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+				return
+			}
+			if !allowed {
+				h.logOutcome(r.Context(), slog.LevelWarn, principal.AccountID, authzEntry.OperationID, "forbidden")
+				_ = h.recordAudit(r.Context(), principal.AccountID, "authz.deny", authzEntry.Obj, "forbidden")
+				httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+				return
+			}
+
+			ctx := ports.WithAccount(r.Context(), principal.AccountID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+func (h *Handler) targetMatchesPrincipalAccount(ctx context.Context, principal authzenforcer.Principal, rawTarget string) bool {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" {
+		return false
+	}
+	if target == principal.AccountID {
+		return true
+	}
+	if principal.AccountSlug != "" && strings.EqualFold(target, principal.AccountSlug) {
+		return true
+	}
+	if acct, err := h.accounts.Get(ctx, target); err == nil {
+		return acct.ID == principal.AccountID
+	}
+	if acct, err := h.findAccountBySlug(ctx, target); err == nil {
+		return acct.ID == principal.AccountID
+	}
+	return false
 }
 
 func prepareCommandContext(ctx context.Context, cmd ports.Command) (context.Context, string, ports.CommandResult, bool) {
@@ -182,31 +349,33 @@ func (h *Handler) applyAccountUpdated(ctx context.Context, cmd ports.Command) (p
 		return rejectCmd("invalid_payload"), nil
 	}
 
-	err := h.tx.InTx(ctx, func(txCtx context.Context) error {
-		planID := strings.TrimSpace(payload.PlanID)
-		createdAt := payload.UpdatedAt.UTC()
-		if existing, getErr := h.accounts.Get(txCtx, acct); getErr == nil {
+	err := h.withAccountMutationLock(ctx, acct, func() error {
+		return h.tx.InTx(ctx, func(txCtx context.Context) error {
+			planID := strings.TrimSpace(payload.PlanID)
+			createdAt := payload.UpdatedAt.UTC()
+			if existing, getErr := h.accounts.Get(txCtx, acct); getErr == nil {
+				if planID == "" {
+					planID = existing.PlanID
+				}
+				if !existing.CreatedAt.IsZero() {
+					createdAt = existing.CreatedAt
+				}
+			} else if !errors.Is(getErr, ports.ErrNotFound) {
+				return getErr
+			}
 			if planID == "" {
-				planID = existing.PlanID
+				planID = "free"
 			}
-			if !existing.CreatedAt.IsZero() {
-				createdAt = existing.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = h.clock.Now().UTC()
 			}
-		} else if !errors.Is(getErr, ports.ErrNotFound) {
-			return getErr
-		}
-		if planID == "" {
-			planID = "free"
-		}
-		if createdAt.IsZero() {
-			createdAt = h.clock.Now().UTC()
-		}
-		return h.accounts.Put(txCtx, corestore.Account{
-			ID:        acct,
-			Name:      strings.TrimSpace(payload.Name),
-			Slug:      strings.TrimSpace(payload.Slug),
-			PlanID:    planID,
-			CreatedAt: createdAt,
+			return h.accounts.Put(txCtx, corestore.Account{
+				ID:        acct,
+				Name:      strings.TrimSpace(payload.Name),
+				Slug:      strings.TrimSpace(payload.Slug),
+				PlanID:    planID,
+				CreatedAt: createdAt,
+			})
 		})
 	})
 	if err != nil {
@@ -265,59 +434,74 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 	}
 
 	var idempotent bool
-	err = h.tx.InTx(ctx, func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, acct)
-		var dn *string
-		if trimmedDN := strings.TrimSpace(payload.DisplayName); trimmedDN != "" {
-			dn = &trimmedDN
-		}
-		if _, getErr := h.users.Get(tenantTxCtx, payload.UserID); errors.Is(getErr, ports.ErrNotFound) {
-			if putErr := h.users.Put(tenantTxCtx, corestore.User{
-				ID:          payload.UserID,
-				Email:       strings.ToLower(strings.TrimSpace(payload.Email)),
-				DisplayName: dn,
-				AuthType:    authType,
-				Status:      status,
-				CreatedAt:   now,
+	err = h.withAccountMutationLock(ctx, acct, func() error {
+		return h.tx.InTx(ctx, func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			var dn *string
+			if trimmedDN := strings.TrimSpace(payload.DisplayName); trimmedDN != "" {
+				dn = &trimmedDN
+			}
+			if _, getErr := h.users.Get(tenantTxCtx, payload.UserID); errors.Is(getErr, ports.ErrNotFound) {
+				if putErr := h.users.Put(tenantTxCtx, corestore.User{
+					ID:          payload.UserID,
+					Email:       strings.ToLower(strings.TrimSpace(payload.Email)),
+					DisplayName: dn,
+					AuthType:    authType,
+					Status:      status,
+					CreatedAt:   now,
+				}); putErr != nil {
+					return putErr
+				}
+			} else if getErr != nil {
+				return getErr
+			}
+
+			existingMemberships, mErr := h.memberships.List(tenantTxCtx, ports.ListOpts{
+				Limit:  1,
+				Filter: map[string]string{"user_id": payload.UserID},
+			})
+			if mErr != nil {
+				return mErr
+			}
+			if len(existingMemberships.Items) > 0 {
+				membershipID = existingMemberships.Items[0].ID
+				idempotent = true
+			} else if putErr := h.memberships.Put(tenantTxCtx, corestore.Membership{
+				ID:        membershipID,
+				AccountID: acct,
+				UserID:    payload.UserID,
+				CreatedAt: now,
 			}); putErr != nil {
 				return putErr
 			}
-		} else if getErr != nil {
-			return getErr
-		}
 
-		existingMemberships, mErr := h.memberships.List(tenantTxCtx, ports.ListOpts{
-			Limit:  1,
-			Filter: map[string]string{"user_id": payload.UserID},
+			existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
+			if gErr != nil {
+				return gErr
+			}
+			for _, g := range filterAccountGrants(existingGrants, acct) {
+				if g.ID == grantID {
+					continue
+				}
+				if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
+			}
+
+			if putErr := h.grants.Put(tenantTxCtx, corestore.Grant{
+				ID:        grantID,
+				AccountID: acct,
+				UserID:    payload.UserID,
+				Role:      string(role),
+				ScopeType: scopeTypeAccount,
+				ScopeID:   acct,
+				GrantedBy: grantedBy,
+				CreatedAt: now,
+			}); putErr != nil {
+				return putErr
+			}
+			return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, []string{string(role)})
 		})
-		if mErr != nil {
-			return mErr
-		}
-		if len(existingMemberships.Items) > 0 {
-			membershipID = existingMemberships.Items[0].ID
-			idempotent = true
-		} else if putErr := h.memberships.Put(tenantTxCtx, corestore.Membership{
-			ID:        membershipID,
-			AccountID: acct,
-			UserID:    payload.UserID,
-			CreatedAt: now,
-		}); putErr != nil {
-			return putErr
-		}
-
-		if putErr := h.grants.Put(tenantTxCtx, corestore.Grant{
-			ID:        grantID,
-			AccountID: acct,
-			UserID:    payload.UserID,
-			Role:      string(role),
-			ScopeType: scopeTypeAccount,
-			ScopeID:   acct,
-			GrantedBy: grantedBy,
-			CreatedAt: now,
-		}); putErr != nil {
-			return putErr
-		}
-		return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, []string{string(role)})
 	})
 	if err != nil {
 		return classifyApplierError(err)
@@ -370,35 +554,37 @@ func (h *Handler) applyMemberRoleUpdated(ctx context.Context, cmd ports.Command)
 	}
 
 	var oldRoles []string
-	err = h.tx.InTx(ctx, func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, acct)
-		if _, mErr := h.findMembership(tenantTxCtx, payload.UserID); mErr != nil {
-			return mErr
-		}
-		existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
-		if gErr != nil {
-			return gErr
-		}
-		accountGrants := filterAccountGrants(existingGrants, acct)
-		oldRoles = extractAccountRoles(accountGrants, acct)
-		for _, g := range accountGrants {
-			if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
-				return delErr
+	err = h.withAccountMutationLock(ctx, acct, func() error {
+		return h.tx.InTx(ctx, func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			if _, mErr := h.findMembership(tenantTxCtx, payload.UserID); mErr != nil {
+				return mErr
 			}
-		}
-		if putErr := h.grants.Put(tenantTxCtx, corestore.Grant{
-			ID:        grantID,
-			AccountID: acct,
-			UserID:    payload.UserID,
-			Role:      string(role),
-			ScopeType: scopeTypeAccount,
-			ScopeID:   acct,
-			GrantedBy: grantedBy,
-			CreatedAt: now,
-		}); putErr != nil {
-			return putErr
-		}
-		return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, []string{string(role)})
+			existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
+			if gErr != nil {
+				return gErr
+			}
+			accountGrants := filterAccountGrants(existingGrants, acct)
+			oldRoles = extractAccountRoles(accountGrants, acct)
+			for _, g := range accountGrants {
+				if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
+			}
+			if putErr := h.grants.Put(tenantTxCtx, corestore.Grant{
+				ID:        grantID,
+				AccountID: acct,
+				UserID:    payload.UserID,
+				Role:      string(role),
+				ScopeType: scopeTypeAccount,
+				ScopeID:   acct,
+				GrantedBy: grantedBy,
+				CreatedAt: now,
+			}); putErr != nil {
+				return putErr
+			}
+			return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, []string{string(role)})
+		})
 	})
 	if err != nil {
 		return classifyApplierError(err)
@@ -435,31 +621,33 @@ func (h *Handler) applyMemberRemoved(ctx context.Context, cmd ports.Command) (po
 		oldRoles   []string
 		idempotent bool
 	)
-	err := h.tx.InTx(ctx, func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, acct)
-		membership, mErr := h.findMembership(tenantTxCtx, payload.UserID)
-		if errors.Is(mErr, ports.ErrNotFound) {
-			idempotent = true
-			return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, nil)
-		}
-		if mErr != nil {
-			return mErr
-		}
-		existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
-		if gErr != nil {
-			return gErr
-		}
-		accountGrants := filterAccountGrants(existingGrants, acct)
-		oldRoles = extractAccountRoles(accountGrants, acct)
-		for _, g := range accountGrants {
-			if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+	err := h.withAccountMutationLock(ctx, acct, func() error {
+		return h.tx.InTx(ctx, func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			membership, mErr := h.findMembership(tenantTxCtx, payload.UserID)
+			if errors.Is(mErr, ports.ErrNotFound) {
+				idempotent = true
+				return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, nil)
+			}
+			if mErr != nil {
+				return mErr
+			}
+			existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
+			if gErr != nil {
+				return gErr
+			}
+			accountGrants := filterAccountGrants(existingGrants, acct)
+			oldRoles = extractAccountRoles(accountGrants, acct)
+			for _, g := range accountGrants {
+				if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
+			}
+			if delErr := h.memberships.Delete(tenantTxCtx, membership.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
 				return delErr
 			}
-		}
-		if delErr := h.memberships.Delete(tenantTxCtx, membership.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
-			return delErr
-		}
-		return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, nil)
+			return h.syncCasbinRuleInTx(tenantTxCtx, payload.UserID, acct, nil)
+		})
 	})
 	if err != nil {
 		return classifyApplierError(err)

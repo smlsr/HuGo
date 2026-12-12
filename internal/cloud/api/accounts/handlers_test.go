@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/casbin/casbin/v2"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
@@ -1072,6 +1073,17 @@ func TestAC6_VerifyIngressFlowAndOfflineCommandAppliers(t *testing.T) {
 	if err := botStore.Migrate(ctx); err != nil {
 		t.Fatalf("botStore.Migrate: %v", err)
 	}
+	if _, err := authzload.LoadDefaultGORM(ctx, botStore.DB()); err != nil {
+		t.Fatalf("botStore LoadDefaultGORM: %v", err)
+	}
+	botEnforcer, err := authzenforcer.New(authzenforcer.Config{
+		DB:    botStore.DB(),
+		Clock: fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("botEnforcer authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = botEnforcer.Close(context.Background()) })
 
 	localHandler, err := accountsapi.NewLocalHandler(accountsapi.Config{
 		Tx:          botStore,
@@ -1080,6 +1092,7 @@ func TestAC6_VerifyIngressFlowAndOfflineCommandAppliers(t *testing.T) {
 		Memberships: botStore.Memberships(),
 		Grants:      botStore.Grants(),
 		CasbinRules: botStore.CasbinRules(),
+		Enforcer:    botEnforcer,
 		Clock:       fixedClock{now: now},
 	})
 	if err != nil {
@@ -1101,7 +1114,13 @@ func TestAC6_VerifyIngressFlowAndOfflineCommandAppliers(t *testing.T) {
 	localRouter := chi.NewRouter()
 	accountsapi.MountLocal(localRouter, localHandler, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(ports.WithAccount(r.Context(), acmeAccountID)))
+			rctx := authzenforcer.WithPrincipal(r.Context(), authzenforcer.Principal{
+				UserID:      *invited.UserId,
+				Subject:     authzenforcer.SubjectForUser(*invited.UserId),
+				AccountID:   acmeAccountID,
+				AccountSlug: "acme",
+			})
+			next.ServeHTTP(w, r.WithContext(rctx))
 		})
 	})
 
@@ -1195,4 +1214,734 @@ func (s staticSecrets) Put(_ context.Context, _ string, _ string) error {
 
 func (s staticSecrets) Delete(_ context.Context, _ string) error {
 	return fmt.Errorf("read-only secrets")
+}
+
+// TestConcurrentLastOwnerProtectionAndNoDuplicateGrants verifies that
+// concurrent member/grant mutations for the same account are serialized so
+// simultaneous demotions or removals of the last two owners deterministically
+// leave >= 1 owner (one succeeds, one receives 409 Conflict) and never produce
+// duplicate grants or duplicate Casbin rules.
+func TestConcurrentLastOwnerProtectionAndNoDuplicateGrants(t *testing.T) {
+	t.Run("concurrent_demote_last_two_owners", func(t *testing.T) {
+		h := newTestHarness(t)
+		ownerTok := h.mintToken("owner@acme.test", "acme")
+
+		// Invite a second owner so acme has exactly 2 owners.
+		_, invRec := h.do(http.MethodPost, "/api/v1/accounts/"+acmeAccountID+"/members", ownerTok, map[string]any{
+			"email":        "owner2@acme.test",
+			"display_name": "Acme Owner Two",
+			"role":         "owner",
+		}, nil)
+		if invRec.Code != http.StatusOK {
+			t.Fatalf("invite owner2 status = %d, want 200; body=%s", invRec.Code, invRec.Body.String())
+		}
+		var owner2 gen.Account
+		if err := json.Unmarshal(invRec.Body.Bytes(), &owner2); err != nil || owner2.UserId == nil {
+			t.Fatalf("decode owner2: %v (%s)", err, invRec.Body.String())
+		}
+		owner2ID := *owner2.UserId
+
+		// Launch two simultaneous demotions targeting the only two owners.
+		start := make(chan struct{})
+		results := make([]int, 2)
+		var wg sync.WaitGroup
+		targets := []string{acmeOwnerID, owner2ID}
+		for i, uid := range targets {
+			wg.Add(1)
+			go func(idx int, targetUserID string) {
+				defer wg.Done()
+				<-start
+				_, rec := h.do(http.MethodPatch, "/api/v1/accounts/"+acmeAccountID+"/members/"+targetUserID, ownerTok, map[string]any{
+					"role": "admin",
+				}, nil)
+				results[idx] = rec.Code
+			}(i, uid)
+		}
+		close(start)
+		wg.Wait()
+
+		okCount, conflictCount := 0, 0
+		for _, code := range results {
+			switch code {
+			case http.StatusOK:
+				okCount++
+			case http.StatusConflict:
+				conflictCount++
+			default:
+				t.Fatalf("unexpected concurrent demote status = %d (results=%v)", code, results)
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("concurrent demote statuses = %v, want exactly one 200 and one 409", results)
+		}
+
+		// Verify >= 1 owner grant remains and zero duplicate grants/Casbin rules exist.
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		ownerGrants, err := h.store.Grants().List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Filter: map[string]string{"role": "owner", "scope_type": "acct", "scope_id": acmeAccountID},
+		})
+		if err != nil {
+			t.Fatalf("list owner grants: %v", err)
+		}
+		if len(ownerGrants.Items) != 1 {
+			t.Fatalf("remaining owner grants = %d, want exactly 1", len(ownerGrants.Items))
+		}
+		for _, uid := range targets {
+			grants, err := h.store.Grants().ListByUser(ctx, uid)
+			if err != nil {
+				t.Fatalf("ListByUser(%s): %v", uid, err)
+			}
+			if len(grants) != 1 {
+				t.Fatalf("user %s has %d grants after concurrent demote, want 1", uid, len(grants))
+			}
+		}
+		rules, err := h.store.CasbinRules().List(context.Background())
+		if err != nil {
+			t.Fatalf("list casbin rules: %v", err)
+		}
+		ownerGRows := 0
+		dom := authzenforcer.DomainForAccount(acmeAccountID)
+		for _, r := range rules {
+			if r.PType == "g" && r.V1 != nil && *r.V1 == "role:owner" && r.V2 != nil && *r.V2 == dom {
+				ownerGRows++
+			}
+		}
+		if ownerGRows != 1 {
+			t.Fatalf("remaining Casbin role:owner g rows = %d, want exactly 1", ownerGRows)
+		}
+	})
+
+	t.Run("concurrent_remove_last_two_owners", func(t *testing.T) {
+		h := newTestHarness(t)
+		ownerTok := h.mintToken("owner@acme.test", "acme")
+
+		_, invRec := h.do(http.MethodPost, "/api/v1/accounts/"+acmeAccountID+"/members", ownerTok, map[string]any{
+			"email":        "owner2.rem@acme.test",
+			"display_name": "Acme Owner Two",
+			"role":         "owner",
+		}, nil)
+		if invRec.Code != http.StatusOK {
+			t.Fatalf("invite owner2 status = %d, want 200; body=%s", invRec.Code, invRec.Body.String())
+		}
+		var owner2 gen.Account
+		if err := json.Unmarshal(invRec.Body.Bytes(), &owner2); err != nil || owner2.UserId == nil {
+			t.Fatalf("decode owner2: %v", err)
+		}
+		owner2ID := *owner2.UserId
+
+		start := make(chan struct{})
+		results := make([]int, 2)
+		var wg sync.WaitGroup
+		targets := []string{acmeOwnerID, owner2ID}
+		for i, uid := range targets {
+			wg.Add(1)
+			go func(idx int, targetUserID string) {
+				defer wg.Done()
+				<-start
+				_, rec := h.do(http.MethodDelete, "/api/v1/accounts/"+acmeAccountID+"/members/"+targetUserID, ownerTok, nil, nil)
+				results[idx] = rec.Code
+			}(i, uid)
+		}
+		close(start)
+		wg.Wait()
+
+		noContentCount, conflictCount := 0, 0
+		for _, code := range results {
+			switch code {
+			case http.StatusNoContent:
+				noContentCount++
+			case http.StatusConflict:
+				conflictCount++
+			default:
+				t.Fatalf("unexpected concurrent remove status = %d (results=%v)", code, results)
+			}
+		}
+		if noContentCount != 1 || conflictCount != 1 {
+			t.Fatalf("concurrent remove statuses = %v, want exactly one 204 and one 409", results)
+		}
+
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		ownerGrants, err := h.store.Grants().List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Filter: map[string]string{"role": "owner", "scope_type": "acct", "scope_id": acmeAccountID},
+		})
+		if err != nil {
+			t.Fatalf("list owner grants: %v", err)
+		}
+		if len(ownerGrants.Items) != 1 {
+			t.Fatalf("remaining owner grants after concurrent remove = %d, want exactly 1", len(ownerGrants.Items))
+		}
+	})
+
+	t.Run("concurrent_duplicate_invite_single_grant", func(t *testing.T) {
+		h := newTestHarness(t)
+		ownerTok := h.mintToken("owner@acme.test", "acme")
+
+		start := make(chan struct{})
+		results := make([]int, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				_, rec := h.do(http.MethodPost, "/api/v1/accounts/"+acmeAccountID+"/members", ownerTok, map[string]any{
+					"email": "race.invite@acme.test",
+					"role":  "member",
+				}, nil)
+				results[idx] = rec.Code
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		okCount, conflictCount := 0, 0
+		for _, code := range results {
+			switch code {
+			case http.StatusOK:
+				okCount++
+			case http.StatusConflict:
+				conflictCount++
+			default:
+				t.Fatalf("unexpected concurrent invite status = %d (results=%v)", code, results)
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("concurrent invite statuses = %v, want one 200 and one 409", results)
+		}
+	})
+}
+
+// TestLocalHandlerAndMountLocalFailClosedCasbin verifies that NewLocalHandler
+// requires a Casbin enforcer and MountLocal enforces fail-closed Casbin x-authz,
+// rejects untrusted X-Hugo-* forwarded headers without verified tunnel
+// transport, returns 403 on Casbin deny, and returns 404 on cross-tenant access.
+func TestLocalHandlerAndMountLocalFailClosedCasbin(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	store, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "local-authz.db"),
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	seedTestTenants(t, ctx, store, now)
+	if _, err := authzload.LoadDefaultGORM(ctx, store.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+
+	// Missing enforcer must fail closed at construction time.
+	if _, err := accountsapi.NewLocalHandler(accountsapi.Config{
+		Tx:          store,
+		Accounts:    store.Accounts(),
+		Users:       store.Users(),
+		Memberships: store.Memberships(),
+		Grants:      store.Grants(),
+		CasbinRules: store.CasbinRules(),
+		Clock:       fixedClock{now: now},
+	}); err == nil {
+		t.Fatal("NewLocalHandler without Enforcer succeeded, want error")
+	}
+
+	enf, err := authzenforcer.New(authzenforcer.Config{
+		DB:    store.DB(),
+		Clock: fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = enf.Close(context.Background()) })
+
+	localHandler, err := accountsapi.NewLocalHandler(accountsapi.Config{
+		Tx:          store,
+		Accounts:    store.Accounts(),
+		Users:       store.Users(),
+		Memberships: store.Memberships(),
+		Grants:      store.Grants(),
+		CasbinRules: store.CasbinRules(),
+		Enforcer:    enf,
+		Clock:       fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+
+	// 1. MountLocal with zero middleware fails closed (401).
+	bareRouter := chi.NewRouter()
+	accountsapi.MountLocal(bareRouter, localHandler)
+	rec := httptest.NewRecorder()
+	bareRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated MountLocal GET = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. MountLocal with context-only account (no Principal) fails closed (401).
+	acctOnlyRouter := chi.NewRouter()
+	accountsapi.MountLocal(acctOnlyRouter, localHandler, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(ports.WithAccount(r.Context(), acmeAccountID)))
+		})
+	})
+	rec = httptest.NewRecorder()
+	acctOnlyRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("account-only MountLocal GET = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Authenticated router exercising Casbin allow/deny, cross-tenant 404,
+	//    and untrusted vs verified tunnel X-Hugo-* headers.
+	var (
+		mu              sync.Mutex
+		activePrincipal authzenforcer.Principal
+		verifiedTunnel  bool
+	)
+	setAuth := func(p authzenforcer.Principal, tunnel bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		activePrincipal = p
+		verifiedTunnel = tunnel
+	}
+
+	r := chi.NewRouter()
+	accountsapi.MountLocal(r, localHandler, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			p := activePrincipal
+			tunnel := verifiedTunnel
+			mu.Unlock()
+			rctx := authzenforcer.WithPrincipal(req.Context(), p)
+			if tunnel {
+				rctx = accountsapi.WithVerifiedTunnelTransport(rctx)
+			}
+			next.ServeHTTP(w, req.WithContext(rctx))
+		})
+	})
+
+	acmeMember := authzenforcer.Principal{
+		UserID:      acmeMemberID,
+		Subject:     authzenforcer.SubjectForUser(acmeMemberID),
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	acmeOwner := authzenforcer.Principal{
+		UserID:      acmeOwnerID,
+		Subject:     authzenforcer.SubjectForUser(acmeOwnerID),
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	globexOwner := authzenforcer.Principal{
+		UserID:      globexOwnerID,
+		Subject:     authzenforcer.SubjectForUser(globexOwnerID),
+		AccountID:   globexAccountID,
+		AccountSlug: "globex",
+	}
+
+	// Member allowed on account:read (200), denied by Casbin on account:admin & member:admin (403).
+	setAuth(acmeMember, false)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local member GET account = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/"+acmeAccountID, strings.NewReader(`{"name":"Hijack"}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, patchReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("local member PATCH account = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+
+	inviteReq := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/"+acmeAccountID+"/members", strings.NewReader(`{"email":"x@acme.test","role":"member"}`))
+	inviteReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, inviteReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("local member POST member = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Cross-tenant owner gets 404 on MountLocal.
+	setAuth(globexOwner, false)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("local cross-tenant GET account = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Spoofed X-Hugo-* headers without verified tunnel transport are rejected with 401.
+	setAuth(acmeOwner, false)
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
+	spoofReq.Header.Set("X-Hugo-Account", acmeAccountID)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, spoofReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("untrusted X-Hugo-Account header = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	spoofUserReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
+	spoofUserReq.Header.Set("X-Hugo-User", "owner@acme.test")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, spoofUserReq)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("untrusted X-Hugo-User header = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Verified tunnel transport allows matching X-Hugo-Account (200) and returns 404 on cross-tenant X-Hugo-Account.
+	setAuth(acmeOwner, true)
+	tunnelOKReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
+	tunnelOKReq.Header.Set("X-Hugo-Account", acmeAccountID)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, tunnelOKReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("verified tunnel GET account = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	tunnelCrossReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
+	tunnelCrossReq.Header.Set("X-Hugo-Account", globexAccountID)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, tunnelCrossReq)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("verified tunnel cross-tenant X-Hugo-Account = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestWireAppDefaultDeviceListerEnqueuesActiveDevicesOnly verifies that WireApp
+// wires a default SQL/GORM DeviceLister when "accounts.devices" is not
+// pre-registered, enqueueing commands onto active account devices while
+// excluding revoked and other-tenant devices.
+func TestWireAppDefaultDeviceListerEnqueuesActiveDevicesOnly(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	cloudStore, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "wire-devices.db"),
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudStore.Close() })
+	if err := cloudStore.Migrate(ctx); err != nil {
+		t.Fatalf("cloudStore.Migrate: %v", err)
+	}
+	seedTestTenants(t, ctx, cloudStore, now)
+	if _, err := authzload.LoadDefaultGORM(ctx, cloudStore.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+
+	// Provision devices table matching 0002_devices_sync.sql with active, revoked, and cross-tenant rows.
+	if err := cloudStore.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS devices (
+			id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			public_key BLOB NOT NULL,
+			version TEXT,
+			last_seen_at DATETIME,
+			revoked_at DATETIME,
+			created_at DATETIME NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create devices table: %v", err)
+	}
+	const (
+		activeAcmeDeviceID  = "01J00000000000000000000911"
+		revokedAcmeDeviceID = "01J00000000000000000000912"
+		globexDeviceID      = "01J00000000000000000000913"
+	)
+	if err := cloudStore.DB().Exec(
+		`INSERT INTO devices (id, account_id, name, kind, public_key, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?), (?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, NULL, ?)`,
+		activeAcmeDeviceID, acmeAccountID, "Acme Active", "hugod", []byte("pk1"), now,
+		revokedAcmeDeviceID, acmeAccountID, "Acme Revoked", "hugod", []byte("pk2"), now, now,
+		globexDeviceID, globexAccountID, "Globex Active", "hugod", []byte("pk3"), now,
+	).Error; err != nil {
+		t.Fatalf("seed devices: %v", err)
+	}
+
+	cmds := newRecordingCommands()
+	cfg := app.Config{
+		Role:        app.RoleAPI,
+		ServiceName: "hugo-cloud-api",
+		Env:         "local",
+		BaseURL:     "https://hugo.localtest.me",
+		ListenAddr:  "127.0.0.1:0",
+	}
+
+	// Intentionally do NOT register "accounts.devices" — WireApp must wire the default GORM lister.
+	cloudApp, err := app.New(ctx, cfg,
+		app.WithClock(fixedClock{now: now}),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Tx = cloudStore
+				a.Commands = cmds
+				a.Repos.Register("core.store", cloudStore)
+				a.Secrets = staticSecrets{vals: map[string]string{
+					"env:SESSION_SIGNING_KEY": testSigningKey,
+				}}
+			},
+			authzenforcer.WireApp,
+			accountsapi.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	tok, err := hugodev.MintToken(hugodev.MintOptions{
+		SigningKey: testSigningKey,
+		Env:        "local",
+		User:       "owner@acme.test",
+		Account:    "acme",
+		Issuer:     cfg.BaseURL,
+		TTL:        time.Hour,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("MintToken: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var r io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			r = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, path, r)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doReq(http.MethodPatch, "/api/v1/accounts/"+acmeAccountID, map[string]any{"name": "Acme Default Devices"}); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH account = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	invRec := doReq(http.MethodPost, "/api/v1/accounts/"+acmeAccountID+"/members", map[string]any{
+		"email": "wired.dev@acme.test", "role": "member",
+	})
+	if invRec.Code != http.StatusOK {
+		t.Fatalf("POST member = %d; body=%s", invRec.Code, invRec.Body.String())
+	}
+	var invited gen.Account
+	if err := json.Unmarshal(invRec.Body.Bytes(), &invited); err != nil || invited.UserId == nil {
+		t.Fatalf("decode invited: %v", err)
+	}
+	if rec := doReq(http.MethodPatch, "/api/v1/accounts/"+acmeAccountID+"/members/"+*invited.UserId, map[string]any{"role": "admin"}); rec.Code != http.StatusOK {
+		t.Fatalf("PATCH member = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/accounts/"+acmeAccountID+"/members/"+*invited.UserId, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE member = %d; body=%s", rec.Code, rec.Body.String())
+	}
+
+	queued := cmds.Snapshot()
+	wantTypes := []string{
+		accountsapi.CmdAccountUpdated,
+		accountsapi.CmdMemberInvited,
+		accountsapi.CmdMemberRoleUpdated,
+		accountsapi.CmdMemberRemoved,
+	}
+	if len(queued) != len(wantTypes) {
+		t.Fatalf("enqueued commands = %d, want %d", len(queued), len(wantTypes))
+	}
+	for i, cmd := range queued {
+		if cmd.DeviceID != activeAcmeDeviceID {
+			t.Fatalf("cmd[%d].DeviceID = %q, want active device %q", i, cmd.DeviceID, activeAcmeDeviceID)
+		}
+		if cmd.Type != wantTypes[i] {
+			t.Fatalf("cmd[%d].Type = %q, want %q", i, cmd.Type, wantTypes[i])
+		}
+	}
+}
+
+type failingReloadSyncer struct {
+	mu                 sync.Mutex
+	real               *authzenforcer.Enforcer
+	failReload         error
+	failRemoveGrouping error
+	reloadCtxErr       error
+	reloadHasDeadline  bool
+	notifyCalled       bool
+	notifyCtxErr       error
+	notifyHasDeadline  bool
+	removeCalled       int
+}
+
+func (f *failingReloadSyncer) Synced() *casbin.SyncedEnforcer {
+	return f.real.Synced()
+}
+
+func (f *failingReloadSyncer) AddGroupingPolicy(ctx context.Context, sub, role, dom string) (bool, error) {
+	return f.real.AddGroupingPolicy(ctx, sub, role, dom)
+}
+
+func (f *failingReloadSyncer) RemoveGroupingPolicy(ctx context.Context, sub, role, dom string) (bool, error) {
+	f.mu.Lock()
+	f.removeCalled++
+	failErr := f.failRemoveGrouping
+	f.mu.Unlock()
+	if failErr != nil {
+		return false, failErr
+	}
+	return f.real.RemoveGroupingPolicy(ctx, sub, role, dom)
+}
+
+func (f *failingReloadSyncer) ReloadPolicy(ctx context.Context) error {
+	f.mu.Lock()
+	f.reloadCtxErr = ctx.Err()
+	_, f.reloadHasDeadline = ctx.Deadline()
+	failErr := f.failReload
+	f.mu.Unlock()
+	if failErr != nil {
+		return failErr
+	}
+	return f.real.ReloadPolicy(ctx)
+}
+
+func (f *failingReloadSyncer) NotifyChange(ctx context.Context) error {
+	f.mu.Lock()
+	f.notifyCalled = true
+	f.notifyCtxErr = ctx.Err()
+	_, f.notifyHasDeadline = ctx.Deadline()
+	f.mu.Unlock()
+	return f.real.NotifyChange(ctx)
+}
+
+type cancelAfterCommitTx struct {
+	inner  ports.Tx
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterCommitTx) InTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	err := c.inner.InTx(ctx, fn)
+	if err == nil && c.cancel != nil {
+		c.cancel()
+	}
+	return err
+}
+
+// TestPostCommitSyncDetachedCtxAndReloadFailureEviction verifies that
+// post-commit Casbin synchronization uses a detached bounded context even if
+// the HTTP request context cancels right after commit, immediately evicts
+// revoked/demoted roles from the in-memory enforcer even when ReloadPolicy and
+// adapter RemoveGroupingPolicy fail, and still invokes NotifyChange.
+func TestPostCommitSyncDetachedCtxAndReloadFailureEviction(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	store, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "post-commit-sync.db"),
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	seedTestTenants(t, ctx, store, now)
+	if _, err := authzload.LoadDefaultGORM(ctx, store.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+
+	realEnf, err := authzenforcer.New(authzenforcer.Config{
+		DB:    store.DB(),
+		Clock: fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = realEnf.Close(context.Background()) })
+
+	// Sanity check: admin@acme.test currently has account:admin in memory.
+	dom := authzenforcer.DomainForAccount(acmeAccountID)
+	adminSub := authzenforcer.SubjectForUser(acmeAdminID)
+	allowedBefore, err := realEnf.Enforce(ctx, adminSub, dom, "account", "admin")
+	if err != nil || !allowedBefore {
+		t.Fatalf("precondition Enforce(admin, account:admin) = (%v, %v), want (true, nil)", allowedBefore, err)
+	}
+
+	reqCtx, cancelReq := context.WithCancel(ports.WithAccount(ctx, acmeAccountID))
+	defer cancelReq()
+
+	syncer := &failingReloadSyncer{
+		real:               realEnf,
+		failReload:         errors.New("transient db reload failure"),
+		failRemoveGrouping: errors.New("transient adapter remove failure"),
+	}
+
+	h, err := accountsapi.NewHandler(accountsapi.Config{
+		Tx:          cancelAfterCommitTx{inner: store, cancel: cancelReq},
+		Accounts:    store.Accounts(),
+		Users:       store.Users(),
+		Memberships: store.Memberships(),
+		Grants:      store.Grants(),
+		CasbinRules: store.CasbinRules(),
+		Enforcer:    syncer,
+		Clock:       fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	body := gen.UpdateMemberRoleJSONRequestBody{"role": "viewer"}
+	resp, err := h.UpdateMemberRole(reqCtx, gen.UpdateMemberRoleRequestObject{
+		AccountId: acmeAccountID,
+		UserId:    acmeAdminID,
+		Body:      &body,
+	})
+	if err != nil {
+		t.Fatalf("UpdateMemberRole: %v", err)
+	}
+	if _, ok := resp.(gen.UpdateMemberRole200JSONResponse); !ok {
+		t.Fatalf("UpdateMemberRole response type = %T, want 200", resp)
+	}
+
+	// Request ctx was canceled immediately upon commit, yet post-commit sync must
+	// have run with a non-canceled detached context carrying a deadline.
+	if reqCtx.Err() == nil {
+		t.Fatal("expected request ctx to be canceled right after commit")
+	}
+	if syncer.reloadCtxErr != nil {
+		t.Fatalf("ReloadPolicy received canceled ctx: %v", syncer.reloadCtxErr)
+	}
+	if !syncer.reloadHasDeadline {
+		t.Fatal("ReloadPolicy detached ctx missing bounded deadline")
+	}
+	if !syncer.notifyCalled {
+		t.Fatal("NotifyChange was skipped after ReloadPolicy error")
+	}
+	if syncer.notifyCtxErr != nil {
+		t.Fatalf("NotifyChange received canceled ctx: %v", syncer.notifyCtxErr)
+	}
+	if !syncer.notifyHasDeadline {
+		t.Fatal("NotifyChange detached ctx missing bounded deadline")
+	}
+	if syncer.removeCalled == 0 {
+		t.Fatal("expected in-memory eviction to attempt RemoveGroupingPolicy for demoted role")
+	}
+
+	// Demoted admin MUST no longer hold account:admin in memory despite ReloadPolicy & adapter failures!
+	allowedAfter, err := realEnf.Enforce(context.Background(), adminSub, dom, "account", "admin")
+	if err != nil {
+		t.Fatalf("post-eviction Enforce: %v", err)
+	}
+	if allowedAfter {
+		t.Fatal("stale role:admin survived in memory after ReloadPolicy failure; expected immediate eviction")
+	}
 }

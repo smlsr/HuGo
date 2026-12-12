@@ -18,9 +18,11 @@ package accounts
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -30,10 +32,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/casbin/casbin/v2"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -58,6 +62,9 @@ const (
 
 	scopeTypeAccount = "acct"
 	rolePrefix       = "role:"
+
+	postCommitSyncTimeout = 5 * time.Second
+	lockReleaseTimeout    = 5 * time.Second
 )
 
 var (
@@ -107,6 +114,22 @@ type PolicySyncer interface {
 	RemoveGroupingPolicy(ctx context.Context, sub, role, dom string) (bool, error)
 	ReloadPolicy(ctx context.Context) error
 	NotifyChange(ctx context.Context) error
+}
+
+// LocalAuthorizer evaluates Casbin (sub, dom, obj, act) authorization checks
+// for local hugod HTTP routes (satisfied by *authzenforcer.Enforcer).
+type LocalAuthorizer interface {
+	Enforce(ctx context.Context, sub, dom, obj, act string) (bool, error)
+}
+
+type syncedEnforcerProvider interface {
+	Synced() *casbin.SyncedEnforcer
+}
+
+// AccountLocker acquires an exclusive per-account mutation lock before a
+// transactional read-check-write sequence begins.
+type AccountLocker interface {
+	LockAccount(ctx context.Context, accountID string) (unlock func(), err error)
 }
 
 // DeviceLister enumerates paired device IDs belonging to an account so write
@@ -180,6 +203,7 @@ type Config struct {
 	Commands        ports.Commands
 	Forwarder       ports.Forwarder
 	Devices         DeviceLister
+	AccountLocker   AccountLocker
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 	Auditor         AuditRecorder
 	Clock           ports.Clock
@@ -198,9 +222,13 @@ type Handler struct {
 	grants          ports.GrantRepo[corestore.Grant]
 	casbinRules     CasbinRuleStore
 	enforcer        PolicySyncer
+	localAuthz      LocalAuthorizer
+	localMode       bool
 	commands        ports.Commands
 	forwarder       ports.Forwarder
 	devices         DeviceLister
+	accountLocker   AccountLocker
+	lockScope       any
 	idempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 	auditor         AuditRecorder
 	clock           ports.Clock
@@ -245,7 +273,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 		serviceName = "hugo-cloud-api"
 	}
 
-	return &Handler{
+	var localAuthz LocalAuthorizer
+	if la, ok := cfg.Enforcer.(LocalAuthorizer); ok {
+		localAuthz = la
+	}
+
+	h := &Handler{
 		tx:              tx,
 		accounts:        cfg.Accounts,
 		users:           cfg.Users,
@@ -253,16 +286,20 @@ func NewHandler(cfg Config) (*Handler, error) {
 		grants:          cfg.Grants,
 		casbinRules:     cfg.CasbinRules,
 		enforcer:        cfg.Enforcer,
+		localAuthz:      localAuthz,
 		commands:        cfg.Commands,
 		forwarder:       cfg.Forwarder,
 		devices:         cfg.Devices,
+		accountLocker:   cfg.AccountLocker,
 		idempotencyRepo: cfg.IdempotencyRepo,
 		auditor:         cfg.Auditor,
 		clock:           clk,
 		logger:          logger,
 		tracer:          tracer,
 		serviceName:     serviceName,
-	}, nil
+	}
+	h.lockScope = lockScopeID(tx, h)
+	return h, nil
 }
 
 type noopTx struct{}
@@ -312,44 +349,50 @@ func (h *Handler) UpdateAccount(ctx context.Context, request gen.UpdateAccountRe
 	}
 
 	var updated corestore.Account
-	err = h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
-		cur, getErr := h.accounts.Get(txCtx, targetAcct.ID)
-		if getErr != nil {
-			return getErr
+	err = h.withAccountMutationLock(ctx, targetAcct.ID, func() error {
+		deviceIDs, devErr := h.listTargetDevices(ctx, targetAcct.ID)
+		if devErr != nil {
+			return devErr
 		}
-		if namePatch != nil {
-			cur.Name = *namePatch
-		}
-		if slugPatch != nil && *slugPatch != cur.Slug {
-			existing, slugErr := h.findAccountBySlug(txCtx, *slugPatch)
-			if slugErr == nil && existing.ID != cur.ID {
-				return httpx.Problem{
-					Status: http.StatusConflict,
-					Code:   httpx.CodeConflict,
-					Detail: "account slug is already in use",
+		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
+			cur, getErr := h.accounts.Get(txCtx, targetAcct.ID)
+			if getErr != nil {
+				return getErr
+			}
+			if namePatch != nil {
+				cur.Name = *namePatch
+			}
+			if slugPatch != nil && *slugPatch != cur.Slug {
+				existing, slugErr := h.findAccountBySlug(txCtx, *slugPatch)
+				if slugErr == nil && existing.ID != cur.ID {
+					return httpx.Problem{
+						Status: http.StatusConflict,
+						Code:   httpx.CodeConflict,
+						Detail: "account slug is already in use",
+					}
 				}
+				if slugErr != nil && !errors.Is(slugErr, ports.ErrNotFound) {
+					return slugErr
+				}
+				cur.Slug = *slugPatch
 			}
-			if slugErr != nil && !errors.Is(slugErr, ports.ErrNotFound) {
-				return slugErr
+			if putErr := h.accounts.Put(txCtx, cur); putErr != nil {
+				return putErr
 			}
-			cur.Slug = *slugPatch
-		}
-		if putErr := h.accounts.Put(txCtx, cur); putErr != nil {
-			return putErr
-		}
-		updated = cur
+			updated = cur
 
-		cmdPayload := AccountUpdatedCommand{
-			AccountID: cur.ID,
-			Name:      cur.Name,
-			Slug:      cur.Slug,
-			PlanID:    cur.PlanID,
-			UpdatedAt: h.clock.Now().UTC(),
-		}
-		if request.Params.IdempotencyKey != nil {
-			cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
-		}
-		return h.enqueueAccountCommand(txCtx, cur.ID, CmdAccountUpdated, cmdPayload)
+			cmdPayload := AccountUpdatedCommand{
+				AccountID: cur.ID,
+				Name:      cur.Name,
+				Slug:      cur.Slug,
+				PlanID:    cur.PlanID,
+				UpdatedAt: h.clock.Now().UTC(),
+			}
+			if request.Params.IdempotencyKey != nil {
+				cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
+			}
+			return h.enqueueAccountCommandToDevices(txCtx, cur.ID, deviceIDs, CmdAccountUpdated, cmdPayload)
+		})
 	})
 	if err != nil {
 		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateAccount", outcomeForError(err))
@@ -466,97 +509,103 @@ func (h *Handler) InviteMember(ctx context.Context, request gen.InviteMemberRequ
 		membership corestore.Membership
 	)
 
-	err = h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
+	err = h.withAccountMutationLock(ctx, targetAcct.ID, func() error {
+		deviceIDs, devErr := h.listTargetDevices(ctx, targetAcct.ID)
+		if devErr != nil {
+			return devErr
+		}
+		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
 
-		existingUser, userErr := h.findUserByEmail(tenantTxCtx, parsed.email)
-		switch {
-		case userErr == nil:
-			memberUser = existingUser
-			existingMemberships, mErr := h.memberships.List(tenantTxCtx, ports.ListOpts{
-				Limit:  1,
-				Filter: map[string]string{"user_id": memberUser.ID},
-			})
-			if mErr != nil {
-				return mErr
-			}
-			if len(existingMemberships.Items) > 0 {
-				return httpx.Problem{
-					Status: http.StatusConflict,
-					Code:   httpx.CodeConflict,
-					Detail: "user is already a member of this account",
+			existingUser, userErr := h.findUserByEmail(tenantTxCtx, parsed.email)
+			switch {
+			case userErr == nil:
+				memberUser = existingUser
+				existingMemberships, mErr := h.memberships.List(tenantTxCtx, ports.ListOpts{
+					Limit:  1,
+					Filter: map[string]string{"user_id": memberUser.ID},
+				})
+				if mErr != nil {
+					return mErr
 				}
+				if len(existingMemberships.Items) > 0 {
+					return httpx.Problem{
+						Status: http.StatusConflict,
+						Code:   httpx.CodeConflict,
+						Detail: "user is already a member of this account",
+					}
+				}
+			case errors.Is(userErr, ports.ErrNotFound):
+				var displayName *string
+				if parsed.displayName != "" {
+					dn := parsed.displayName
+					displayName = &dn
+				}
+				memberUser = corestore.User{
+					ID:          corestore.NewULID(),
+					Email:       parsed.email,
+					DisplayName: displayName,
+					AuthType:    string(parsed.authType),
+					Status:      string(gen.Invited),
+					CreatedAt:   now,
+				}
+				if putErr := h.users.Put(tenantTxCtx, memberUser); putErr != nil {
+					return putErr
+				}
+			default:
+				return userErr
 			}
-		case errors.Is(userErr, ports.ErrNotFound):
-			var displayName *string
-			if parsed.displayName != "" {
-				dn := parsed.displayName
-				displayName = &dn
+
+			membership = corestore.Membership{
+				ID:        corestore.NewULID(),
+				AccountID: targetAcct.ID,
+				UserID:    memberUser.ID,
+				CreatedAt: now,
 			}
-			memberUser = corestore.User{
-				ID:          corestore.NewULID(),
-				Email:       parsed.email,
-				DisplayName: displayName,
-				AuthType:    string(parsed.authType),
-				Status:      string(gen.Invited),
-				CreatedAt:   now,
-			}
-			if putErr := h.users.Put(tenantTxCtx, memberUser); putErr != nil {
+			if putErr := h.memberships.Put(tenantTxCtx, membership); putErr != nil {
 				return putErr
 			}
-		default:
-			return userErr
-		}
 
-		membership = corestore.Membership{
-			ID:        corestore.NewULID(),
-			AccountID: targetAcct.ID,
-			UserID:    memberUser.ID,
-			CreatedAt: now,
-		}
-		if putErr := h.memberships.Put(tenantTxCtx, membership); putErr != nil {
-			return putErr
-		}
+			grant := corestore.Grant{
+				ID:        corestore.NewULID(),
+				AccountID: targetAcct.ID,
+				UserID:    memberUser.ID,
+				Role:      string(parsed.role),
+				ScopeType: scopeTypeAccount,
+				ScopeID:   targetAcct.ID,
+				GrantedBy: actorGrantSource(ctx),
+				CreatedAt: now,
+			}
+			if putErr := h.grants.Put(tenantTxCtx, grant); putErr != nil {
+				return putErr
+			}
 
-		grant := corestore.Grant{
-			ID:        corestore.NewULID(),
-			AccountID: targetAcct.ID,
-			UserID:    memberUser.ID,
-			Role:      string(parsed.role),
-			ScopeType: scopeTypeAccount,
-			ScopeID:   targetAcct.ID,
-			GrantedBy: actorGrantSource(ctx),
-			CreatedAt: now,
-		}
-		if putErr := h.grants.Put(tenantTxCtx, grant); putErr != nil {
-			return putErr
-		}
+			if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, memberUser.ID, targetAcct.ID, []string{string(parsed.role)}); syncErr != nil {
+				return syncErr
+			}
 
-		if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, memberUser.ID, targetAcct.ID, []string{string(parsed.role)}); syncErr != nil {
-			return syncErr
-		}
-
-		displayNameVal := ""
-		if memberUser.DisplayName != nil {
-			displayNameVal = *memberUser.DisplayName
-		}
-		cmdPayload := MemberInvitedCommand{
-			AccountID:    targetAcct.ID,
-			UserID:       memberUser.ID,
-			MembershipID: membership.ID,
-			GrantID:      grant.ID,
-			Email:        memberUser.Email,
-			DisplayName:  displayNameVal,
-			AuthType:     memberUser.AuthType,
-			Status:       memberUser.Status,
-			Role:         grant.Role,
-			GrantedBy:    grant.GrantedBy,
-			CreatedAt:    now,
-		}
-		if request.Params.IdempotencyKey != nil {
-			cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
-		}
-		return h.enqueueAccountCommand(tenantTxCtx, targetAcct.ID, CmdMemberInvited, cmdPayload)
+			displayNameVal := ""
+			if memberUser.DisplayName != nil {
+				displayNameVal = *memberUser.DisplayName
+			}
+			cmdPayload := MemberInvitedCommand{
+				AccountID:    targetAcct.ID,
+				UserID:       memberUser.ID,
+				MembershipID: membership.ID,
+				GrantID:      grant.ID,
+				Email:        memberUser.Email,
+				DisplayName:  displayNameVal,
+				AuthType:     memberUser.AuthType,
+				Status:       memberUser.Status,
+				Role:         grant.Role,
+				GrantedBy:    grant.GrantedBy,
+				CreatedAt:    now,
+			}
+			if request.Params.IdempotencyKey != nil {
+				cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
+			}
+			return h.enqueueAccountCommandToDevices(tenantTxCtx, targetAcct.ID, deviceIDs, CmdMemberInvited, cmdPayload)
+		})
 	})
 	if err != nil {
 		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "inviteMember", outcomeForError(err))
@@ -611,78 +660,84 @@ func (h *Handler) UpdateMemberRole(ctx context.Context, request gen.UpdateMember
 		oldRoles   []string
 	)
 
-	err = h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
-
-		foundMembership, mErr := h.findMembership(tenantTxCtx, userID)
-		if mErr != nil {
-			return mErr
+	err = h.withAccountMutationLock(ctx, targetAcct.ID, func() error {
+		deviceIDs, devErr := h.listTargetDevices(ctx, targetAcct.ID)
+		if devErr != nil {
+			return devErr
 		}
-		membership = foundMembership
+		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
 
-		user, uErr := h.users.Get(tenantTxCtx, userID)
-		if uErr != nil {
-			return uErr
-		}
-		memberUser = user
-
-		existingGrants, gErr := h.listUserGrants(tenantTxCtx, userID)
-		if gErr != nil {
-			return gErr
-		}
-		accountGrants := filterAccountGrants(existingGrants, targetAcct.ID)
-		oldRoles = extractAccountRoles(accountGrants, targetAcct.ID)
-
-		if hasRole(oldRoles, string(gen.AccountRoleOwner)) && newRole != gen.AccountRoleOwner {
-			hasOtherOwner, oErr := h.hasAnotherAccountOwner(tenantTxCtx, targetAcct.ID, userID)
-			if oErr != nil {
-				return oErr
+			foundMembership, mErr := h.findMembership(tenantTxCtx, userID)
+			if mErr != nil {
+				return mErr
 			}
-			if !hasOtherOwner {
-				return httpx.Problem{
-					Status: http.StatusConflict,
-					Code:   httpx.CodeConflict,
-					Detail: "cannot demote the last owner of an account",
+			membership = foundMembership
+
+			user, uErr := h.users.Get(tenantTxCtx, userID)
+			if uErr != nil {
+				return uErr
+			}
+			memberUser = user
+
+			existingGrants, gErr := h.listUserGrants(tenantTxCtx, userID)
+			if gErr != nil {
+				return gErr
+			}
+			accountGrants := filterAccountGrants(existingGrants, targetAcct.ID)
+			oldRoles = extractAccountRoles(accountGrants, targetAcct.ID)
+
+			if hasRole(oldRoles, string(gen.AccountRoleOwner)) && newRole != gen.AccountRoleOwner {
+				hasOtherOwner, oErr := h.hasAnotherAccountOwner(tenantTxCtx, targetAcct.ID, userID)
+				if oErr != nil {
+					return oErr
+				}
+				if !hasOtherOwner {
+					return httpx.Problem{
+						Status: http.StatusConflict,
+						Code:   httpx.CodeConflict,
+						Detail: "cannot demote the last owner of an account",
+					}
 				}
 			}
-		}
 
-		for _, g := range accountGrants {
-			if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
-				return delErr
+			for _, g := range accountGrants {
+				if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
 			}
-		}
 
-		newGrant := corestore.Grant{
-			ID:        corestore.NewULID(),
-			AccountID: targetAcct.ID,
-			UserID:    userID,
-			Role:      string(newRole),
-			ScopeType: scopeTypeAccount,
-			ScopeID:   targetAcct.ID,
-			GrantedBy: actorGrantSource(ctx),
-			CreatedAt: now,
-		}
-		if putErr := h.grants.Put(tenantTxCtx, newGrant); putErr != nil {
-			return putErr
-		}
+			newGrant := corestore.Grant{
+				ID:        corestore.NewULID(),
+				AccountID: targetAcct.ID,
+				UserID:    userID,
+				Role:      string(newRole),
+				ScopeType: scopeTypeAccount,
+				ScopeID:   targetAcct.ID,
+				GrantedBy: actorGrantSource(ctx),
+				CreatedAt: now,
+			}
+			if putErr := h.grants.Put(tenantTxCtx, newGrant); putErr != nil {
+				return putErr
+			}
 
-		if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, userID, targetAcct.ID, []string{string(newRole)}); syncErr != nil {
-			return syncErr
-		}
+			if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, userID, targetAcct.ID, []string{string(newRole)}); syncErr != nil {
+				return syncErr
+			}
 
-		cmdPayload := MemberRoleUpdatedCommand{
-			AccountID: targetAcct.ID,
-			UserID:    userID,
-			GrantID:   newGrant.ID,
-			Role:      newGrant.Role,
-			GrantedBy: newGrant.GrantedBy,
-			UpdatedAt: now,
-		}
-		if request.Params.IdempotencyKey != nil {
-			cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
-		}
-		return h.enqueueAccountCommand(tenantTxCtx, targetAcct.ID, CmdMemberRoleUpdated, cmdPayload)
+			cmdPayload := MemberRoleUpdatedCommand{
+				AccountID: targetAcct.ID,
+				UserID:    userID,
+				GrantID:   newGrant.ID,
+				Role:      newGrant.Role,
+				GrantedBy: newGrant.GrantedBy,
+				UpdatedAt: now,
+			}
+			if request.Params.IdempotencyKey != nil {
+				cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
+			}
+			return h.enqueueAccountCommandToDevices(tenantTxCtx, targetAcct.ID, deviceIDs, CmdMemberRoleUpdated, cmdPayload)
+		})
 	})
 	if err != nil {
 		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "updateMemberRole", outcomeForError(err))
@@ -727,58 +782,64 @@ func (h *Handler) RemoveMember(ctx context.Context, request gen.RemoveMemberRequ
 	now := h.clock.Now().UTC()
 	var oldRoles []string
 
-	err = h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
-		tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
-
-		membership, mErr := h.findMembership(tenantTxCtx, userID)
-		if mErr != nil {
-			return mErr
+	err = h.withAccountMutationLock(ctx, targetAcct.ID, func() error {
+		deviceIDs, devErr := h.listTargetDevices(ctx, targetAcct.ID)
+		if devErr != nil {
+			return devErr
 		}
+		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
 
-		existingGrants, gErr := h.listUserGrants(tenantTxCtx, userID)
-		if gErr != nil {
-			return gErr
-		}
-		accountGrants := filterAccountGrants(existingGrants, targetAcct.ID)
-		oldRoles = extractAccountRoles(accountGrants, targetAcct.ID)
-
-		if hasRole(oldRoles, string(gen.AccountRoleOwner)) {
-			hasOtherOwner, oErr := h.hasAnotherAccountOwner(tenantTxCtx, targetAcct.ID, userID)
-			if oErr != nil {
-				return oErr
+			membership, mErr := h.findMembership(tenantTxCtx, userID)
+			if mErr != nil {
+				return mErr
 			}
-			if !hasOtherOwner {
-				return httpx.Problem{
-					Status: http.StatusConflict,
-					Code:   httpx.CodeConflict,
-					Detail: "cannot remove the last owner of an account",
+
+			existingGrants, gErr := h.listUserGrants(tenantTxCtx, userID)
+			if gErr != nil {
+				return gErr
+			}
+			accountGrants := filterAccountGrants(existingGrants, targetAcct.ID)
+			oldRoles = extractAccountRoles(accountGrants, targetAcct.ID)
+
+			if hasRole(oldRoles, string(gen.AccountRoleOwner)) {
+				hasOtherOwner, oErr := h.hasAnotherAccountOwner(tenantTxCtx, targetAcct.ID, userID)
+				if oErr != nil {
+					return oErr
+				}
+				if !hasOtherOwner {
+					return httpx.Problem{
+						Status: http.StatusConflict,
+						Code:   httpx.CodeConflict,
+						Detail: "cannot remove the last owner of an account",
+					}
 				}
 			}
-		}
 
-		for _, g := range accountGrants {
-			if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+			for _, g := range accountGrants {
+				if delErr := h.grants.Delete(tenantTxCtx, g.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
+			}
+			if delErr := h.memberships.Delete(tenantTxCtx, membership.ID); delErr != nil {
 				return delErr
 			}
-		}
-		if delErr := h.memberships.Delete(tenantTxCtx, membership.ID); delErr != nil {
-			return delErr
-		}
 
-		if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, userID, targetAcct.ID, nil); syncErr != nil {
-			return syncErr
-		}
+			if syncErr := h.syncCasbinRuleInTx(tenantTxCtx, userID, targetAcct.ID, nil); syncErr != nil {
+				return syncErr
+			}
 
-		cmdPayload := MemberRemovedCommand{
-			AccountID:    targetAcct.ID,
-			UserID:       userID,
-			MembershipID: membership.ID,
-			RemovedAt:    now,
-		}
-		if request.Params.IdempotencyKey != nil {
-			cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
-		}
-		return h.enqueueAccountCommand(tenantTxCtx, targetAcct.ID, CmdMemberRemoved, cmdPayload)
+			cmdPayload := MemberRemovedCommand{
+				AccountID:    targetAcct.ID,
+				UserID:       userID,
+				MembershipID: membership.ID,
+				RemovedAt:    now,
+			}
+			if request.Params.IdempotencyKey != nil {
+				cmdPayload.IdempotencyKey = strings.TrimSpace(*request.Params.IdempotencyKey)
+			}
+			return h.enqueueAccountCommandToDevices(tenantTxCtx, targetAcct.ID, deviceIDs, CmdMemberRemoved, cmdPayload)
+		})
 	})
 	if err != nil {
 		h.logOutcome(ctx, slog.LevelWarn, targetAcct.ID, "removeMember", outcomeForError(err))
@@ -995,47 +1056,226 @@ func derefString(p *string) string {
 	return *p
 }
 
-func (h *Handler) syncEnforcerAfterCommit(ctx context.Context, userID, accountID string, oldRoles, newRoles []string) error {
-	if h.enforcer == nil {
-		return nil
+type accountLockKey struct {
+	scope     any
+	accountID string
+}
+
+type accountLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	accountLocksMu sync.Mutex
+	accountLocks   = make(map[accountLockKey]*accountLockEntry)
+)
+
+func lockScopeID(tx ports.Tx, fallback *Handler) any {
+	if store, ok := tx.(*corestore.Store); ok && store != nil {
+		return store
 	}
-	if h.casbinRules != nil {
-		if err := h.enforcer.ReloadPolicy(ctx); err != nil {
-			return err
-		}
-		return h.enforcer.NotifyChange(ctx)
+	return fallback
+}
+
+func acquireLocalAccountLock(scope any, accountID string) func() {
+	key := accountLockKey{scope: scope, accountID: accountID}
+	accountLocksMu.Lock()
+	entry, ok := accountLocks[key]
+	if !ok {
+		entry = &accountLockEntry{}
+		accountLocks[key] = entry
+	}
+	entry.refs++
+	accountLocksMu.Unlock()
+
+	entry.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			accountLocksMu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(accountLocks, key)
+			}
+			accountLocksMu.Unlock()
+		})
+	}
+}
+
+func accountAdvisoryLockKey(accountID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("hugo:accounts:acct:"))
+	_, _ = h.Write([]byte(accountID))
+	return int64(h.Sum64())
+}
+
+func acquirePostgresAccountLock(ctx context.Context, sqlDB *sql.DB, accountID string) (func(), error) {
+	if sqlDB == nil {
+		return func() {}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := accountAdvisoryLockKey(accountID)
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
+			defer cancel()
+			_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
+			_ = conn.Close()
+		})
+	}, nil
+}
+
+// withAccountMutationLock serializes mutations targeting the same accountID
+// before entering h.tx.InTx so concurrent member/grant read-check-write
+// sequences (e.g. simultaneous demotion/removal of the last two owners or
+// concurrent duplicate invitations) never race on last-owner checks or produce
+// duplicate grants/Casbin rules. It acquires a ref-counted in-process keyed
+// mutex (for SQLite, memory stores, and single-replica concurrency), an
+// optional custom AccountLocker, and a PostgreSQL session advisory lock across
+// replicas when backed by PostgreSQL.
+func (h *Handler) withAccountMutationLock(ctx context.Context, accountID string, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct := strings.TrimSpace(accountID)
+	if acct == "" {
+		return fn()
 	}
 
-	sub := authzenforcer.SubjectForUser(userID)
-	dom := authzenforcer.DomainForAccount(accountID)
+	releaseLocal := acquireLocalAccountLock(h.lockScope, acct)
+	defer releaseLocal()
+
+	if h.accountLocker != nil {
+		releaseCustom, err := h.accountLocker.LockAccount(ctx, acct)
+		if err != nil {
+			return err
+		}
+		if releaseCustom != nil {
+			defer releaseCustom()
+		}
+	}
+
+	if store, ok := h.tx.(*corestore.Store); ok && store != nil && store.Dialect() == corestore.DialectPostgres {
+		releasePG, err := acquirePostgresAccountLock(ctx, store.SQLDB(), acct)
+		if err != nil {
+			return err
+		}
+		defer releasePG()
+	}
+
+	return fn()
+}
+
+func revokedRoles(oldRoles, newRoles []string) []string {
+	if len(oldRoles) == 0 {
+		return nil
+	}
 	newSet := make(map[string]bool, len(newRoles))
 	for _, r := range newRoles {
 		newSet[r] = true
 	}
+	var out []string
 	for _, r := range oldRoles {
 		if !newSet[r] {
-			if _, err := h.enforcer.RemoveGroupingPolicy(ctx, sub, rolePrefix+r, dom); err != nil {
-				return err
-			}
+			out = append(out, r)
 		}
 	}
-	for _, r := range newRoles {
-		if _, err := h.enforcer.AddGroupingPolicy(ctx, sub, rolePrefix+r, dom); err != nil {
-			return err
-		}
-	}
-	return nil
+	return out
 }
 
-func (h *Handler) enqueueAccountCommand(ctx context.Context, accountID, cmdType string, payload any) error {
-	if h.commands == nil || h.devices == nil {
+func (h *Handler) evictRevokedRolesInMemory(ctx context.Context, sub, dom string, revoked []string) []error {
+	var errs []error
+	var se *casbin.SyncedEnforcer
+	if provider, ok := h.enforcer.(syncedEnforcerProvider); ok {
+		se = provider.Synced()
+	}
+	for _, r := range revoked {
+		roleToken := rolePrefix + r
+		if _, err := h.enforcer.RemoveGroupingPolicy(ctx, sub, roleToken, dom); err != nil {
+			errs = append(errs, err)
+			// Fall back to direct mutex-locked in-memory Casbin eviction so a
+			// failing DB adapter cannot leave revoked privileges active locally.
+			if se != nil {
+				if _, memErr := se.SelfRemovePolicy("g", "g", []string{sub, roleToken, dom}); memErr != nil {
+					errs = append(errs, memErr)
+				}
+			}
+		} else if se != nil {
+			// Ensure role links reflect removal immediately even if adapter returned false.
+			_, _ = se.SelfRemovePolicy("g", "g", []string{sub, roleToken, dom})
+		}
+	}
+	return errs
+}
+
+func (h *Handler) syncEnforcerAfterCommit(ctx context.Context, userID, accountID string, oldRoles, newRoles []string) error {
+	if h.enforcer == nil {
 		return nil
 	}
-	deviceIDs, err := h.devices.ListAccountDeviceIDs(ctx, accountID)
-	if err != nil {
-		return err
+
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
 	}
-	if len(deviceIDs) == 0 {
+	syncCtx, cancel := context.WithTimeout(baseCtx, postCommitSyncTimeout)
+	defer cancel()
+
+	sub := authzenforcer.SubjectForUser(userID)
+	dom := authzenforcer.DomainForAccount(accountID)
+	revoked := revokedRoles(oldRoles, newRoles)
+
+	var errs []error
+	if h.casbinRules != nil {
+		if err := h.enforcer.ReloadPolicy(syncCtx); err != nil {
+			errs = append(errs, err)
+			// Fail safe on reload error: immediately evict revoked/demoted roles
+			// from the local in-memory enforcer so stale elevated access is never
+			// retained, then still broadcast NotifyChange to peer replicas.
+			errs = append(errs, h.evictRevokedRolesInMemory(syncCtx, sub, dom, revoked)...)
+		}
+		if err := h.enforcer.NotifyChange(syncCtx); err != nil {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}
+
+	errs = append(errs, h.evictRevokedRolesInMemory(syncCtx, sub, dom, revoked)...)
+	for _, r := range newRoles {
+		if _, err := h.enforcer.AddGroupingPolicy(syncCtx, sub, rolePrefix+r, dom); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := h.enforcer.NotifyChange(syncCtx); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (h *Handler) listTargetDevices(ctx context.Context, accountID string) ([]string, error) {
+	if h.commands == nil || h.devices == nil {
+		return nil, nil
+	}
+	return h.devices.ListAccountDeviceIDs(ctx, accountID)
+}
+
+func (h *Handler) enqueueAccountCommandToDevices(ctx context.Context, accountID string, deviceIDs []string, cmdType string, payload any) error {
+	if h.commands == nil || len(deviceIDs) == 0 {
 		return nil
 	}
 	encoded, err := json.Marshal(payload)
@@ -1059,7 +1299,13 @@ func (h *Handler) recordAudit(ctx context.Context, accountID, action, target, ou
 	if h.auditor == nil {
 		return nil
 	}
-	return h.auditor.RecordAccountAudit(ctx, AuditEvent{
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	auditCtx, cancel := context.WithTimeout(baseCtx, postCommitSyncTimeout)
+	defer cancel()
+	return h.auditor.RecordAccountAudit(auditCtx, AuditEvent{
 		At:        h.clock.Now().UTC(),
 		AccountID: accountID,
 		Actor:     actorSubject(ctx),
@@ -1631,6 +1877,86 @@ func (a strictAccountsAdapter) RemoveMember(ctx context.Context, req gen.RemoveM
 	return a.handler.RemoveMember(ctx, req)
 }
 
+type gormDeviceLister struct {
+	db      *gorm.DB
+	dialect corestore.Dialect
+}
+
+func newGORMDeviceLister(db *gorm.DB, dialect corestore.Dialect) DeviceLister {
+	if db == nil {
+		return nil
+	}
+	return &gormDeviceLister{db: db, dialect: dialect}
+}
+
+func tableExists(ctx context.Context, db *gorm.DB, dialect corestore.Dialect, table string) bool {
+	if db == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var count int64
+	switch dialect {
+	case corestore.DialectSQLite:
+		if err := db.WithContext(ctx).
+			Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).
+			Scan(&count).Error; err != nil {
+			return false
+		}
+		return count > 0
+	case corestore.DialectPostgres:
+		if err := db.WithContext(ctx).
+			Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?", table).
+			Scan(&count).Error; err != nil {
+			return false
+		}
+		return count > 0
+	default:
+		return db.WithContext(ctx).Migrator().HasTable(table)
+	}
+}
+
+func (l *gormDeviceLister) ListAccountDeviceIDs(ctx context.Context, accountID string) ([]string, error) {
+	if l == nil || l.db == nil {
+		return nil, nil
+	}
+	acct := strings.TrimSpace(accountID)
+	if acct == "" {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !tableExists(ctx, l.db, l.dialect, "devices") {
+		return nil, nil
+	}
+
+	var rawIDs []string
+	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if l.dialect == corestore.DialectPostgres {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Table("devices").
+			Where("account_id = ? AND revoked_at IS NULL", acct).
+			Order("id ASC").
+			Pluck("id", &rawIDs).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out, nil
+}
+
 // WireApp wires the 6 accounts API handlers into hugo-cloud's API App from
 // cmd/hugo-cloud/wire.go whenever core.store is registered.
 func WireApp(a *app.App) {
@@ -1655,7 +1981,7 @@ func WireApp(a *app.App) {
 	}
 
 	var auditor AuditRecorder
-	if store.DB() != nil && store.DB().Migrator().HasTable("audit_events") {
+	if store.DB() != nil && tableExists(context.Background(), store.DB(), store.Dialect(), "audit_events") {
 		if appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
 			auditor = &auditChainAdapter{chain: appStore.AuditChain()}
 		}
@@ -1671,6 +1997,9 @@ func WireApp(a *app.App) {
 		if dl, ok := rawDevs.(DeviceLister); ok {
 			devices = dl
 		}
+	}
+	if devices == nil && store.DB() != nil {
+		devices = newGORMDeviceLister(store.DB(), store.Dialect())
 	}
 
 	h, err := NewHandler(Config{
