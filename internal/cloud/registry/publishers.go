@@ -34,6 +34,12 @@ const (
 	// LogEvent is the canonical structured log event name for PLG-REGISTRY-API.
 	LogEvent = "plg.plg_registry_api"
 
+	// CodeDigestConflict is the RFC 9457 Problem code returned on HTTP 409 when
+	// publishing a bundle whose canonical digest is already claimed by another
+	// plugin or already revoked, or when a non-platform tenant attempts to
+	// revoke a digest shared with another publisher's plugin.
+	CodeDigestConflict = "digest_conflict"
+
 	// VerificationTXTPrefix is prepended to a publisher domain when verifying
 	// ownership via DNS TXT records (`_hugo-publisher.<domain>`).
 	VerificationTXTPrefix = "_hugo-publisher."

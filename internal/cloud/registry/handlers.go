@@ -124,6 +124,7 @@ type Handler struct {
 	validateOpts   []bundle.ValidateOption
 	clock          ports.Clock
 	logger         *slog.Logger
+	publishMu      sync.Mutex
 }
 
 // NewHandler validates cfg and returns a ready-to-use plugin registry Handler.
@@ -524,62 +525,58 @@ func (h *Handler) servePublishPlugin(
 	}
 
 	// Resolve target publisher owned by caller's account BEFORE validating
-	// payload/signature so cross-tenant namespace targets fail closed with 404
-	// without leaking existence or publisher key state.
-	rawNS, hasNS, nsErr := optStringField(body, "namespace")
-	if nsErr != nil {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/namespace", Message: "namespace must be a string"})
+	// payload/signature so cross-tenant namespace/publisher targets fail closed
+	// with 404 without leaking existence or publisher key state.
+	pub, ok := h.resolvePublishTarget(w, r, ctx, acct, principal, body)
+	if !ok {
 		return
-	}
-	var pub mcpskills.Publisher
-	if hasNS && strings.TrimSpace(rawNS) != "" {
-		ns, normErr := NormalizeNamespace(rawNS)
-		if normErr != nil {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/namespace", Message: "invalid publisher namespace"})
-			return
-		}
-		found, gErr := h.publishers.GetByNamespace(ctx, ns)
-		if gErr != nil {
-			if errors.Is(gErr, ports.ErrNotFound) {
-				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("publisher namespace not found"))
-				return
-			}
-			httpx.FromError(w, r, gErr)
-			return
-		}
-		if found.AccountID != acct {
-			allowed, pErr := h.isPlatformAdmin(ctx, principal)
-			if pErr != nil {
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return
-			}
-			if !allowed {
-				h.logEvent(ctx, slog.LevelInfo, acct, "cross_tenant_publish_not_found")
-				authzenforcer.RejectCrossTenant(w, r, principal, "registry", "write", h.auditor, h.enforcer, h.logger)
-				return
-			}
-		}
-		pub = found
-	} else {
-		found, gErr := h.publishers.GetByAccount(ctx, acct)
-		if gErr != nil {
-			if errors.Is(gErr, ports.ErrNotFound) {
-				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
-					Status:  http.StatusUnprocessableEntity,
-					Code:    httpx.CodeValidationFailed,
-					Detail:  "claim a publisher namespace before publishing plugins",
-					Pointer: "/namespace",
-				})
-				return
-			}
-			httpx.FromError(w, r, gErr)
-			return
-		}
-		pub = found
 	}
 
 	rawSig, hasSig, err := optStringField(body, "signature")
-	if err != nil || !hasSig || strings.TrimSpace(rawSig) == "" {
+	if err != nil {
+		h.logEvent(ctx, slog.LevelInfo, acct, "publish_bad_signature")
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeBadSignature, httpx.Problem{
+			Status:  http.StatusUnprocessableEntity,
+			Code:    httpx.CodeBadSignature,
+			Detail:  "signature must be a string",
+			Pointer: "/signature",
+		})
+		return
+	}
+	rawSigB64, hasSigB64, err := optStringField(body, "signature_base64")
+	if err != nil {
+		h.logEvent(ctx, slog.LevelInfo, acct, "publish_bad_signature")
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeBadSignature, httpx.Problem{
+			Status:  http.StatusUnprocessableEntity,
+			Code:    httpx.CodeBadSignature,
+			Detail:  "signature_base64 must be a string",
+			Pointer: "/signature_base64",
+		})
+		return
+	}
+	rawSig = strings.TrimSpace(rawSig)
+	rawSigB64 = strings.TrimSpace(rawSigB64)
+	if hasSig && hasSigB64 && rawSig != "" && rawSigB64 != "" && rawSig != rawSigB64 {
+		h.logEvent(ctx, slog.LevelInfo, acct, "publish_bad_signature")
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeBadSignature, httpx.Problem{
+			Status:  http.StatusUnprocessableEntity,
+			Code:    httpx.CodeBadSignature,
+			Detail:  "signature and signature_base64 must match when both are provided",
+			Pointer: "/signature",
+		})
+		return
+	}
+	if rawSig == "" {
+		rawSig = rawSigB64
+	}
+	if rawSig == "" {
+		if envObj, ok := body["signature_envelope"]; ok && envObj != nil {
+			if encoded, mErr := json.Marshal(envObj); mErr == nil {
+				rawSig = string(encoded)
+			}
+		}
+	}
+	if rawSig == "" {
 		h.logEvent(ctx, slog.LevelInfo, acct, "publish_bad_signature")
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeBadSignature, httpx.Problem{
 			Status:  http.StatusUnprocessableEntity,
@@ -607,9 +604,9 @@ func (h *Handler) servePublishPlugin(
 		httpx.FromError(w, r, &httpx.FieldError{Field: "/listing", Message: "listing must be a string"})
 		return
 	} else if hasListing && strings.TrimSpace(rawListing) != "" {
-		parsedListing, ok := normalizeListing(rawListing)
+		parsedListing, ok := normalizePublishListing(rawListing)
 		if !ok {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/listing", Message: "listing must be one of first_party, featured, community, private"})
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/listing", Message: "listing must be one of first_party, featured, community, private, public, unlisted"})
 			return
 		}
 		listing = string(parsedListing)
@@ -660,9 +657,14 @@ func (h *Handler) servePublishPlugin(
 		return
 	}
 
-	rawBundle, hasBundle, bErr := optStringField(body, "bundle")
+	rawBundle, _, bErr := optStringField(body, "bundle")
 	if bErr != nil {
 		httpx.FromError(w, r, &httpx.FieldError{Field: "/bundle", Message: "bundle must be a base64 string"})
+		return
+	}
+	rawBundleB64, _, b64Err := optStringField(body, "bundle_base64")
+	if b64Err != nil {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/bundle_base64", Message: "bundle_base64 must be a base64 string"})
 		return
 	}
 	rawBlobSHA, _, shaErr := optStringField(body, "blob_sha")
@@ -671,9 +673,18 @@ func (h *Handler) servePublishPlugin(
 		return
 	}
 	rawBundle = strings.TrimSpace(rawBundle)
+	rawBundleB64 = strings.TrimSpace(rawBundleB64)
 	rawBlobSHA = strings.TrimSpace(rawBlobSHA)
-	if rawBundle == "" && rawBlobSHA == "" {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/bundle", Message: "bundle or blob_sha is required"})
+	if rawBundle != "" && rawBundleB64 != "" && rawBundle != rawBundleB64 {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/bundle", Message: "bundle and bundle_base64 must match when both are provided"})
+		return
+	}
+	inlineBundle := rawBundle
+	if inlineBundle == "" {
+		inlineBundle = rawBundleB64
+	}
+	if inlineBundle == "" && rawBlobSHA == "" {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/bundle", Message: "bundle, bundle_base64, or blob_sha is required"})
 		return
 	}
 	if rawBlobSHA != "" && !ports.IsValidSHA256(rawBlobSHA) {
@@ -687,8 +698,8 @@ func (h *Handler) servePublishPlugin(
 		archiveBytes []byte
 		fromInline   bool
 	)
-	if hasBundle && rawBundle != "" {
-		decoded, decErr := decodeBase64Bounded(rawBundle, bundle.MaxCompressedArchiveBytes)
+	if inlineBundle != "" {
+		decoded, decErr := decodeBase64Bounded(inlineBundle, bundle.MaxCompressedArchiveBytes)
 		if decErr != nil {
 			if errors.Is(decErr, errArchiveTooLarge) {
 				httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("plugin bundle exceeds 20 MiB limit"))
@@ -808,13 +819,17 @@ func (h *Handler) servePublishPlugin(
 		return
 	}
 
-	// Preserve an existing plugin's listing when omitted on subsequent version
-	// publishes (so a private plugin is never accidentally exposed as community),
-	// and require platform registry admin authorization before adding new
-	// versions to curated (first_party/featured) listings.
-	if hasExistingPlugin && !listingSpecified && existingPlugin.Listing != "" {
-		listing = existingPlugin.Listing
-		if listing == string(gen.FirstParty) || listing == string(gen.Featured) {
+	// Always enforce existing listing protections regardless of whether the
+	// caller supplied an explicit `listing`:
+	// - Curated (`first_party`/`featured`) plugins require platform registry
+	//   admin for ANY new version or listing change (preventing tenant hijack
+	//   or downgrade).
+	// - Private plugins stay private when `listing` is omitted, and promoting
+	//   a private plugin to a public listing requires tenant `registry:admin`
+	//   (not merely `registry:write`).
+	if hasExistingPlugin && existingPlugin.Listing != "" {
+		switch existingPlugin.Listing {
+		case string(gen.FirstParty), string(gen.Featured):
 			allowed, pErr := h.isPlatformAdmin(ctx, principal)
 			if pErr != nil {
 				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
@@ -822,8 +837,30 @@ func (h *Handler) servePublishPlugin(
 			}
 			if !allowed {
 				h.logEvent(ctx, slog.LevelInfo, acct, "publish_listing_forbidden")
-				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("platform registry admin authorization is required to publish to a curated listing"))
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("platform registry admin authorization is required to publish to or modify a curated listing"))
 				return
+			}
+			if !listingSpecified {
+				listing = existingPlugin.Listing
+			}
+		case string(gen.Private):
+			if !listingSpecified {
+				listing = string(gen.Private)
+			} else if listing != string(gen.Private) {
+				allowed, aErr := h.isRegistryAdmin(ctx, principal, acct)
+				if aErr != nil {
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+					return
+				}
+				if !allowed {
+					h.logEvent(ctx, slog.LevelInfo, acct, "publish_listing_forbidden")
+					httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("registry admin authorization is required to publish a private plugin publicly"))
+					return
+				}
+			}
+		default:
+			if !listingSpecified {
+				listing = existingPlugin.Listing
 			}
 		}
 	}
@@ -834,6 +871,28 @@ func (h *Handler) servePublishPlugin(
 		return
 	} else if !errors.Is(evErr, ports.ErrNotFound) {
 		httpx.FromError(w, r, evErr)
+		return
+	}
+
+	// Reject cross-plugin/cross-publisher canonical digest collisions (and
+	// re-publication of an already-revoked digest) BEFORE writing blobs or DB
+	// rows so no tenant can publish another publisher's bundle digest and later
+	// globally revoke it.
+	canonicalDigest := b.CanonicalDigest()
+	otherPluginDigest, sameRevokedDigest, dErr := h.checkDigestConflict(ctx, pluginName, canonicalDigest)
+	if dErr != nil {
+		h.logEvent(ctx, slog.LevelError, acct, "publish_digest_check_failed")
+		httpx.FromError(w, r, dErr)
+		return
+	}
+	if otherPluginDigest {
+		h.logEvent(ctx, slog.LevelInfo, acct, "publish_digest_conflict")
+		httpx.ErrorContext(w, ctx, http.StatusConflict, CodeDigestConflict, errors.New("bundle digest is already published under another plugin"))
+		return
+	}
+	if sameRevokedDigest {
+		h.logEvent(ctx, slog.LevelInfo, acct, "publish_revoked_digest_conflict")
+		httpx.ErrorContext(w, ctx, http.StatusConflict, CodeDigestConflict, errors.New("bundle digest has been revoked and cannot be re-published"))
 		return
 	}
 
@@ -894,7 +953,7 @@ func (h *Handler) servePublishPlugin(
 	versionRow := mcpskills.RegistryVersion{
 		Name:        pluginName,
 		Version:     b.Manifest.Version,
-		Digest:      b.CanonicalDigest(),
+		Digest:      canonicalDigest,
 		Signature:   append([]byte(nil), sigBytes...),
 		BlobSHA:     archiveSHA,
 		Permissions: permsJSON,
@@ -903,11 +962,38 @@ func (h *Handler) servePublishPlugin(
 	}
 
 	persist := func(txCtx context.Context) error {
-		// Re-check ownership and version immutability atomically inside the
-		// transaction so concurrent publishes cannot overwrite an existing version.
+		// Re-check ownership, listing protections, version immutability, and
+		// cross-plugin digest uniqueness atomically inside the transaction so
+		// concurrent publishes cannot overwrite an existing version, bypass
+		// curated/private listing gates, or introduce a digest collision.
 		if ep, epErr := h.plugins.Get(txCtx, pluginName); epErr == nil {
 			if ep.PublisherID != pub.ID {
 				return ports.ErrConflict
+			}
+			switch ep.Listing {
+			case string(gen.FirstParty), string(gen.Featured):
+				allowed, pErr := h.isPlatformAdmin(txCtx, principal)
+				if pErr != nil {
+					return pErr
+				}
+				if !allowed {
+					return errListingForbidden
+				}
+				if !listingSpecified {
+					pluginRow.Listing = ep.Listing
+				}
+			case string(gen.Private):
+				if !listingSpecified {
+					pluginRow.Listing = string(gen.Private)
+				} else if pluginRow.Listing != string(gen.Private) {
+					allowed, aErr := h.isRegistryAdmin(txCtx, principal, acct)
+					if aErr != nil {
+						return aErr
+					}
+					if !allowed {
+						return errListingForbidden
+					}
+				}
 			}
 		} else if !errors.Is(epErr, ports.ErrNotFound) {
 			return epErr
@@ -917,17 +1003,36 @@ func (h *Handler) servePublishPlugin(
 		} else if !errors.Is(evErr, ports.ErrNotFound) {
 			return evErr
 		}
+		otherDig, revDig, digErr := h.checkDigestConflict(txCtx, pluginName, versionRow.Digest)
+		if digErr != nil {
+			return digErr
+		}
+		if otherDig || revDig {
+			return errDigestConflict
+		}
 		if err := h.plugins.Put(txCtx, pluginRow); err != nil {
 			return err
 		}
 		return h.versions.Put(txCtx, versionRow)
 	}
+	h.publishMu.Lock()
 	if h.tx != nil {
 		err = h.tx.InTx(ctx, persist)
 	} else {
 		err = persist(ctx)
 	}
+	h.publishMu.Unlock()
 	if err != nil {
+		if errors.Is(err, errDigestConflict) {
+			h.logEvent(ctx, slog.LevelInfo, acct, "publish_digest_conflict")
+			httpx.ErrorContext(w, ctx, http.StatusConflict, CodeDigestConflict, errors.New("bundle digest conflicts with an existing or revoked registry release"))
+			return
+		}
+		if errors.Is(err, errListingForbidden) {
+			h.logEvent(ctx, slog.LevelInfo, acct, "publish_listing_forbidden")
+			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("insufficient authorization to modify this plugin's listing"))
+			return
+		}
 		if errors.Is(err, ports.ErrConflict) {
 			h.logEvent(ctx, slog.LevelInfo, acct, "publish_version_conflict")
 			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("plugin version is already published"))
@@ -938,9 +1043,18 @@ func (h *Handler) servePublishPlugin(
 		return
 	}
 
+	latestVersion := versionRow.Version
+	if allVers, lvErr := h.listAllVersions(ctx, pluginName); lvErr == nil {
+		for i := range allVers {
+			if allVers[i].RevokedAt == nil {
+				latestVersion = allVers[i].Version
+				break
+			}
+		}
+	}
+
 	resp := h.buildVersionResponse(ctx, pluginRow, pub, versionRow, matchedKey.ID, "")
-	lv := versionRow.Version
-	resp.LatestVersion = &lv
+	resp.LatestVersion = &latestVersion
 	h.logEvent(ctx, slog.LevelInfo, acct, "published")
 	w.Header().Set("Cache-Control", "no-store")
 	buildinfo.WriteHealthHeader(w)
@@ -1026,25 +1140,51 @@ func (h *Handler) serveRevokeRegistryVersion(
 	}
 
 	version = strings.TrimSpace(version)
-	rv, err := h.versions.GetVersion(ctx, plg.Name, version)
+	var (
+		rv             mcpskills.RegistryVersion
+		justRevoked    bool
+		sharedConflict bool
+	)
+	h.publishMu.Lock()
+	rv, err = h.versions.GetVersion(ctx, plg.Name, version)
+	if err == nil && rv.RevokedAt == nil {
+		// Defense-in-depth guard: refuse non-platform revocation if pre-existing
+		// data shares this canonical digest with another publisher's plugin so a
+		// tenant can never globally revoke another publisher's release.
+		if !isPlatform {
+			var sErr error
+			sharedConflict, sErr = h.digestSharedWithOtherPublisher(ctx, plg.Name, pub.AccountID, rv.Digest)
+			if sErr != nil {
+				err = sErr
+			}
+		}
+		if err == nil && !sharedConflict {
+			now := h.clock.Now().UTC()
+			if revErr := h.versions.RevokeVersion(ctx, plg.Name, rv.Version, now); revErr != nil {
+				err = revErr
+			} else {
+				rv.RevokedAt = &now
+				justRevoked = true
+			}
+		}
+	}
+	h.publishMu.Unlock()
+
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("registry version not found"))
 			return
 		}
-		h.logEvent(ctx, slog.LevelError, acct, "revoke_version_lookup_failed")
+		h.logEvent(ctx, slog.LevelError, acct, "revoke_persist_failed")
 		httpx.FromError(w, r, err)
 		return
 	}
-
-	if rv.RevokedAt == nil {
-		now := h.clock.Now().UTC()
-		if err := h.versions.RevokeVersion(ctx, plg.Name, rv.Version, now); err != nil {
-			h.logEvent(ctx, slog.LevelError, acct, "revoke_persist_failed")
-			httpx.FromError(w, r, err)
-			return
-		}
-		rv.RevokedAt = &now
+	if sharedConflict {
+		h.logEvent(ctx, slog.LevelInfo, acct, "revoke_digest_conflict")
+		httpx.ErrorContext(w, ctx, http.StatusConflict, CodeDigestConflict, errors.New("bundle digest is shared with another publisher's plugin"))
+		return
+	}
+	if justRevoked {
 		h.publishRevokedEvent(ctx, acct, plg.Name, rv.Version, rv.Digest, reason)
 	}
 
@@ -1505,11 +1645,282 @@ func resolveCallerContext(r *http.Request) (context.Context, string, authzenforc
 	return ports.WithAccount(ctx, acct), acct, principal, true
 }
 
+var (
+	errDigestConflict   = errors.New("registry: canonical bundle digest conflict")
+	errListingForbidden = errors.New("registry: listing modification forbidden")
+)
+
+func (h *Handler) resolvePublishTarget(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	principal authzenforcer.Principal,
+	body map[string]any,
+) (mcpskills.Publisher, bool) {
+	rawNS, _, nsErr := optStringField(body, "namespace")
+	if nsErr != nil {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/namespace", Message: "namespace must be a string"})
+		return mcpskills.Publisher{}, false
+	}
+	rawPub, _, pubErr := optStringField(body, "publisher")
+	if pubErr != nil {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/publisher", Message: "publisher must be a string"})
+		return mcpskills.Publisher{}, false
+	}
+	rawPubID, _, pidErr := optStringField(body, "publisher_id")
+	if pidErr != nil {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/publisher_id", Message: "publisher_id must be a string"})
+		return mcpskills.Publisher{}, false
+	}
+
+	rawNS = strings.TrimSpace(rawNS)
+	rawPub = strings.TrimSpace(rawPub)
+	rawPubID = strings.TrimSpace(rawPubID)
+
+	if rawNS == "" && rawPub == "" && rawPubID == "" {
+		found, gErr := h.publishers.GetByAccount(ctx, acct)
+		if gErr != nil {
+			if errors.Is(gErr, ports.ErrNotFound) {
+				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, httpx.Problem{
+					Status:  http.StatusUnprocessableEntity,
+					Code:    httpx.CodeValidationFailed,
+					Detail:  "claim a publisher namespace before publishing plugins",
+					Pointer: "/namespace",
+				})
+				return mcpskills.Publisher{}, false
+			}
+			httpx.FromError(w, r, gErr)
+			return mcpskills.Publisher{}, false
+		}
+		return found, true
+	}
+
+	verifyOwner := func(found mcpskills.Publisher) bool {
+		if found.AccountID == acct {
+			return true
+		}
+		allowed, pErr := h.isPlatformAdmin(ctx, principal)
+		if pErr != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return false
+		}
+		if !allowed {
+			h.logEvent(ctx, slog.LevelInfo, acct, "cross_tenant_publish_not_found")
+			authzenforcer.RejectCrossTenant(w, r, principal, "registry", "write", h.auditor, h.enforcer, h.logger)
+			return false
+		}
+		return true
+	}
+
+	resolved := make([]mcpskills.Publisher, 0, 3)
+
+	if rawPubID != "" {
+		if !isValidULID(rawPubID) {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/publisher_id", Message: "publisher_id must be a 26-character ULID"})
+			return mcpskills.Publisher{}, false
+		}
+		found, gErr := h.publishers.Get(ctx, rawPubID)
+		if gErr != nil {
+			if errors.Is(gErr, ports.ErrNotFound) {
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("publisher not found"))
+				return mcpskills.Publisher{}, false
+			}
+			httpx.FromError(w, r, gErr)
+			return mcpskills.Publisher{}, false
+		}
+		if !verifyOwner(found) {
+			return mcpskills.Publisher{}, false
+		}
+		resolved = append(resolved, found)
+	}
+
+	if rawPub != "" {
+		var (
+			found mcpskills.Publisher
+			gErr  error
+		)
+		if isValidULID(rawPub) {
+			found, gErr = h.publishers.Get(ctx, rawPub)
+		} else {
+			ns, normErr := NormalizeNamespace(rawPub)
+			if normErr != nil {
+				httpx.FromError(w, r, &httpx.FieldError{Field: "/publisher", Message: "invalid publisher namespace or ID"})
+				return mcpskills.Publisher{}, false
+			}
+			found, gErr = h.publishers.GetByNamespace(ctx, ns)
+		}
+		if gErr != nil {
+			if errors.Is(gErr, ports.ErrNotFound) {
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("publisher not found"))
+				return mcpskills.Publisher{}, false
+			}
+			httpx.FromError(w, r, gErr)
+			return mcpskills.Publisher{}, false
+		}
+		if !verifyOwner(found) {
+			return mcpskills.Publisher{}, false
+		}
+		resolved = append(resolved, found)
+	}
+
+	if rawNS != "" {
+		ns, normErr := NormalizeNamespace(rawNS)
+		if normErr != nil {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/namespace", Message: "invalid publisher namespace"})
+			return mcpskills.Publisher{}, false
+		}
+		found, gErr := h.publishers.GetByNamespace(ctx, ns)
+		if gErr != nil {
+			if errors.Is(gErr, ports.ErrNotFound) {
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("publisher namespace not found"))
+				return mcpskills.Publisher{}, false
+			}
+			httpx.FromError(w, r, gErr)
+			return mcpskills.Publisher{}, false
+		}
+		if !verifyOwner(found) {
+			return mcpskills.Publisher{}, false
+		}
+		resolved = append(resolved, found)
+	}
+
+	first := resolved[0]
+	for _, other := range resolved[1:] {
+		if other.ID != first.ID {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/publisher",
+				Message: "namespace, publisher, and publisher_id must refer to the same publisher",
+			})
+			return mcpskills.Publisher{}, false
+		}
+	}
+	return first, true
+}
+
+func (h *Handler) checkDigestConflict(ctx context.Context, pluginName, canonicalDigest string) (otherPlugin bool, samePluginRevoked bool, err error) {
+	matches, err := h.listVersionsMatchingDigest(ctx, canonicalDigest)
+	if err != nil {
+		return false, false, err
+	}
+	for _, rv := range matches {
+		if rv.Name != pluginName {
+			return true, false, nil
+		}
+		if rv.RevokedAt != nil {
+			samePluginRevoked = true
+		}
+	}
+	return false, samePluginRevoked, nil
+}
+
+func (h *Handler) digestSharedWithOtherPublisher(ctx context.Context, pluginName, ownerAccountID, digest string) (bool, error) {
+	matches, err := h.listVersionsMatchingDigest(ctx, digest)
+	if err != nil {
+		return false, err
+	}
+	for _, rv := range matches {
+		if rv.Name == pluginName {
+			continue
+		}
+		otherPlugin, pErr := h.plugins.Get(ctx, rv.Name)
+		if pErr != nil {
+			if errors.Is(pErr, ports.ErrNotFound) {
+				return true, nil
+			}
+			return false, pErr
+		}
+		otherPub, pubErr := h.publishers.Get(ctx, otherPlugin.PublisherID)
+		if pubErr != nil {
+			if errors.Is(pubErr, ports.ErrNotFound) {
+				return true, nil
+			}
+			return false, pubErr
+		}
+		if otherPub.AccountID != ownerAccountID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (h *Handler) listVersionsMatchingDigest(ctx context.Context, digest string) ([]mcpskills.RegistryVersion, error) {
+	norm, err := install.NormalizeDigest(digest)
+	if err != nil {
+		return nil, nil
+	}
+	bare := strings.TrimPrefix(norm, "sha256:")
+	upperBare := strings.ToUpper(bare)
+	queries := []string{norm}
+	for _, candidate := range []string{bare, "sha256:" + upperBare, upperBare} {
+		if candidate == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range queries {
+			if existing == candidate {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			queries = append(queries, candidate)
+		}
+	}
+
+	seenRow := make(map[string]struct{})
+	var matches []mcpskills.RegistryVersion
+	for _, qDig := range queries {
+		cursor := ""
+		seenCursor := make(map[string]struct{})
+		for {
+			page, err := h.versions.List(ctx, ports.ListOpts{
+				Cursor: cursor,
+				Limit:  ports.MaxPageLimit,
+				Filter: map[string]string{"digest": qDig},
+			})
+			if err != nil {
+				return nil, err
+			}
+			for _, rv := range page.Items {
+				rvNorm, rErr := install.NormalizeDigest(rv.Digest)
+				if (rErr == nil && rvNorm == norm) || strings.EqualFold(strings.TrimSpace(rv.Digest), bare) {
+					key := rv.Name + "\x00" + rv.Version
+					if _, dup := seenRow[key]; !dup {
+						seenRow[key] = struct{}{}
+						matches = append(matches, rv)
+					}
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			if _, dup := seenCursor[page.NextCursor]; dup {
+				break
+			}
+			seenCursor[page.NextCursor] = struct{}{}
+			cursor = page.NextCursor
+		}
+	}
+	return matches, nil
+}
+
 func (h *Handler) isPlatformAdmin(ctx context.Context, principal authzenforcer.Principal) (bool, error) {
 	if h.enforcer == nil || strings.TrimSpace(principal.Subject) == "" {
 		return false, nil
 	}
 	return h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, "registry", "admin")
+}
+
+func (h *Handler) isRegistryAdmin(ctx context.Context, principal authzenforcer.Principal, acct string) (bool, error) {
+	if h.enforcer == nil || strings.TrimSpace(principal.Subject) == "" {
+		return false, nil
+	}
+	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.DomainForAccount(acct), "registry", "admin")
+	if err != nil || allowed {
+		return allowed, err
+	}
+	return h.isPlatformAdmin(ctx, principal)
 }
 
 func (h *Handler) withIdempotency(
@@ -1729,6 +2140,23 @@ func normalizeListing(raw string) (gen.RegistryListing, bool) {
 	case gen.Community:
 		return gen.Community, true
 	case gen.Private:
+		return gen.Private, true
+	default:
+		return "", false
+	}
+}
+
+// normalizePublishListing accepts canonical OpenAPI RegistryListing values plus
+// CLI publish aliases (`public` -> `community`, `unlisted` -> `private`).
+func normalizePublishListing(raw string) (gen.RegistryListing, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(gen.FirstParty), "first-party":
+		return gen.FirstParty, true
+	case string(gen.Featured):
+		return gen.Featured, true
+	case string(gen.Community), "public":
+		return gen.Community, true
+	case string(gen.Private), "unlisted":
 		return gen.Private, true
 	default:
 		return "", false
@@ -2195,6 +2623,30 @@ func WireApp(a *app.App) {
 		logWireFailure(a.Logger, "wire_handler_failed")
 		markRegistryNotReady(a, err)
 		return
+	}
+
+	// Allow up to maxPublishBodyBytes (32 MiB) on POST /api/v1/registry/publish
+	// so valid 20 MiB `.hugoplugin` tar.zst archives encoded as base64 JSON
+	// (~27 MiB) are not truncated by app.App's default 16 MiB BodyLimit, while
+	// preserving the prior body limit on every other API route.
+	if a.Config.MaxBodyBytes < maxPublishBodyBytes {
+		prevLimit := a.Config.MaxBodyBytes
+		if prevLimit <= 0 {
+			prevLimit = httpx.DefaultMaxBodyBytes
+		}
+		a.Config.MaxBodyBytes = maxPublishBodyBytes
+		otherLimitMW := httpx.BodyLimit(prevLimit)
+		scopedBodyLimit := func(next http.Handler) http.Handler {
+			limited := otherLimitMW(next)
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/api/v1/registry/publish" {
+					next.ServeHTTP(w, r)
+					return
+				}
+				limited.ServeHTTP(w, r)
+			})
+		}
+		a.APIMiddlewares = append([]gen.MiddlewareFunc{scopedBodyLimit}, a.APIMiddlewares...)
 	}
 
 	srv := newRegistryServer(a.Server, h, a)

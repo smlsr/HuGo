@@ -333,16 +333,23 @@
       keys, stores the archive blob by SHA-256 digest in object storage, and
       atomically records `registry_plugins` and `registry_versions`.
 
-      - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-        from the caller account's blob store (both bounded at 20 MiB).
+      - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+        limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+        pre-uploaded `blob_sha` from the caller account's blob store.
       - Signatures that fail verification, use a revoked key, or belong to a
         different key return `422 Unprocessable Entity` with `code:
         "bad_signature"` and persist neither blob nor database rows.
       - Re-publishing an already existing `(name, version)` returns `409
         conflict` (safe retry with `Idempotency-Key` replays the original 200).
+      - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+        a different plugin or has been revoked returns `409 digest_conflict`.
       - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-        `first_party` or `featured` listings additionally requires platform-level
-        `registry:admin` authorization.
+        to or modifying `first_party` or `featured` listings requires
+        platform-level `registry:admin`; promoting an existing `private` plugin
+        to a public listing requires tenant `registry:admin`.
+      - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+        `listing` values `public` (`community`) and `unlisted` (`private`) are
+        accepted seamlessly.
     x-audience: external
     x-status: implemented
     x-ticket: PLG-REGISTRY-API

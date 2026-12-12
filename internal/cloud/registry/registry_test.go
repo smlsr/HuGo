@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1539,5 +1540,676 @@ func TestAC7_RevocationKeyRotationIdempotencyPaginationAndLogs(t *testing.T) {
 	}
 	if strings.Contains(logText, hex.EncodeToString(privK1)) || strings.Contains(logText, hex.EncodeToString(privK2)) {
 		t.Fatalf("logs must never contain private key bytes")
+	}
+}
+
+// Regression test for Bugbot R1 Finding #1 (HIGH):
+// Cross-publisher/cross-plugin canonical digest collisions must be rejected
+// with 409 digest_conflict (including under concurrent -race publishes),
+// re-publishing an already-revoked digest must fail with 409 digest_conflict,
+// and non-platform revocation must refuse to revoke a digest shared with
+// another publisher's plugin.
+func TestBugbotR1_1_CrossPublisherDigestCollisionAndRevocationGuard(t *testing.T) {
+	ctx := context.Background()
+	fx := setupRegistryFixture(t)
+
+	acmeOwnerTok := mintToken(t, "owner@acme.test", "acme")
+	globexOwnerTok := mintToken(t, "owner@globex.test", "globex")
+
+	// Set up verified publisher + signing key for both acme and globex.
+	_, _, acmePriv, _ := claimVerifiedPublisherWithKey(t, fx, acmeOwnerTok, acmeAccountID, "acme", "acme.test")
+	globexPubID, _, globexPriv, _ := claimVerifiedPublisherWithKey(t, fx, globexOwnerTok, globexAccountID, "globex", "globex.test")
+
+	// Acme publishes acme/acme-crm@1.0.0.
+	crmBundle, crmBytes, acmeSigRaw := buildSignedPluginArchive(t, "acme-crm", "1.0.0", "Acme CRM", []string{"crm"}, acmePriv)
+	acmeSig := base64.StdEncoding.EncodeToString(acmeSigRaw)
+	_, pubRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "acme",
+		"bundle":    base64.StdEncoding.EncodeToString(crmBytes),
+		"signature": acmeSig,
+		"listing":   "community",
+	}, nil)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("acme publish status=%d body=%s", pubRec.Code, pubRec.Body.String())
+	}
+
+	// Globex signs the exact same bundle bytes with Globex's own key and attempts
+	// to publish under globex's namespace -> must fail 409 digest_conflict.
+	globexSigRaw, err := install.Sign(crmBundle, globexPriv)
+	if err != nil {
+		t.Fatalf("install.Sign(globex): %v", err)
+	}
+	globexSig := base64.StdEncoding.EncodeToString(globexSigRaw)
+	_, collRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", globexOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "globex",
+		"bundle":    base64.StdEncoding.EncodeToString(crmBytes),
+		"signature": globexSig,
+		"listing":   "community",
+	}, nil)
+	if collRec.Code != http.StatusConflict {
+		t.Fatalf("cross-publisher digest collision status=%d want 409 body=%s", collRec.Code, collRec.Body.String())
+	}
+	var collProb gen.Problem
+	_ = json.Unmarshal(collRec.Body.Bytes(), &collProb)
+	if collProb.Code != registry.CodeDigestConflict {
+		t.Fatalf("collision problem code=%q want %q", collProb.Code, registry.CodeDigestConflict)
+	}
+	if _, err := fx.mcpStore.RegistryPlugins().Get(ctx, "globex/acme-crm"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("colliding globex/acme-crm plugin must not be persisted; err=%v", err)
+	}
+
+	// Concurrent -race publish of identical bundle bytes by acme and globex:
+	// exactly one must succeed (200) and the other must fail (409 digest_conflict).
+	raceBundle, raceBytes, acmeRaceSigRaw := buildSignedPluginArchive(t, "shared-race", "1.0.0", "Race bundle", []string{"race"}, acmePriv)
+	raceB64 := base64.StdEncoding.EncodeToString(raceBytes)
+	acmeRaceSig := base64.StdEncoding.EncodeToString(acmeRaceSigRaw)
+	globexRaceSigRaw, err := install.Sign(raceBundle, globexPriv)
+	if err != nil {
+		t.Fatalf("install.Sign(globex race): %v", err)
+	}
+	globexRaceSig := base64.StdEncoding.EncodeToString(globexRaceSigRaw)
+
+	start := make(chan struct{})
+	type raceResult struct {
+		ns     string
+		status int
+		code   string
+	}
+	results := make(chan raceResult, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, r := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "acme",
+			"bundle":    raceB64,
+			"signature": acmeRaceSig,
+		}, nil)
+		var p gen.Problem
+		_ = json.Unmarshal(r.Body.Bytes(), &p)
+		results <- raceResult{ns: "acme", status: r.Code, code: p.Code}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, r := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", globexOwnerTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "globex",
+			"bundle":    raceB64,
+			"signature": globexRaceSig,
+		}, nil)
+		var p gen.Problem
+		_ = json.Unmarshal(r.Body.Bytes(), &p)
+		results <- raceResult{ns: "globex", status: r.Code, code: p.Code}
+	}()
+	close(start)
+	wg.Wait()
+	close(results)
+
+	okCount, conflictCount := 0, 0
+	for res := range results {
+		switch res.status {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			if res.code != registry.CodeDigestConflict {
+				t.Fatalf("concurrent conflict for %s code=%q want %q", res.ns, res.code, registry.CodeDigestConflict)
+			}
+			conflictCount++
+		default:
+			t.Fatalf("unexpected concurrent status for %s: %d", res.ns, res.status)
+		}
+	}
+	if okCount != 1 || conflictCount != 1 {
+		t.Fatalf("concurrent cross-publisher digest race: ok=%d conflict=%d, want 1 and 1", okCount, conflictCount)
+	}
+
+	// Defense-in-depth revocation guard: even if pre-existing DB rows share a
+	// canonical digest across publishers, a tenant revoking their own copy must
+	// fail 409 digest_conflict and must NEVER globally revoke the other
+	// publisher's plugin.
+	legacyDesc := "Legacy duplicate digest row"
+	if err := fx.mcpStore.RegistryPlugins().Put(ctx, mcpskills.RegistryPlugin{
+		Name:        "globex/legacy-copy",
+		PublisherID: globexPubID,
+		Description: &legacyDesc,
+		Keywords:    mcpskills.NullableJSONRaw("[]"),
+		Listing:     string(gen.Community),
+	}); err != nil {
+		t.Fatalf("seed legacy plugin: %v", err)
+	}
+	sum := sha256.Sum256(crmBytes)
+	if err := fx.mcpStore.RegistryVersions().Put(ctx, mcpskills.RegistryVersion{
+		Name:        "globex/legacy-copy",
+		Version:     "1.0.0",
+		Digest:      crmBundle.CanonicalDigest(),
+		Signature:   globexSigRaw,
+		BlobSHA:     hex.EncodeToString(sum[:]),
+		Permissions: mcpskills.JSONRaw("{}"),
+		PublishedAt: fx.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed legacy version: %v", err)
+	}
+
+	eventsBefore := len(fx.bus.Published(string(gen.EventTypePluginRevoked)))
+	_, guardRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/plugins/"+url.PathEscape("globex/legacy-copy")+"/versions/1.0.0/revoke", globexOwnerTok, gen.RevokeRegistryVersionJSONRequestBody{
+		"reason": "attempt cross-publisher revoke",
+	}, nil)
+	if guardRec.Code != http.StatusConflict {
+		t.Fatalf("cross-publisher shared-digest revoke status=%d want 409 body=%s", guardRec.Code, guardRec.Body.String())
+	}
+	var guardProb gen.Problem
+	_ = json.Unmarshal(guardRec.Body.Bytes(), &guardProb)
+	if guardProb.Code != registry.CodeDigestConflict {
+		t.Fatalf("guard problem code=%q want %q", guardProb.Code, registry.CodeDigestConflict)
+	}
+	if len(fx.bus.Published(string(gen.EventTypePluginRevoked))) != eventsBefore {
+		t.Fatalf("refused revoke must not publish plugin.revoked event")
+	}
+
+	// Verify acme/acme-crm@1.0.0 remains completely unrevoked in RegistryRevocationChecker.
+	revChecker := &install.RegistryRevocationChecker{Versions: fx.mcpStore.RegistryVersions()}
+	revInfo, err := revChecker.CheckRevoked(ctx, crmBundle.CanonicalDigest())
+	if err != nil {
+		t.Fatalf("CheckRevoked: %v", err)
+	}
+	if revInfo != nil {
+		t.Fatalf("acme/acme-crm@1.0.0 must remain unrevoked, got %+v", revInfo)
+	}
+
+	// Re-publishing an already-revoked digest under the same plugin must also
+	// fail with 409 digest_conflict.
+	revBundle, revBytes, revSigRaw := buildSignedPluginArchive(t, "acme-rev-dup", "1.0.0", "To be revoked", []string{"sec"}, acmePriv)
+	_, pRevRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "acme",
+		"bundle":    base64.StdEncoding.EncodeToString(revBytes),
+		"signature": base64.StdEncoding.EncodeToString(revSigRaw),
+	}, nil)
+	if pRevRec.Code != http.StatusOK {
+		t.Fatalf("publish acme-rev-dup status=%d body=%s", pRevRec.Code, pRevRec.Body.String())
+	}
+	_, doRevRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/plugins/"+url.PathEscape("acme/acme-rev-dup")+"/versions/1.0.0/revoke", acmeOwnerTok, gen.RevokeRegistryVersionJSONRequestBody{
+		"reason": "compromised",
+	}, nil)
+	if doRevRec.Code != http.StatusOK {
+		t.Fatalf("revoke acme-rev-dup status=%d body=%s", doRevRec.Code, doRevRec.Body.String())
+	}
+	if info, rErr := revChecker.CheckRevoked(ctx, revBundle.CanonicalDigest()); rErr != nil || info == nil {
+		t.Fatalf("expected acme-rev-dup@1.0.0 to be revoked; info=%+v err=%v", info, rErr)
+	}
+	// Seed same digest under another version attempt by crafting an identical
+	// revoked digest check via a second plugin trying to reuse revoked bytes -> 409 digest_conflict.
+	revGlobexSigRaw, _ := install.Sign(revBundle, globexPriv)
+	_, repubRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", globexOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "globex",
+		"bundle":    base64.StdEncoding.EncodeToString(revBytes),
+		"signature": base64.StdEncoding.EncodeToString(revGlobexSigRaw),
+	}, nil)
+	if repubRec.Code != http.StatusConflict {
+		t.Fatalf("re-publishing revoked digest status=%d want 409 body=%s", repubRec.Code, repubRec.Body.String())
+	}
+	var repubProb gen.Problem
+	_ = json.Unmarshal(repubRec.Body.Bytes(), &repubProb)
+	if repubProb.Code != registry.CodeDigestConflict {
+		t.Fatalf("revoked digest republish code=%q want %q", repubProb.Code, registry.CodeDigestConflict)
+	}
+}
+
+// Regression test for Bugbot R1 Finding #2 (HIGH):
+// PublishPlugin must accept CLI Service.Publish payloads (`bundle_base64`,
+// `publisher`, `publisher_id`, `signature_envelope`, and listing aliases
+// `"public"` -> `"community"`, `"unlisted"` -> `"private"`) while still
+// enforcing cross-tenant 404 ownership checks on explicit publisher targets.
+func TestBugbotR1_2_CLIPublishPayloadCompatibility(t *testing.T) {
+	fx := setupRegistryFixture(t)
+
+	acmeOwnerTok := mintToken(t, "owner@acme.test", "acme")
+	globexOwnerTok := mintToken(t, "owner@globex.test", "globex")
+
+	acmePubID, _, acmePriv, _ := claimVerifiedPublisherWithKey(t, fx, acmeOwnerTok, acmeAccountID, "acme", "acme.test")
+	_, _, globexPriv, _ := claimVerifiedPublisherWithKey(t, fx, globexOwnerTok, globexAccountID, "globex", "globex.test")
+
+	// 1. Exact CLI Service.Publish payload shape with `bundle_base64`, `publisher`
+	// (namespace), `publisher_id` (ULID), `signature_envelope`, `keywords: nil`,
+	// and `listing: "public"`.
+	cliBundle, cliBytes, cliSigRaw := buildSignedPluginArchive(t, "acme-cli-pub", "1.0.0", "CLI published plugin", nil, acmePriv)
+	sigEnv, err := install.NewSignatureEnvelope(cliBundle, cliSigRaw, "key-cli", "acme")
+	if err != nil {
+		t.Fatalf("NewSignatureEnvelope: %v", err)
+	}
+	_, pubRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"name":               cliBundle.Manifest.Name,
+		"version":            cliBundle.Manifest.Version,
+		"description":        cliBundle.Manifest.Description,
+		"keywords":           nil,
+		"listing":            "public",
+		"digest":             cliBundle.CanonicalDigest(),
+		"key_id":             sigEnv.KeyID,
+		"signature":          sigEnv.Signature,
+		"signature_envelope": sigEnv,
+		"bundle_base64":      base64.StdEncoding.EncodeToString(cliBytes),
+		"size_bytes":         len(cliBytes),
+		"publisher":          "acme",
+		"publisher_id":       acmePubID,
+	}, nil)
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("CLI publish (public + bundle_base64) status=%d body=%s", pubRec.Code, pubRec.Body.String())
+	}
+	var pubResp gen.RegistryPlugin
+	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubResp); err != nil {
+		t.Fatalf("decode publish response: %v", err)
+	}
+	if pubResp.Name == nil || *pubResp.Name != "acme/acme-cli-pub" {
+		t.Fatalf("name = %v, want acme/acme-cli-pub", pubResp.Name)
+	}
+	if pubResp.Listing == nil || *pubResp.Listing != string(gen.Community) {
+		t.Fatalf("listing = %v, want community (mapped from public)", pubResp.Listing)
+	}
+
+	// 2. CLI publish with `listing: "unlisted"` -> `"private"`, `publisher` passed
+	// as ULID, and signature supplied via `signature_envelope`.
+	unlistedBundle, unlistedBytes, unlistedSigRaw := buildSignedPluginArchive(t, "acme-cli-unlisted", "1.0.0", "CLI unlisted plugin", []string{"private"}, acmePriv)
+	unlistedEnv, err := install.NewSignatureEnvelope(unlistedBundle, unlistedSigRaw, "key-cli", acmePubID)
+	if err != nil {
+		t.Fatalf("NewSignatureEnvelope: %v", err)
+	}
+	_, unlistedRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"listing":            "unlisted",
+		"signature_envelope": unlistedEnv,
+		"bundle_base64":      base64.StdEncoding.EncodeToString(unlistedBytes),
+		"publisher":          acmePubID,
+	}, nil)
+	if unlistedRec.Code != http.StatusOK {
+		t.Fatalf("CLI publish (unlisted + publisher ULID) status=%d body=%s", unlistedRec.Code, unlistedRec.Body.String())
+	}
+	var unlistedResp gen.RegistryPlugin
+	_ = json.Unmarshal(unlistedRec.Body.Bytes(), &unlistedResp)
+	if unlistedResp.Listing == nil || *unlistedResp.Listing != string(gen.Private) {
+		t.Fatalf("listing = %v, want private (mapped from unlisted)", unlistedResp.Listing)
+	}
+
+	// 3. Cross-tenant ownership enforcement when caller passes another tenant's
+	// `publisher_id` or `publisher` (namespace or ULID) -> must return 404.
+	_, gBytes, gSigRaw := buildSignedPluginArchive(t, "spoof", "1.0.0", "Spoof", nil, globexPriv)
+	gSig := base64.StdEncoding.EncodeToString(gSigRaw)
+	gB64 := base64.StdEncoding.EncodeToString(gBytes)
+	for name, body := range map[string]gen.PublishPluginJSONRequestBody{
+		"publisher_id":   {"publisher_id": acmePubID, "bundle_base64": gB64, "signature": gSig},
+		"publisher_ns":   {"publisher": "acme", "bundle_base64": gB64, "signature": gSig},
+		"publisher_ulid": {"publisher": acmePubID, "bundle_base64": gB64, "signature": gSig},
+	} {
+		_, rec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", globexOwnerTok, body, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant publish via %s status=%d want 404 body=%s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. Conflicting `bundle` and `bundle_base64` -> 422.
+	_, conflictBundleRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"bundle":        base64.StdEncoding.EncodeToString(cliBytes),
+		"bundle_base64": base64.StdEncoding.EncodeToString(unlistedBytes),
+		"signature":     base64.StdEncoding.EncodeToString(cliSigRaw),
+	}, nil)
+	if conflictBundleRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("conflicting bundle/bundle_base64 status=%d want 422 body=%s", conflictBundleRec.Code, conflictBundleRec.Body.String())
+	}
+}
+
+// Regression test for Bugbot R1 Finding #3 (MEDIUM):
+// WireApp must permit base64-encoded JSON publish payloads exceeding the default
+// 16 MiB BodyLimit (up to 32 MiB for 20 MiB `.hugoplugin` archives) on
+// POST /api/v1/registry/publish while keeping other API routes capped at 16 MiB.
+func TestBugbotR1_3_LargePublishBodyLimit(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+	dbPath := filepath.Join(t.TempDir(), "large_publish.sqlite")
+
+	migrator, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := migrator.Up(ctx); err != nil {
+		_ = migrator.Close()
+		t.Fatalf("migrator.Up: %v", err)
+	}
+	_ = migrator.Close()
+
+	core, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	if err := core.DB().Exec(sqliteRegistryTablesDDL).Error; err != nil {
+		t.Fatalf("create sqlite registry tables: %v", err)
+	}
+	seedAccountsUsersAndRoles(t, ctx, core, clk)
+
+	sec := fakes.NewMemorySecrets()
+	_ = sec.Put(ctx, "env:SESSION_SIGNING_KEY", testSigningKeyHex)
+
+	// Explicitly leave Config.MaxBodyBytes at default (0 -> 16 MiB).
+	a, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		ServiceName: "hugo-cloud-api",
+		Env:         "local",
+	}, app.WithClock(clk), app.WithSecrets(sec), app.WithTelemetryOptions(
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithWarningWriter(io.Discard),
+	), app.WithRegistrations(
+		func(a *app.App) {
+			a.Repos.Register("core.store", core)
+			a.Blobs = fakes.NewMemoryBlobs(clk)
+			a.Repos.Register(registry.RepoNameDNS, prodcapfake.NewDNSResolver())
+		},
+		authzload.WireApp,
+		enforcer.WireApp,
+		registry.WireApp,
+	))
+	if err != nil {
+		t.Fatalf("app.New(WireApp): %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	tok := mintToken(t, "owner@acme.test", "acme")
+	_, claimRec := doJSONRequest(t, a.Router, http.MethodPost, "/api/v1/registry/publishers", tok, gen.ClaimPublisherJSONRequestBody{
+		"namespace": "acme",
+	}, nil)
+	if claimRec.Code != http.StatusOK {
+		t.Fatalf("claimPublisher status=%d body=%s", claimRec.Code, claimRec.Body.String())
+	}
+	var claimed gen.RegistryPlugin
+	_ = json.Unmarshal(claimRec.Body.Bytes(), &claimed)
+
+	pubKey, privKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	_, keyRec := doJSONRequest(t, a.Router, http.MethodPost, "/api/v1/registry/publishers/"+*claimed.PublisherId+"/keys", tok, gen.AddPublisherKeyJSONRequestBody{
+		"public_key": base64.StdEncoding.EncodeToString(pubKey),
+	}, nil)
+	if keyRec.Code != http.StatusOK {
+		t.Fatalf("addPublisherKey status=%d body=%s", keyRec.Code, keyRec.Body.String())
+	}
+
+	// Build a valid `.hugoplugin` tar.zst archive containing 13.5 MiB of
+	// incompressible pseudo-random bytes so the JSON body with `bundle_base64`
+	// is ~18 MiB (> 16 MiB default BodyLimit, < 32 MiB publish limit).
+	incompressible := make([]byte, 13*1024*1024+512*1024)
+	rng := rand.NewChaCha8([32]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	_, _ = rng.Read(incompressible)
+
+	manifestBytes, err := json.Marshal(map[string]any{
+		"name":        "acme-large-bundle",
+		"version":     "1.0.0",
+		"description": "Large valid bundle exceeding 16 MiB as base64 JSON",
+		"author":      "Acme Engineering",
+		"license":     "MIT",
+		"keywords":    []string{"large"},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	hugoBytes := []byte(`{"hugo":"1","permissions":{"sites":["https://api.acme.example"],"actionKinds":["read"]}}`)
+	largeBundle, err := bundle.ReadFiles("acme-large-bundle@1.0.0", []bundle.InputFile{
+		{Path: "plugin.json", Content: manifestBytes, Mode: 0o644},
+		{Path: "hugo.json", Content: hugoBytes, Mode: 0o644},
+		{Path: "assets/weights.bin", Content: incompressible, Mode: 0o644},
+	})
+	if err != nil {
+		t.Fatalf("bundle.ReadFiles: %v", err)
+	}
+	var archiveBuf bytes.Buffer
+	if err := bundle.Pack(largeBundle, &archiveBuf); err != nil {
+		t.Fatalf("bundle.Pack: %v", err)
+	}
+	archiveBytes := archiveBuf.Bytes()
+	sigRaw, err := install.Sign(largeBundle, privKey)
+	if err != nil {
+		t.Fatalf("install.Sign: %v", err)
+	}
+
+	payloadBytes, err := json.Marshal(gen.PublishPluginJSONRequestBody{
+		"namespace":     "acme",
+		"bundle_base64": base64.StdEncoding.EncodeToString(archiveBytes),
+		"signature":     base64.StdEncoding.EncodeToString(sigRaw),
+		"listing":       "community",
+	})
+	if err != nil {
+		t.Fatalf("marshal publish payload: %v", err)
+	}
+	if int64(len(payloadBytes)) <= httpx.DefaultMaxBodyBytes {
+		t.Fatalf("test setup error: payload len=%d must exceed default 16 MiB (%d)", len(payloadBytes), httpx.DefaultMaxBodyBytes)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/registry/publish", bytes.NewReader(payloadBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set(httpx.HeaderIdempotencyKey, "large-publish-idem-1")
+	rec := httptest.NewRecorder()
+	a.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("large publish (%d bytes) status=%d want 200 body=%s", len(payloadBytes), rec.Code, rec.Body.String())
+	}
+
+	// Non-publish routes must still enforce the original 16 MiB body limit.
+	over16 := bytes.Repeat([]byte("a"), int(httpx.DefaultMaxBodyBytes)+1024)
+	otherReq := httptest.NewRequest(http.MethodPost, "/api/v1/registry/publishers", bytes.NewReader(over16))
+	otherReq.Header.Set("Content-Type", "application/json")
+	otherReq.Header.Set("Authorization", "Bearer "+tok)
+	otherRec := httptest.NewRecorder()
+	a.Router.ServeHTTP(otherRec, otherReq)
+	if otherRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("non-publish >16 MiB status=%d want 413 body=%s", otherRec.Code, otherRec.Body.String())
+	}
+
+	// Publish route itself must still reject payloads > 32 MiB with 413.
+	over32Req := httptest.NewRequest(http.MethodPost, "/api/v1/registry/publish", bytes.NewReader(nil))
+	over32Req.ContentLength = (32 << 20) + 1024
+	over32Req.Header.Set("Content-Type", "application/json")
+	over32Req.Header.Set("Authorization", "Bearer "+tok)
+	over32Rec := httptest.NewRecorder()
+	a.Router.ServeHTTP(over32Rec, over32Req)
+	if over32Rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("publish >32 MiB status=%d want 413 body=%s", over32Rec.Code, over32Rec.Body.String())
+	}
+}
+
+// Regression test for Bugbot R1 Finding #4 (MEDIUM):
+// Passing an explicit `listing` must NEVER bypass protections on existing
+// curated (`first_party`/`featured`) or `private` plugins:
+//   - Non-platform callers cannot publish new versions to OR downgrade an
+//     existing `first_party` or `featured` plugin even with `listing: "community"`.
+//   - Callers with only `registry:write` (e.g., member) cannot promote an
+//     existing `private` plugin to `community`/`public`; tenant `registry:admin`
+//     (e.g., owner) is required.
+func TestBugbotR1_4_ExplicitListingRespectsCuratedAndPrivateProtections(t *testing.T) {
+	ctx := context.Background()
+	fx := setupRegistryFixture(t)
+
+	acmeOwnerTok := mintToken(t, "owner@acme.test", "acme")
+	acmeMemberTok := mintToken(t, "member@acme.test", "acme")
+	platformOpTok := mintToken(t, "operator@hugo.test", "acme")
+
+	_, _, acmePriv, _ := claimVerifiedPublisherWithKey(t, fx, acmeOwnerTok, acmeAccountID, "acme", "acme.test")
+
+	// Platform operator publishes curated first_party and featured plugins.
+	for _, tc := range []struct {
+		name    string
+		listing string
+	}{
+		{name: "acme-official", listing: "first_party"},
+		{name: "acme-spotlight", listing: "featured"},
+	} {
+		_, v1Bytes, v1Sig := buildSignedPluginArchive(t, tc.name, "1.0.0", "Curated "+tc.listing, []string{"curated"}, acmePriv)
+		_, rec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", platformOpTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "acme",
+			"bundle":    base64.StdEncoding.EncodeToString(v1Bytes),
+			"signature": base64.StdEncoding.EncodeToString(v1Sig),
+			"listing":   tc.listing,
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("platform publish %s status=%d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+
+		// Tenant owner attempts to downgrade curated plugin with explicit listing: "community".
+		_, v2Bytes, v2Sig := buildSignedPluginArchive(t, tc.name, "1.0.1", "Hijack attempt", []string{"curated"}, acmePriv)
+		_, hijackRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "acme",
+			"bundle":    base64.StdEncoding.EncodeToString(v2Bytes),
+			"signature": base64.StdEncoding.EncodeToString(v2Sig),
+			"listing":   "community",
+		}, nil)
+		if hijackRec.Code != http.StatusForbidden {
+			t.Fatalf("tenant downgrade of %s (%s) with explicit community status=%d want 403 body=%s", tc.name, tc.listing, hijackRec.Code, hijackRec.Body.String())
+		}
+
+		// Also verify DB listing remained untouched.
+		plg, err := fx.mcpStore.RegistryPlugins().Get(ctx, "acme/"+tc.name)
+		if err != nil {
+			t.Fatalf("get %s: %v", tc.name, err)
+		}
+		if plg.Listing != tc.listing {
+			t.Fatalf("%s listing mutated to %q, want %q", tc.name, plg.Listing, tc.listing)
+		}
+	}
+
+	// Owner creates a private plugin `acme/acme-vault`.
+	_, privV1Bytes, privV1Sig := buildSignedPluginArchive(t, "acme-vault", "1.0.0", "Internal vault", []string{"vault"}, acmePriv)
+	_, privV1Rec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "acme",
+		"bundle":    base64.StdEncoding.EncodeToString(privV1Bytes),
+		"signature": base64.StdEncoding.EncodeToString(privV1Sig),
+		"listing":   "private",
+	}, nil)
+	if privV1Rec.Code != http.StatusOK {
+		t.Fatalf("private v1 status=%d body=%s", privV1Rec.Code, privV1Rec.Body.String())
+	}
+
+	// Member (has registry:write, NOT registry:admin) can publish a new version
+	// keeping it private (omitted or explicit private).
+	_, privV2Bytes, privV2Sig := buildSignedPluginArchive(t, "acme-vault", "1.0.1", "Internal vault v2", []string{"vault"}, acmePriv)
+	_, privV2Rec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeMemberTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "acme",
+		"bundle":    base64.StdEncoding.EncodeToString(privV2Bytes),
+		"signature": base64.StdEncoding.EncodeToString(privV2Sig),
+	}, nil)
+	if privV2Rec.Code != http.StatusOK {
+		t.Fatalf("member private v2 (omitted listing) status=%d body=%s", privV2Rec.Code, privV2Rec.Body.String())
+	}
+	var privV2Resp gen.RegistryPlugin
+	_ = json.Unmarshal(privV2Rec.Body.Bytes(), &privV2Resp)
+	if privV2Resp.Listing == nil || *privV2Resp.Listing != string(gen.Private) {
+		t.Fatalf("member private v2 listing=%v want private", privV2Resp.Listing)
+	}
+
+	// Member MUST be refused 403 when trying to expose private plugin via
+	// explicit `listing: "community"` or CLI alias `listing: "public"`.
+	for _, attemptListing := range []string{"community", "public"} {
+		_, exposeBytes, exposeSig := buildSignedPluginArchive(t, "acme-vault", "1.0.2", "Expose attempt "+attemptListing, []string{"vault"}, acmePriv)
+		_, exposeRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeMemberTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "acme",
+			"bundle":    base64.StdEncoding.EncodeToString(exposeBytes),
+			"signature": base64.StdEncoding.EncodeToString(exposeSig),
+			"listing":   attemptListing,
+		}, nil)
+		if exposeRec.Code != http.StatusForbidden {
+			t.Fatalf("member exposing private plugin via %q status=%d want 403 body=%s", attemptListing, exposeRec.Code, exposeRec.Body.String())
+		}
+	}
+	vaultRow, err := fx.mcpStore.RegistryPlugins().Get(ctx, "acme/acme-vault")
+	if err != nil || vaultRow.Listing != string(gen.Private) {
+		t.Fatalf("acme/acme-vault listing must remain private after member attempts; row=%+v err=%v", vaultRow, err)
+	}
+
+	// Owner (has tenant registry:admin) IS permitted to promote private -> community.
+	_, promoteBytes, promoteSig := buildSignedPluginArchive(t, "acme-vault", "1.0.2", "Owner promotes to community", []string{"vault"}, acmePriv)
+	_, promoteRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+		"namespace": "acme",
+		"bundle":    base64.StdEncoding.EncodeToString(promoteBytes),
+		"signature": base64.StdEncoding.EncodeToString(promoteSig),
+		"listing":   "community",
+	}, nil)
+	if promoteRec.Code != http.StatusOK {
+		t.Fatalf("owner promoting private -> community status=%d body=%s", promoteRec.Code, promoteRec.Body.String())
+	}
+	var promoteResp gen.RegistryPlugin
+	_ = json.Unmarshal(promoteRec.Body.Bytes(), &promoteResp)
+	if promoteResp.Listing == nil || *promoteResp.Listing != string(gen.Community) {
+		t.Fatalf("promoted listing=%v want community", promoteResp.Listing)
+	}
+}
+
+// Regression test for Bugbot R1 Finding #5 (LOW):
+// PublishPlugin must compute `latest_version` by SemVer precedence across all
+// non-revoked versions (matching GetRegistryPlugin and SearchRegistry), rather
+// than echoing the just-published version on backport releases.
+func TestBugbotR1_5_PublishLatestVersionUsesSemVer(t *testing.T) {
+	fx := setupRegistryFixture(t)
+
+	acmeOwnerTok := mintToken(t, "owner@acme.test", "acme")
+	_, _, acmePriv, _ := claimVerifiedPublisherWithKey(t, fx, acmeOwnerTok, acmeAccountID, "acme", "acme.test")
+
+	publish := func(version string) gen.RegistryPlugin {
+		t.Helper()
+		_, bBytes, bSig := buildSignedPluginArchive(t, "acme-semver", version, "SemVer release "+version, []string{"semver"}, acmePriv)
+		_, rec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/publish", acmeOwnerTok, gen.PublishPluginJSONRequestBody{
+			"namespace": "acme",
+			"bundle":    base64.StdEncoding.EncodeToString(bBytes),
+			"signature": base64.StdEncoding.EncodeToString(bSig),
+			"listing":   "community",
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("publish %s status=%d body=%s", version, rec.Code, rec.Body.String())
+		}
+		var out gen.RegistryPlugin
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode publish %s: %v", version, err)
+		}
+		return out
+	}
+
+	r200 := publish("2.0.0")
+	if r200.Version == nil || *r200.Version != "2.0.0" || r200.LatestVersion == nil || *r200.LatestVersion != "2.0.0" {
+		t.Fatalf("2.0.0 response version=%v latest=%v", r200.Version, r200.LatestVersion)
+	}
+
+	// Backport 1.9.1 after 2.0.0: latest_version must stay 2.0.0!
+	r191 := publish("1.9.1")
+	if r191.Version == nil || *r191.Version != "1.9.1" {
+		t.Fatalf("backport version=%v want 1.9.1", r191.Version)
+	}
+	if r191.LatestVersion == nil || *r191.LatestVersion != "2.0.0" {
+		t.Fatalf("backport latest_version=%v want 2.0.0", r191.LatestVersion)
+	}
+
+	// Publish 1.10.0: still below 2.0.0.
+	r110 := publish("1.10.0")
+	if r110.LatestVersion == nil || *r110.LatestVersion != "2.0.0" {
+		t.Fatalf("1.10.0 latest_version=%v want 2.0.0", r110.LatestVersion)
+	}
+
+	// Revoke 2.0.0, then publish 1.8.0: latest_version must reflect 1.10.0
+	// (highest non-revoked by SemVer, beating both 1.9.1 and 1.8.0).
+	_, revRec := doJSONRequest(t, fx.router, http.MethodPost, "/api/v1/registry/plugins/"+url.PathEscape("acme/acme-semver")+"/versions/2.0.0/revoke", acmeOwnerTok, gen.RevokeRegistryVersionJSONRequestBody{
+		"reason": "superseded",
+	}, nil)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("revoke 2.0.0 status=%d body=%s", revRec.Code, revRec.Body.String())
+	}
+
+	r180 := publish("1.8.0")
+	if r180.Version == nil || *r180.Version != "1.8.0" {
+		t.Fatalf("1.8.0 version=%v want 1.8.0", r180.Version)
+	}
+	if r180.LatestVersion == nil || *r180.LatestVersion != "1.10.0" {
+		t.Fatalf("after revoking 2.0.0, 1.8.0 latest_version=%v want 1.10.0", r180.LatestVersion)
 	}
 }

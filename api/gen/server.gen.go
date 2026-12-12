@@ -3361,16 +3361,23 @@ type ClientInterface interface {
 	// keys, stores the archive blob by SHA-256 digest in object storage, and
 	// atomically records `registry_plugins` and `registry_versions`.
 	//
-	// - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-	//   from the caller account's blob store (both bounded at 20 MiB).
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
 	// - Signatures that fail verification, use a revoked key, or belong to a
 	//   different key return `422 Unprocessable Entity` with `code:
 	//   "bad_signature"` and persist neither blob nor database rows.
 	// - Re-publishing an already existing `(name, version)` returns `409
 	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
 	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-	//   `first_party` or `featured` listings additionally requires platform-level
-	//   `registry:admin` authorization.
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3384,16 +3391,23 @@ type ClientInterface interface {
 	// keys, stores the archive blob by SHA-256 digest in object storage, and
 	// atomically records `registry_plugins` and `registry_versions`.
 	//
-	// - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-	//   from the caller account's blob store (both bounded at 20 MiB).
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
 	// - Signatures that fail verification, use a revoked key, or belong to a
 	//   different key return `422 Unprocessable Entity` with `code:
 	//   "bad_signature"` and persist neither blob nor database rows.
 	// - Re-publishing an already existing `(name, version)` returns `409
 	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
 	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-	//   `first_party` or `featured` listings additionally requires platform-level
-	//   `registry:admin` authorization.
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -7057,16 +7071,23 @@ func (c *Client) RevokeRegistryVersion(ctx context.Context, name string, version
 // keys, stores the archive blob by SHA-256 digest in object storage, and
 // atomically records `registry_plugins` and `registry_versions`.
 //
-//   - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-//     from the caller account's blob store (both bounded at 20 MiB).
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
 //   - Signatures that fail verification, use a revoked key, or belong to a
 //     different key return `422 Unprocessable Entity` with `code:
 //     "bad_signature"` and persist neither blob nor database rows.
 //   - Re-publishing an already existing `(name, version)` returns `409
 //     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
 //   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-//     `first_party` or `featured` listings additionally requires platform-level
-//     `registry:admin` authorization.
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes any type of body and a specified content type.
 //
@@ -7090,16 +7111,23 @@ func (c *Client) PublishPluginWithBody(ctx context.Context, params *PublishPlugi
 // keys, stores the archive blob by SHA-256 digest in object storage, and
 // atomically records `registry_plugins` and `registry_versions`.
 //
-//   - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-//     from the caller account's blob store (both bounded at 20 MiB).
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
 //   - Signatures that fail verification, use a revoked key, or belong to a
 //     different key return `422 Unprocessable Entity` with `code:
 //     "bad_signature"` and persist neither blob nor database rows.
 //   - Re-publishing an already existing `(name, version)` returns `409
 //     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
 //   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-//     `first_party` or `featured` listings additionally requires platform-level
-//     `registry:admin` authorization.
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -18661,16 +18689,23 @@ type ClientWithResponsesInterface interface {
 	// keys, stores the archive blob by SHA-256 digest in object storage, and
 	// atomically records `registry_plugins` and `registry_versions`.
 	//
-	// - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-	//   from the caller account's blob store (both bounded at 20 MiB).
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
 	// - Signatures that fail verification, use a revoked key, or belong to a
 	//   different key return `422 Unprocessable Entity` with `code:
 	//   "bad_signature"` and persist neither blob nor database rows.
 	// - Re-publishing an already existing `(name, version)` returns `409
 	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
 	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-	//   `first_party` or `featured` listings additionally requires platform-level
-	//   `registry:admin` authorization.
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18684,16 +18719,23 @@ type ClientWithResponsesInterface interface {
 	// keys, stores the archive blob by SHA-256 digest in object storage, and
 	// atomically records `registry_plugins` and `registry_versions`.
 	//
-	// - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-	//   from the caller account's blob store (both bounded at 20 MiB).
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
 	// - Signatures that fail verification, use a revoked key, or belong to a
 	//   different key return `422 Unprocessable Entity` with `code:
 	//   "bad_signature"` and persist neither blob nor database rows.
 	// - Re-publishing an already existing `(name, version)` returns `409
 	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
 	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-	//   `first_party` or `featured` listings additionally requires platform-level
-	//   `registry:admin` authorization.
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40048,16 +40090,23 @@ func (c *ClientWithResponses) RevokeRegistryVersionWithResponse(ctx context.Cont
 // keys, stores the archive blob by SHA-256 digest in object storage, and
 // atomically records `registry_plugins` and `registry_versions`.
 //
-//   - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-//     from the caller account's blob store (both bounded at 20 MiB).
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
 //   - Signatures that fail verification, use a revoked key, or belong to a
 //     different key return `422 Unprocessable Entity` with `code:
 //     "bad_signature"` and persist neither blob nor database rows.
 //   - Re-publishing an already existing `(name, version)` returns `409
 //     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
 //   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-//     `first_party` or `featured` listings additionally requires platform-level
-//     `registry:admin` authorization.
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -40077,16 +40126,23 @@ func (c *ClientWithResponses) PublishPluginWithBodyWithResponse(ctx context.Cont
 // keys, stores the archive blob by SHA-256 digest in object storage, and
 // atomically records `registry_plugins` and `registry_versions`.
 //
-//   - Supply either inline base64 `bundle` bytes or a pre-uploaded `blob_sha`
-//     from the caller account's blob store (both bounded at 20 MiB).
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
 //   - Signatures that fail verification, use a revoked key, or belong to a
 //     different key return `422 Unprocessable Entity` with `code:
 //     "bad_signature"` and persist neither blob nor database rows.
 //   - Re-publishing an already existing `(name, version)` returns `409
 //     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
 //   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
-//     `first_party` or `featured` listings additionally requires platform-level
-//     `registry:admin` authorization.
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -105029,66 +105085,69 @@ var swaggerSpec = []string{
 	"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",
-	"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",
-	"uExXSYxll/ESLdnYx+9/fv/fAQAA//8=",
+	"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",
+	"/X8HAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
