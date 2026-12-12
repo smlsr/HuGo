@@ -16,6 +16,7 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	conversationsapi "github.com/hugo-ai/hugo/internal/cloud/api/conversations"
@@ -99,6 +100,7 @@ func init() {
 	register(cloudaudit.WireApp)
 	register(approvalsapi.WireApp)
 	register(accountsapi.WireApp)
+	register(botsapi.WireApp)
 	register(credentials.WireApp)
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
