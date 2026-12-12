@@ -824,7 +824,9 @@ type RouteCheckRequest struct {
 	ServerID    string
 	ServerName  string
 	ConnectorID string
+	Source      string
 	Domain      string
+	Domains     []string
 }
 
 // RouteCheckDecision reports whether a digital MCP session may open or must
@@ -832,6 +834,7 @@ type RouteCheckRequest struct {
 type RouteCheckDecision struct {
 	Allowed       bool
 	Reason        string
+	Domain        string
 	FallbackRoute string
 	Message       string
 }
@@ -905,16 +908,18 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	if r == nil {
 		return RouteCheckDecision{Allowed: true}, nil
 	}
+
+	domains := collectNormalizedDomains(req.Domain, req.Domains)
+
 	// Built-in Browser MCP presets are themselves the fallback browser tier and
-	// must never be blocked as digital MCP connectors.
-	if _, isBrowserPreset := LookupBrowserPreset(req.ConnectorID); isBrowserPreset {
-		return RouteCheckDecision{Allowed: true}, nil
-	}
-	if _, isBrowserPreset := LookupBrowserPreset(req.ServerName); isBrowserPreset {
+	// are exempt ONLY when sourced from a verified builtin preset
+	// (Source == "builtin:<preset_id>") whose domains do not diverge from the
+	// preset's canonical endpoint. Custom/plugin servers cannot bypass policy
+	// by choosing a preset name or connector ID.
+	if isVerifiedBuiltinBrowserPreset(req.Source, domains) {
 		return RouteCheckDecision{Allowed: true}, nil
 	}
 
-	domain := normalizeDomain(req.Domain)
 	connectorID := strings.ToLower(strings.TrimSpace(req.ConnectorID))
 	serverName := strings.ToLower(strings.TrimSpace(req.ServerName))
 
@@ -928,6 +933,7 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 					return RouteCheckDecision{
 						Allowed:       false,
 						Reason:        "denied_connector",
+						Domain:        firstSliceValue(domains),
 						FallbackRoute: FallbackRouteBrowserMCP,
 						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", connectorID),
 					}, nil
@@ -938,6 +944,7 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 					return RouteCheckDecision{
 						Allowed:       false,
 						Reason:        "denied_connector",
+						Domain:        firstSliceValue(domains),
 						FallbackRoute: FallbackRouteBrowserMCP,
 						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", serverName),
 					}, nil
@@ -945,12 +952,13 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 			}
 		}
 
-		if domain != "" {
+		for _, domain := range domains {
 			if pol, matched := matchDomainPolicy(r.policies[scopeAcct], domain); matched {
 				if pol.Mode == DomainModeForceBrowser {
 					return RouteCheckDecision{
 						Allowed:       false,
 						Reason:        "force_browser",
+						Domain:        domain,
 						FallbackRoute: FallbackRouteBrowserMCP,
 						Message:       fmt.Sprintf("domain %q enforces force_browser policy; use Browser MCP fallback", pol.Domain),
 					}, nil
@@ -960,6 +968,7 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 						return RouteCheckDecision{
 							Allowed:       false,
 							Reason:        "denied_connector",
+							Domain:        domain,
 							FallbackRoute: FallbackRouteBrowserMCP,
 							Message:       fmt.Sprintf("connector %q is denied for domain %q; use Browser MCP fallback", firstNonEmpty(connectorID, serverName), pol.Domain),
 						}, nil
@@ -970,6 +979,48 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	}
 
 	return RouteCheckDecision{Allowed: true}, nil
+}
+
+func isVerifiedBuiltinBrowserPreset(source string, domains []string) bool {
+	trimmed := strings.TrimSpace(source)
+	if !strings.HasPrefix(trimmed, SourceBuiltinPrefix) {
+		return false
+	}
+	presetID := strings.TrimPrefix(trimmed, SourceBuiltinPrefix)
+	preset, ok := LookupBrowserPreset(presetID)
+	if !ok {
+		return false
+	}
+	expectedDomain := normalizeDomain(preset.DefaultURL)
+	if expectedDomain == "" {
+		return len(domains) == 0
+	}
+	for _, d := range domains {
+		if d != expectedDomain {
+			return false
+		}
+	}
+	return true
+}
+
+func collectNormalizedDomains(primary string, extra []string) []string {
+	var out []string
+	if d := normalizeDomain(primary); d != "" {
+		out = append(out, d)
+	}
+	for _, raw := range extra {
+		if d := normalizeDomain(raw); d != "" && !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func firstSliceValue(vals []string) string {
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
 }
 
 func matchDomainPolicy(byDomain map[string]DomainPolicy, target string) (DomainPolicy, bool) {

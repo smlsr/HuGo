@@ -345,19 +345,23 @@ type Manager struct {
 }
 
 // NewManager constructs a ready-to-use MCP registry Manager.
+// Account-scoped servers default to fail-closed grant visibility
+// (requireExplicitGrants=true) so bots only see servers explicitly granted to
+// them unless WithRequireExplicitGrants(false) is opted into.
 func NewManager(opts ...ManagerOption) *Manager {
 	m := &Manager{
-		configs:            make(map[serverKey]ServerConfig),
-		sessions:           make(map[serverKey]*liveSession),
-		serverLocks:        make(map[serverKey]*sync.Mutex),
-		healthState:        make(map[serverKey]HealthState),
-		idemCache:          make(map[idemKey]idemEntry),
-		dialers:            make(map[Transport]Dialer),
-		localGrants:        NewMemoryGrantSource(),
-		catalog:            NewDefaultIntegrationCatalog(),
-		clock:              ports.RealClock{},
-		tracer:             otel.Tracer("github.com/hugo-ai/hugo/internal/mcp/registry"),
-		unhealthyThreshold: DefaultUnhealthyThreshold,
+		configs:               make(map[serverKey]ServerConfig),
+		sessions:              make(map[serverKey]*liveSession),
+		serverLocks:           make(map[serverKey]*sync.Mutex),
+		healthState:           make(map[serverKey]HealthState),
+		idemCache:             make(map[idemKey]idemEntry),
+		dialers:               make(map[Transport]Dialer),
+		localGrants:           NewMemoryGrantSource(),
+		requireExplicitGrants: true,
+		catalog:               NewDefaultIntegrationCatalog(),
+		clock:                 ports.RealClock{},
+		tracer:                otel.Tracer("github.com/hugo-ai/hugo/internal/mcp/registry"),
+		unhealthyThreshold:    DefaultUnhealthyThreshold,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -616,7 +620,9 @@ func (m *Manager) checkIntegrationPolicy(ctx context.Context, cfg ServerConfig) 
 		ServerID:    cfg.ID,
 		ServerName:  cfg.Name,
 		ConnectorID: cfg.ConnectorID,
+		Source:      cfg.Source,
 		Domain:      cfg.EffectiveDomain(),
+		Domains:     cfg.CandidateDomains(),
 	})
 	if err != nil {
 		return fmt.Errorf("mcp registry: integration router check: %w", err)
@@ -628,7 +634,7 @@ func (m *Manager) checkIntegrationPolicy(ctx context.Context, cfg ServerConfig) 
 		}
 		return &PolicyDeniedError{
 			Reason:        firstNonEmpty(decision.Reason, "policy_denied"),
-			Domain:        cfg.EffectiveDomain(),
+			Domain:        firstNonEmpty(decision.Domain, cfg.EffectiveDomain()),
 			ConnectorID:   firstNonEmpty(cfg.ConnectorID, cfg.Name),
 			FallbackRoute: fallback,
 			Message:       decision.Message,

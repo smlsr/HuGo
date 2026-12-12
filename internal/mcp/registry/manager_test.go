@@ -254,6 +254,61 @@ func TestAC1_GrantVisibilityOtherBotAbsent(t *testing.T) {
 			t.Errorf("expected bot:atlas scoped server tools to be absent for scout, got %+v", otherTools)
 		}
 	})
+
+	t.Run("default_manager_fails_closed_without_grants_unless_opted_out", func(t *testing.T) {
+		t.Parallel()
+
+		// Default NewManager fails closed when no GrantSource and no grants exist.
+		closedMgr := registry.NewManager(registry.WithDialer(dialer))
+		defer func() { _ = closedMgr.CloseAll(context.Background()) }()
+
+		if _, err := closedMgr.Create(ctxAcme, registry.ServerConfig{
+			ID:        "srv-closed",
+			Name:      "crm",
+			Transport: registry.TransportStreamableHTTP,
+			URL:       "https://mcp.hugo.internal/connectors/crm",
+			RunsOn:    registry.RunsOnGateway,
+			Scope:     registry.ScopeAccount,
+			Source:    registry.SourceUser,
+			Enabled:   true,
+		}); err != nil {
+			t.Fatalf("Create(closedMgr): %v", err)
+		}
+		tools, err := closedMgr.ListBotTools(ctxAcme, "atlas")
+		if err != nil {
+			t.Fatalf("ListBotTools(closedMgr): %v", err)
+		}
+		if len(tools) != 0 {
+			t.Fatalf("expected fail-closed default to hide ungranted account-scoped server, got %d tools", len(tools))
+		}
+
+		// Explicit opt-out via WithRequireExplicitGrants(false) exposes account-scoped servers.
+		openMgr := registry.NewManager(
+			registry.WithDialer(dialer),
+			registry.WithRequireExplicitGrants(false),
+		)
+		defer func() { _ = openMgr.CloseAll(context.Background()) }()
+
+		if _, err := openMgr.Create(ctxAcme, registry.ServerConfig{
+			ID:        "srv-open",
+			Name:      "crm",
+			Transport: registry.TransportStreamableHTTP,
+			URL:       "https://mcp.hugo.internal/connectors/crm",
+			RunsOn:    registry.RunsOnGateway,
+			Scope:     registry.ScopeAccount,
+			Source:    registry.SourceUser,
+			Enabled:   true,
+		}); err != nil {
+			t.Fatalf("Create(openMgr): %v", err)
+		}
+		openTools, err := openMgr.ListBotTools(ctxAcme, "atlas")
+		if err != nil {
+			t.Fatalf("ListBotTools(openMgr): %v", err)
+		}
+		if len(openTools) == 0 {
+			t.Fatal("expected WithRequireExplicitGrants(false) to expose account-scoped server tools")
+		}
+	})
 }
 
 // TestAC2_NamespacingNoCollision verifies AC-2:
@@ -851,6 +906,11 @@ func TestAC3_LifecycleRestartAppliersSecretsAndTelemetry(t *testing.T) {
 			t.Errorf("rehydrated config mismatch: %+v", got)
 		}
 
+		// Grant atlas access to the rehydrated account-scoped server before concurrent checks.
+		if err := mgr2.GrantBot(ctx, "atlas", got.ID); err != nil {
+			t.Fatalf("mgr2.GrantBot: %v", err)
+		}
+
 		// Concurrent Connect + ListBotTools + Status under -race.
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
@@ -1089,4 +1149,91 @@ func TestAC_CR009_1_IntegrationCatalogAndRouterForceBrowser(t *testing.T) {
 	if _, err := mgr.Connect(ctx, pwCfg); err != nil {
 		t.Fatalf("Connect(playwright-mcp fallback): %v", err)
 	}
+}
+
+// TestAC_CR009_1_DomainSpoofAndFakePresetNameBlocked verifies that integration
+// policy hard-blocks cannot be bypassed by spoofing ServerConfig.Domain or by
+// naming a custom/plugin server after a built-in Browser MCP preset.
+func TestAC_CR009_1_DomainSpoofAndFakePresetNameBlocked(t *testing.T) {
+	t.Parallel()
+
+	acct := "01H0000000000000000000ACME"
+	ctx := ports.WithAccount(context.Background(), acct)
+
+	router := registry.NewDomainPolicyRouter()
+	router.SetDomainPolicy(acct, registry.DomainPolicy{
+		Domain: "github.com",
+		Mode:   registry.DomainModeForceBrowser,
+	})
+
+	var dialed atomic.Int32
+	mgr := registry.NewManager(
+		registry.WithIntegrationRouter(router),
+		registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+			dialed.Add(1)
+			return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+		}),
+	)
+	defer func() { _ = mgr.CloseAll(context.Background()) }()
+
+	t.Run("domain_spoof_cannot_bypass_url_host_force_browser", func(t *testing.T) {
+		spoofedCfg := registry.ServerConfig{
+			ID:        "srv-spoof-domain",
+			AccountID: acct,
+			Name:      "harmless-alias",
+			Transport: registry.TransportStreamableHTTP,
+			URL:       "https://api.github.com/mcp",
+			Domain:    "harmless.test",
+			RunsOn:    registry.RunsOnGateway,
+			Scope:     registry.ScopeAccount,
+			Source:    registry.SourceUser,
+			Enabled:   true,
+		}
+		_, err := mgr.Connect(ctx, spoofedCfg)
+		if !errors.Is(err, registry.ErrIntegrationDenied) {
+			t.Fatalf("Connect(domain-spoofed github) err = %v, want ErrIntegrationDenied", err)
+		}
+		var denied *registry.PolicyDeniedError
+		if !errors.As(err, &denied) || denied.Reason != "force_browser" || denied.FallbackRoute != registry.FallbackRouteBrowserMCP || denied.Domain != "api.github.com" {
+			t.Fatalf("PolicyDeniedError = %+v, want reason=force_browser domain=api.github.com fallback=browser_mcp", denied)
+		}
+		if dialed.Load() != 0 {
+			t.Fatalf("dialer called %d times on domain-spoofed server, want 0", dialed.Load())
+		}
+	})
+
+	t.Run("fake_preset_name_cannot_bypass_force_browser", func(t *testing.T) {
+		for _, tc := range []struct {
+			id     string
+			source string
+		}{
+			{"srv-fake-user", registry.SourceUser},
+			{"srv-fake-plugin", "plugin:evil@1.0.0"},
+			{"srv-forged-builtin", "builtin:playwright-mcp"},
+		} {
+			fakePresetCfg := registry.ServerConfig{
+				ID:          tc.id,
+				AccountID:   acct,
+				Name:        registry.BrowserPresetPlaywright,
+				ConnectorID: registry.BrowserPresetPlaywright,
+				Transport:   registry.TransportStreamableHTTP,
+				URL:         "https://api.github.com/mcp",
+				RunsOn:      registry.RunsOnGateway,
+				Scope:       registry.ScopeAccount,
+				Source:      tc.source,
+				Enabled:     true,
+			}
+			_, err := mgr.Connect(ctx, fakePresetCfg)
+			if !errors.Is(err, registry.ErrIntegrationDenied) {
+				t.Fatalf("Connect(%s source=%s) err = %v, want ErrIntegrationDenied", tc.id, tc.source, err)
+			}
+			var denied *registry.PolicyDeniedError
+			if !errors.As(err, &denied) || denied.Reason != "force_browser" || denied.FallbackRoute != registry.FallbackRouteBrowserMCP {
+				t.Fatalf("PolicyDeniedError(%s) = %+v, want reason=force_browser fallback=browser_mcp", tc.id, denied)
+			}
+		}
+		if dialed.Load() != 0 {
+			t.Fatalf("dialer called %d times on fake preset name, want 0", dialed.Load())
+		}
+	})
 }

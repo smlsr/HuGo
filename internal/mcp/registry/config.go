@@ -306,6 +306,12 @@ func (c ServerConfig) EffectiveDomain() string {
 	if d := normalizeDomain(c.Domain); d != "" {
 		return d
 	}
+	return c.URLDomain()
+}
+
+// URLDomain returns the normalized hostname extracted from c.URL, or empty
+// when URL is unset or unparseable.
+func (c ServerConfig) URLDomain() string {
 	if strings.TrimSpace(c.URL) == "" {
 		return ""
 	}
@@ -314,6 +320,20 @@ func (c ServerConfig) EffectiveDomain() string {
 		return ""
 	}
 	return normalizeDomain(u.Hostname())
+}
+
+// CandidateDomains returns all distinct normalized target domains associated
+// with c (both explicit Domain, if set, and the parsed URL hostname, if set)
+// so integration routing policies cannot be bypassed by spoofing Domain.
+func (c ServerConfig) CandidateDomains() []string {
+	var out []string
+	if d := normalizeDomain(c.Domain); d != "" {
+		out = append(out, d)
+	}
+	if u := c.URLDomain(); u != "" && !slices.Contains(out, u) {
+		out = append(out, u)
+	}
+	return out
 }
 
 // Validate verifies all structural, transport, placement, scope, policy, and
