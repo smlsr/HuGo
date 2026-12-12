@@ -65,6 +65,7 @@ const (
 	MetricUsageStorageBytes        = "hugo.usage.storage_bytes"
 	MetricBillingBudgetEvents      = "hugo.billing.budget.events"
 	MetricBillingReconDriftBPS     = "hugo.billing.recon.drift_bps"
+	MetricInferenceStageOps        = "hugo.inference.stage.ops"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -313,6 +314,13 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "1",
 		Description: "Nightly billing reconciliation drift in basis points by resource kind.",
 		Attributes:  []string{"kind"},
+	},
+	{
+		Name:        MetricInferenceStageOps,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Short-TTL staged prompt cache operations by op (put, consume, evict, expired, miss).",
+		Attributes:  []string{"op"},
 	},
 }
 
@@ -709,7 +717,11 @@ func NewBillingReconDriftBPS(meter metric.Meter) (Int64Gauge, error) {
 	return newCatalogInt64Gauge(meter, MetricBillingReconDriftBPS)
 }
 
-// Instruments bundles all 34 typed instruments defined in
+func NewInferenceStageOps(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricInferenceStageOps)
+}
+
+// Instruments bundles all 35 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration       Float64Histogram
@@ -746,6 +758,7 @@ type Instruments struct {
 	UsageStorageBytes        Int64Counter
 	BillingBudgetEvents      Int64Counter
 	BillingReconDriftBPS     Int64Gauge
+	InferenceStageOps        Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -857,6 +870,9 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.BillingReconDriftBPS, err = NewBillingReconDriftBPS(meter); err != nil {
+		return nil, err
+	}
+	if inst.InferenceStageOps, err = NewInferenceStageOps(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

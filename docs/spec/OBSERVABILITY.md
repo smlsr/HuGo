@@ -55,20 +55,20 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.usage.storage_bytes` | counter | By | op (upload/egress), provider, hosted_by (hugo_cloud/local) | overview |
 | `hugo.billing.budget.events` | counter | 1 | event (threshold/exceeded), hard_stop (true/false) | inference dashboard |
 | `hugo.billing.recon.drift_bps` | gauge | 1 | kind (llm/computer/browser) | inference dashboard |
+| `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
 Catalog and lint enforcement (`OBS-DASH`): `internal/telemetry/catalog/catalog_test.go` parses the table above and verifies 1:1 parity (name, kind, unit, attributes, and `Metric*` constants) with `internal/telemetry/instruments.go` as well as GMP PromQL metric parity across the three Cloud Monitoring dashboards; `scripts/lint/telemetry.sh` rejects any vendor telemetry import (`statsd`, `dd-trace`, `datadog`, Prometheus client, `promhttp`, OTel Prometheus pull exporter) in Go files or `go.mod` and any `/metrics` HTTP handler registration.
 
-## Planned CR-010 instruments (`CAP-MDL-SELECTOR`, `CAP-MDL-STAGE`)
+## Planned CR-010 instruments (`CAP-MDL-SELECTOR`)
 
-Promoted into `## Instrument catalog`, `internal/telemetry/instruments.go`, and `deploy/terraform/modules/observability/dashboards.tf` (`hugo-inference`) when `CAP-MDL-SELECTOR` and `CAP-MDL-STAGE` land (kept separate from the active table above so `internal/telemetry/catalog` parity stays 1:1 with shipped code until wired):
+Promoted into `## Instrument catalog`, `internal/telemetry/instruments.go`, and `deploy/terraform/modules/observability/dashboards.tf` (`hugo-inference`) when `CAP-MDL-SELECTOR` lands (kept separate from the active table above so `internal/telemetry/catalog` parity stays 1:1 with shipped code until wired):
 
 | Name | Kind | Unit | Attributes (allowed values) | Feeds |
 | --- | --- | --- | --- | --- |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
-| `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 
 ## CR-012 usage & billing telemetry (`CAP-BIL-METER`, `INFER-CREDITS`)
 
@@ -106,3 +106,4 @@ Implemented in `deploy/terraform/modules/observability/` (`INF-TF-OTEL`, wired i
 - Browser live-view screencast & takeover emitter (`internal/browser/live/{screencast,takeover}.go`, `BRW-LIVE`, `CR-007`): records `hugo.browser.frames` (`Int64Counter`, unit `1`, zero datapoint attributes; resource `service.version` stamped by `internal/telemetry`) on every relayed screencast frame, emits spans (`live.screencast.start`, `live.screencast.stop`, `live.takeover.acquire`, `live.takeover.renew`, `live.takeover.handback`, `live.takeover.input`, `live.takeover.handoff`), and logs structured `brw.brw_live` records (`account_id`, `bot_id`, `run_id`, `outcome` plus safe non-secret metadata — never typed text, keystrokes, provider API keys, or signed Live View tokens).
 - SSO login wrapper emitter (`internal/auth/kit/kit.go`, `AUTH-SSOKIT-DEP`): wraps `github.com/ttec-digital-humanify/ssokit` `Start`, `Complete`, `Validate`, and `Link` with spans (`hugo.auth.start`, `hugo.auth.complete`, `hugo.auth.validate`, `hugo.auth.link`), records `hugo.auth.logins` (`Int64Counter`, unit `1`, attributes `outcome`, `idp`, zero entity IDs; resource attributes `service.name`, `service.version`, `deployment.environment` stamped by `internal/telemetry`), and logs structured `auth.auth_ssokit_dep` records (never logging tokens, secrets, or e-mail on auth refusal).
 - SSO directory emitter (`internal/auth/directory/directory.go`, `AUTH-DIRECTORY`): logs structured `auth.auth_directory` records (`account_id`, `bot_id`, `run_id`, `outcome`, plus non-PII counts/actions such as `grants_added`, `grants_removed`, `action`; never logging e-mail addresses, tokens, secrets, or raw credentials on lookup or auth refusal; no new catalog metric instruments).
+- Short-TTL staged prompt cache (`internal/inference/stage/store.go`, `CAP-MDL-STAGE`, `D-067`): records `hugo.inference.stage.ops` (`Int64Counter`, unit `1`, attribute `op` in `put|consume|evict|expired|miss`, zero entity-ID metric attributes) via `internal/telemetry` and logs structured `infer.cap_mdl_stage` records (`op`, `outcome` only — never prompt payloads, ciphertext, Redis credentials, or KMS keys).

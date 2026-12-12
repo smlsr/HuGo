@@ -9,6 +9,7 @@ import (
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
 	"github.com/hugo-ai/hugo/internal/seed"
@@ -64,4 +65,5 @@ func init() {
 	register(authzenforcer.WireApp)
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
+	register(stage.WireApp)
 }
