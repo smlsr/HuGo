@@ -7,10 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -937,11 +939,34 @@ func TestAC2_ValidationErrors422WithJSONPointer(t *testing.T) {
 	}, "/content")
 
 	assert422("approveSkillScript invalid path", http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
-		"script_path": "references/not-a-script.md", "runtime": "python3",
+		"script_path": "references/not-a-script.md", "script_sha256": strings.Repeat("a", 64), "runtime": "python3",
 	}, "/script_path")
 	assert422("approveSkillScript invalid runtime", http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
-		"script_path": "scripts/run.py", "runtime": "ruby",
+		"script_path": "scripts/run.py", "script_sha256": strings.Repeat("a", 64), "runtime": "ruby",
 	}, "/runtime")
+
+	// Defect #1 (TOCTOU prevention): script_sha256 MUST be non-empty valid hex SHA-256.
+	putScriptRec := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
+		"path": "scripts/check.py", "content": "print('checked')\n", "executable": true,
+	})
+	if putScriptRec.Code != http.StatusOK {
+		t.Fatalf("seed check.py: %d %s", putScriptRec.Code, putScriptRec.Body.String())
+	}
+	assert422("approveSkillScript omitted script_sha256", http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
+		"script_path": "scripts/check.py", "runtime": "python3",
+	}, "/script_sha256")
+	assert422("approveSkillScript blank script_sha256", http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
+		"script_path": "scripts/check.py", "script_sha256": "   ", "runtime": "python3",
+	}, "/script_sha256")
+	assert422("approveSkillScript malformed script_sha256", http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
+		"script_path": "scripts/check.py", "script_sha256": "not-a-valid-sha256", "runtime": "python3",
+	}, "/script_sha256")
+	mismatchRec := env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
+		"script_path": "scripts/check.py", "script_sha256": strings.Repeat("0", 64), "runtime": "python3",
+	})
+	if mismatchRec.Code != http.StatusConflict {
+		t.Fatalf("approveSkillScript mismatched digest = %d, want 409; body=%s", mismatchRec.Code, mismatchRec.Body.String())
+	}
 
 	// Optimistic concurrency CAS mismatch returns 409 Conflict.
 	rec = env.do(http.MethodPut, "/api/v1/skills/"+skillID, memberTok, map[string]any{
@@ -1065,14 +1090,17 @@ func TestAC5_CasbinDeny403AndCrossTenant404(t *testing.T) {
 	}
 	skillID := *decodeBody[gen.Skill](t, rec).Id
 
+	scriptBody := "print('ok')\n"
+	scriptSum := sha256.Sum256([]byte(scriptBody))
+	scriptHex := hex.EncodeToString(scriptSum[:])
 	rec = env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
-		"path": "scripts/summarize.py", "content": "print('ok')\n", "executable": true,
+		"path": "scripts/summarize.py", "content": scriptBody, "executable": true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("seed script file: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
-		"script_path": "scripts/summarize.py", "runtime": "python3",
+		"script_path": "scripts/summarize.py", "script_sha256": scriptHex, "runtime": "python3",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("seed script approval: %d %s", rec.Code, rec.Body.String())
@@ -1207,12 +1235,18 @@ func TestAC6_VerifyTokenFlowOfflineQueueAndForward503(t *testing.T) {
 	skillID := *decodeBody[gen.Skill](t, rec1).Id
 
 	// Trigger additional config writes to verify offline command queueing.
+	runPy := "print('run')\n"
+	runSum := sha256.Sum256([]byte(runPy))
+	runHex := hex.EncodeToString(runSum[:])
 	_ = env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
-		"path": "scripts/run.py", "content": "print('run')\n", "executable": true,
+		"path": "scripts/run.py", "content": runPy, "executable": true,
 	})
 	apRec := env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", ownerTok, map[string]any{
-		"script_path": "scripts/run.py", "runtime": "python3",
+		"script_path": "scripts/run.py", "script_sha256": runHex, "runtime": "python3",
 	})
+	if apRec.Code != http.StatusOK {
+		t.Fatalf("approveSkillScript = %d, want 200; body=%s", apRec.Code, apRec.Body.String())
+	}
 	apID := *decodeBody[gen.SkillScriptApproval](t, apRec).Id
 	_ = env.do(http.MethodDelete, "/api/v1/skills/"+skillID+"/scripts/approvals/"+apID, ownerTok, nil)
 	_ = env.do(http.MethodPut, "/api/v1/bots/"+acmeAtlasBotID+"/skills/"+skillID, ownerTok, nil)
@@ -1462,5 +1496,574 @@ func TestAC7_LocalHandlerBotAppliersAndWireCloud(t *testing.T) {
 	cloudApp.Router.ServeHTTP(planRec, planReq)
 	if planRec.Code != http.StatusNotImplemented {
 		t.Fatalf("WireCloud GET /api/v1/computers = %d, want 501; body=%s", planRec.Code, planRec.Body.String())
+	}
+}
+
+// TestAC1_BotSkillCursorPaginationDifferentNameAndIDOrder verifies cursor
+// pagination on GET /api/v1/skills?bot_id=... when ULID ID order differs from
+// alphabetical skill name order across both bot-owned and grant-attached skills.
+func TestAC1_BotSkillCursorPaginationDifferentNameAndIDOrder(t *testing.T) {
+	env := setupTestEnv(t, false)
+	ownerTok := env.token("owner@acme.test", "acme")
+
+	skillMDWithName := func(name string) string {
+		return fmt.Sprintf("---\nname: %s\ndescription: Skill %s\n---\n\n## Inputs\nNone.\n\n## Steps\n1. Run.\n\n## How to check\nDone.\n\n## Return\nOK.\n\n## If something fails\nStop.\n", name, name)
+	}
+
+	// Create 4 skills in creation order (strictly increasing ULIDs) whose
+	// alphabetical names are deliberately out of ULID order:
+	//   zulu-triage (bot-owned) < alpha-audit (grant-attached) < mike-sync (bot-owned) < bravo-check (grant-attached).
+	specs := []struct {
+		name     string
+		botOwned bool
+	}{
+		{"zulu-triage", true},
+		{"alpha-audit", false},
+		{"mike-sync", true},
+		{"bravo-check", false},
+	}
+
+	wantIDs := make([]string, 0, len(specs))
+	for _, sp := range specs {
+		body := map[string]any{
+			"source":   "authored",
+			"skill_md": skillMDWithName(sp.name),
+		}
+		if sp.botOwned {
+			body["bot_id"] = acmeAtlasBotID
+		}
+		rec := env.do(http.MethodPost, "/api/v1/skills", ownerTok, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create %s: %d %s", sp.name, rec.Code, rec.Body.String())
+		}
+		id := *decodeBody[gen.Skill](t, rec).Id
+		if !sp.botOwned {
+			att := env.do(http.MethodPut, "/api/v1/bots/"+acmeAtlasBotID+"/skills/"+id, ownerTok, nil)
+			if att.Code != http.StatusOK {
+				t.Fatalf("attach %s: %d %s", sp.name, att.Code, att.Body.String())
+			}
+		}
+		wantIDs = append(wantIDs, id)
+	}
+
+	for _, pageSize := range []int{1, 2} {
+		var gotIDs []string
+		seen := make(map[string]bool)
+		cursor := ""
+		for page := 0; page < 10; page++ {
+			target := fmt.Sprintf("/api/v1/skills?bot_id=%s&limit=%d", acmeAtlasBotID, pageSize)
+			if cursor != "" {
+				target += "&cursor=" + url.QueryEscape(cursor)
+			}
+			rec := env.do(http.MethodGet, target, ownerTok, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("limit=%d page=%d status=%d body=%s", pageSize, page, rec.Code, rec.Body.String())
+			}
+			resp := decodeBody[struct {
+				Items      []gen.Skill `json:"items"`
+				NextCursor *string     `json:"next_cursor"`
+			}](t, rec)
+			for _, item := range resp.Items {
+				id := *item.Id
+				if seen[id] {
+					t.Fatalf("limit=%d duplicate skill id %s returned across cursor pages", pageSize, id)
+				}
+				seen[id] = true
+				gotIDs = append(gotIDs, id)
+			}
+			if resp.NextCursor == nil || *resp.NextCursor == "" {
+				break
+			}
+			cursor = *resp.NextCursor
+		}
+		if len(gotIDs) != len(wantIDs) {
+			t.Fatalf("limit=%d paged %d skills (%v), want %d (%v)", pageSize, len(gotIDs), gotIDs, len(wantIDs), wantIDs)
+		}
+		for i := 1; i < len(gotIDs); i++ {
+			if !(gotIDs[i-1] < gotIDs[i]) {
+				t.Fatalf("limit=%d results not in ascending ID order: %v", pageSize, gotIDs)
+			}
+		}
+		for _, wantID := range wantIDs {
+			if !seen[wantID] {
+				t.Fatalf("limit=%d skipped skill %s (got %v)", pageSize, wantID, gotIDs)
+			}
+		}
+	}
+}
+
+// TestAC1_ConcurrentBundleUpdatesNeverLoseWrites verifies that omitting
+// base_revision on PutSkillFile, DeleteSkillFile, metadata-only PutSkill, and
+// bot-side file appliers never silently clobbers concurrent bundle edits.
+func TestAC1_ConcurrentBundleUpdatesNeverLoseWrites(t *testing.T) {
+	env := setupTestEnv(t, false)
+	ownerTok := env.token("owner@acme.test", "acme")
+	memberTok := env.token("member@acme.test", "acme")
+
+	// Seed a skill with an initial reference file.
+	rec := env.do(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"bot_id":   acmeAtlasBotID,
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create skill: %d %s", rec.Code, rec.Body.String())
+	}
+	skillID := *decodeBody[gen.Skill](t, rec).Id
+
+	// 1. Repeated concurrent PutSkillFile pairs omitting base_revision must
+	// never lose a write: whenever both succeed (200), both files must exist in
+	// the latest revision; otherwise the losing concurrent write gets 409 Conflict
+	// while the winning file remains intact.
+	var sawConflict int
+	for round := 0; round < 10; round++ {
+		pathA := fmt.Sprintf("references/a-%02d.md", round)
+		pathB := fmt.Sprintf("references/b-%02d.md", round)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var codeA, codeB int
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
+				"path": pathA, "content": fmt.Sprintf("content A %d\n", round),
+			})
+			codeA = r.Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", memberTok, map[string]any{
+				"path": pathB, "content": fmt.Sprintf("content B %d\n", round),
+			})
+			codeB = r.Code
+		}()
+		close(start)
+		wg.Wait()
+
+		if codeA != http.StatusOK && codeA != http.StatusConflict {
+			t.Fatalf("round %d: pathA unexpected status %d", round, codeA)
+		}
+		if codeB != http.StatusOK && codeB != http.StatusConflict {
+			t.Fatalf("round %d: pathB unexpected status %d", round, codeB)
+		}
+		if codeA != http.StatusOK && codeB != http.StatusOK {
+			t.Fatalf("round %d: neither concurrent write succeeded (codeA=%d, codeB=%d)", round, codeA, codeB)
+		}
+		if codeA == http.StatusConflict || codeB == http.StatusConflict {
+			sawConflict++
+		}
+
+		// List files at latest revision and verify EVERY 200-returning write survived!
+		listRec := env.do(http.MethodGet, "/api/v1/skills/"+skillID+"/files?limit=100", ownerTok, nil)
+		if listRec.Code != http.StatusOK {
+			t.Fatalf("round %d: list files = %d %s", round, listRec.Code, listRec.Body.String())
+		}
+		filesResp := decodeBody[struct {
+			Items []gen.SkillFile `json:"items"`
+		}](t, listRec)
+		present := make(map[string]bool, len(filesResp.Items))
+		for _, f := range filesResp.Items {
+			present[*f.Path] = true
+		}
+		if codeA == http.StatusOK && !present[pathA] {
+			t.Fatalf("round %d: LOST WRITE! %s returned 200 but vanished after concurrent update (codeB=%d, files=%v)", round, pathA, codeB, present)
+		}
+		if codeB == http.StatusOK && !present[pathB] {
+			t.Fatalf("round %d: LOST WRITE! %s returned 200 but vanished after concurrent update (codeA=%d, files=%v)", round, pathB, codeA, present)
+		}
+	}
+	_ = sawConflict
+
+	// 2. Concurrent metadata-only PutSkill (omitting base_revision) vs PutSkillFile
+	// must NEVER lose the file write.
+	for round := 0; round < 6; round++ {
+		pathM := fmt.Sprintf("references/meta-race-%02d.md", round)
+		enabledVal := round%2 == 0
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var codeFile, codeMeta int
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
+				"path": pathM, "content": "must not be clobbered\n",
+			})
+			codeFile = r.Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodPut, "/api/v1/skills/"+skillID, memberTok, map[string]any{
+				"enabled": enabledVal,
+			})
+			codeMeta = r.Code
+		}()
+		close(start)
+		wg.Wait()
+
+		if codeFile != http.StatusOK && codeFile != http.StatusConflict {
+			t.Fatalf("meta-race %d: file put status=%d", round, codeFile)
+		}
+		if codeMeta != http.StatusOK && codeMeta != http.StatusConflict {
+			t.Fatalf("meta-race %d: metadata put status=%d", round, codeMeta)
+		}
+		if codeFile == http.StatusOK {
+			getRec := env.do(http.MethodGet, "/api/v1/skills/"+skillID+"/files/content?path="+url.QueryEscape(pathM), ownerTok, nil)
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("meta-race %d: LOST WRITE! %s returned 200 then metadata-only PutSkill (%d) erased it (GET=%d)", round, pathM, codeMeta, getRec.Code)
+			}
+		}
+	}
+
+	// 2b. Concurrent DeleteSkillFile (omitting base_revision) vs PutSkillFile
+	// must NEVER lose a newly added file.
+	for round := 0; round < 6; round++ {
+		delTarget := fmt.Sprintf("references/del-seed-%02d.md", round)
+		addTarget := fmt.Sprintf("references/del-race-add-%02d.md", round)
+		seedRec := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, map[string]any{
+			"path": delTarget, "content": "seed to delete\n",
+		})
+		if seedRec.Code != http.StatusOK {
+			t.Fatalf("del-race %d: seed %s = %d", round, delTarget, seedRec.Code)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var codeDel, codeAdd int
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodDelete, "/api/v1/skills/"+skillID+"/files/content?path="+url.QueryEscape(delTarget), ownerTok, nil)
+			codeDel = r.Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			r := env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", memberTok, map[string]any{
+				"path": addTarget, "content": "concurrently added\n",
+			})
+			codeAdd = r.Code
+		}()
+		close(start)
+		wg.Wait()
+
+		if codeDel != http.StatusOK && codeDel != http.StatusConflict {
+			t.Fatalf("del-race %d: delete status=%d", round, codeDel)
+		}
+		if codeAdd != http.StatusOK && codeAdd != http.StatusConflict {
+			t.Fatalf("del-race %d: add status=%d", round, codeAdd)
+		}
+		if codeAdd == http.StatusOK {
+			getRec := env.do(http.MethodGet, "/api/v1/skills/"+skillID+"/files/content?path="+url.QueryEscape(addTarget), ownerTok, nil)
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("del-race %d: LOST WRITE! %s returned 200 then DeleteSkillFile (%d) erased it (GET=%d)", round, addTarget, codeDel, getRec.Code)
+			}
+		}
+	}
+
+	// 3. Concurrent bot-side file appliers retry CAS cleanly so BOTH commands succeed
+	// and BOTH files exist in the final bundle without losing writes.
+	appliers := fakes.NewMemoryAppliers()
+	if err := skillsapi.RegisterAppliers(appliers, env.handler); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+	ctx := ports.WithAccount(context.Background(), acmeAccountID)
+	payload1, _ := json.Marshal(skillsapi.FilePutCommandPayload{
+		SkillID:    skillID,
+		Path:       "references/cmd-race-1.md",
+		ContentB64: base64.StdEncoding.EncodeToString([]byte("cmd 1\n")),
+		Author:     acmeOwnerID,
+	})
+	payload2, _ := json.Marshal(skillsapi.FilePutCommandPayload{
+		SkillID:    skillID,
+		Path:       "references/cmd-race-2.md",
+		ContentB64: base64.StdEncoding.EncodeToString([]byte("cmd 2\n")),
+		Author:     acmeOwnerID,
+	})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var res1, res2 ports.CommandResult
+	var err1, err2 error
+	go func() {
+		defer wg.Done()
+		<-start
+		res1, err1 = appliers.Apply(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 101, AccountID: acmeAccountID,
+			Type: skillsapi.CmdSkillFilePut, Payload: payload1,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		res2, err2 = appliers.Apply(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 102, AccountID: acmeAccountID,
+			Type: skillsapi.CmdSkillFilePut, Payload: payload2,
+		})
+	}()
+	close(start)
+	wg.Wait()
+
+	if err1 != nil || res1.Rejected {
+		t.Fatalf("concurrent applier 1 failed: res=%+v err=%v", res1, err1)
+	}
+	if err2 != nil || res2.Rejected {
+		t.Fatalf("concurrent applier 2 failed: res=%+v err=%v", res2, err2)
+	}
+	for _, p := range []string{"references/cmd-race-1.md", "references/cmd-race-2.md"} {
+		getRec := env.do(http.MethodGet, "/api/v1/skills/"+skillID+"/files/content?path="+url.QueryEscape(p), ownerTok, nil)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("concurrent applier lost file %s: status=%d body=%s", p, getRec.Code, getRec.Body.String())
+		}
+	}
+}
+
+// TestAC7_WireCloudDefaultSQLDeviceResolver verifies that WireCloud wires a
+// default tenant-scoped SQL DeviceResolver resolving botID -> bots.computer_id
+// -> computers.device_id -> active devices, falling back to active bot_leases,
+// fanning out account-scoped commands across active account devices, and NEVER
+// passing synthetic "account:..." or raw botID strings to Commands.Enqueue.
+func TestAC7_WireCloudDefaultSQLDeviceResolver(t *testing.T) {
+	env := setupTestEnv(t, false)
+	ctx := context.Background()
+	now := env.clock.Now().UTC()
+
+	const (
+		acmeDev1      = "01J0000000000000000000D0V1"
+		acmeDev2      = "01J0000000000000000000D0V2"
+		acmeDevRev    = "01J0000000000000000000D0VR"
+		globexDev1    = "01J0000000000000000000D0VG"
+		acmeComp1     = "01J0000000000000000000C0P1"
+		acmeBotNoComp = "01J0000000000000000000B0T3"
+		acmeBotLeased = "01J0000000000000000000B0T4"
+	)
+
+	// Seed real devices, computers, bot links, and bot_leases in core.DB().
+	db := env.core.DB()
+	revokedAt := now.Add(-time.Hour)
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{acmeDev1, acmeAccountID, "acme-box-1", "companion", []byte("pk1"), now, nil, now},
+		},
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{acmeDev2, acmeAccountID, "acme-host-2", "host", []byte("pk2"), now.Add(-time.Minute), nil, now},
+		},
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{acmeDevRev, acmeAccountID, "acme-revoked", "host", []byte("pk3"), now, &revokedAt, now},
+		},
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{globexDev1, globexAccountID, "globex-box-1", "companion", []byte("pkg"), now, nil, now},
+		},
+		{
+			`INSERT INTO computers (id, account_id, name, provider, size, state, role, always_on, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{acmeComp1, acmeAccountID, "atlas-comp", "docker", "small", "running", "primary", true, acmeDev1, now},
+		},
+		{
+			`UPDATE bots SET computer_id = ? WHERE id = ? AND account_id = ?`,
+			[]any{acmeComp1, acmeAtlasBotID, acmeAccountID},
+		},
+	} {
+		if err := db.Exec(stmt.sql, stmt.args...).Error; err != nil {
+			t.Fatalf("seed SQL (%s): %v", stmt.sql, err)
+		}
+	}
+
+	// Seed a bot without a computer and a bot backed by an active writer lease.
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	for _, b := range []bots.Bot{
+		{
+			ID: acmeBotNoComp, AccountID: acmeAccountID, Name: "Unassigned Bot",
+			Instructions: "No computer.", Models: bots.JSON(`{}`),
+			Placement: "local", ApprovalMode: "supervised", MemoryOn: true, Version: 1, CreatedAt: now,
+		},
+		{
+			ID: acmeBotLeased, AccountID: acmeAccountID, Name: "Leased Bot",
+			Instructions: "Active lease.", Models: bots.JSON(`{}`),
+			Placement: "local", ApprovalMode: "supervised", MemoryOn: true, Version: 1, CreatedAt: now,
+		},
+	} {
+		if err := env.botsStore.Bots().Put(acmeCtx, b); err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+	if err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS bot_leases (
+			bot_id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			fence INTEGER NOT NULL,
+			expires_at DATETIME NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create bot_leases table: %v", err)
+	}
+	if err := db.Exec(
+		`INSERT INTO bot_leases (bot_id, account_id, device_id, fence, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		acmeBotLeased, acmeAccountID, acmeDev2, int64(1), now.Add(time.Hour),
+	).Error; err != nil {
+		t.Fatalf("seed bot_lease: %v", err)
+	}
+
+	wireCommands := fakes.NewMemoryCommands(env.clock)
+	wireForwarder := &fakeForwarder{}
+
+	cloudApp, err := app.New(ctx, app.Config{
+		Role: app.RoleAPI,
+		Env:  "ci",
+	},
+		app.WithSecrets(fakes.NewMemorySecrets(map[string]string{
+			"env:SESSION_SIGNING_KEY": testSigningKey,
+		})),
+		app.WithClock(env.clock),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Commands = wireCommands
+				a.Forwarder = wireForwarder
+				a.Repos.Register("core.store", env.core)
+				a.Repos.Register("skills", env.mcpStore.Skills())
+				a.Repos.Register("skill_revisions", env.mcpStore.SkillRevisions())
+				a.Repos.Register(capabilities.RepoNameSkillFiles, env.capStore.SkillFiles())
+				a.Repos.Register(capabilities.RepoNameSkillScriptApprovals, env.capStore.SkillScriptApprovals())
+			},
+			enforcer.WireApp,
+			skillsapi.WireCloud,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New with WireCloud: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	doApp := func(method, target, tok string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, target, rdr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	ownerTok := env.token("owner@acme.test", "acme")
+
+	// 1. Bot-scoped skill for Atlas resolves bots.computer_id -> computers.device_id -> acmeDev1
+	// for BOTH sync command queueing and live testSkill forwarding!
+	createRec := doApp(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"bot_id":   acmeAtlasBotID,
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create Atlas skill = %d, want 200; body=%s", createRec.Code, createRec.Body.String())
+	}
+	atlasSkillID := *decodeBody[gen.Skill](t, createRec).Id
+
+	if got := wireCommands.List(acmeAccountID, acmeDev1); len(got) != 1 || got[0].Type != skillsapi.CmdSkillCreate {
+		t.Fatalf("expected 1 skill.create on %s, got %+v", acmeDev1, got)
+	}
+	if bogus := wireCommands.List(acmeAccountID, acmeAtlasBotID); len(bogus) != 0 {
+		t.Fatalf("MUST NOT enqueue using raw botID as deviceID: %+v", bogus)
+	}
+
+	liveRec := doApp(http.MethodPost, "/api/v1/skills/"+atlasSkillID+"/test", ownerTok, map[string]any{
+		"mode": "live",
+	})
+	if liveRec.Code != http.StatusOK {
+		t.Fatalf("live testSkill via WireCloud SQL DeviceResolver = %d, want 200; body=%s", liveRec.Code, liveRec.Body.String())
+	}
+	if wireForwarder.calls != 1 || wireForwarder.lastDev != acmeDev1 {
+		t.Fatalf("forwarder got calls=%d dev=%q, want 1 %s", wireForwarder.calls, wireForwarder.lastDev, acmeDev1)
+	}
+
+	// 2. Cross-tenant explicit device_id is refused (503 bot_offline), never forwarded to Globex.
+	crossDevRec := doApp(http.MethodPost, "/api/v1/skills/"+atlasSkillID+"/test", ownerTok, map[string]any{
+		"mode":      "live",
+		"device_id": globexDev1,
+	})
+	if crossDevRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cross-tenant explicit device_id status = %d, want 503; body=%s", crossDevRec.Code, crossDevRec.Body.String())
+	}
+	if wireForwarder.calls != 1 {
+		t.Fatalf("cross-tenant explicit device_id MUST NOT forward: calls=%d", wireForwarder.calls)
+	}
+
+	// 3. Bot backed by active bot_leases resolves leased device acmeDev2.
+	leasedRec := doApp(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"bot_id":   acmeBotLeased,
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if leasedRec.Code != http.StatusOK {
+		t.Fatalf("create leased-bot skill = %d, want 200; body=%s", leasedRec.Code, leasedRec.Body.String())
+	}
+	if got := wireCommands.List(acmeAccountID, acmeDev2); len(got) != 1 || got[0].Type != skillsapi.CmdSkillCreate {
+		t.Fatalf("expected 1 skill.create on leased device %s, got %+v", acmeDev2, got)
+	}
+
+	// 4. Bot with NO computer and NO active lease enqueues ZERO commands (never raw botID)
+	// and returns 503 bot_offline on live testSkill.
+	unassignedRec := doApp(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"bot_id":   acmeBotNoComp,
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if unassignedRec.Code != http.StatusOK {
+		t.Fatalf("create unassigned-bot skill = %d, want 200; body=%s", unassignedRec.Code, unassignedRec.Body.String())
+	}
+	unassignedSkillID := *decodeBody[gen.Skill](t, unassignedRec).Id
+	if bogus := wireCommands.List(acmeAccountID, acmeBotNoComp); len(bogus) != 0 {
+		t.Fatalf("unassigned bot MUST NOT enqueue using raw botID: %+v", bogus)
+	}
+	offlineRec := doApp(http.MethodPost, "/api/v1/skills/"+unassignedSkillID+"/test", ownerTok, map[string]any{
+		"mode": "live",
+	})
+	if offlineRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unassigned bot live testSkill = %d, want 503; body=%s", offlineRec.Code, offlineRec.Body.String())
+	}
+
+	// 5. Account-scoped skill fans out to ALL active non-revoked Acme devices
+	// (acmeDev1 + acmeDev2), skips revoked acmeDevRev and cross-tenant globexDev1,
+	// and NEVER enqueues to synthetic "account:...".
+	acctSkillRec := doApp(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if acctSkillRec.Code != http.StatusOK {
+		t.Fatalf("create account-scoped skill = %d, want 200; body=%s", acctSkillRec.Code, acctSkillRec.Body.String())
+	}
+	if got := wireCommands.List(acmeAccountID, acmeDev1); len(got) != 2 {
+		t.Fatalf("expected 2 commands on %s (bot + account skill), got %d", acmeDev1, len(got))
+	}
+	if got := wireCommands.List(acmeAccountID, acmeDev2); len(got) != 2 {
+		t.Fatalf("expected 2 commands on %s (leased bot + account skill), got %d", acmeDev2, len(got))
+	}
+	if rev := wireCommands.List(acmeAccountID, acmeDevRev); len(rev) != 0 {
+		t.Fatalf("MUST NOT enqueue to revoked device %s: %+v", acmeDevRev, rev)
+	}
+	if synth := wireCommands.List(acmeAccountID, "account:"+acmeAccountID); len(synth) != 0 {
+		t.Fatalf("MUST NOT enqueue to synthetic account:<id> device: %+v", synth)
+	}
+	if glob := wireCommands.List(globexAccountID, globexDev1); len(glob) != 0 {
+		t.Fatalf("MUST NOT enqueue across tenants to %s: %+v", globexDev1, glob)
 	}
 }

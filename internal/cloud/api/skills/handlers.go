@@ -44,6 +44,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"gorm.io/gorm"
 )
 
 const (
@@ -71,12 +72,230 @@ type DeviceResolver interface {
 	ResolveDeviceID(ctx context.Context, accountID, botID string) (string, error)
 }
 
+// MultiDeviceResolver optionally resolves all active target device IDs for an
+// account-scoped or bot-scoped sync command fan-out.
+type MultiDeviceResolver interface {
+	ResolveDeviceIDs(ctx context.Context, accountID, botID string) ([]string, error)
+}
+
+// DeviceVerifier optionally validates that an explicitly provided device_id
+// belongs to accountID and has not been revoked.
+type DeviceVerifier interface {
+	VerifyDeviceID(ctx context.Context, accountID, deviceID string) bool
+}
+
 // DeviceResolverFunc adapts a function to DeviceResolver.
 type DeviceResolverFunc func(ctx context.Context, accountID, botID string) (string, error)
 
 // ResolveDeviceID implements DeviceResolver.
 func (f DeviceResolverFunc) ResolveDeviceID(ctx context.Context, accountID, botID string) (string, error) {
 	return f(ctx, accountID, botID)
+}
+
+type sqlDeviceResolver struct {
+	db    *gorm.DB
+	clock ports.Clock
+}
+
+// NewSQLDeviceResolver builds a tenant-scoped GORM/SQL DeviceResolver that
+// resolves botID -> bots.computer_id -> computers.device_id (verified active in
+// devices), falls back to active bot_leases, and lists active non-revoked
+// account devices for account-scoped mutations.
+func NewSQLDeviceResolver(db *gorm.DB, clock ports.Clock) DeviceResolver {
+	if db == nil {
+		return nil
+	}
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	return &sqlDeviceResolver{db: db, clock: clock}
+}
+
+func (r *sqlDeviceResolver) withTenantDB(ctx context.Context, accountID string, fn func(tx *gorm.DB) error) error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector != nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+}
+
+func (r *sqlDeviceResolver) ResolveDeviceID(ctx context.Context, accountID, botID string) (string, error) {
+	acct := strings.TrimSpace(accountID)
+	bot := strings.TrimSpace(botID)
+	if acct == "" || r == nil || r.db == nil {
+		return "", nil
+	}
+
+	if bot != "" {
+		// Primary path: bots.computer_id -> computers.device_id -> active devices row.
+		var devID string
+		_ = r.withTenantDB(ctx, acct, func(tx *gorm.DB) error {
+			var row struct {
+				DeviceID string `gorm:"column:device_id"`
+			}
+			if err := tx.Raw(
+				`SELECT d.id AS device_id
+				   FROM bots b
+				   INNER JOIN computers c
+				           ON c.id = b.computer_id
+				          AND c.account_id = b.account_id
+				   INNER JOIN devices d
+				           ON d.id = c.device_id
+				          AND d.account_id = b.account_id
+				  WHERE b.id = ?
+				    AND b.account_id = ?
+				    AND b.deleted_at IS NULL
+				    AND c.device_id IS NOT NULL
+				    AND d.revoked_at IS NULL
+				  LIMIT 1`,
+				bot, acct,
+			).Scan(&row).Error; err == nil {
+				devID = strings.TrimSpace(row.DeviceID)
+			}
+			return nil
+		})
+		if devID != "" {
+			return devID, nil
+		}
+
+		// Fallback path (separate tenant transaction so any SQL error in either
+		// query cannot poison a PostgreSQL transaction): active writer lease
+		// for this bot on a non-revoked device.
+		now := r.clock.Now().UTC()
+		_ = r.withTenantDB(ctx, acct, func(tx *gorm.DB) error {
+			var leaseRow struct {
+				DeviceID string `gorm:"column:device_id"`
+			}
+			if err := tx.Raw(
+				`SELECT d.id AS device_id
+				   FROM bot_leases bl
+				   INNER JOIN devices d
+				           ON d.id = bl.device_id
+				          AND d.account_id = bl.account_id
+				  WHERE bl.bot_id = ?
+				    AND bl.account_id = ?
+				    AND bl.expires_at > ?
+				    AND d.revoked_at IS NULL
+				  LIMIT 1`,
+				bot, acct, now,
+			).Scan(&leaseRow).Error; err == nil {
+				devID = strings.TrimSpace(leaseRow.DeviceID)
+			}
+			return nil
+		})
+		return devID, nil
+	}
+
+	// Account-scoped lookup: most recently seen active non-revoked device in account.
+	var devID string
+	err := r.withTenantDB(ctx, acct, func(tx *gorm.DB) error {
+		var acctRow struct {
+			DeviceID string `gorm:"column:device_id"`
+		}
+		if err := tx.Raw(
+			`SELECT id AS device_id
+			   FROM devices
+			  WHERE account_id = ?
+			    AND revoked_at IS NULL
+			  ORDER BY last_seen_at DESC, id ASC
+			  LIMIT 1`,
+			acct,
+		).Scan(&acctRow).Error; err == nil {
+			devID = strings.TrimSpace(acctRow.DeviceID)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return devID, nil
+}
+
+func (r *sqlDeviceResolver) ResolveDeviceIDs(ctx context.Context, accountID, botID string) ([]string, error) {
+	acct := strings.TrimSpace(accountID)
+	bot := strings.TrimSpace(botID)
+	if acct == "" || r == nil || r.db == nil {
+		return nil, nil
+	}
+
+	if bot != "" {
+		devID, err := r.ResolveDeviceID(ctx, acct, bot)
+		if err != nil || devID == "" {
+			return nil, err
+		}
+		return []string{devID}, nil
+	}
+
+	var out []string
+	err := r.withTenantDB(ctx, acct, func(tx *gorm.DB) error {
+		var rows []struct {
+			DeviceID string `gorm:"column:device_id"`
+		}
+		qErr := tx.Raw(
+			`SELECT id AS device_id
+			   FROM devices
+			  WHERE account_id = ?
+			    AND revoked_at IS NULL
+			  ORDER BY last_seen_at DESC, id ASC`,
+			acct,
+		).Scan(&rows).Error
+		if qErr != nil {
+			return nil
+		}
+		seen := make(map[string]struct{}, len(rows))
+		for _, row := range rows {
+			id := strings.TrimSpace(row.DeviceID)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *sqlDeviceResolver) VerifyDeviceID(ctx context.Context, accountID, deviceID string) bool {
+	acct := strings.TrimSpace(accountID)
+	dev := strings.TrimSpace(deviceID)
+	if acct == "" || dev == "" || r == nil || r.db == nil {
+		return false
+	}
+	var matched bool
+	_ = r.withTenantDB(ctx, acct, func(tx *gorm.DB) error {
+		var row struct {
+			DeviceID string `gorm:"column:device_id"`
+		}
+		if err := tx.Raw(
+			`SELECT id AS device_id
+			   FROM devices
+			  WHERE id = ?
+			    AND account_id = ?
+			    AND revoked_at IS NULL
+			  LIMIT 1`,
+			dev, acct,
+		).Scan(&row).Error; err == nil && strings.TrimSpace(row.DeviceID) != "" {
+			matched = true
+		}
+		return nil
+	})
+	return matched
 }
 
 // Config configures the skills API Handler.
@@ -466,25 +685,33 @@ func WireCloud(a *app.App) {
 		grantsRepo, _ = raw.(ports.Repo[bots.BotGrant])
 	}
 
-	// Reuse the shared core GORM connection for bots / bot_grants when
-	// bots store has not yet registered itself on a.Repos.
-	if botsRepo == nil || grantsRepo == nil {
-		if rawCore, exists := a.Repos.Lookup("core.store"); exists {
-			if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
-				dialect := bots.DialectPostgres
-				if cs.Dialect() == corestore.DialectSQLite {
-					dialect = bots.DialectSQLite
-				}
-				if bs, err := bots.New(cs.DB(), dialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger)); err == nil {
-					if botsRepo == nil {
-						botsRepo = bs.Bots()
-					}
-					if grantsRepo == nil {
-						grantsRepo = bs.BotGrants()
-					}
-				}
+	// Reuse the shared core GORM connection for bots / bot_grants and
+	// tenant-scoped SQL device resolution (bots -> computers -> devices).
+	var coreDB *gorm.DB
+	var coreDialect bots.Dialect
+	if rawCore, exists := a.Repos.Lookup("core.store"); exists {
+		if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+			coreDB = cs.DB()
+			coreDialect = bots.DialectPostgres
+			if cs.Dialect() == corestore.DialectSQLite {
+				coreDialect = bots.DialectSQLite
 			}
 		}
+	}
+	if coreDB != nil && (botsRepo == nil || grantsRepo == nil) {
+		if bs, err := bots.New(coreDB, coreDialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger)); err == nil {
+			if botsRepo == nil {
+				botsRepo = bs.Bots()
+			}
+			if grantsRepo == nil {
+				grantsRepo = bs.BotGrants()
+			}
+		}
+	}
+
+	var deviceResolver DeviceResolver
+	if coreDB != nil {
+		deviceResolver = NewSQLDeviceResolver(coreDB, a.Clock)
 	}
 
 	blobsStore := a.Blobs
@@ -511,6 +738,7 @@ func WireCloud(a *app.App) {
 		Bots:            botsRepo,
 		Commands:        a.Commands,
 		Forwarder:       a.Forwarder,
+		DeviceResolver:  deviceResolver,
 		Idempotency:     a.Repos.Idempotency,
 		Tx:              sharedTx,
 		Clock:           a.Clock,
@@ -911,6 +1139,11 @@ func (h *Handler) PutSkill(w http.ResponseWriter, r *http.Request, skillId strin
 	baseRev := 0
 	if req.BaseRevision != nil {
 		baseRev = *req.BaseRevision
+	}
+	// Protect read-modify-write metadata-only updates (which replay the loaded
+	// bundle snapshot) against silently clobbering concurrent file edits.
+	if !hasContentUpdate && baseRev == 0 {
+		baseRev = existing.Revision
 	}
 
 	saved, err := h.store.Update(ctx, skillstore.UpdateRequest{
@@ -1532,15 +1765,21 @@ func (h *Handler) ApproveSkillScript(w http.ResponseWriter, r *http.Request, ski
 		return
 	}
 
-	scriptPath, err := skillfiles.ValidatePath(strings.TrimSpace(derefString(req.ScriptPath)))
+	scriptPath, err := skillfiles.ValidatePath(strings.TrimSpace(req.ScriptPath))
 	if err != nil || !strings.HasPrefix(scriptPath, "scripts/") {
 		h.writeValidation(w, r, caller.accountID, botID, "/script_path", "script_path must be a valid relative path under scripts/")
 		return
 	}
 
-	rt := ports.SkillScriptRuntime(strings.ToLower(strings.TrimSpace(derefString(req.Runtime))))
+	rt := ports.SkillScriptRuntime(strings.ToLower(strings.TrimSpace(req.Runtime)))
 	if !rt.Valid() {
 		h.writeValidation(w, r, caller.accountID, botID, "/runtime", "runtime must be one of python3 or bash")
+		return
+	}
+
+	pinnedSHA := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.ScriptSha256), "sha256:"))
+	if pinnedSHA == "" || !ports.IsValidSHA256(pinnedSHA) {
+		h.writeValidation(w, r, caller.accountID, botID, "/script_sha256", "script_sha256 is required and must be a 64-character lowercase hex SHA-256 digest")
 		return
 	}
 
@@ -1561,17 +1800,10 @@ func (h *Handler) ApproveSkillScript(w http.ResponseWriter, r *http.Request, ski
 	}
 
 	actualSHA := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(fc.Meta.SHA256), "sha256:"))
-	if req.ScriptSha256 != nil && strings.TrimSpace(*req.ScriptSha256) != "" {
-		pinnedSHA := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(*req.ScriptSha256), "sha256:"))
-		if !ports.IsValidSHA256(pinnedSHA) {
-			h.writeValidation(w, r, caller.accountID, botID, "/script_sha256", "script_sha256 must be a 64-character lowercase hex SHA-256 digest")
-			return
-		}
-		if pinnedSHA != actualSHA {
-			h.logOp(ctx, caller.accountID, botID, "conflict")
-			httpx.FromError(w, r, fmt.Errorf("%w: script_sha256 %s does not match current script digest %s", ports.ErrConflict, pinnedSHA, actualSHA))
-			return
-		}
+	if pinnedSHA != actualSHA {
+		h.logOp(ctx, caller.accountID, botID, "conflict")
+		httpx.FromError(w, r, fmt.Errorf("%w: script_sha256 %s does not match current script digest %s", ports.ErrConflict, pinnedSHA, actualSHA))
+		return
 	}
 
 	now := h.clock.Now().UTC()
@@ -1900,9 +2132,6 @@ func (h *Handler) listSkillsForBot(ctx context.Context, botID string, params gen
 		out = append(out, sk)
 	}
 	slices.SortFunc(out, func(a, b mcpskills.Skill) int {
-		if c := strings.Compare(a.Name, b.Name); c != 0 {
-			return c
-		}
 		return strings.Compare(a.ID, b.ID)
 	})
 	return out, nil
@@ -1923,9 +2152,22 @@ func (h *Handler) writeSkillList(w http.ResponseWriter, r *http.Request, items [
 }
 
 func (h *Handler) loadBundleInputFiles(ctx context.Context, sk mcpskills.Skill) ([]loader.InputFile, error) {
+	// Prefer the immutable, atomically committed bundle manifest from
+	// skill_revisions/blobs first. Store.Update persists blobs before updating
+	// skills.revision and skill_revisions in one transaction, whereas skill_files
+	// rows are written after that transaction; reading the manifest first prevents
+	// concurrent read-modify-write callers from observing a partial skill_files set.
+	saved, err := h.store.LoadRevision(ctx, sk.ID, sk.Revision)
+	if err == nil && len(saved.Files) > 0 {
+		return saved.Files, nil
+	}
+	if err != nil && !errors.Is(err, ports.ErrNotFound) {
+		return nil, err
+	}
+
 	if h.filesMgr != nil {
-		metas, err := h.filesMgr.ListFiles(ctx, sk.ID, sk.Revision)
-		if err == nil && len(metas) > 0 {
+		metas, lErr := h.filesMgr.ListFiles(ctx, sk.ID, sk.Revision)
+		if lErr == nil && len(metas) > 0 {
 			out := make([]loader.InputFile, 0, len(metas))
 			for _, m := range metas {
 				fc, gErr := h.filesMgr.GetFile(ctx, sk.ID, sk.Revision, m.Path)
@@ -1944,9 +2186,11 @@ func (h *Handler) loadBundleInputFiles(ctx context.Context, sk mcpskills.Skill) 
 			}
 			return out, nil
 		}
+		if lErr != nil {
+			return nil, lErr
+		}
 	}
 
-	saved, err := h.store.LoadRevision(ctx, sk.ID, sk.Revision)
 	if err != nil {
 		return nil, err
 	}
@@ -1954,35 +2198,50 @@ func (h *Handler) loadBundleInputFiles(ctx context.Context, sk mcpskills.Skill) 
 }
 
 func (h *Handler) listSkillBundleFiles(ctx context.Context, sk mcpskills.Skill, rev int) ([]ports.SkillFile, error) {
+	var fileMetas []ports.SkillFile
 	if h.filesMgr != nil {
-		metas, err := h.filesMgr.ListFiles(ctx, sk.ID, rev)
-		if err != nil {
-			return nil, err
-		}
-		if len(metas) > 0 {
-			return metas, nil
+		if metas, err := h.filesMgr.ListFiles(ctx, sk.ID, rev); err == nil {
+			fileMetas = metas
 		}
 	}
 
 	saved, err := h.store.LoadRevision(ctx, sk.ID, rev)
 	if err != nil {
+		if len(fileMetas) > 0 {
+			return fileMetas, nil
+		}
 		if errors.Is(err, ports.ErrNotFound) && rev == sk.Revision {
 			return []ports.SkillFile{}, nil
 		}
 		return nil, err
 	}
+
+	// Merge any explicit content_type/metadata stored in skill_files onto the
+	// authoritative atomic revision manifest so concurrent readers never see a
+	// half-written skill_files table.
+	metaByPath := make(map[string]ports.SkillFile, len(fileMetas))
+	for _, m := range fileMetas {
+		metaByPath[m.Path] = m
+	}
+
 	out := make([]ports.SkillFile, 0, len(saved.Files))
 	for _, f := range saved.Files {
+		if m, ok := metaByPath[f.Path]; ok {
+			out = append(out, m)
+			continue
+		}
 		sum := sha256.Sum256(f.Content)
+		shaHex := hex.EncodeToString(sum[:])
 		out = append(out, ports.SkillFile{
 			SkillID:     sk.ID,
 			Revision:    rev,
 			Path:        f.Path,
 			AccountID:   sk.AccountID,
+			BlobSHA:     shaHex,
 			Size:        int64(len(f.Content)),
 			ContentType: detectFileContentType(f.Path, ""),
 			Executable:  f.Mode&0o111 != 0,
-			SHA256:      hex.EncodeToString(sum[:]),
+			SHA256:      shaHex,
 			CreatedAt:   saved.Revision.CreatedAt,
 		})
 	}
@@ -2040,6 +2299,14 @@ type bundleFilePutArgs struct {
 }
 
 func (h *Handler) putBundleFile(ctx context.Context, sk mcpskills.Skill, args bundleFilePutArgs) (mcpskills.Skill, ports.SkillFile, error) {
+	if args.BaseRevision > 0 && sk.Revision != args.BaseRevision {
+		return mcpskills.Skill{}, ports.SkillFile{}, fmt.Errorf("%w: skill %q revision mismatch (expected %d, current %d)", ports.ErrConflict, sk.ID, args.BaseRevision, sk.Revision)
+	}
+	effectiveBaseRev := args.BaseRevision
+	if effectiveBaseRev == 0 {
+		effectiveBaseRev = sk.Revision
+	}
+
 	existing, err := h.loadBundleInputFiles(ctx, sk)
 	if err != nil && !errors.Is(err, ports.ErrNotFound) {
 		return mcpskills.Skill{}, ports.SkillFile{}, err
@@ -2083,7 +2350,7 @@ func (h *Handler) putBundleFile(ctx context.Context, sk mcpskills.Skill, args bu
 		saved, err := h.store.Update(ctx, skillstore.UpdateRequest{
 			SkillID:        sk.ID,
 			Files:          merged,
-			BaseRevision:   args.BaseRevision,
+			BaseRevision:   effectiveBaseRev,
 			Author:         args.Author,
 			IdempotencyKey: args.IdempotencyKey,
 		})
@@ -2148,6 +2415,14 @@ func (h *Handler) putBundleFile(ctx context.Context, sk mcpskills.Skill, args bu
 }
 
 func (h *Handler) deleteBundleFile(ctx context.Context, sk mcpskills.Skill, cleanPath string, baseRev int, author, idemKey string) (mcpskills.Skill, error) {
+	if baseRev > 0 && sk.Revision != baseRev {
+		return mcpskills.Skill{}, fmt.Errorf("%w: skill %q revision mismatch (expected %d, current %d)", ports.ErrConflict, sk.ID, baseRev, sk.Revision)
+	}
+	effectiveBaseRev := baseRev
+	if effectiveBaseRev == 0 {
+		effectiveBaseRev = sk.Revision
+	}
+
 	existing, err := h.loadBundleInputFiles(ctx, sk)
 	if err != nil {
 		return mcpskills.Skill{}, normalizeLookupError(err)
@@ -2174,7 +2449,7 @@ func (h *Handler) deleteBundleFile(ctx context.Context, sk mcpskills.Skill, clea
 		saved, err := h.store.Update(ctx, skillstore.UpdateRequest{
 			SkillID:        sk.ID,
 			Files:          remaining,
-			BaseRevision:   baseRev,
+			BaseRevision:   effectiveBaseRev,
 			Author:         author,
 			IdempotencyKey: idemKey,
 		})
@@ -2318,6 +2593,11 @@ func approvalKey(scriptPath, sha string) string {
 
 func (h *Handler) resolveTargetDevice(ctx context.Context, accountID, botID, explicitDeviceID string) string {
 	if d := strings.TrimSpace(explicitDeviceID); d != "" {
+		if verifier, ok := h.deviceResolver.(DeviceVerifier); ok {
+			if !verifier.VerifyDeviceID(ctx, accountID, d) {
+				return ""
+			}
+		}
 		return d
 	}
 	if h.deviceResolver != nil {
@@ -2328,6 +2608,44 @@ func (h *Handler) resolveTargetDevice(ctx context.Context, accountID, botID, exp
 	return ""
 }
 
+func (h *Handler) resolveTargetDevices(ctx context.Context, accountID, botID, explicitDeviceID string) []string {
+	if d := strings.TrimSpace(explicitDeviceID); d != "" {
+		if verifier, ok := h.deviceResolver.(DeviceVerifier); ok {
+			if !verifier.VerifyDeviceID(ctx, accountID, d) {
+				return nil
+			}
+		}
+		return []string{d}
+	}
+	if h.deviceResolver == nil {
+		return nil
+	}
+	if multi, ok := h.deviceResolver.(MultiDeviceResolver); ok {
+		devs, err := multi.ResolveDeviceIDs(ctx, accountID, botID)
+		if err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(devs))
+		seen := make(map[string]struct{}, len(devs))
+		for _, d := range devs {
+			trimmed := strings.TrimSpace(d)
+			if trimmed == "" {
+				continue
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+		return out
+	}
+	if d, err := h.deviceResolver.ResolveDeviceID(ctx, accountID, botID); err == nil && strings.TrimSpace(d) != "" {
+		return []string{strings.TrimSpace(d)}
+	}
+	return nil
+}
+
 func (h *Handler) enqueueCommand(ctx context.Context, accountID, botID, explicitDeviceID, cmdType string, payload any) {
 	if h.localMode || h.commands == nil {
 		return
@@ -2336,15 +2654,15 @@ func (h *Handler) enqueueCommand(ctx context.Context, accountID, botID, explicit
 	if err != nil {
 		return
 	}
-	deviceID := h.resolveTargetDevice(ctx, accountID, botID, explicitDeviceID)
-	if deviceID == "" {
-		deviceID = botID
+	deviceIDs := h.resolveTargetDevices(ctx, accountID, botID, explicitDeviceID)
+	if len(deviceIDs) == 0 {
+		h.logOp(ctx, accountID, botID, "no_target_device")
+		return
 	}
-	if deviceID == "" {
-		deviceID = "account:" + accountID
-	}
-	if _, err := h.commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
-		h.logOp(ctx, accountID, botID, "enqueue_error")
+	for _, deviceID := range deviceIDs {
+		if _, err := h.commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
+			h.logOp(ctx, accountID, botID, "enqueue_error")
+		}
 	}
 }
 

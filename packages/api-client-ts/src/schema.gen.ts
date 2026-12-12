@@ -2726,9 +2726,11 @@ export interface components {
         };
         /** @description Request body to approve execution of a bundled skill script pinned to its SHA-256 digest. */
         SkillScriptApprovalRequest: {
-            script_path?: string;
-            script_sha256?: string;
-            runtime?: string;
+            script_path: string;
+            /** @description Required 64-character lowercase hex SHA-256 digest of the inspected script bytes. */
+            script_sha256: string;
+            /** @description Target script runtime (`python3` or `bash`). */
+            runtime: string;
             revision?: number;
             device_id?: string;
         };

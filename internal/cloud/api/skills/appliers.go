@@ -160,49 +160,59 @@ func (h *Handler) applyFilePutCommand(ctx context.Context, cmd ports.Command) (p
 		return rejectedCommandResult(fmt.Errorf("invalid content_base64: %w", err)), nil
 	}
 
-	sk, err := h.getOwnedSkill(ctx, acct, p.SkillID)
-	if err != nil {
-		h.logOp(ctx, acct, "", outcomeFromErr(err))
-		return commandOutcomeForErr(err)
-	}
-	botID := derefString(sk.BotID)
-
-	// Idempotent replay check: if the exact same file bytes already exist at
-	// the skill's current revision, succeed without creating a duplicate bump.
 	wantSum := sha256.Sum256(data)
 	wantHex := hex.EncodeToString(wantSum[:])
-	if existing, gErr := h.readSkillBundleFile(ctx, sk, sk.Revision, cleanPath); gErr == nil {
-		if strings.EqualFold(existing.Meta.SHA256, wantHex) && existing.Meta.Executable == p.Executable {
-			h.logOp(ctx, acct, botID, "ok")
-			return okCommandResult(map[string]any{
-				"skill_id": sk.ID,
-				"path":     cleanPath,
-				"revision": sk.Revision,
-				"digest":   sk.Digest,
-			}), nil
+
+	const maxCASAttempts = 3
+	var botID string
+	for attempt := 0; attempt < maxCASAttempts; attempt++ {
+		sk, err := h.getOwnedSkill(ctx, acct, p.SkillID)
+		if err != nil {
+			h.logOp(ctx, acct, "", outcomeFromErr(err))
+			return commandOutcomeForErr(err)
 		}
-	}
+		botID = derefString(sk.BotID)
 
-	updated, _, err := h.putBundleFile(ctx, sk, bundleFilePutArgs{
-		Path:           cleanPath,
-		Content:        data,
-		ContentType:    p.ContentType,
-		Executable:     p.Executable,
-		Author:         nonEmpty(p.Author, "sync"),
-		IdempotencyKey: commandIdempotencyKey(cmd),
-	})
-	if err != nil {
-		h.logOp(ctx, acct, botID, outcomeFromErr(err))
-		return commandOutcomeForErr(err)
-	}
+		// Idempotent replay check: if the exact same file bytes already exist at
+		// the skill's current revision, succeed without creating a duplicate bump.
+		if existing, gErr := h.readSkillBundleFile(ctx, sk, sk.Revision, cleanPath); gErr == nil {
+			if strings.EqualFold(existing.Meta.SHA256, wantHex) && existing.Meta.Executable == p.Executable {
+				h.logOp(ctx, acct, botID, "ok")
+				return okCommandResult(map[string]any{
+					"skill_id": sk.ID,
+					"path":     cleanPath,
+					"revision": sk.Revision,
+					"digest":   sk.Digest,
+				}), nil
+			}
+		}
 
-	h.logOp(ctx, acct, botID, "ok")
-	return okCommandResult(map[string]any{
-		"skill_id": updated.ID,
-		"path":     cleanPath,
-		"revision": updated.Revision,
-		"digest":   updated.Digest,
-	}), nil
+		updated, _, err := h.putBundleFile(ctx, sk, bundleFilePutArgs{
+			Path:           cleanPath,
+			Content:        data,
+			ContentType:    p.ContentType,
+			Executable:     p.Executable,
+			BaseRevision:   sk.Revision,
+			Author:         nonEmpty(p.Author, "sync"),
+			IdempotencyKey: commandIdempotencyKey(cmd),
+		})
+		if err != nil {
+			if errors.Is(err, ports.ErrConflict) && attempt+1 < maxCASAttempts {
+				continue
+			}
+			h.logOp(ctx, acct, botID, outcomeFromErr(err))
+			return commandOutcomeForErr(err)
+		}
+
+		h.logOp(ctx, acct, botID, "ok")
+		return okCommandResult(map[string]any{
+			"skill_id": updated.ID,
+			"path":     cleanPath,
+			"revision": updated.Revision,
+			"digest":   updated.Digest,
+		}), nil
+	}
+	return ports.CommandResult{}, ports.ErrConflict
 }
 
 func (h *Handler) applyFileDeleteCommand(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
@@ -223,36 +233,43 @@ func (h *Handler) applyFileDeleteCommand(ctx context.Context, cmd ports.Command)
 		return rejectedCommandResult(fmt.Errorf("invalid delete path %q", p.Path)), nil
 	}
 
-	sk, err := h.getOwnedSkill(ctx, acct, p.SkillID)
-	if err != nil {
-		h.logOp(ctx, acct, "", outcomeFromErr(err))
-		return commandOutcomeForErr(err)
-	}
-	botID := derefString(sk.BotID)
-
-	updated, err := h.deleteBundleFile(ctx, sk, cleanPath, 0, nonEmpty(p.Author, "sync"), commandIdempotencyKey(cmd))
-	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			// Idempotent replay: file is already absent from the bundle.
-			h.logOp(ctx, acct, botID, "ok")
-			return okCommandResult(map[string]any{
-				"skill_id": sk.ID,
-				"path":     cleanPath,
-				"revision": sk.Revision,
-				"digest":   sk.Digest,
-			}), nil
+	const maxCASAttempts = 3
+	for attempt := 0; attempt < maxCASAttempts; attempt++ {
+		sk, err := h.getOwnedSkill(ctx, acct, p.SkillID)
+		if err != nil {
+			h.logOp(ctx, acct, "", outcomeFromErr(err))
+			return commandOutcomeForErr(err)
 		}
-		h.logOp(ctx, acct, botID, outcomeFromErr(err))
-		return commandOutcomeForErr(err)
-	}
+		botID := derefString(sk.BotID)
 
-	h.logOp(ctx, acct, botID, "ok")
-	return okCommandResult(map[string]any{
-		"skill_id": updated.ID,
-		"path":     cleanPath,
-		"revision": updated.Revision,
-		"digest":   updated.Digest,
-	}), nil
+		updated, err := h.deleteBundleFile(ctx, sk, cleanPath, sk.Revision, nonEmpty(p.Author, "sync"), commandIdempotencyKey(cmd))
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				// Idempotent replay: file is already absent from the bundle.
+				h.logOp(ctx, acct, botID, "ok")
+				return okCommandResult(map[string]any{
+					"skill_id": sk.ID,
+					"path":     cleanPath,
+					"revision": sk.Revision,
+					"digest":   sk.Digest,
+				}), nil
+			}
+			if errors.Is(err, ports.ErrConflict) && attempt+1 < maxCASAttempts {
+				continue
+			}
+			h.logOp(ctx, acct, botID, outcomeFromErr(err))
+			return commandOutcomeForErr(err)
+		}
+
+		h.logOp(ctx, acct, botID, "ok")
+		return okCommandResult(map[string]any{
+			"skill_id": updated.ID,
+			"path":     cleanPath,
+			"revision": updated.Revision,
+			"digest":   updated.Digest,
+		}), nil
+	}
+	return ports.CommandResult{}, ports.ErrConflict
 }
 
 func (h *Handler) applyScriptApproveCommand(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {

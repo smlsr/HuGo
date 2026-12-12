@@ -7,11 +7,11 @@ part of 'skill_script_approval_request.dart';
 // **************************************************************************
 
 abstract class _$SkillScriptApprovalRequestCWProxy {
-  SkillScriptApprovalRequest scriptPath(String? scriptPath);
+  SkillScriptApprovalRequest scriptPath(String scriptPath);
 
-  SkillScriptApprovalRequest scriptSha256(String? scriptSha256);
+  SkillScriptApprovalRequest scriptSha256(String scriptSha256);
 
-  SkillScriptApprovalRequest runtime(String? runtime);
+  SkillScriptApprovalRequest runtime(String runtime);
 
   SkillScriptApprovalRequest revision(int? revision);
 
@@ -24,9 +24,9 @@ abstract class _$SkillScriptApprovalRequestCWProxy {
   /// SkillScriptApprovalRequest(...).copyWith(id: 12, name: "My name")
   /// ````
   SkillScriptApprovalRequest call({
-    String? scriptPath,
-    String? scriptSha256,
-    String? runtime,
+    String scriptPath,
+    String scriptSha256,
+    String runtime,
     int? revision,
     String? deviceId,
   });
@@ -40,15 +40,15 @@ class _$SkillScriptApprovalRequestCWProxyImpl
   final SkillScriptApprovalRequest _value;
 
   @override
-  SkillScriptApprovalRequest scriptPath(String? scriptPath) =>
+  SkillScriptApprovalRequest scriptPath(String scriptPath) =>
       this(scriptPath: scriptPath);
 
   @override
-  SkillScriptApprovalRequest scriptSha256(String? scriptSha256) =>
+  SkillScriptApprovalRequest scriptSha256(String scriptSha256) =>
       this(scriptSha256: scriptSha256);
 
   @override
-  SkillScriptApprovalRequest runtime(String? runtime) => this(runtime: runtime);
+  SkillScriptApprovalRequest runtime(String runtime) => this(runtime: runtime);
 
   @override
   SkillScriptApprovalRequest revision(int? revision) =>
@@ -76,15 +76,15 @@ class _$SkillScriptApprovalRequestCWProxyImpl
       scriptPath: scriptPath == const $CopyWithPlaceholder()
           ? _value.scriptPath
           // ignore: cast_nullable_to_non_nullable
-          : scriptPath as String?,
+          : scriptPath as String,
       scriptSha256: scriptSha256 == const $CopyWithPlaceholder()
           ? _value.scriptSha256
           // ignore: cast_nullable_to_non_nullable
-          : scriptSha256 as String?,
+          : scriptSha256 as String,
       runtime: runtime == const $CopyWithPlaceholder()
           ? _value.runtime
           // ignore: cast_nullable_to_non_nullable
-          : runtime as String?,
+          : runtime as String,
       revision: revision == const $CopyWithPlaceholder()
           ? _value.revision
           // ignore: cast_nullable_to_non_nullable
@@ -114,10 +114,14 @@ SkillScriptApprovalRequest _$SkillScriptApprovalRequestFromJson(
   'SkillScriptApprovalRequest',
   json,
   ($checkedConvert) {
+    $checkKeys(
+      json,
+      requiredKeys: const ['script_path', 'script_sha256', 'runtime'],
+    );
     final val = SkillScriptApprovalRequest(
-      scriptPath: $checkedConvert('script_path', (v) => v as String?),
-      scriptSha256: $checkedConvert('script_sha256', (v) => v as String?),
-      runtime: $checkedConvert('runtime', (v) => v as String?),
+      scriptPath: $checkedConvert('script_path', (v) => v as String),
+      scriptSha256: $checkedConvert('script_sha256', (v) => v as String),
+      runtime: $checkedConvert('runtime', (v) => v as String),
       revision: $checkedConvert('revision', (v) => (v as num?)?.toInt()),
       deviceId: $checkedConvert('device_id', (v) => v as String?),
     );
@@ -133,9 +137,9 @@ SkillScriptApprovalRequest _$SkillScriptApprovalRequestFromJson(
 Map<String, dynamic> _$SkillScriptApprovalRequestToJson(
   SkillScriptApprovalRequest instance,
 ) => <String, dynamic>{
-  'script_path': ?instance.scriptPath,
-  'script_sha256': ?instance.scriptSha256,
-  'runtime': ?instance.runtime,
+  'script_path': instance.scriptPath,
+  'script_sha256': instance.scriptSha256,
+  'runtime': instance.runtime,
   'revision': ?instance.revision,
   'device_id': ?instance.deviceId,
 };

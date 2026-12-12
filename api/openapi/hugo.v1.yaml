@@ -1148,13 +1148,19 @@ components:
     SkillScriptApprovalRequest:
       type: object
       description: Request body to approve execution of a bundled skill script pinned to its SHA-256 digest.
+      required:
+      - script_path
+      - script_sha256
+      - runtime
       properties:
         script_path:
           type: string
         script_sha256:
           type: string
+          description: Required 64-character lowercase hex SHA-256 digest of the inspected script bytes.
         runtime:
           type: string
+          description: Target script runtime (`python3` or `bash`).
         revision:
           type: integer
         device_id:

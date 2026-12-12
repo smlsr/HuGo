@@ -20,11 +20,11 @@ class SkillScriptApprovalRequest {
   /// Returns a new [SkillScriptApprovalRequest] instance.
   SkillScriptApprovalRequest({
 
-     this.scriptPath,
+    required  this.scriptPath,
 
-     this.scriptSha256,
+    required  this.scriptSha256,
 
-     this.runtime,
+    required  this.runtime,
 
      this.revision,
 
@@ -34,36 +34,38 @@ class SkillScriptApprovalRequest {
   @JsonKey(
     
     name: r'script_path',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? scriptPath;
+  final String scriptPath;
 
 
 
+      /// Required 64-character lowercase hex SHA-256 digest of the inspected script bytes.
   @JsonKey(
     
     name: r'script_sha256',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? scriptSha256;
+  final String scriptSha256;
 
 
 
+      /// Target script runtime (`python3` or `bash`).
   @JsonKey(
     
     name: r'runtime',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? runtime;
+  final String runtime;
 
 
 
