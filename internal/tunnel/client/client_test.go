@@ -1220,6 +1220,7 @@ func TestAC4_BackoffKeepAliveLeaseRenewalSecretHygieneAndWire(t *testing.T) {
 		// 1. Unlinked hugod: Wire is a clean no-op.
 		t.Setenv("HUGO_TUNNEL_URL", "")
 		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_URL", "")
 		t.Setenv("HUGO_API_BASE_URL", "")
 		t.Setenv("HUGO_DEVICE_ID", "")
 		unlinked, err := app.New(context.Background(), app.Config{
@@ -1623,6 +1624,7 @@ func TestBugbot2_WireHugoLinkJWTAndRevokedTombstones(t *testing.T) {
 	t.Run("connects_from_hugo_link_jwt_without_device_json", func(t *testing.T) {
 		t.Setenv("HUGO_TUNNEL_URL", "")
 		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_URL", "")
 		t.Setenv("HUGO_API_BASE_URL", "")
 		t.Setenv("HUGO_DEVICE_ID", "")
 
@@ -2004,37 +2006,55 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 			{
 				name:   "split_cloud_dev_zone",
 				issuer: "https://app.dev.hugo.example.com",
-				want:   "https://api.dev.hugo.example.com",
+				want:   "https://api.dev.hugo.example.com/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
 				name:   "split_cloud_prod_zone",
 				issuer: "https://app.hugo.ai",
-				want:   "https://api.hugo.ai",
+				want:   "https://api.hugo.ai/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
 				name:   "split_origin_with_port",
 				issuer: "https://app.localtest.me:8443",
-				want:   "https://api.localtest.me:8443",
+				want:   "https://api.localtest.me:8443/api/v1/tunnel",
+				wantOK: true,
+			},
+			{
+				name:   "split_origin_with_subpath",
+				issuer: "https://app.dev.hugo.example.com/hugo",
+				want:   "https://api.dev.hugo.example.com/hugo/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
 				name:   "single_host_localtest_me_intact",
 				issuer: "https://hugo.localtest.me",
-				want:   "https://hugo.localtest.me",
+				want:   "https://hugo.localtest.me/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
 				name:   "single_host_smldev_net_intact",
 				issuer: "https://hugoai.smldev.net",
-				want:   "https://hugoai.smldev.net",
+				want:   "https://hugoai.smldev.net/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
 				name:   "single_label_app_localhost_intact",
 				issuer: "https://app.localhost:8443",
-				want:   "https://app.localhost:8443",
+				want:   "https://app.localhost:8443/api/v1/tunnel",
+				wantOK: true,
+			},
+			{
+				name:   "issuer_ending_in_api_v1_appends_tunnel",
+				issuer: "https://edge.example.com/api/v1/",
+				want:   "https://edge.example.com/api/v1/tunnel",
+				wantOK: true,
+			},
+			{
+				name:   "issuer_already_at_tunnel_path_kept",
+				issuer: "https://edge.example.com/hugo/api/v1/tunnel",
+				want:   "https://edge.example.com/hugo/api/v1/tunnel",
 				wantOK: true,
 			},
 			{
@@ -2098,6 +2118,7 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 
 		t.Setenv("HUGO_TUNNEL_URL", "")
 		t.Setenv("HUGO_CLOUD_URL", hub.URL)
+		t.Setenv("HUGO_API_URL", "https://unused-api-url.invalid")
 		t.Setenv("HUGO_API_BASE_URL", "https://unused-api.invalid")
 		t.Setenv("HUGO_DEVICE_ID", "")
 
@@ -2140,6 +2161,7 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 
 		t.Setenv("HUGO_TUNNEL_URL", "")
 		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_URL", "")
 		t.Setenv("HUGO_API_BASE_URL", hub.URL)
 		t.Setenv("HUGO_DEVICE_ID", "")
 
@@ -2223,6 +2245,7 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 
 				t.Setenv("HUGO_TUNNEL_URL", "")
 				t.Setenv("HUGO_CLOUD_URL", "")
+				t.Setenv("HUGO_API_URL", "")
 				t.Setenv("HUGO_API_BASE_URL", "")
 				t.Setenv("HUGO_DEVICE_ID", "")
 
@@ -2320,6 +2343,7 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 
 		t.Setenv("HUGO_TUNNEL_URL", "")
 		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_URL", "")
 		t.Setenv("HUGO_API_BASE_URL", "")
 		t.Setenv("HUGO_DEVICE_ID", "")
 
@@ -2343,6 +2367,307 @@ func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
 		wantHost := "api.localtest.me:" + port
 		if got, _ := seenHost.Load().(string); got != wantHost {
 			t.Fatalf("dialed Host = %q, want %q", got, wantHost)
+		}
+	})
+}
+
+// Bugbot Round 3:
+//  1. Include HUGO_API_URL in env endpoint precedence:
+//     HUGO_TUNNEL_URL -> HUGO_CLOUD_URL -> HUGO_API_URL -> HUGO_API_BASE_URL.
+//  2. Filter env endpoint candidates via isUsableEndpointURL so relative paths
+//     (e.g. HUGO_API_BASE_URL=/api/v1) or malformed values never shadow lower-
+//     precedence valid env vars or JWT claims.
+//  3. Normalize non-tunnel base URLs carrying sub-paths (HUGO_CLOUD_URL,
+//     HUGO_API_URL, HUGO_API_BASE_URL, device.json cloud_url, JWT api_url/aud/
+//     iss) onto `.../api/v1/tunnel` while preserving explicit tunnel endpoints
+//     (HUGO_TUNNEL_URL, device.json tunnel_url, JWT tunnel_url) verbatim.
+func TestBugbotR3_EnvPrecedenceUsableFilterAndSubpathTunnelURL(t *testing.T) {
+	wireAndWaitForUpgradePath := func(
+		t *testing.T,
+		name string,
+		envVars map[string]string,
+		deviceFile *tunnelclient.DeviceFile,
+		claimsFn func(hubURL, devID, acctID string) map[string]any,
+		wantPath string,
+	) {
+		t.Helper()
+		dev, priv := newTestDevice(t, "dev_r3_"+name, "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+		var seenPath atomic.Value
+		connected := make(chan error, 1)
+		hub, _ := startTestHub(t, hubOptions{
+			verifier:   verifier,
+			serverName: "hugo.localtest.me",
+			onUpgrade: func(_ http.ResponseWriter, r *http.Request) bool {
+				seenPath.Store(r.URL.Path)
+				return false
+			},
+			onSession: func(_ context.Context, hs *hubSession) {
+				req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+				resp, _ := hs.doHTTP(t, req)
+				if resp.StatusCode != http.StatusOK {
+					connected <- fmt.Errorf("status=%d", resp.StatusCode)
+					return
+				}
+				connected <- nil
+			},
+		})
+
+		for _, key := range []string{
+			"HUGO_TUNNEL_URL",
+			"HUGO_CLOUD_URL",
+			"HUGO_API_URL",
+			"HUGO_API_BASE_URL",
+			"HUGO_DEVICE_ID",
+		} {
+			t.Setenv(key, "")
+		}
+		for key, val := range envVars {
+			t.Setenv(key, strings.ReplaceAll(val, "{{HUB}}", hub.URL))
+		}
+
+		dataDir := t.TempDir()
+		if deviceFile != nil {
+			df := *deviceFile
+			df.DeviceID = dev.ID
+			df.AccountID = dev.AccountID
+			df.CloudURL = strings.ReplaceAll(df.CloudURL, "{{HUB}}", hub.URL)
+			df.TunnelURL = strings.ReplaceAll(df.TunnelURL, "{{HUB}}", hub.URL)
+			raw, err := json.Marshal(df)
+			if err != nil {
+				t.Fatalf("marshal device.json: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dataDir, tunnelclient.DeviceConfigFile), raw, 0o600); err != nil {
+				t.Fatalf("write device.json: %v", err)
+			}
+		}
+
+		var jwtCred string
+		if claimsFn != nil {
+			jwtCred = makeTestDeviceJWT(t, claimsFn(hub.URL, dev.ID, dev.AccountID))
+		}
+		secretMap := map[string]string{
+			tunnelclient.DevicePrivateKeySecretRef: base64.RawURLEncoding.EncodeToString(priv.Seed()),
+		}
+		if jwtCred != "" {
+			secretMap[tunnelclient.DeviceCredentialSecretRef] = jwtCred
+		}
+		secrets := fakes.NewMemorySecrets(secretMap)
+
+		linked, err := app.New(context.Background(), app.Config{
+			DataDir:          dataDir,
+			ListenAddr:       "127.0.0.1:0",
+			Env:              "local",
+			DisableTelemetry: true,
+			Secrets:          secrets,
+			Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire},
+		})
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = linked.Close(context.Background()) })
+
+		select {
+		case err := <-connected:
+			if err != nil {
+				t.Fatalf("%s session failed: %v", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s timed out waiting for tunnel connection", name)
+		}
+
+		if got, _ := seenPath.Load().(string); got != wantPath {
+			t.Fatalf("%s upgrade path = %q, want %q", name, got, wantPath)
+		}
+	}
+
+	defaultClaims := func(iss string) func(hubURL, devID, acctID string) map[string]any {
+		return func(hubURL, devID, acctID string) map[string]any {
+			return map[string]any{
+				"iss":       strings.ReplaceAll(iss, "{{HUB}}", hubURL),
+				"aud":       "hugo-device",
+				"acct":      acctID,
+				"device_id": devID,
+			}
+		}
+	}
+
+	t.Run("HUGO_API_URL_precedes_HUGO_API_BASE_URL_and_jwt", func(t *testing.T) {
+		wireAndWaitForUpgradePath(
+			t,
+			"hugo_api_url_precedence",
+			map[string]string{
+				"HUGO_API_URL":      "{{HUB}}",
+				"HUGO_API_BASE_URL": "https://unused-base.invalid",
+			},
+			nil,
+			defaultClaims("https://app.unused.invalid"),
+			tunnelclient.TunnelPath,
+		)
+	})
+
+	t.Run("relative_HUGO_API_BASE_URL_falls_through_to_jwt_claims", func(t *testing.T) {
+		wireAndWaitForUpgradePath(
+			t,
+			"relative_api_base_falls_through",
+			map[string]string{
+				"HUGO_API_BASE_URL": "/api/v1",
+			},
+			nil,
+			defaultClaims("{{HUB}}"),
+			tunnelclient.TunnelPath,
+		)
+	})
+
+	t.Run("malformed_higher_precedence_envs_fall_through_to_valid_HUGO_API_URL", func(t *testing.T) {
+		wireAndWaitForUpgradePath(
+			t,
+			"malformed_higher_envs",
+			map[string]string{
+				"HUGO_TUNNEL_URL":   "://broken",
+				"HUGO_CLOUD_URL":    "/relative/cloud",
+				"HUGO_API_URL":      "{{HUB}}/api/v1",
+				"HUGO_API_BASE_URL": "https://unused-base.invalid",
+			},
+			nil,
+			defaultClaims("https://app.unused.invalid"),
+			"/api/v1/tunnel",
+		)
+	})
+
+	t.Run("unsupported_scheme_HUGO_API_URL_falls_through_to_HUGO_API_BASE_URL", func(t *testing.T) {
+		wireAndWaitForUpgradePath(
+			t,
+			"bad_scheme_api_url",
+			map[string]string{
+				"HUGO_API_URL":      "ftp://bad.invalid/api",
+				"HUGO_API_BASE_URL": "{{HUB}}/hugo",
+			},
+			nil,
+			defaultClaims("https://app.unused.invalid"),
+			"/hugo/api/v1/tunnel",
+		)
+	})
+
+	t.Run("subpath_base_URLs_append_tunnel_path", func(t *testing.T) {
+		subCases := []struct {
+			name       string
+			envVars    map[string]string
+			deviceFile *tunnelclient.DeviceFile
+			claimsFn   func(hubURL, devID, acctID string) map[string]any
+			wantPath   string
+		}{
+			{
+				name:     "HUGO_CLOUD_URL_prefix_path",
+				envVars:  map[string]string{"HUGO_CLOUD_URL": "{{HUB}}/hugo"},
+				claimsFn: defaultClaims("https://app.unused.invalid"),
+				wantPath: "/hugo/api/v1/tunnel",
+			},
+			{
+				name:     "HUGO_CLOUD_URL_prefix_api_v1_trailing_slash",
+				envVars:  map[string]string{"HUGO_CLOUD_URL": "{{HUB}}/edge/api/v1/"},
+				claimsFn: defaultClaims("https://app.unused.invalid"),
+				wantPath: "/edge/api/v1/tunnel",
+			},
+			{
+				name:     "HUGO_API_URL_already_at_tunnel_path",
+				envVars:  map[string]string{"HUGO_API_URL": "{{HUB}}/edge/api/v1/tunnel"},
+				claimsFn: defaultClaims("https://app.unused.invalid"),
+				wantPath: "/edge/api/v1/tunnel",
+			},
+			{
+				name:     "HUGO_API_BASE_URL_ends_in_api_v1",
+				envVars:  map[string]string{"HUGO_API_BASE_URL": "{{HUB}}/api/v1"},
+				claimsFn: defaultClaims("https://app.unused.invalid"),
+				wantPath: "/api/v1/tunnel",
+			},
+			{
+				name: "jwt_api_url_with_subpath",
+				claimsFn: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":       "https://app.unused.invalid",
+						"aud":       "hugo-device",
+						"api_url":   hubURL + "/tenant-a",
+						"acct":      acctID,
+						"device_id": devID,
+					}
+				},
+				wantPath: "/tenant-a/api/v1/tunnel",
+			},
+			{
+				name: "jwt_aud_ending_in_api_v1",
+				claimsFn: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":       "https://app.unused.invalid",
+						"aud":       []string{"hugo-device", hubURL + "/api/v1"},
+						"acct":      acctID,
+						"device_id": devID,
+					}
+				},
+				wantPath: "/api/v1/tunnel",
+			},
+			{
+				name:     "jwt_issuer_with_subpath",
+				claimsFn: defaultClaims("{{HUB}}/hugo/"),
+				wantPath: "/hugo/api/v1/tunnel",
+			},
+			{
+				name: "device_json_cloud_url_with_subpath",
+				deviceFile: &tunnelclient.DeviceFile{
+					CloudURL: "{{HUB}}/edge",
+				},
+				wantPath: "/edge/api/v1/tunnel",
+			},
+		}
+
+		for _, tc := range subCases {
+			t.Run(tc.name, func(t *testing.T) {
+				wireAndWaitForUpgradePath(t, tc.name, tc.envVars, tc.deviceFile, tc.claimsFn, tc.wantPath)
+			})
+		}
+	})
+
+	t.Run("explicit_tunnel_endpoints_preserve_custom_path", func(t *testing.T) {
+		subCases := []struct {
+			name       string
+			envVars    map[string]string
+			deviceFile *tunnelclient.DeviceFile
+			claimsFn   func(hubURL, devID, acctID string) map[string]any
+			wantPath   string
+		}{
+			{
+				name:     "HUGO_TUNNEL_URL_custom_path",
+				envVars:  map[string]string{"HUGO_TUNNEL_URL": "{{HUB}}/custom-ws"},
+				claimsFn: defaultClaims("https://app.unused.invalid"),
+				wantPath: "/custom-ws",
+			},
+			{
+				name: "jwt_tunnel_url_custom_path",
+				claimsFn: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":        "https://app.unused.invalid",
+						"aud":        "hugo-device",
+						"tunnel_url": hubURL + "/explicit-ws",
+						"acct":       acctID,
+						"device_id":  devID,
+					}
+				},
+				wantPath: "/explicit-ws",
+			},
+			{
+				name: "device_json_tunnel_url_custom_path",
+				deviceFile: &tunnelclient.DeviceFile{
+					TunnelURL: "{{HUB}}/dev-ws",
+				},
+				wantPath: "/dev-ws",
+			},
+		}
+
+		for _, tc := range subCases {
+			t.Run(tc.name, func(t *testing.T) {
+				wireAndWaitForUpgradePath(t, tc.name, tc.envVars, tc.deviceFile, tc.claimsFn, tc.wantPath)
+			})
 		}
 	})
 }

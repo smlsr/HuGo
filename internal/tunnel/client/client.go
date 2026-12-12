@@ -2395,14 +2395,43 @@ func isUsableEndpointURL(raw string) bool {
 	}
 }
 
+// normalizeBaseURLToTunnelPath resolves a non-tunnel cloud/API/issuer base URL
+// onto the tunnel WebSocket path:
+//   - path ending in `/api/v1/tunnel` -> preserved
+//   - path ending in `/api/v1`        -> `<path>/tunnel`
+//   - empty / root / any prefix path  -> `<prefix>/api/v1/tunnel`
+func normalizeBaseURLToTunnelPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !isUsableEndpointURL(trimmed) {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimRight(u.Path, "/")
+	switch {
+	case p == "":
+		u.Path = TunnelPath
+	case strings.HasSuffix(p, TunnelPath):
+		u.Path = p
+	case strings.HasSuffix(p, "/api/v1"):
+		u.Path = p + "/tunnel"
+	default:
+		u.Path = p + TunnelPath
+	}
+	u.RawPath = ""
+	return u.String()
+}
+
 // ResolveIssuerTunnelURL maps a device credential JWT `iss` URL to the
-// corresponding hugo-cloud API tunnel base URL.
+// corresponding hugo-cloud API tunnel URL.
 //
 // In split-origin cloud deployments, hugo-cloud mints device credentials with
 // `iss` equal to HUGO_BASE_URL (`https://app.<zone>`), while `/api/v1/tunnel`
 // is served by the API ingress host (`https://api.<zone>`). Single-host origins
-// such as `https://hugo.localtest.me` and `https://hugoai.smldev.net` are
-// returned unchanged.
+// such as `https://hugo.localtest.me` and `https://hugoai.smldev.net` keep
+// their host unchanged. Any base path is normalized onto `.../api/v1/tunnel`.
 func ResolveIssuerTunnelURL(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !isUsableEndpointURL(trimmed) {
@@ -2424,18 +2453,23 @@ func ResolveIssuerTunnelURL(raw string) (string, bool) {
 			}
 		}
 	}
-	return u.String(), true
+	normalized := normalizeBaseURLToTunnelPath(u.String())
+	if normalized == "" {
+		return "", false
+	}
+	return normalized, true
 }
 
 func endpointFromClaims(claims deviceJWTClaims) string {
-	for _, candidate := range []string{claims.TunnelURL, claims.APIURL} {
-		if isUsableEndpointURL(candidate) {
-			return strings.TrimSpace(candidate)
-		}
+	if isUsableEndpointURL(claims.TunnelURL) {
+		return strings.TrimSpace(claims.TunnelURL)
+	}
+	if isUsableEndpointURL(claims.APIURL) {
+		return normalizeBaseURLToTunnelPath(claims.APIURL)
 	}
 	for _, aud := range claims.Audience {
 		if isUsableEndpointURL(aud) {
-			return strings.TrimSpace(aud)
+			return normalizeBaseURLToTunnelPath(aud)
 		}
 	}
 	if resolved, ok := ResolveIssuerTunnelURL(claims.Issuer); ok {
@@ -2458,16 +2492,32 @@ func loadDeviceMetadata(a *app.App, credential string) (DeviceFile, bool, error)
 		}
 	}
 
-	if strings.TrimSpace(meta.TunnelURL) != "" {
-		meta.CloudURL = strings.TrimSpace(meta.TunnelURL)
+	type endpointCandidate struct {
+		raw      string
+		isTunnel bool
 	}
-	if strings.TrimSpace(meta.CloudURL) == "" {
-		meta.CloudURL = firstNonEmpty(
-			os.Getenv("HUGO_TUNNEL_URL"),
-			os.Getenv("HUGO_CLOUD_URL"),
-			os.Getenv("HUGO_API_BASE_URL"),
-		)
+	candidates := []endpointCandidate{
+		{raw: meta.TunnelURL, isTunnel: true},
+		{raw: meta.CloudURL, isTunnel: false},
+		{raw: os.Getenv("HUGO_TUNNEL_URL"), isTunnel: true},
+		{raw: os.Getenv("HUGO_CLOUD_URL"), isTunnel: false},
+		{raw: os.Getenv("HUGO_API_URL"), isTunnel: false},
+		{raw: os.Getenv("HUGO_API_BASE_URL"), isTunnel: false},
 	}
+	resolvedURL := ""
+	for _, cand := range candidates {
+		if !isUsableEndpointURL(cand.raw) {
+			continue
+		}
+		if cand.isTunnel {
+			resolvedURL = strings.TrimSpace(cand.raw)
+		} else {
+			resolvedURL = normalizeBaseURLToTunnelPath(cand.raw)
+		}
+		break
+	}
+	meta.CloudURL = resolvedURL
+
 	if envID := strings.TrimSpace(os.Getenv("HUGO_DEVICE_ID")); envID != "" && meta.DeviceID == "" {
 		meta.DeviceID = envID
 	}
