@@ -14,6 +14,7 @@ Two clients over one OpenAPI document and one token set. Screens: SCREENS.md.
 ## React web app and portal (`apps/web`)
 - pnpm + Turborepo, Vite, React 19, TanStack Router/Query/Form, Zustand, Zod, shadcn on Base UI, Tailwind v4; typed client and AsyncAPI `HugoEvent` union from `packages/api-client-ts` (`@hugo/api-client-ts`, `openapi-typescript` + `openapi-fetch`, D-016, D-030) provided by context; PWA with web push. First-load budget for the chat route: 250 KB JS.
 - Layout: `src/app` (router, api, footer, pwa), `src/routes/<slug>/{route.tsx,queries.ts,route.test.tsx}`, `src/components/{ui,chat,live}`.
+- Shared components (`UIF-WEB-UI`): `src/components/ui/` wraps `@base-ui/react` primitives (`Button`, `Input`, `Dialog`, `Tabs`, `Collapsible`, `Switch`) plus `Card`, `StatusPill` (mandatory visible text label), `RosterRow`, and `ScreenState` (5 states) themed by `@hugo/tokens/css` (`--hugo-*`); `src/components/chat/` provides `MessageList`, `ActivityRow`, `Composer`, `ApprovalCard`, `QuestionCard`, `DraftSkillCard`, `InstallCard`, and `SignInCard` typed from `@hugo/api-client-ts` with `useCardAction` single-fire guards and HTTP 403 error display + re-enable; `src/components/live/` provides `ComputerScreenCanvas` (fenced takeover input) and `LiveTerminal` (`@xterm/xterm` + `@xterm/addon-fit` themed by CSS tokens).
 - Always talks to hugo-cloud. `data-testid` values are the clickable ids in SCREENS.md.
 - Version: Vite `define` block from `tooling/buildinfo.mjs` (INF-WEB-WORKSPACE).
 

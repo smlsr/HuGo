@@ -1,0 +1,21 @@
+@import '@hugo/tokens/css';
+
+.hugo-ui-root {
+  background-color: var(--hugo-surface-canvas);
+  color: var(--hugo-ink-primary);
+  font-family: var(--hugo-type-font-sans);
+  font-size: var(--hugo-type-body-size);
+  line-height: var(--hugo-type-body-line-height);
+  font-weight: var(--hugo-type-body-weight);
+}
+
+.hugo-focus-ring:focus-visible {
+  outline: 2px solid var(--hugo-ink-focus-ring);
+  outline-offset: 2px;
+}
+
+.hugo-transition {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: var(--hugo-motion-fast);
+  transition-timing-function: ease-out;
+}
