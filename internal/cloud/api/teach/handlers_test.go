@@ -2228,3 +2228,452 @@ func TestBugbotFindings_LocalAppliers(t *testing.T) {
 		}
 	})
 }
+
+// TestBugbotRound2Findings covers all 4 Round 2 Bugbot findings.
+func TestBugbotRound2Findings(t *testing.T) {
+	t.Run("r2_finding1_sqlite_single_conn_wireapp_commands_and_compensating_rollback", func(t *testing.T) {
+		ctx := context.Background()
+		dbPath := filepath.Join(t.TempDir(), "r2_sqlite_max1.db")
+		runner, err := migrate.OpenBot(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("migrate.OpenBot: %v", err)
+		}
+		if _, err := runner.Up(ctx); err != nil {
+			_ = runner.Close()
+			t.Fatalf("migrate.OpenBot Up: %v", err)
+		}
+		_ = runner.Close()
+
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+		logger := slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		cs, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath, Clock: clk, Logger: logger})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		if err := cs.Migrate(ctx); err != nil {
+			t.Fatalf("corestore.Migrate: %v", err)
+		}
+		sqlDB, err := cs.DB().DB()
+		if err != nil {
+			t.Fatalf("cs.DB().DB(): %v", err)
+		}
+		// Force single open connection to verify SaveTeachDraft never deadlocks
+		// across mcp-skills Tx and devices.CommandRepo on SQLite!
+		sqlDB.SetMaxOpenConns(1)
+		if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+			t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
+		}
+		if _, err := authzload.NewLoader(cs, nil).LoadDefault(ctx); err != nil {
+			t.Fatalf("LoadDefault policy: %v", err)
+		}
+		if _, err := approvals.OpenGORM(cs.DB()); err != nil {
+			t.Fatalf("approvals.OpenGORM: %v", err)
+		}
+
+		now := clk.Now().UTC()
+		_ = cs.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: now})
+		ownerName := "Owner Acme"
+		_ = cs.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: now})
+
+		bs, _ := bots.New(cs.DB(), bots.DialectSQLite, bots.WithClock(clk))
+		ds, _ := devices.NewStore(cs.DB(), devices.DialectSQLite, devices.WithClock(clk))
+		ms, _ := mcpskills.NewFromGORM(mcpskills.DialectSQLite, cs.DB(), mcpskills.WithClock(clk))
+
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		_ = bs.Bots().Put(acmeCtx, bots.Bot{ID: acmeBotAtlasID, AccountID: acmeAccountID, Name: "atlas", Placement: "host", ApprovalMode: "ask", MemoryOn: true, CreatedAt: now, Version: 1})
+		_ = ds.Devices.Put(acmeCtx, devices.Device{ID: acmeDeviceID, AccountID: acmeAccountID, Name: "atlas-host", Kind: devices.DeviceKindDesktop, PublicKey: []byte("pk"), LastSeenAt: &now, CreatedAt: now})
+		_ = ds.BotLeases.Put(acmeCtx, devices.BotLease{BotID: acmeBotAtlasID, AccountID: acmeAccountID, DeviceID: acmeDeviceID, Fence: 1, ExpiresAt: now.Add(time.Hour)})
+
+		draftID := mcpskills.NewULID()
+		_ = ms.TeachRecordings().Put(acmeCtx, mcpskills.TeachRecording{
+			ID: draftID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "SQLite durable queue check", Status: teach.StatusDrafted, StartedAt: now.Add(-time.Minute), StoppedAt: &now,
+		})
+
+		secrets := fakes.NewMemorySecrets()
+		_ = secrets.Put(ctx, "env:SESSION_SIGNING_KEY", testSigningKeyHex)
+
+		// Notice cloudApp.Commands is left nil: WireApp MUST wire durable
+		// lease.NewCommandAdapter(ds.Commands) even on SQLite!
+		cloudApp, err := app.New(
+			ctx,
+			app.Config{Role: app.RoleAPI, Env: "local"},
+			app.WithClock(clk),
+			app.WithSecrets(secrets),
+			app.WithPlannedSpec(loadSpec(t)),
+			app.WithRegistrations(
+				func(a *app.App) {
+					a.Logger = logger
+					a.Repos.Register("core.store", cs)
+				},
+				enforcer.WireApp,
+				teach.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+		rawEnf, _ := cloudApp.Repos.Lookup("authz.enforcer")
+		enf := rawEnf.(*enforcer.Enforcer)
+		_, _ = enf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
+
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		bodyBytes, _ := json.Marshal(map[string]any{"name": "sqlite-durable-skill"})
+		req := httptest.NewRequest(http.MethodPost, "https://hugo.localtest.me/api/v1/teach/sessions/"+draftID+"/save", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("SQLite WireApp saveTeachDraft status = %d, want 202 Accepted; body=%s", rec.Code, rec.Body.String())
+		}
+		var saved gen.TeachSession
+		_ = json.Unmarshal(rec.Body.Bytes(), &saved)
+		if saved.Queued == nil || !*saved.Queued || saved.CommandId == nil || *saved.CommandId == "" {
+			t.Fatalf("expected queued=true and non-empty command_id on SQLite WireApp, got %+v", saved)
+		}
+		pending, err := ds.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
+		if err != nil || len(pending) != 1 || pending[0].Type != teach.CmdTeachDraftSave {
+			t.Fatalf("expected 1 durable SQLite command in devices.Commands, got %+v err=%v", pending, err)
+		}
+
+		// Compensating rollback test on existing skill update (rev 1 -> failed rev 2):
+		// verify skills row reverts to rev 1, rev 2 is deleted, and recording reverts to drafted!
+		envFail := setupTeachTestEnvOpts(t, nil, false, failingCommands{err: errors.New("queue down")})
+		fNow := envFail.clock.Now().UTC()
+		existingSkillID := mcpskills.NewULID()
+		_ = envFail.mcpStore.Skills().Put(acmeCtx, mcpskills.Skill{
+			ID: existingSkillID, AccountID: acmeAccountID, Name: "orig-skill-name", Description: "orig desc", Source: "teach", Revision: 1, Digest: "sha256:orig", ContentRef: "sha256:orig", Enabled: true,
+		})
+		_ = envFail.mcpStore.SkillRevisions().Put(acmeCtx, mcpskills.SkillRevision{
+			SkillID: existingSkillID, Revision: 1, AccountID: acmeAccountID, Digest: "sha256:orig", ContentRef: "sha256:orig", Author: "owner", CreatedAt: fNow.Add(-time.Hour),
+		})
+		updDraftID := mcpskills.NewULID()
+		_ = envFail.mcpStore.TeachRecordings().Put(acmeCtx, mcpskills.TeachRecording{
+			ID: updDraftID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Update skill rollback", Status: teach.StatusDrafted, StartedAt: fNow.Add(-time.Minute), StoppedAt: &fNow,
+		})
+
+		failRec := envFail.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+updDraftID+"/save", ownerTok, map[string]any{
+			"name":     "mutated-skill-name",
+			"skill_id": existingSkillID,
+		}, nil)
+		if failRec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500 on enqueue failure, got %d; body=%s", failRec.Code, failRec.Body.String())
+		}
+		skAfter, err := envFail.mcpStore.Skills().Get(acmeCtx, existingSkillID)
+		if err != nil || skAfter.Revision != 1 || skAfter.Name != "orig-skill-name" {
+			t.Fatalf("expected compensating rollback to restore skill rev 1, got %+v err=%v", skAfter, err)
+		}
+		revsAfter, err := envFail.mcpStore.SkillRevisions().ListBySkill(acmeCtx, existingSkillID, ports.ListOpts{Limit: 10})
+		if err != nil || len(revsAfter.Items) != 1 || revsAfter.Items[0].Revision != 1 {
+			t.Fatalf("expected rev 2 deleted and rev 1 preserved, got %+v err=%v", revsAfter.Items, err)
+		}
+		recAfter, err := envFail.mcpStore.TeachRecordings().Get(acmeCtx, updDraftID)
+		if err != nil || recAfter.Status != teach.StatusDrafted || recAfter.SkillID != nil {
+			t.Fatalf("expected recording restored to drafted with nil skill_id, got %+v err=%v", recAfter, err)
+		}
+	})
+
+	t.Run("r2_finding2_teach_stopped_event_status_matches_asyncapi_enum", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		startPath := "/api/v1/bots/" + acmeBotAtlasID + "/teach/sessions"
+
+		cases := []struct {
+			name        string
+			stopBody    map[string]any
+			wantStatus  string
+			wantRecStat string
+		}{
+			{
+				name:        "completed_compiled_drafted_maps_to_stopped",
+				stopBody:    map[string]any{"reason": "completed", "compile": true},
+				wantStatus:  "stopped",
+				wantRecStat: teach.StatusDrafted,
+			},
+			{
+				name:        "completed_uncompiled_compiling_maps_to_stopped",
+				stopBody:    map[string]any{"reason": "completed", "compile": false},
+				wantStatus:  "stopped",
+				wantRecStat: teach.StatusCompiling,
+			},
+			{
+				name:        "cancelled_maps_to_cancelled",
+				stopBody:    map[string]any{"reason": "cancelled", "compile": false},
+				wantStatus:  "cancelled",
+				wantRecStat: teach.StatusExpired,
+			},
+			{
+				name:        "timeout_maps_to_expired",
+				stopBody:    map[string]any{"reason": "timeout", "compile": false},
+				wantStatus:  "expired",
+				wantRecStat: teach.StatusExpired,
+			},
+		}
+
+		for i, tc := range cases {
+			sRec := env.doJSON(t, http.MethodPost, startPath, ownerTok, map[string]any{"goal": "Enum case " + tc.name}, nil)
+			if sRec.Code != http.StatusOK {
+				t.Fatalf("%s start status=%d body=%s", tc.name, sRec.Code, sRec.Body.String())
+			}
+			var started gen.TeachSession
+			_ = json.Unmarshal(sRec.Body.Bytes(), &started)
+
+			stopRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*started.Id+"/stop", ownerTok, tc.stopBody, nil)
+			if stopRec.Code != http.StatusOK {
+				t.Fatalf("%s stop status=%d body=%s", tc.name, stopRec.Code, stopRec.Body.String())
+			}
+			var stopped gen.TeachSession
+			_ = json.Unmarshal(stopRec.Body.Bytes(), &stopped)
+			if deref := stopped.Status; deref == nil || *deref != tc.wantRecStat {
+				t.Fatalf("%s recording status = %v, want %q", tc.name, deref, tc.wantRecStat)
+			}
+
+			msgs := env.bus.Published(string(gen.EventTypeTeachStopped))
+			if len(msgs) != i+1 {
+				t.Fatalf("%s published count = %d, want %d", tc.name, len(msgs), i+1)
+			}
+			_, typed, err := gen.DecodeEventEnvelope(msgs[i].Payload)
+			if err != nil {
+				t.Fatalf("%s DecodeEventEnvelope: %v", tc.name, err)
+			}
+			ev, ok := typed.(*gen.TeachStoppedEvent)
+			if !ok {
+				t.Fatalf("%s decoded type %T, want *gen.TeachStoppedEvent", tc.name, typed)
+			}
+			if ev.Status != tc.wantStatus {
+				t.Fatalf("%s TeachStoppedEvent.Status = %q, want AsyncAPI enum value %q", tc.name, ev.Status, tc.wantStatus)
+			}
+		}
+	})
+
+	t.Run("r2_finding3_timeout_stop_expires_lagging_hugod_session_and_applier", func(t *testing.T) {
+		ctx := context.Background()
+		t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+		// Build a hugod LocalService with an independent clock that lags behind cloud!
+		localDBPath := filepath.Join(t.TempDir(), "lagging_hugod.db")
+		localRunner, err := migrate.OpenBot(ctx, localDBPath)
+		if err != nil {
+			t.Fatalf("migrate.OpenBot local: %v", err)
+		}
+		_, _ = localRunner.Up(ctx)
+		_ = localRunner.Close()
+		localStore, err := mcpskills.Open(ctx, mcpskills.DialectSQLite, localDBPath)
+		if err != nil {
+			t.Fatalf("mcpskills.Open local: %v", err)
+		}
+		t.Cleanup(func() { _ = localStore.Close() })
+
+		localClock := fakes.NewFakeClock(t0)
+		env := setupTeachTestEnv(t, nil)
+
+		localSvc, err := teach.NewLocalService(teach.LocalConfig{
+			Recordings:       localStore.TeachRecordings(),
+			Skills:           localStore.Skills(),
+			SkillRevisions:   localStore.SkillRevisions(),
+			Blobs:            fakes.NewMemoryBlobs(localClock),
+			Tx:               localStore,
+			Enforcer:         env.enforcer,
+			DefaultAccountID: acmeAccountID,
+			Clock:            localClock,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalService: %v", err)
+		}
+		localHandler, _ := teach.NewLocalHandler(localSvc)
+		localRouter := chi.NewRouter()
+		localRouter.Use(botapi.WithTunnelTransport)
+		localRouter.Use(teach.TunnelAccountMiddleware)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+		lagFwd := fakes.NewFakeForwarder()
+		lagFwd.RegisterDevice(acmeDeviceID, localRouter)
+
+		// Wire cloud handler sharing env stores but pointing to lagFwd.
+		cloudH, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          env.blobs,
+			Commands:       env.commands,
+			Forwarder:      lagFwd,
+			Bus:            env.bus,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+		startBody := gen.StartTeachSessionJSONRequestBody{
+			"goal":                 "Clock skew timeout test",
+			"max_duration_seconds": 60,
+		}
+		startResp, err := cloudH.StartTeachSession(ownerCtx, gen.StartTeachSessionRequestObject{BotId: acmeBotAtlasID, Body: &startBody})
+		if err != nil {
+			t.Fatalf("StartTeachSession err: %v", err)
+		}
+		okStart, ok := startResp.(gen.StartTeachSession200JSONResponse)
+		if !ok {
+			t.Fatalf("StartTeachSession returned %T, want 200", startResp)
+		}
+		sessionID := *okStart.Body.Id
+
+		// Advance cloud clock to +65s (> 60s cap) while hugod clock only advances to +55s (< 60s cap)!
+		env.clock.Advance(65 * time.Second)
+		localClock.Advance(55 * time.Second)
+
+		stopBody := gen.StopTeachSessionJSONRequestBody{"reason": "completed"}
+		stopResp, err := cloudH.StopTeachSession(ownerCtx, gen.StopTeachSessionRequestObject{SessionId: sessionID, Body: &stopBody})
+		if err != nil {
+			t.Fatalf("StopTeachSession err: %v", err)
+		}
+		if _, ok := stopResp.(gen.StopTeachSession409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("expected 409 expired on cloud, got %T", stopResp)
+		}
+
+		// Verify hugod local recording transitioned to StatusExpired (NOT StatusCompiling)!
+		localRec, err := localStore.TeachRecordings().Get(ports.WithAccount(ctx, acmeAccountID), sessionID)
+		if err != nil {
+			t.Fatalf("load lagging hugod recording: %v", err)
+		}
+		if localRec.Status != teach.StatusExpired {
+			t.Fatalf("lagging hugod recording status = %q, want %q", localRec.Status, teach.StatusExpired)
+		}
+
+		// Also verify applyStopCommand with reason="timeout", compile=false expires cleanly.
+		appliers := fakes.NewMemoryAppliers()
+		if err := teach.RegisterAppliers(appliers, localSvc); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		cmdSessionID := mcpskills.NewULID()
+		_ = localStore.TeachRecordings().Put(ports.WithAccount(ctx, acmeAccountID), mcpskills.TeachRecording{
+			ID: cmdSessionID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Applier timeout test", Status: teach.StatusRecording, StartedAt: localClock.Now().UTC(),
+		})
+		compileFalse := false
+		cmdPayload, _ := json.Marshal(teach.StopSessionCommand{
+			SessionID: cmdSessionID,
+			Reason:    "timeout",
+			Compile:   &compileFalse,
+		})
+		res, err := appliers.Apply(ports.WithAccount(ctx, acmeAccountID), ports.Command{
+			AccountID: acmeAccountID,
+			DeviceID:  acmeDeviceID,
+			CSeq:      1,
+			Type:      teach.CmdTeachSessionStop,
+			Payload:   cmdPayload,
+		})
+		if err != nil || res.Rejected {
+			t.Fatalf("apply timeout stop command failed: res=%+v err=%v", res, err)
+		}
+		cmdRec, err := localStore.TeachRecordings().Get(ports.WithAccount(ctx, acmeAccountID), cmdSessionID)
+		if err != nil || cmdRec.Status != teach.StatusExpired {
+			t.Fatalf("applier timeout stop status = %q, want %q (err=%v)", cmdRec.Status, teach.StatusExpired, err)
+		}
+	})
+
+	t.Run("r2_finding4_stop_preserves_caller_and_bot_events_ref_without_inline_events", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+		// Subcase A: Caller provides events_ref without inline events -> Stop AND Save preserve it!
+		envA := setupTeachTestEnv(t, nil)
+		startA := envA.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Caller events_ref check"}, nil)
+		var startedA gen.TeachSession
+		_ = json.Unmarshal(startA.Body.Bytes(), &startedA)
+		callerRef := "sha256:caller-supplied-events-ref-123456"
+
+		stopA := envA.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*startedA.Id+"/stop", ownerTok, map[string]any{
+			"reason":     "completed",
+			"events_ref": callerRef,
+		}, nil)
+		if stopA.Code != http.StatusOK {
+			t.Fatalf("stopA status=%d body=%s", stopA.Code, stopA.Body.String())
+		}
+		var stoppedA gen.TeachSession
+		_ = json.Unmarshal(stopA.Body.Bytes(), &stoppedA)
+		if stoppedA.EventsRef == nil || *stoppedA.EventsRef != callerRef {
+			t.Fatalf("stopA response EventsRef = %v, want %q", stoppedA.EventsRef, callerRef)
+		}
+		recA, err := envA.mcpStore.TeachRecordings().Get(ctx, *startedA.Id)
+		if err != nil || recA.EventsRef == nil || *recA.EventsRef != callerRef {
+			t.Fatalf("stopA persisted rec.EventsRef = %v, want %q (err=%v)", recA.EventsRef, callerRef, err)
+		}
+
+		// SaveTeachDraft must also preserve callerRef when meta.events is empty!
+		saveA := envA.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*startedA.Id+"/save", ownerTok, map[string]any{"name": "preserve-ref-skill"}, nil)
+		if saveA.Code != http.StatusAccepted {
+			t.Fatalf("saveA status=%d body=%s", saveA.Code, saveA.Body.String())
+		}
+		recASaved, err := envA.mcpStore.TeachRecordings().Get(ctx, *startedA.Id)
+		if err != nil || recASaved.EventsRef == nil || *recASaved.EventsRef != callerRef {
+			t.Fatalf("saveA clobbered rec.EventsRef = %v, want %q (err=%v)", recASaved.EventsRef, callerRef, err)
+		}
+
+		// Subcase B: Bot (hugod) returns its own EventsRef without inline events from caller -> preserved!
+		botRef := "sha256:bot-recorded-events-ref-999999"
+		botSessionID := mcpskills.NewULID()
+		botFwd := funcForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, _ string) error {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				if strings.HasSuffix(r.URL.Path, "/stop") {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":         botSessionID,
+						"bot_id":     acmeBotAtlasID,
+						"status":     teach.StatusDrafted,
+						"goal":       "Bot events_ref check",
+						"events_ref": botRef,
+						"draft": map[string]any{
+							"name":        "bot-draft",
+							"description": "Compiled on bot",
+							"skill_md":    "# bot-draft\n",
+							"replay_yaml": "steps: []\n",
+							"steps_count": 3,
+						},
+					})
+					return nil
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":     botSessionID,
+					"bot_id": acmeBotAtlasID,
+					"status": teach.StatusRecording,
+					"goal":   "Bot events_ref check",
+				})
+				return nil
+			},
+		}
+		envB := setupTeachTestEnv(t, botFwd)
+		startB := envB.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Bot events_ref check"}, nil)
+		if startB.Code != http.StatusOK {
+			t.Fatalf("startB status=%d body=%s", startB.Code, startB.Body.String())
+		}
+		stopB := envB.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+botSessionID+"/stop", ownerTok, map[string]any{"reason": "completed"}, nil)
+		if stopB.Code != http.StatusOK {
+			t.Fatalf("stopB status=%d body=%s", stopB.Code, stopB.Body.String())
+		}
+		var stoppedB gen.TeachSession
+		_ = json.Unmarshal(stopB.Body.Bytes(), &stoppedB)
+		if stoppedB.EventsRef == nil || *stoppedB.EventsRef != botRef {
+			t.Fatalf("stopB response EventsRef = %v, want %q", stoppedB.EventsRef, botRef)
+		}
+		recB, err := envB.mcpStore.TeachRecordings().Get(ctx, botSessionID)
+		if err != nil || recB.EventsRef == nil || *recB.EventsRef != botRef {
+			t.Fatalf("stopB persisted rec.EventsRef = %v, want %q (err=%v)", recB.EventsRef, botRef, err)
+		}
+	})
+}

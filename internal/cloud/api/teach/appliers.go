@@ -354,7 +354,7 @@ func (s *LocalService) applyStopCommand(ctx context.Context, cmd ports.Command) 
 	cleanEvents := scrubEvents(payload.Events)
 	var compiled *gen.TeachDraft
 	switch {
-	case reason == "cancelled":
+	case reason == "cancelled" || reason == "timeout":
 		rec.Status = StatusExpired
 	case !compile:
 		rec.Status = StatusCompiling
@@ -882,7 +882,7 @@ func (h *LocalHandler) StopTeachSession(ctx context.Context, req gen.StopTeachSe
 
 	var compiled *gen.TeachDraft
 	switch {
-	case parsed.reason == "cancelled":
+	case parsed.reason == "cancelled" || parsed.reason == "timeout":
 		rec.Status = StatusExpired
 	case !parsed.compile:
 		rec.Status = StatusCompiling

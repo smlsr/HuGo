@@ -829,7 +829,13 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 	rec.Status = derefStr(session.Status)
 	rec.StoppedAt = &stoppedAt
 	if session.EventsRef != nil && strings.TrimSpace(*session.EventsRef) != "" {
-		rec.EventsRef = session.EventsRef
+		ref := strings.TrimSpace(*session.EventsRef)
+		rec.EventsRef = &ref
+		session.EventsRef = &ref
+	} else if parsed.eventsRef != "" {
+		ref := parsed.eventsRef
+		rec.EventsRef = &ref
+		session.EventsRef = &ref
 	}
 	if session.Draft != nil {
 		meta.draft = cloneTeachDraft(session.Draft)
@@ -840,7 +846,8 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 	meta.deviceID = deviceID
 	meta.updatedAt = now
 
-	if blobs := h.getBlobs(); blobs != nil {
+	hasExistingRef := rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != ""
+	if blobs := h.getBlobs(); blobs != nil && (len(meta.events) > 0 || !hasExistingRef) {
 		if ref, bErr := storeTeachArtifact(ctx, blobs, teachArtifact{
 			Version:            1,
 			MaxDurationSeconds: meta.maxDurationSeconds,
@@ -875,7 +882,7 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 		SessionID:  sessionID,
 		EventCount: evCountPtr,
 		Reason:     parsed.reason,
-		Status:     rec.Status,
+		Status:     teachStoppedEventStatus(parsed.reason, rec.Status),
 	})
 	if rec.Status == StatusDrafted {
 		var draftDigest string
@@ -1126,12 +1133,18 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		return saveProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to resolve target device")), nil
 	}
 
+	priorRec := rec
+	priorRec.EventsRef = cloneStrPtr(rec.EventsRef)
+	priorRec.SkillID = cloneStrPtr(rec.SkillID)
+	priorRec.StoppedAt = cloneTimePtr(rec.StoppedAt)
+
 	meta.draft = cloneTeachDraft(&savedDraft)
 	if deviceID != "" {
 		meta.deviceID = deviceID
 	}
 	meta.updatedAt = now
-	if blobs != nil {
+	hasExistingRef := rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != ""
+	if blobs != nil && (len(meta.events) > 0 || !hasExistingRef) {
 		if ref, artErr := storeTeachArtifact(ctx, blobs, teachArtifact{
 			Version:            1,
 			MaxDurationSeconds: meta.maxDurationSeconds,
@@ -1147,19 +1160,25 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 
 	cmds := h.getCommands()
 	var (
-		commandID     string
-		queued        bool
-		savedRevision = 1
+		commandID       string
+		queued          bool
+		savedRevision   = 1
+		existedInTenant bool
+		priorSkill      mcpskills.Skill
+		wroteSkill      bool
+		wroteRevision   bool
 	)
 
 	persistFn := func(txCtx context.Context) error {
 		if h.skills != nil {
 			revision := 1
-			existedInTenant := false
+			existedInTenant = false
+			priorSkill = mcpskills.Skill{}
 			existing, gErr := h.skills.Get(txCtx, skillID)
 			if gErr == nil {
 				revision = existing.Revision + 1
 				existedInTenant = true
+				priorSkill = existing
 			} else if !errors.Is(gErr, ports.ErrNotFound) {
 				// Never swallow transient storage errors as revision 1.
 				return gErr
@@ -1186,6 +1205,7 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 				}
 				return putErr
 			}
+			wroteSkill = true
 			if h.skillRevisions != nil {
 				revRow := mcpskills.SkillRevision{
 					SkillID:    skillID,
@@ -1199,6 +1219,7 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 				if err := h.skillRevisions.Put(txCtx, revRow); err != nil {
 					return err
 				}
+				wroteRevision = true
 			}
 		}
 
@@ -1209,31 +1230,6 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		}
 		if err := h.recordings.Put(txCtx, rec); err != nil {
 			return err
-		}
-
-		if cmds != nil && deviceID != "" {
-			cmdPayload, _ := json.Marshal(SaveDraftCommand{
-				IdempotencyKey: idemKey,
-				SessionID:      sessionID,
-				BotID:          rec.BotID,
-				SkillID:        skillID,
-				Name:           cleanName,
-				Description:    description,
-				SkillMD:        skillMD,
-				ReplayYAML:     replayYAML,
-				StepsCount:     stepsCount,
-				Digest:         digest,
-				ContentRef:     contentRef,
-				Scope:          parsed.scope,
-				Enabled:        parsed.enabled,
-				Author:         author,
-			})
-			cmd, enqErr := cmds.Enqueue(txCtx, deviceID, CmdTeachDraftSave, cmdPayload)
-			if enqErr != nil {
-				return enqErr
-			}
-			commandID = formatCommandID(cmd)
-			queued = true
 		}
 		return nil
 	}
@@ -1251,6 +1247,69 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		}
 		h.logOp(ctx, accountID, rec.BotID, "save_error")
 		return saveProblemResponse(mapStoreErr(ctx, err)), nil
+	}
+
+	// Enqueue the bot command AFTER committing the mcp-skills transaction so
+	// separate store transaction keys / single-connection SQLite pools never
+	// deadlock; execute a compensating rollback if Enqueue fails.
+	if cmds != nil && deviceID != "" {
+		cmdPayload, _ := json.Marshal(SaveDraftCommand{
+			IdempotencyKey: idemKey,
+			SessionID:      sessionID,
+			BotID:          rec.BotID,
+			SkillID:        skillID,
+			Name:           cleanName,
+			Description:    description,
+			SkillMD:        skillMD,
+			ReplayYAML:     replayYAML,
+			StepsCount:     stepsCount,
+			Digest:         digest,
+			ContentRef:     contentRef,
+			Scope:          parsed.scope,
+			Enabled:        parsed.enabled,
+			Author:         author,
+		})
+		cmd, enqErr := cmds.Enqueue(ctx, deviceID, CmdTeachDraftSave, cmdPayload)
+		if enqErr != nil {
+			compCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			rollbackFn := func(rbCtx context.Context) error {
+				if err := h.recordings.Put(rbCtx, priorRec); err != nil {
+					return err
+				}
+				if wroteRevision && h.skillRevisions != nil {
+					if err := h.skillRevisions.Delete(rbCtx, mcpskills.EncodeSkillRevisionID(skillID, savedRevision)); err != nil && !errors.Is(err, ports.ErrNotFound) {
+						return err
+					}
+				}
+				if wroteSkill && h.skills != nil {
+					if existedInTenant {
+						if err := h.skills.Put(rbCtx, priorSkill); err != nil {
+							return err
+						}
+					} else {
+						if err := h.skills.Delete(rbCtx, skillID); err != nil && !errors.Is(err, ports.ErrNotFound) {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			var rbErr error
+			if tx := h.getTx(); tx != nil {
+				rbErr = tx.InTx(compCtx, rollbackFn)
+			} else {
+				rbErr = rollbackFn(compCtx)
+			}
+			if rbErr != nil {
+				h.logOp(ctx, accountID, rec.BotID, "save_rollback_error")
+			} else {
+				h.logOp(ctx, accountID, rec.BotID, "save_enqueue_error")
+			}
+			return saveProblemResponse(mapStoreErr(ctx, enqErr)), nil
+		}
+		commandID = formatCommandID(cmd)
+		queued = true
 	}
 
 	h.saveMeta(accountID, sessionID, meta)
@@ -2014,6 +2073,21 @@ func cloneTeachSession(s gen.TeachSession) gen.TeachSession {
 		Queued:             cloneBoolPtr(s.Queued),
 		Draft:              cloneTeachDraft(s.Draft),
 	}
+}
+
+// teachStoppedEventStatus maps a teach stop reason and recording status strictly
+// to the AsyncAPI TeachStoppedData.status enum ("stopped", "expired", "cancelled").
+func teachStoppedEventStatus(reason, recStatus string) string {
+	switch reason {
+	case "cancelled":
+		return "cancelled"
+	case "timeout":
+		return StatusExpired
+	}
+	if recStatus == StatusExpired {
+		return StatusExpired
+	}
+	return "stopped"
 }
 
 // publishAsyncEvent publishes a canonical AsyncAPI event encoded with
@@ -2981,7 +3055,7 @@ func WireApp(a *app.App) {
 				}
 			}
 
-			if leaseRepo == nil || deviceRepo == nil || (!isSQLite && a.Commands == nil) {
+			if leaseRepo == nil || deviceRepo == nil || a.Commands == nil {
 				d := devices.DialectPostgres
 				if isSQLite {
 					d = devices.DialectSQLite
@@ -2993,11 +3067,7 @@ func WireApp(a *app.App) {
 					if deviceRepo == nil {
 						deviceRepo = ds.Devices
 					}
-					// On PostgreSQL, wire the durable commands table fallback when
-					// a.Commands is unset. On single-connection SQLite tests, callers
-					// supply a.Commands (e.g., MemoryCommands) to avoid nested-tx lock
-					// across independent store context keys.
-					if !isSQLite && a.Commands == nil {
+					if a.Commands == nil {
 						commands = lease.NewCommandAdapter(ds.Commands)
 					}
 				}
