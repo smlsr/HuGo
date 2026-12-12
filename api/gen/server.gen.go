@@ -23,6 +23,57 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for StorageCategory.
+const (
+	Artifacts    StorageCategory = "artifacts"
+	BrowserCache StorageCategory = "browser_cache"
+	LogsTemp     StorageCategory = "logs_temp"
+	OfflineDb    StorageCategory = "offline_db"
+	Recordings   StorageCategory = "recordings"
+	SkillVenvs   StorageCategory = "skill_venvs"
+)
+
+// Valid indicates whether the value is a known member of the StorageCategory enum.
+func (e StorageCategory) Valid() bool {
+	switch e {
+	case Artifacts:
+		return true
+	case BrowserCache:
+		return true
+	case LogsTemp:
+		return true
+	case OfflineDb:
+		return true
+	case Recordings:
+		return true
+	case SkillVenvs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StorageTier.
+const (
+	Cloud      StorageTier = "cloud"
+	Host       StorageTier = "host"
+	LocalCache StorageTier = "local_cache"
+)
+
+// Valid indicates whether the value is a known member of the StorageTier enum.
+func (e StorageTier) Valid() bool {
+	switch e {
+	case Cloud:
+		return true
+	case Host:
+		return true
+	case LocalCache:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -76,12 +127,58 @@ type AuditEvent struct {
 // Balance Balance: fields are completed by the owning ticket before code (rule 18).
 type Balance map[string]any
 
-// Blob Projection of table `blobs` (secret and tenant columns never returned).
+// Blob Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned).
 type Blob struct {
-	ContentType *string    `json:"content_type,omitempty"`
-	CreatedAt   *time.Time `json:"created_at,omitempty"`
-	Sha256      *string    `json:"sha256,omitempty"`
-	Size        *int64     `json:"size,omitempty"`
+	// Category CR-009 storage object category used for quota accounting and local cache LRU eviction.
+	Category *StorageCategory `json:"category,omitempty"`
+
+	// CloudSynced CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage.
+	CloudSynced *bool `json:"cloud_synced,omitempty"`
+
+	// ContentType MIME media type of the blob.
+	ContentType string `json:"content_type"`
+
+	// CreatedAt UTC timestamp when the blob was stored or upload session was initialized.
+	CreatedAt time.Time `json:"created_at"`
+
+	// DeviceId Optional companion device ULID owning the `storage_object_tiers` row.
+	DeviceId *string `json:"device_id,omitempty"`
+
+	// DownloadExpiresAt UTC expiry timestamp of `download_url`.
+	DownloadExpiresAt *time.Time `json:"download_expires_at,omitempty"`
+
+	// DownloadUrl Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+	DownloadUrl *string `json:"download_url,omitempty"`
+
+	// Exists True when the blob already exists for the caller's tenant and no upload URL is issued.
+	Exists bool `json:"exists"`
+
+	// LastAccessedAt CR-009 UTC timestamp when the blob was last uploaded or read.
+	LastAccessedAt *time.Time `json:"last_accessed_at,omitempty"`
+
+	// Pinned CR-009 pin flag protecting local cache copies from LRU eviction.
+	Pinned *bool `json:"pinned,omitempty"`
+
+	// Sha256 Lowercase 64-character hex SHA-256 content digest.
+	Sha256 string `json:"sha256"`
+
+	// Size Exact blob size in bytes.
+	Size int64 `json:"size"`
+
+	// StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	StorageTier *StorageTier `json:"storage_tier,omitempty"`
+
+	// UploadExpiresAt UTC expiry timestamp of `upload_url`.
+	UploadExpiresAt *time.Time `json:"upload_expires_at,omitempty"`
+
+	// UploadHeaders Signed HTTP headers that must accompany the upload PUT request.
+	UploadHeaders *map[string]string `json:"upload_headers,omitempty"`
+
+	// UploadMethod HTTP method required for `upload_url` (`PUT` when issued).
+	UploadMethod *string `json:"upload_method,omitempty"`
+
+	// UploadUrl Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+	UploadUrl *string `json:"upload_url,omitempty"`
 }
 
 // Bot Projection of table `bots` (secret and tenant columns never returned).
@@ -419,6 +516,12 @@ type Skill struct {
 	Source      *string `json:"source,omitempty"`
 }
 
+// StorageCategory CR-009 storage object category used for quota accounting and local cache LRU eviction.
+type StorageCategory string
+
+// StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+type StorageTier string
+
 // TeachSession Projection of table `teach_recordings` (secret and tenant columns never returned).
 type TeachSession struct {
 	BotId     *string    `json:"bot_id,omitempty"`
@@ -642,6 +745,15 @@ type CreateBlobUploadJSONBody map[string]any
 // CreateBlobUploadParams defines parameters for CreateBlobUpload.
 type CreateBlobUploadParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// GetBlobParams defines parameters for GetBlob.
+type GetBlobParams struct {
+	// Redirect Set `true` to force a `302 Found` redirect to the signed GET URL, or `false` to return `200 OK` JSON metadata with `download_url`.
+	Redirect *bool `form:"redirect,omitempty" json:"redirect,omitempty"`
+
+	// DeviceId Optional companion device ULID to resolve and refresh `storage_object_tiers.last_accessed_at`.
+	DeviceId *string `form:"device_id,omitempty" json:"device_id,omitempty"`
 }
 
 // ListBotsParams defines parameters for ListBots.
@@ -1994,12 +2106,44 @@ type ClientInterface interface {
 
 	// CreateBlobUploadWithBody Create blob upload
 	//
+	// Initiates a content-addressed blob upload or finalizes a completed upload
+	// scoped strictly to the authenticated caller's tenant account.
+	//
+	// - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+	//   exists for the caller's tenant, returns `200 OK` with `exists: true` and
+	//   omits `upload_url` and `download_url` (no URL is issued). Otherwise
+	//   returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+	//   URL targeting `accounts/<account_id>/blobs/<sha256>`.
+	// - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+	//   object in object storage, rejects digest mismatches with `422
+	//   validation_failed` (removing the corrupt object), records metadata in
+	//   `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+	//   `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+	//   row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/blobs/uploads (the `CreateBlobUpload` operationId).
 	CreateBlobUploadWithBody(ctx context.Context, params *CreateBlobUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateBlobUpload Create blob upload
+	//
+	// Initiates a content-addressed blob upload or finalizes a completed upload
+	// scoped strictly to the authenticated caller's tenant account.
+	//
+	// - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+	//   exists for the caller's tenant, returns `200 OK` with `exists: true` and
+	//   omits `upload_url` and `download_url` (no URL is issued). Otherwise
+	//   returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+	//   URL targeting `accounts/<account_id>/blobs/<sha256>`.
+	// - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+	//   object in object storage, rejects digest mismatches with `422
+	//   validation_failed` (removing the corrupt object), records metadata in
+	//   `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+	//   `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+	//   row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2008,8 +2152,24 @@ type ClientInterface interface {
 
 	// GetBlob Get blob
 	//
+	// Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+	// short-lived pre-signed GET URL for direct object storage download.
+	//
+	// - By default (or when `redirect=true`), responds with `302 Found` and a
+	//   `Location` header pointing to the short-lived signed GET URL along with
+	//   CR-009 storage tier headers.
+	// - When `redirect=false` or `Accept: application/json` is requested
+	//   (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+	//   document containing `download_url`, `download_expires_at`, and CR-009
+	//   storage tier metadata (`storage_tier`, `category`, `pinned`,
+	//   `cloud_synced`, `last_accessed_at`).
+	// - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+	//   row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+	//   missing digests always return `404 not_found` without leaking existence.
+	//
 	// Corresponds with GET /api/v1/blobs/{sha} (the `GetBlob` operationId).
-	GetBlob(ctx context.Context, sha string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GetBlob(ctx context.Context, sha string, params *GetBlobParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListBots List bots
 	//
@@ -4038,6 +4198,22 @@ func (c *Client) ReceiveBillingWebhook(ctx context.Context, params *ReceiveBilli
 
 // CreateBlobUploadWithBody Create blob upload
 //
+// Initiates a content-addressed blob upload or finalizes a completed upload
+// scoped strictly to the authenticated caller's tenant account.
+//
+//   - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+//     exists for the caller's tenant, returns `200 OK` with `exists: true` and
+//     omits `upload_url` and `download_url` (no URL is issued). Otherwise
+//     returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+//     URL targeting `accounts/<account_id>/blobs/<sha256>`.
+//   - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+//     object in object storage, rejects digest mismatches with `422
+//     validation_failed` (removing the corrupt object), records metadata in
+//     `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+//     `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+//     row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/blobs/uploads (the `CreateBlobUpload` operationId).
@@ -4054,6 +4230,22 @@ func (c *Client) CreateBlobUploadWithBody(ctx context.Context, params *CreateBlo
 }
 
 // CreateBlobUpload Create blob upload
+//
+// Initiates a content-addressed blob upload or finalizes a completed upload
+// scoped strictly to the authenticated caller's tenant account.
+//
+//   - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+//     exists for the caller's tenant, returns `200 OK` with `exists: true` and
+//     omits `upload_url` and `download_url` (no URL is issued). Otherwise
+//     returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+//     URL targeting `accounts/<account_id>/blobs/<sha256>`.
+//   - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+//     object in object storage, rejects digest mismatches with `422
+//     validation_failed` (removing the corrupt object), records metadata in
+//     `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+//     `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+//     row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4072,9 +4264,25 @@ func (c *Client) CreateBlobUpload(ctx context.Context, params *CreateBlobUploadP
 
 // GetBlob Get blob
 //
+// Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+// short-lived pre-signed GET URL for direct object storage download.
+//
+//   - By default (or when `redirect=true`), responds with `302 Found` and a
+//     `Location` header pointing to the short-lived signed GET URL along with
+//     CR-009 storage tier headers.
+//   - When `redirect=false` or `Accept: application/json` is requested
+//     (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+//     document containing `download_url`, `download_expires_at`, and CR-009
+//     storage tier metadata (`storage_tier`, `category`, `pinned`,
+//     `cloud_synced`, `last_accessed_at`).
+//   - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+//     row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+//     missing digests always return `404 not_found` without leaking existence.
+//
 // Corresponds with GET /api/v1/blobs/{sha} (the `GetBlob` operationId).
-func (c *Client) GetBlob(ctx context.Context, sha string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetBlobRequest(c.Server, sha)
+func (c *Client) GetBlob(ctx context.Context, sha string, params *GetBlobParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetBlobRequest(c.Server, sha, params)
 	if err != nil {
 		return nil, err
 	}
@@ -9103,7 +9311,7 @@ func NewCreateBlobUploadRequestWithBody(server string, params *CreateBlobUploadP
 }
 
 // NewGetBlobRequest constructs an http.Request for the GetBlob method
-func NewGetBlobRequest(server string, sha string) (*http.Request, error) {
+func NewGetBlobRequest(server string, sha string, params *GetBlobParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -9126,6 +9334,45 @@ func NewGetBlobRequest(server string, sha string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Redirect != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "redirect", *params.Redirect, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.DeviceId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "device_id", *params.DeviceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -16723,12 +16970,44 @@ type ClientWithResponsesInterface interface {
 
 	// CreateBlobUploadWithBodyWithResponse Create blob upload
 	//
+	// Initiates a content-addressed blob upload or finalizes a completed upload
+	// scoped strictly to the authenticated caller's tenant account.
+	//
+	// - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+	//   exists for the caller's tenant, returns `200 OK` with `exists: true` and
+	//   omits `upload_url` and `download_url` (no URL is issued). Otherwise
+	//   returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+	//   URL targeting `accounts/<account_id>/blobs/<sha256>`.
+	// - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+	//   object in object storage, rejects digest mismatches with `422
+	//   validation_failed` (removing the corrupt object), records metadata in
+	//   `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+	//   `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+	//   row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/blobs/uploads (the `CreateBlobUpload` operationId).
 	CreateBlobUploadWithBodyWithResponse(ctx context.Context, params *CreateBlobUploadParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateBlobUploadResponse, error)
 
 	// CreateBlobUploadWithResponse Create blob upload
+	//
+	// Initiates a content-addressed blob upload or finalizes a completed upload
+	// scoped strictly to the authenticated caller's tenant account.
+	//
+	// - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+	//   exists for the caller's tenant, returns `200 OK` with `exists: true` and
+	//   omits `upload_url` and `download_url` (no URL is issued). Otherwise
+	//   returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+	//   URL targeting `accounts/<account_id>/blobs/<sha256>`.
+	// - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+	//   object in object storage, rejects digest mismatches with `422
+	//   validation_failed` (removing the corrupt object), records metadata in
+	//   `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+	//   `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+	//   row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16737,10 +17016,26 @@ type ClientWithResponsesInterface interface {
 
 	// GetBlobWithResponse Get blob
 	//
+	// Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+	// short-lived pre-signed GET URL for direct object storage download.
+	//
+	// - By default (or when `redirect=true`), responds with `302 Found` and a
+	//   `Location` header pointing to the short-lived signed GET URL along with
+	//   CR-009 storage tier headers.
+	// - When `redirect=false` or `Accept: application/json` is requested
+	//   (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+	//   document containing `download_url`, `download_expires_at`, and CR-009
+	//   storage tier metadata (`storage_tier`, `category`, `pinned`,
+	//   `cloud_synced`, `last_accessed_at`).
+	// - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+	//   row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+	// - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+	//   missing digests always return `404 not_found` without leaking existence.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/blobs/{sha} (the `GetBlob` operationId).
-	GetBlobWithResponse(ctx context.Context, sha string, reqEditors ...RequestEditorFn) (*GetBlobResponse, error)
+	GetBlobWithResponse(ctx context.Context, sha string, params *GetBlobParams, reqEditors ...RequestEditorFn) (*GetBlobResponse, error)
 
 	// ListBotsWithResponse List bots
 	//
@@ -21429,6 +21724,8 @@ func (r ReceiveBillingWebhookResponse) ContentType() string {
 
 // CreateBlobUploadResponse200Headers the declared response headers of an HTTP 200 response for CreateBlobUpload
 type CreateBlobUploadResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -21541,8 +21838,23 @@ func (r CreateBlobUploadResponse) ContentType() string {
 
 // GetBlobResponse200Headers the declared response headers of an HTTP 200 response for GetBlob
 type GetBlobResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
+}
+
+// GetBlobResponse302Headers the declared response headers of an HTTP 302 response for GetBlob
+type GetBlobResponse302Headers struct {
+	CacheControl         *string
+	Location             string
+	XHugoCommit          *string
+	XHugoLastAccessedAt  *time.Time
+	XHugoStorageCategory *StorageCategory
+	XHugoStoragePinned   *string
+	XHugoStorageTier     *StorageTier
+	XHugoVersion         *string
+	XRateLimitRemaining  *int
 }
 
 type GetBlobResponse struct {
@@ -21570,6 +21882,8 @@ type GetBlobResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *GetBlobResponse200Headers
+	// Headers302 the parsed response headers for an HTTP 302 response
+	Headers302 *GetBlobResponse302Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -37009,6 +37323,22 @@ func (c *ClientWithResponses) ReceiveBillingWebhookWithResponse(ctx context.Cont
 
 // CreateBlobUploadWithBodyWithResponse Create blob upload
 //
+// Initiates a content-addressed blob upload or finalizes a completed upload
+// scoped strictly to the authenticated caller's tenant account.
+//
+//   - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+//     exists for the caller's tenant, returns `200 OK` with `exists: true` and
+//     omits `upload_url` and `download_url` (no URL is issued). Otherwise
+//     returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+//     URL targeting `accounts/<account_id>/blobs/<sha256>`.
+//   - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+//     object in object storage, rejects digest mismatches with `422
+//     validation_failed` (removing the corrupt object), records metadata in
+//     `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+//     `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+//     row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/blobs/uploads (the `CreateBlobUpload` operationId).
@@ -37021,6 +37351,22 @@ func (c *ClientWithResponses) CreateBlobUploadWithBodyWithResponse(ctx context.C
 }
 
 // CreateBlobUploadWithResponse Create blob upload
+//
+// Initiates a content-addressed blob upload or finalizes a completed upload
+// scoped strictly to the authenticated caller's tenant account.
+//
+//   - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+//     exists for the caller's tenant, returns `200 OK` with `exists: true` and
+//     omits `upload_url` and `download_url` (no URL is issued). Otherwise
+//     returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+//     URL targeting `accounts/<account_id>/blobs/<sha256>`.
+//   - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+//     object in object storage, rejects digest mismatches with `422
+//     validation_failed` (removing the corrupt object), records metadata in
+//     `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+//     `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+//     row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37035,11 +37381,27 @@ func (c *ClientWithResponses) CreateBlobUploadWithResponse(ctx context.Context, 
 
 // GetBlobWithResponse Get blob
 //
+// Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+// short-lived pre-signed GET URL for direct object storage download.
+//
+//   - By default (or when `redirect=true`), responds with `302 Found` and a
+//     `Location` header pointing to the short-lived signed GET URL along with
+//     CR-009 storage tier headers.
+//   - When `redirect=false` or `Accept: application/json` is requested
+//     (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+//     document containing `download_url`, `download_expires_at`, and CR-009
+//     storage tier metadata (`storage_tier`, `category`, `pinned`,
+//     `cloud_synced`, `last_accessed_at`).
+//   - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+//     row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+//   - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+//     missing digests always return `404 not_found` without leaking existence.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/blobs/{sha} (the `GetBlob` operationId).
-func (c *ClientWithResponses) GetBlobWithResponse(ctx context.Context, sha string, reqEditors ...RequestEditorFn) (*GetBlobResponse, error) {
-	rsp, err := c.GetBlob(ctx, sha, reqEditors...)
+func (c *ClientWithResponses) GetBlobWithResponse(ctx context.Context, sha string, params *GetBlobParams, reqEditors ...RequestEditorFn) (*GetBlobResponse, error) {
+	rsp, err := c.GetBlob(ctx, sha, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -42917,6 +43279,20 @@ func ParseCreateBlobUploadResponse(rsp *http.Response) (*CreateBlobUploadRespons
 	switch {
 	case rsp.StatusCode == 200:
 		var headers CreateBlobUploadResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -42957,6 +43333,9 @@ func ParseGetBlobResponse(rsp *http.Response) (*GetBlobResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case rsp.StatusCode == 302:
+		break // No content-type
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -43026,6 +43405,20 @@ func ParseGetBlobResponse(rsp *http.Response) (*GetBlobResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetBlobResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43041,6 +43434,72 @@ func ParseGetBlobResponse(rsp *http.Response) (*GetBlobResponse, error) {
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 302:
+		var headers GetBlobResponse302Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uri"}); err != nil {
+				return nil, err
+			}
+			headers.Location = value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Last-Accessed-At"); len(values) > 0 {
+			var value time.Time
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Last-Accessed-At", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "date-time"}); err != nil {
+				return nil, err
+			}
+			headers.XHugoLastAccessedAt = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Storage-Category"); len(values) > 0 {
+			var value StorageCategory
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Storage-Category", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoStorageCategory = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Storage-Pinned"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Storage-Pinned", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoStoragePinned = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Storage-Tier"); len(values) > 0 {
+			var value StorageTier
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Storage-Tier", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoStorageTier = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers302 = &headers
 	}
 
 	return response, nil
@@ -57446,7 +57905,7 @@ type ServerInterface interface {
 	CreateBlobUpload(w http.ResponseWriter, r *http.Request, params CreateBlobUploadParams)
 	// GetBlob Get blob
 	// (GET /api/v1/blobs/{sha})
-	GetBlob(w http.ResponseWriter, r *http.Request, sha string)
+	GetBlob(w http.ResponseWriter, r *http.Request, sha string, params GetBlobParams)
 	// ListBots List bots
 	// (GET /api/v1/bots)
 	ListBots(w http.ResponseWriter, r *http.Request, params ListBotsParams)
@@ -58033,7 +58492,7 @@ func (_ Unimplemented) CreateBlobUpload(w http.ResponseWriter, r *http.Request, 
 
 // GetBlob Get blob
 // (GET /api/v1/blobs/{sha})
-func (_ Unimplemented) GetBlob(w http.ResponseWriter, r *http.Request, sha string) {
+func (_ Unimplemented) GetBlob(w http.ResponseWriter, r *http.Request, sha string, params GetBlobParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -60090,8 +60549,37 @@ func (siw *ServerInterfaceWrapper) GetBlob(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetBlobParams
+
+	// ------------- Optional query parameter "redirect" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "redirect", r.URL.Query(), &params.Redirect, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "redirect"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "redirect", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "device_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "device_id", r.URL.Query(), &params.DeviceId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "device_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "device_id", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetBlob(w, r, sha)
+		siw.Handler.GetBlob(w, r, sha, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -71805,6 +72293,8 @@ type CreateBlobUploadResponseObject interface {
 }
 
 type CreateBlobUpload200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -71821,6 +72311,24 @@ func (response CreateBlobUpload200JSONResponse) VisitCreateBlobUploadResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -71989,7 +72497,8 @@ func (response CreateBlobUpload503ApplicationProblemPlusJSONResponse) VisitCreat
 }
 
 type GetBlobRequestObject struct {
-	Sha string `json:"sha"`
+	Sha    string `json:"sha"`
+	Params GetBlobParams
 }
 
 type GetBlobResponseObject interface {
@@ -71997,6 +72506,8 @@ type GetBlobResponseObject interface {
 }
 
 type GetBlob200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -72013,6 +72524,24 @@ func (response GetBlob200JSONResponse) VisitGetBlobResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -72034,6 +72563,106 @@ func (response GetBlob200JSONResponse) VisitGetBlobResponse(w http.ResponseWrite
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+type GetBlob302ResponseHeaders struct {
+	CacheControl         *string
+	Location             string
+	XHugoCommit          *string
+	XHugoLastAccessedAt  *time.Time
+	XHugoStorageCategory *StorageCategory
+	XHugoStoragePinned   *string
+	XHugoStorageTier     *StorageTier
+	XHugoVersion         *string
+	XRateLimitRemaining  *int
+}
+
+type GetBlob302Response struct {
+	Headers GetBlob302ResponseHeaders
+}
+
+func (response GetBlob302Response) VisitGetBlobResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	{
+		v, err := runtime.StyleParamWithOptions("simple", false, "Location", response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri"})
+		if err != nil {
+			return fmt.Errorf("error styling response header Location: %w", err)
+		}
+		w.Header().Set("Location", v)
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoLastAccessedAt != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Last-Accessed-At", *response.Headers.XHugoLastAccessedAt, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "date-time"})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Last-Accessed-At: %w", err)
+			}
+			w.Header().Set("X-Hugo-Last-Accessed-At", v)
+		}
+	}
+	if response.Headers.XHugoStorageCategory != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Storage-Category", *response.Headers.XHugoStorageCategory, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Storage-Category: %w", err)
+			}
+			w.Header().Set("X-Hugo-Storage-Category", v)
+		}
+	}
+	if response.Headers.XHugoStoragePinned != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Storage-Pinned", *response.Headers.XHugoStoragePinned, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Storage-Pinned: %w", err)
+			}
+			w.Header().Set("X-Hugo-Storage-Pinned", v)
+		}
+	}
+	if response.Headers.XHugoStorageTier != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Storage-Tier", *response.Headers.XHugoStorageTier, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Storage-Tier: %w", err)
+			}
+			w.Header().Set("X-Hugo-Storage-Tier", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(302)
+	return nil
 }
 
 type GetBlob400ApplicationProblemPlusJSONResponse struct {
@@ -98951,10 +99580,11 @@ func (sh *strictHandler) CreateBlobUpload(w http.ResponseWriter, r *http.Request
 }
 
 // GetBlob operation middleware
-func (sh *strictHandler) GetBlob(w http.ResponseWriter, r *http.Request, sha string) {
+func (sh *strictHandler) GetBlob(w http.ResponseWriter, r *http.Request, sha string, params GetBlobParams) {
 	var request GetBlobRequestObject
 
 	request.Sha = sha
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.GetBlob(ctx, request.(GetBlobRequestObject))
@@ -102984,220 +103614,268 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"IldlI8BBvl9FAZYDxnN9ya59/Pnt5/8fAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

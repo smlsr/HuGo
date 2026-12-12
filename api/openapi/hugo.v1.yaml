@@ -1139,20 +1139,91 @@ components:
         updated_at:
           type: string
           format: date-time
+    StorageTier:
+      type: string
+      enum:
+        - cloud
+        - host
+        - local_cache
+      description: CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+    StorageCategory:
+      type: string
+      enum:
+        - artifacts
+        - recordings
+        - browser_cache
+        - skill_venvs
+        - offline_db
+        - logs_temp
+      description: CR-009 storage object category used for quota accounting and local cache LRU eviction.
     Blob:
       type: object
-      description: Projection of table `blobs` (secret and tenant columns never returned).
+      description: Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned).
+      required:
+        - sha256
+        - size
+        - content_type
+        - created_at
+        - exists
       properties:
         sha256:
           type: string
+          description: Lowercase 64-character hex SHA-256 content digest.
         size:
           type: integer
           format: int64
+          description: Exact blob size in bytes.
         content_type:
           type: string
+          description: MIME media type of the blob.
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the blob was stored or upload session was initialized.
+        exists:
+          type: boolean
+          description: True when the blob already exists for the caller's tenant and no upload URL is issued.
+        upload_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+        upload_method:
+          type: string
+          description: HTTP method required for `upload_url` (`PUT` when issued).
+        upload_headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Signed HTTP headers that must accompany the upload PUT request.
+        upload_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `upload_url`.
+        download_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        pinned:
+          type: boolean
+          description: CR-009 pin flag protecting local cache copies from LRU eviction.
+        cloud_synced:
+          type: boolean
+          description: CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage.
+        last_accessed_at:
+          type: string
+          format: date-time
+          description: CR-009 UTC timestamp when the blob was last uploaded or read.
+        device_id:
+          type: string
+          description: Optional companion device ULID owning the `storage_object_tiers` row.
     InferenceModel:
       type: object
       description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'

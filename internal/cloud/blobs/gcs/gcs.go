@@ -1,0 +1,1429 @@
+// Package gcs implements ports.Blobs over Google Cloud Storage (and
+// fake-gcs-server locally via STORAGE_EMULATOR_HOST) using tenant-isolated
+// object keys `accounts/<account_id>/blobs/<sha256>` and GCS V4 signed URLs.
+package gcs
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+const (
+	// DefaultEndpoint is the Google Cloud Storage API base URL.
+	DefaultEndpoint = "https://storage.googleapis.com"
+
+	// DefaultMetadataTokenURL is the GCE/GKE metadata server OAuth2 token endpoint.
+	DefaultMetadataTokenURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
+	// DefaultIAMCredentialsEndpoint is the Google IAM Credentials API base URL.
+	DefaultIAMCredentialsEndpoint = "https://iamcredentials.googleapis.com"
+
+	// DefaultDownloadTTL is the default validity window for short-lived signed GET URLs.
+	DefaultDownloadTTL = 5 * time.Minute
+
+	// MaxSignedURLTTL is the hard GCS V4 signed URL maximum (7 days).
+	MaxSignedURLTTL = 7 * 24 * time.Hour
+
+	// DefaultMaxUploadBytes caps single blob uploads (512 MiB).
+	DefaultMaxUploadBytes int64 = 512 << 20
+
+	// DefaultContentType is applied when an upload does not specify a MIME type.
+	DefaultContentType = "application/octet-stream"
+
+	// memorySpillThreshold buffers small Put bodies in RAM before spilling to a temp file.
+	memorySpillThreshold int64 = 4 << 20
+
+	gcsStorageScope = "https://www.googleapis.com/auth/devstorage.read_write"
+	goog4ScopePath  = "auto/storage/goog4_request"
+)
+
+var _ ports.Blobs = (*Store)(nil)
+
+// TokenSource supplies OAuth2 bearer tokens for authenticating requests to GCS.
+// Implementations MUST NEVER include token values in error messages.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+}
+
+// URLSigner signs GCS V4 string-to-sign payloads for pre-signed upload and download URLs.
+type URLSigner interface {
+	AccessID() string
+	Algorithm() string
+	SignBytes(ctx context.Context, payload []byte) ([]byte, error)
+}
+
+// Config configures a GCS-backed ports.Blobs Store.
+type Config struct {
+	// Bucket is the GCS bucket name storing tenant blobs (required).
+	Bucket string
+
+	// Endpoint overrides DefaultEndpoint when EmulatorHost is empty.
+	Endpoint string
+
+	// EmulatorHost targets a local fake-gcs-server (for example
+	// "http://fake-gcs-server:4443"). When set, OAuth2 auth is omitted and
+	// emulator-compatible signed URLs are issued against PublicEndpoint.
+	EmulatorHost string
+
+	// PublicEndpoint overrides the scheme+host used in signed URLs returned to
+	// external clients. Defaults to EmulatorHost in emulator mode or Endpoint
+	// in real GCS mode.
+	PublicEndpoint string
+
+	// HTTPClient executes GCS API requests. Defaults to a timeout-bounded client.
+	HTTPClient *http.Client
+
+	// TokenSource supplies OAuth2 tokens for real GCS API calls. Ignored in
+	// emulator mode.
+	TokenSource TokenSource
+
+	// Signer signs GCS V4 signed URLs. When nil, derived from ServiceAccountJSON,
+	// PrivateKeyPEM + SigningEmail, IAMSignBlob (when SigningEmail is set), or
+	// an HMAC signer in emulator mode.
+	Signer URLSigner
+
+	// SigningEmail is the GCP service account email placed in X-Goog-Credential.
+	SigningEmail string
+
+	// PrivateKeyPEM is an optional PKCS#1 or PKCS#8 RSA private key PEM for V4 signing.
+	// Never logged.
+	PrivateKeyPEM []byte
+
+	// ServiceAccountJSON is an optional GCP service account key JSON document.
+	// Never logged.
+	ServiceAccountJSON []byte
+
+	// EmulatorHMACKey optionally fixes the HMAC key used for emulator signed URLs.
+	// Never logged.
+	EmulatorHMACKey []byte
+
+	// Clock supplies deterministic UTC timestamps. Defaults to ports.RealClock{}.
+	Clock ports.Clock
+
+	// MaxUploadBytes bounds single blob sizes. Defaults to DefaultMaxUploadBytes.
+	MaxUploadBytes int64
+
+	// Logger receives structured warning/error logs (never tokens or signed URLs).
+	Logger *slog.Logger
+}
+
+// Store implements ports.Blobs over Google Cloud Storage and fake-gcs-server.
+type Store struct {
+	bucket         string
+	endpoint       string
+	publicEndpoint string
+	emulatorMode   bool
+	client         *http.Client
+	tokenSource    TokenSource
+	signer         URLSigner
+	clock          ports.Clock
+	maxUploadBytes int64
+	logger         *slog.Logger
+}
+
+type serviceAccountKey struct {
+	ClientEmail string `json:"client_email"`
+	PrivateKey  string `json:"private_key"`
+	TokenURI    string `json:"token_uri"`
+}
+
+// New constructs a validated GCS Store.
+func New(cfg Config) (*Store, error) {
+	bucket := strings.TrimSpace(cfg.Bucket)
+	if !isValidBucketName(bucket) {
+		return nil, fmt.Errorf("%w: invalid GCS bucket name", ports.ErrInvalidInput)
+	}
+
+	clk := cfg.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+
+	maxUpload := cfg.MaxUploadBytes
+	if maxUpload <= 0 {
+		maxUpload = DefaultMaxUploadBytes
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	client := cfg.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+
+	emulatorHost := strings.TrimSpace(cfg.EmulatorHost)
+	emulatorMode := emulatorHost != ""
+
+	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
+	if emulatorMode {
+		rawEndpoint = emulatorHost
+	} else if rawEndpoint == "" {
+		rawEndpoint = DefaultEndpoint
+	}
+	endpoint, err := normalizeBaseURL(rawEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid GCS endpoint", ports.ErrInvalidInput)
+	}
+
+	rawPublic := strings.TrimSpace(cfg.PublicEndpoint)
+	if rawPublic == "" {
+		rawPublic = endpoint
+	}
+	publicEndpoint, err := normalizeBaseURL(rawPublic)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid GCS public endpoint", ports.ErrInvalidInput)
+	}
+
+	var sa *serviceAccountKey
+	if len(cfg.ServiceAccountJSON) > 0 {
+		parsed, parseErr := parseServiceAccountJSON(cfg.ServiceAccountJSON)
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w: invalid service account JSON", ports.ErrInvalidInput)
+		}
+		sa = parsed
+	}
+
+	signingEmail := strings.TrimSpace(cfg.SigningEmail)
+	if signingEmail == "" && sa != nil {
+		signingEmail = strings.TrimSpace(sa.ClientEmail)
+	}
+
+	privateKeyPEM := cfg.PrivateKeyPEM
+	if len(privateKeyPEM) == 0 && sa != nil && strings.TrimSpace(sa.PrivateKey) != "" {
+		privateKeyPEM = []byte(sa.PrivateKey)
+	}
+
+	tokenSource := cfg.TokenSource
+	if !emulatorMode && tokenSource == nil {
+		if len(privateKeyPEM) > 0 && signingEmail != "" {
+			key, keyErr := parseRSAPrivateKey(privateKeyPEM)
+			if keyErr != nil {
+				return nil, fmt.Errorf("%w: invalid RSA private key", ports.ErrInvalidInput)
+			}
+			tokenURI := ""
+			if sa != nil {
+				tokenURI = strings.TrimSpace(sa.TokenURI)
+			}
+			tokenSource = NewServiceAccountTokenSource(signingEmail, key, tokenURI, client, clk)
+		} else {
+			tokenSource = NewMetadataTokenSource(DefaultMetadataTokenURL, client, clk)
+		}
+	}
+
+	signer := cfg.Signer
+	if signer == nil {
+		switch {
+		case len(privateKeyPEM) > 0 && signingEmail != "":
+			key, keyErr := parseRSAPrivateKey(privateKeyPEM)
+			if keyErr != nil {
+				return nil, fmt.Errorf("%w: invalid RSA private key", ports.ErrInvalidInput)
+			}
+			signer = NewRSASigner(signingEmail, key)
+		case !emulatorMode && signingEmail != "" && tokenSource != nil:
+			signer = NewIAMSignBlobSigner(signingEmail, DefaultIAMCredentialsEndpoint, tokenSource, client)
+		case emulatorMode:
+			hmacKey := cfg.EmulatorHMACKey
+			if len(hmacKey) == 0 {
+				hmacKey = make([]byte, 32)
+				if _, randErr := rand.Read(hmacKey); randErr != nil {
+					return nil, fmt.Errorf("gcs: generate emulator signing key: %w", randErr)
+				}
+			}
+			accessID := signingEmail
+			if accessID == "" {
+				accessID = "emulator@hugo.local"
+			}
+			signer = NewEmulatorHMACSigner(accessID, hmacKey)
+		}
+	}
+
+	return &Store{
+		bucket:         bucket,
+		endpoint:       endpoint,
+		publicEndpoint: publicEndpoint,
+		emulatorMode:   emulatorMode,
+		client:         client,
+		tokenSource:    tokenSource,
+		signer:         signer,
+		clock:          clk,
+		maxUploadBytes: maxUpload,
+		logger:         logger,
+	}, nil
+}
+
+// Bucket returns the configured GCS bucket name.
+func (s *Store) Bucket() string { return s.bucket }
+
+// EmulatorMode reports whether the store is targeting a local fake-gcs-server.
+func (s *Store) EmulatorMode() bool { return s.emulatorMode }
+
+// Put streams body while hashing its SHA-256 digest and stores it at
+// `accounts/<account_id>/blobs/<sha256>` if not already present (dedupe).
+func (s *Store) Put(ctx context.Context, body io.Reader, contentType string) (ports.BlobInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if body == nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: blob body must not be nil", ports.ErrInvalidInput)
+	}
+
+	ct := normalizeContentType(contentType)
+	staged, err := stageBodyForUpload(body, s.maxUploadBytes)
+	if err != nil {
+		return ports.BlobInfo{}, err
+	}
+	defer staged.Close()
+
+	key := ports.BlobObjectKey(acct, staged.sha256)
+
+	// Dedupe: if the exact content-addressed object already exists for this
+	// tenant, return its existing metadata without re-uploading.
+	if existing, statErr := s.statObject(ctx, key, staged.sha256); statErr == nil {
+		if existing.Size == 0 && staged.size > 0 {
+			existing.Size = staged.size
+		}
+		if existing.ContentType == "" {
+			existing.ContentType = ct
+		}
+		return existing, nil
+	} else if !errors.Is(statErr, ports.ErrNotFound) {
+		return ports.BlobInfo{}, statErr
+	}
+
+	uploadURL := fmt.Sprintf(
+		"%s/upload/storage/v1/b/%s/o?uploadType=media&name=%s",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.QueryEscape(key),
+	)
+
+	reader, err := staged.Reader()
+	if err != nil {
+		return ports.BlobInfo{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, reader)
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("gcs: build upload request: %w", err)
+	}
+	req.ContentLength = staged.size
+	req.Header.Set("Content-Type", ct)
+	if err := s.attachAuth(ctx, req); err != nil {
+		return ports.BlobInfo{}, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: gcs upload transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ports.BlobInfo{}, mapGCSHTTPStatus("upload", resp.StatusCode)
+	}
+
+	createdAt := s.clock.Now().UTC()
+	var meta gcsObjectMetadata
+	if decErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&meta); decErr == nil {
+		if parsed, ok := parseGCSTime(meta.TimeCreated); ok {
+			createdAt = parsed
+		}
+		if strings.TrimSpace(meta.ContentType) != "" {
+			ct = strings.TrimSpace(meta.ContentType)
+		}
+	}
+
+	return ports.BlobInfo{
+		SHA256:      staged.sha256,
+		Size:        staged.size,
+		ContentType: ct,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
+// Get retrieves the tenant-scoped object at `accounts/<account_id>/blobs/<sha256>`.
+// Returns (nil, BlobInfo{}, ports.ErrNotFound) when missing or invalid digest.
+func (s *Store) Get(ctx context.Context, digest string) (io.ReadCloser, ports.BlobInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return nil, ports.BlobInfo{}, ports.ErrNotFound
+	}
+
+	key := ports.BlobObjectKey(acct, digest)
+	mediaURL := fmt.Sprintf(
+		"%s/storage/v1/b/%s/o/%s?alt=media",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.PathEscape(key),
+	)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	if err != nil {
+		return nil, ports.BlobInfo{}, fmt.Errorf("gcs: build download request: %w", err)
+	}
+	if err := s.attachAuth(ctx, req); err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, ports.BlobInfo{}, fmt.Errorf("%w: gcs download transport failure", ports.ErrUpstreamUnavailable)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, ports.BlobInfo{}, ports.ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, ports.BlobInfo{}, mapGCSHTTPStatus("get", resp.StatusCode)
+	}
+
+	info := ports.BlobInfo{
+		SHA256:      digest,
+		Size:        resp.ContentLength,
+		ContentType: normalizeContentType(resp.Header.Get("Content-Type")),
+		CreatedAt:   s.clock.Now().UTC(),
+	}
+	if lm := strings.TrimSpace(resp.Header.Get("Last-Modified")); lm != "" {
+		if t, parseErr := http.ParseTime(lm); parseErr == nil {
+			info.CreatedAt = t.UTC()
+		}
+	}
+	if info.Size < 0 {
+		if meta, statErr := s.statObject(ctx, key, digest); statErr == nil {
+			info.Size = meta.Size
+			if !meta.CreatedAt.IsZero() {
+				info.CreatedAt = meta.CreatedAt
+			}
+			if meta.ContentType != "" {
+				info.ContentType = meta.ContentType
+			}
+		} else {
+			info.Size = 0
+		}
+	}
+
+	return resp.Body, info, nil
+}
+
+// Exists reports whether `accounts/<account_id>/blobs/<sha256>` exists in GCS.
+func (s *Store) Exists(ctx context.Context, digest string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return false, err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return false, nil
+	}
+
+	key := ports.BlobObjectKey(acct, digest)
+	_, err = s.statObject(ctx, key, digest)
+	if errors.Is(err, ports.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Stat returns metadata for `accounts/<account_id>/blobs/<sha256>` without
+// downloading its payload.
+func (s *Store) Stat(ctx context.Context, digest string) (ports.BlobInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return ports.BlobInfo{}, ports.ErrNotFound
+	}
+	return s.statObject(ctx, ports.BlobObjectKey(acct, digest), digest)
+}
+
+// Delete removes `accounts/<account_id>/blobs/<sha256>` from GCS (used to
+// purge corrupt uploads whose digest failed verification on finalize).
+func (s *Store) Delete(ctx context.Context, digest string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return ports.ErrNotFound
+	}
+
+	key := ports.BlobObjectKey(acct, digest)
+	delURL := fmt.Sprintf(
+		"%s/storage/v1/b/%s/o/%s",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.PathEscape(key),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+	if err != nil {
+		return fmt.Errorf("gcs: build delete request: %w", err)
+	}
+	if err := s.attachAuth(ctx, req); err != nil {
+		return err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: gcs delete transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode == http.StatusNotFound {
+		return ports.ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return mapGCSHTTPStatus("delete", resp.StatusCode)
+	}
+	return nil
+}
+
+// SignedUploadURL checks whether the tenant already holds req.SHA256 in GCS;
+// if so, it returns SignedURL{Exists: true} with an empty URL. Otherwise it
+// returns a short-lived V4 signed PUT URL targeting
+// `accounts/<account_id>/blobs/<sha256>`.
+func (s *Store) SignedUploadURL(ctx context.Context, req ports.SignedUploadRequest) (ports.SignedURL, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.SignedURL{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.SignedURL{}, err
+	}
+	if !ports.IsValidSHA256(req.SHA256) {
+		return ports.SignedURL{}, fmt.Errorf("%w: invalid sha256 digest", ports.ErrInvalidInput)
+	}
+	if req.Size < 0 || req.Size > s.maxUploadBytes {
+		return ports.SignedURL{}, fmt.Errorf("%w: blob size out of range", ports.ErrInvalidInput)
+	}
+
+	exists, err := s.Exists(ctx, req.SHA256)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+	if exists {
+		return ports.SignedURL{Exists: true}, nil
+	}
+
+	return s.SignUploadURL(ctx, req)
+}
+
+// SignUploadURL issues a short-lived V4 signed PUT URL for
+// `accounts/<account_id>/blobs/<sha256>` without checking unfinalized GCS state.
+// Callers that treat the relational `blobs` table as authoritative for
+// deduplication use this method so retries before finalize can overwrite
+// partial/corrupt uploads cleanly.
+func (s *Store) SignUploadURL(ctx context.Context, req ports.SignedUploadRequest) (ports.SignedURL, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.SignedURL{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.SignedURL{}, err
+	}
+	if !ports.IsValidSHA256(req.SHA256) {
+		return ports.SignedURL{}, fmt.Errorf("%w: invalid sha256 digest", ports.ErrInvalidInput)
+	}
+	if req.Size < 0 || req.Size > s.maxUploadBytes {
+		return ports.SignedURL{}, fmt.Errorf("%w: blob size out of range", ports.ErrInvalidInput)
+	}
+
+	ttl := req.TTL
+	if ttl <= 0 {
+		ttl = ports.DefaultSignedURLTTL
+	}
+	if ttl > MaxSignedURLTTL {
+		ttl = MaxSignedURLTTL
+	}
+
+	ct := normalizeContentType(req.ContentType)
+	key := ports.BlobObjectKey(acct, req.SHA256)
+	signedHeaders := map[string]string{"Content-Type": ct}
+
+	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodPut, key, signedHeaders, ttl)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+
+	return ports.SignedURL{
+		Exists:    false,
+		URL:       signedURL,
+		Method:    http.MethodPut,
+		Headers:   signedHeaders,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+// SignedDownloadURL issues a short-lived V4 signed GET URL for
+// `accounts/<account_id>/blobs/<sha256>`.
+func (s *Store) SignedDownloadURL(ctx context.Context, digest string, ttl time.Duration) (ports.SignedURL, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.SignedURL{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.SignedURL{}, err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return ports.SignedURL{}, fmt.Errorf("%w: invalid sha256 digest", ports.ErrInvalidInput)
+	}
+
+	if ttl <= 0 {
+		ttl = DefaultDownloadTTL
+	}
+	if ttl > MaxSignedURLTTL {
+		ttl = MaxSignedURLTTL
+	}
+
+	key := ports.BlobObjectKey(acct, digest)
+	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodGet, key, nil, ttl)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+
+	return ports.SignedURL{
+		Exists:    true,
+		URL:       signedURL,
+		Method:    http.MethodGet,
+		ExpiresAt: expiresAt,
+	}, nil
+}
+
+func (s *Store) signV4URL(
+	ctx context.Context,
+	method string,
+	objectKey string,
+	extraHeaders map[string]string,
+	ttl time.Duration,
+) (string, time.Time, error) {
+	if s.signer == nil {
+		return "", time.Time{}, fmt.Errorf("%w: GCS URL signer not configured", ports.ErrUpstreamUnavailable)
+	}
+
+	baseURL, err := url.Parse(s.publicEndpoint)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("gcs: parse public endpoint: %w", err)
+	}
+
+	now := s.clock.Now().UTC()
+	expSecs := int64(ttl / time.Second)
+	if expSecs < 1 {
+		expSecs = 1
+	}
+	maxSecs := int64(MaxSignedURLTTL / time.Second)
+	if expSecs > maxSecs {
+		expSecs = maxSecs
+	}
+	expiresAt := now.Add(time.Duration(expSecs) * time.Second)
+
+	datestamp := now.Format("20060102")
+	timestamp := now.Format("20060102T150405Z")
+	credentialScope := datestamp + "/" + goog4ScopePath
+	credential := s.signer.AccessID() + "/" + credentialScope
+
+	// Build canonical resource path: /<bucket>/<escaped-object-segments>.
+	resourcePath := encodeGCSPath(s.bucket, objectKey)
+	if basePath := strings.TrimRight(baseURL.Path, "/"); basePath != "" {
+		resourcePath = basePath + resourcePath
+	}
+
+	// Collect lowercase sorted canonical headers (always including host).
+	hdrMap := map[string]string{
+		"host": baseURL.Host,
+	}
+	for k, v := range extraHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" {
+			continue
+		}
+		hdrMap[lk] = collapseHeaderSpaces(v)
+	}
+	hdrNames := make([]string, 0, len(hdrMap))
+	for k := range hdrMap {
+		hdrNames = append(hdrNames, k)
+	}
+	sort.Strings(hdrNames)
+
+	var canonHeaders strings.Builder
+	for _, k := range hdrNames {
+		canonHeaders.WriteString(k)
+		canonHeaders.WriteByte(':')
+		canonHeaders.WriteString(hdrMap[k])
+		canonHeaders.WriteByte('\n')
+	}
+	signedHeaders := strings.Join(hdrNames, ";")
+
+	algo := s.signer.Algorithm()
+	queryParams := [][2]string{
+		{"X-Goog-Algorithm", algo},
+		{"X-Goog-Credential", credential},
+		{"X-Goog-Date", timestamp},
+		{"X-Goog-Expires", strconv.FormatInt(expSecs, 10)},
+		{"X-Goog-SignedHeaders", signedHeaders},
+	}
+	sort.Slice(queryParams, func(i, j int) bool {
+		return queryParams[i][0] < queryParams[j][0]
+	})
+
+	canonQuery := encodeCanonicalQuery(queryParams)
+	canonicalRequest := strings.Join([]string{
+		strings.ToUpper(method),
+		resourcePath,
+		canonQuery,
+		canonHeaders.String(),
+		signedHeaders,
+		"UNSIGNED-PAYLOAD",
+	}, "\n")
+
+	reqDigest := sha256.Sum256([]byte(canonicalRequest))
+	stringToSign := strings.Join([]string{
+		algo,
+		timestamp,
+		credentialScope,
+		hex.EncodeToString(reqDigest[:]),
+	}, "\n")
+
+	sigBytes, err := s.signer.SignBytes(ctx, []byte(stringToSign))
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("%w: gcs sign url failed", ports.ErrUpstreamUnavailable)
+	}
+	sigHex := hex.EncodeToString(sigBytes)
+
+	finalURL := fmt.Sprintf(
+		"%s://%s%s?%s&X-Goog-Signature=%s",
+		baseURL.Scheme,
+		baseURL.Host,
+		resourcePath,
+		canonQuery,
+		sigHex,
+	)
+	return finalURL, expiresAt, nil
+}
+
+type gcsObjectMetadata struct {
+	Name        string `json:"name"`
+	Bucket      string `json:"bucket"`
+	ContentType string `json:"contentType"`
+	Size        string `json:"size"`
+	TimeCreated string `json:"timeCreated"`
+}
+
+func (s *Store) statObject(ctx context.Context, objectKey, digest string) (ports.BlobInfo, error) {
+	metaURL := fmt.Sprintf(
+		"%s/storage/v1/b/%s/o/%s",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.PathEscape(objectKey),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("gcs: build stat request: %w", err)
+	}
+	if err := s.attachAuth(ctx, req); err != nil {
+		return ports.BlobInfo{}, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: gcs stat transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ports.BlobInfo{}, ports.ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ports.BlobInfo{}, mapGCSHTTPStatus("stat", resp.StatusCode)
+	}
+
+	var meta gcsObjectMetadata
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&meta); err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: invalid gcs metadata response", ports.ErrUpstreamUnavailable)
+	}
+
+	var size int64
+	if strings.TrimSpace(meta.Size) != "" {
+		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(meta.Size), 10, 64); parseErr == nil && parsed >= 0 {
+			size = parsed
+		}
+	}
+	createdAt := s.clock.Now().UTC()
+	if parsed, ok := parseGCSTime(meta.TimeCreated); ok {
+		createdAt = parsed
+	}
+
+	return ports.BlobInfo{
+		SHA256:      digest,
+		Size:        size,
+		ContentType: normalizeContentType(meta.ContentType),
+		CreatedAt:   createdAt,
+	}, nil
+}
+
+func (s *Store) attachAuth(ctx context.Context, req *http.Request) error {
+	if s.emulatorMode || s.tokenSource == nil {
+		return nil
+	}
+	tok, err := s.tokenSource.Token(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: gcs authentication unavailable", ports.ErrUpstreamUnavailable)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	return nil
+}
+
+func mapGCSHTTPStatus(op string, status int) error {
+	switch status {
+	case http.StatusNotFound:
+		return ports.ErrNotFound
+	case http.StatusBadRequest:
+		return fmt.Errorf("%w: gcs %s rejected request (status %d)", ports.ErrInvalidInput, op, status)
+	case http.StatusConflict, http.StatusPreconditionFailed:
+		return fmt.Errorf("%w: gcs %s conflict (status %d)", ports.ErrConflict, op, status)
+	default:
+		return fmt.Errorf("%w: gcs %s failed (status %d)", ports.ErrUpstreamUnavailable, op, status)
+	}
+}
+
+// --- Staged upload buffering (RAM up to 4 MiB, temp file spill above) ---
+
+type stagedUpload struct {
+	sha256 string
+	size   int64
+	mem    []byte
+	file   *os.File
+}
+
+func stageBodyForUpload(body io.Reader, maxBytes int64) (*stagedUpload, error) {
+	hasher := sha256.New()
+	var (
+		memBuf bytes.Buffer
+		tmp    *os.File
+		total  int64
+	)
+
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > maxBytes {
+				if tmp != nil {
+					name := tmp.Name()
+					_ = tmp.Close()
+					_ = os.Remove(name)
+				}
+				return nil, fmt.Errorf("%w: blob exceeds maximum upload size", ports.ErrInvalidInput)
+			}
+			chunk := buf[:n]
+			_, _ = hasher.Write(chunk)
+
+			if tmp == nil && int64(memBuf.Len())+int64(n) <= memorySpillThreshold {
+				_, _ = memBuf.Write(chunk)
+			} else {
+				if tmp == nil {
+					f, createErr := os.CreateTemp("", "hugo-blob-stage-*")
+					if createErr != nil {
+						return nil, fmt.Errorf("gcs: create staging file: %w", createErr)
+					}
+					if memBuf.Len() > 0 {
+						if _, wErr := f.Write(memBuf.Bytes()); wErr != nil {
+							name := f.Name()
+							_ = f.Close()
+							_ = os.Remove(name)
+							return nil, fmt.Errorf("gcs: spill staging file: %w", wErr)
+						}
+						memBuf.Reset()
+					}
+					tmp = f
+				}
+				if _, wErr := tmp.Write(chunk); wErr != nil {
+					name := tmp.Name()
+					_ = tmp.Close()
+					_ = os.Remove(name)
+					return nil, fmt.Errorf("gcs: write staging file: %w", wErr)
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			if tmp != nil {
+				name := tmp.Name()
+				_ = tmp.Close()
+				_ = os.Remove(name)
+			}
+			return nil, fmt.Errorf("gcs: read upload body: %w", readErr)
+		}
+	}
+
+	return &stagedUpload{
+		sha256: hex.EncodeToString(hasher.Sum(nil)),
+		size:   total,
+		mem:    memBuf.Bytes(),
+		file:   tmp,
+	}, nil
+}
+
+func (u *stagedUpload) Reader() (io.Reader, error) {
+	if u.file != nil {
+		if _, err := u.file.Seek(0, io.SeekStart); err != nil {
+			return nil, fmt.Errorf("gcs: seek staging file: %w", err)
+		}
+		return u.file, nil
+	}
+	return bytes.NewReader(u.mem), nil
+}
+
+func (u *stagedUpload) Close() {
+	if u == nil || u.file == nil {
+		return
+	}
+	name := u.file.Name()
+	_ = u.file.Close()
+	_ = os.Remove(name)
+	u.file = nil
+}
+
+// --- Signers ---
+
+// RSASigner signs GCS V4 payloads using a local RSA private key (GOOG4-RSA-SHA256).
+type RSASigner struct {
+	email string
+	key   *rsa.PrivateKey
+}
+
+// NewRSASigner constructs an RSASigner for email and key.
+func NewRSASigner(email string, key *rsa.PrivateKey) *RSASigner {
+	return &RSASigner{email: strings.TrimSpace(email), key: key}
+}
+
+func (s *RSASigner) AccessID() string  { return s.email }
+func (s *RSASigner) Algorithm() string { return "GOOG4-RSA-SHA256" }
+
+func (s *RSASigner) SignBytes(_ context.Context, payload []byte) ([]byte, error) {
+	if s == nil || s.key == nil {
+		return nil, errors.New("gcs: rsa signing key is nil")
+	}
+	digest := sha256.Sum256(payload)
+	return rsa.SignPKCS1v15(rand.Reader, s.key, crypto.SHA256, digest[:])
+}
+
+// EmulatorHMACSigner produces V4-shaped HMAC-SHA256 signed URLs for local
+// fake-gcs-server environments without requiring a GCP service account key.
+type EmulatorHMACSigner struct {
+	accessID string
+	secret   []byte
+}
+
+// NewEmulatorHMACSigner constructs an EmulatorHMACSigner.
+func NewEmulatorHMACSigner(accessID string, secret []byte) *EmulatorHMACSigner {
+	cp := make([]byte, len(secret))
+	copy(cp, secret)
+	return &EmulatorHMACSigner{accessID: strings.TrimSpace(accessID), secret: cp}
+}
+
+func (s *EmulatorHMACSigner) AccessID() string  { return s.accessID }
+func (s *EmulatorHMACSigner) Algorithm() string { return "GOOG4-HMAC-SHA256" }
+
+func (s *EmulatorHMACSigner) SignBytes(_ context.Context, payload []byte) ([]byte, error) {
+	mac := hmac.New(sha256.New, s.secret)
+	_, _ = mac.Write(payload)
+	return mac.Sum(nil), nil
+}
+
+// IAMSignBlobSigner delegates GCS V4 signing to Google IAM Credentials API
+// (`serviceAccounts.signBlob`) so GKE Workload Identity pods sign URLs without
+// static private key files.
+type IAMSignBlobSigner struct {
+	email    string
+	endpoint string
+	tokens   TokenSource
+	client   *http.Client
+}
+
+// NewIAMSignBlobSigner constructs an IAMSignBlobSigner.
+func NewIAMSignBlobSigner(email, endpoint string, tokens TokenSource, client *http.Client) *IAMSignBlobSigner {
+	if strings.TrimSpace(endpoint) == "" {
+		endpoint = DefaultIAMCredentialsEndpoint
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	return &IAMSignBlobSigner{
+		email:    strings.TrimSpace(email),
+		endpoint: strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+		tokens:   tokens,
+		client:   client,
+	}
+}
+
+func (s *IAMSignBlobSigner) AccessID() string  { return s.email }
+func (s *IAMSignBlobSigner) Algorithm() string { return "GOOG4-RSA-SHA256" }
+
+func (s *IAMSignBlobSigner) SignBytes(ctx context.Context, payload []byte) ([]byte, error) {
+	if s.tokens == nil {
+		return nil, errors.New("gcs: token source required for IAM signBlob")
+	}
+	tok, err := s.tokens.Token(ctx)
+	if err != nil {
+		return nil, errors.New("gcs: acquire IAM token failed")
+	}
+	body, err := json.Marshal(map[string]string{
+		"payload": base64.StdEncoding.EncodeToString(payload),
+	})
+	if err != nil {
+		return nil, err
+	}
+	signURL := fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:signBlob", s.endpoint, url.PathEscape(s.email))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, signURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, errors.New("gcs: IAM signBlob transport error")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("gcs: IAM signBlob status %d", resp.StatusCode)
+	}
+	var out struct {
+		SignedBlob string `json:"signedBlob"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return nil, errors.New("gcs: decode IAM signBlob response failed")
+	}
+	return base64.StdEncoding.DecodeString(out.SignedBlob)
+}
+
+// --- Token Sources ---
+
+// MetadataTokenSource fetches cached OAuth2 access tokens from the GCE/GKE metadata server.
+type MetadataTokenSource struct {
+	tokenURL string
+	client   *http.Client
+	clock    ports.Clock
+
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
+
+// NewMetadataTokenSource creates a cached GCE metadata token source.
+func NewMetadataTokenSource(tokenURL string, client *http.Client, clk ports.Clock) *MetadataTokenSource {
+	if strings.TrimSpace(tokenURL) == "" {
+		tokenURL = DefaultMetadataTokenURL
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &MetadataTokenSource{tokenURL: tokenURL, client: client, clock: clk}
+}
+
+func (m *MetadataTokenSource) Token(ctx context.Context) (string, error) {
+	now := m.clock.Now().UTC()
+	m.mu.Lock()
+	if m.token != "" && now.Before(m.expires.Add(-time.Minute)) {
+		tok := m.token
+		m.mu.Unlock()
+		return tok, nil
+	}
+	m.mu.Unlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.tokenURL, nil)
+	if err != nil {
+		return "", errors.New("gcs: build metadata token request failed")
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return "", errors.New("gcs: metadata server unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("gcs: metadata token status %d", resp.StatusCode)
+	}
+	var payload struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload); err != nil {
+		return "", errors.New("gcs: decode metadata token failed")
+	}
+	if strings.TrimSpace(payload.AccessToken) == "" {
+		return "", errors.New("gcs: empty metadata access token")
+	}
+	ttl := time.Duration(payload.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+
+	m.mu.Lock()
+	m.token = payload.AccessToken
+	m.expires = now.Add(ttl)
+	m.mu.Unlock()
+	return payload.AccessToken, nil
+}
+
+// ServiceAccountTokenSource exchanges RSA-signed JWT assertions for Google OAuth2 tokens.
+type ServiceAccountTokenSource struct {
+	email    string
+	key      *rsa.PrivateKey
+	tokenURI string
+	client   *http.Client
+	clock    ports.Clock
+
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
+
+// NewServiceAccountTokenSource creates an OAuth2 token source from a service account key.
+func NewServiceAccountTokenSource(email string, key *rsa.PrivateKey, tokenURI string, client *http.Client, clk ports.Clock) *ServiceAccountTokenSource {
+	if strings.TrimSpace(tokenURI) == "" {
+		tokenURI = "https://oauth2.googleapis.com/token"
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &ServiceAccountTokenSource{
+		email:    strings.TrimSpace(email),
+		key:      key,
+		tokenURI: strings.TrimSpace(tokenURI),
+		client:   client,
+		clock:    clk,
+	}
+}
+
+func (s *ServiceAccountTokenSource) Token(ctx context.Context) (string, error) {
+	now := s.clock.Now().UTC()
+	s.mu.Lock()
+	if s.token != "" && now.Before(s.expires.Add(-time.Minute)) {
+		tok := s.token
+		s.mu.Unlock()
+		return tok, nil
+	}
+	s.mu.Unlock()
+
+	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
+	claims, _ := json.Marshal(map[string]any{
+		"iss":   s.email,
+		"scope": gcsStorageScope,
+		"aud":   s.tokenURI,
+		"iat":   now.Unix(),
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	signingInput := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, s.key, crypto.SHA256, digest[:])
+	if err != nil {
+		return "", errors.New("gcs: sign service account JWT failed")
+	}
+	assertion := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	form := url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"},
+		"assertion":  {assertion},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURI, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", errors.New("gcs: build oauth token request failed")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return "", errors.New("gcs: oauth token endpoint unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("gcs: oauth token status %d", resp.StatusCode)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&out); err != nil || strings.TrimSpace(out.AccessToken) == "" {
+		return "", errors.New("gcs: invalid oauth token response")
+	}
+	ttl := time.Duration(out.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+
+	s.mu.Lock()
+	s.token = out.AccessToken
+	s.expires = now.Add(ttl)
+	s.mu.Unlock()
+	return out.AccessToken, nil
+}
+
+// --- Helpers ---
+
+func parseServiceAccountJSON(raw []byte) (*serviceAccountKey, error) {
+	var sa serviceAccountKey
+	if err := json.Unmarshal(raw, &sa); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(sa.ClientEmail) == "" {
+		return nil, errors.New("missing client_email")
+	}
+	return &sa, nil
+}
+
+func parseRSAPrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, errors.New("invalid PEM block")
+	}
+	if k, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		if rk, ok := k.(*rsa.PrivateKey); ok {
+			return rk, nil
+		}
+		return nil, errors.New("PKCS8 key is not RSA")
+	}
+	return x509.ParsePKCS1PrivateKey(block.Bytes)
+}
+
+func normalizeBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", errors.New("empty URL")
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "http://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", errors.New("malformed URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("unsupported scheme")
+	}
+	if u.User != nil {
+		return "", errors.New("userinfo not permitted in GCS endpoint URL")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func isValidBucketName(bucket string) bool {
+	if len(bucket) < 3 || len(bucket) > 222 {
+		return false
+	}
+	if strings.Contains(bucket, "..") {
+		return false
+	}
+	for i := 0; i < len(bucket); i++ {
+		c := bucket[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		isSep := c == '-' || c == '_' || c == '.'
+		if !isAlnum && !isSep {
+			return false
+		}
+		if (i == 0 || i == len(bucket)-1) && !isAlnum {
+			return false
+		}
+	}
+	return true
+}
+
+func validateAccountID(acct string) error {
+	if acct == "" || len(acct) > 64 {
+		return fmt.Errorf("%w: invalid account_id", ports.ErrInvalidInput)
+	}
+	for i := 0; i < len(acct); i++ {
+		c := acct[i]
+		ok := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			c == '_' || c == '-'
+		if !ok {
+			return fmt.Errorf("%w: invalid account_id characters", ports.ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func normalizeContentType(ct string) string {
+	trimmed := strings.TrimSpace(ct)
+	if trimmed == "" {
+		return DefaultContentType
+	}
+	// Strip control characters to prevent HTTP header injection.
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return DefaultContentType
+	}
+	return trimmed
+}
+
+func encodeGCSPath(bucket, objectKey string) string {
+	segs := strings.Split(objectKey, "/")
+	escaped := make([]string, 0, len(segs)+1)
+	escaped = append(escaped, rfc3986Escape(bucket))
+	for _, seg := range segs {
+		escaped = append(escaped, rfc3986Escape(seg))
+	}
+	return "/" + strings.Join(escaped, "/")
+}
+
+func encodeCanonicalQuery(params [][2]string) string {
+	parts := make([]string, 0, len(params))
+	for _, kv := range params {
+		parts = append(parts, rfc3986Escape(kv[0])+"="+rfc3986Escape(kv[1]))
+	}
+	return strings.Join(parts, "&")
+}
+
+// rfc3986Escape percent-encodes s per RFC 3986 (spaces as %20, not +).
+func rfc3986Escape(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func collapseHeaderSpaces(v string) string {
+	fields := strings.Fields(strings.TrimSpace(v))
+	return strings.Join(fields, " ")
+}
+
+func parseGCSTime(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}

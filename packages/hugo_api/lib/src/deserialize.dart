@@ -184,6 +184,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SignInRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Skill':
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'StorageCategory':
+          
+          
+        case 'StorageTier':
+          
+          
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':

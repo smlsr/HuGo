@@ -1780,7 +1780,24 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create blob upload */
+        /**
+         * Create blob upload
+         * @description Initiates a content-addressed blob upload or finalizes a completed upload
+         *     scoped strictly to the authenticated caller's tenant account.
+         *
+         *     - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+         *       exists for the caller's tenant, returns `200 OK` with `exists: true` and
+         *       omits `upload_url` and `download_url` (no URL is issued). Otherwise
+         *       returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+         *       URL targeting `accounts/<account_id>/blobs/<sha256>`.
+         *     - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+         *       object in object storage, rejects digest mismatches with `422
+         *       validation_failed` (removing the corrupt object), records metadata in
+         *       `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+         *       `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+         *       row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+         *     - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+         */
         post: operations["createBlobUpload"];
         delete?: never;
         options?: never;
@@ -1795,7 +1812,24 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get blob */
+        /**
+         * Get blob
+         * @description Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+         *     short-lived pre-signed GET URL for direct object storage download.
+         *
+         *     - By default (or when `redirect=true`), responds with `302 Found` and a
+         *       `Location` header pointing to the short-lived signed GET URL along with
+         *       CR-009 storage tier headers.
+         *     - When `redirect=false` or `Accept: application/json` is requested
+         *       (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+         *       document containing `download_url`, `download_expires_at`, and CR-009
+         *       storage tier metadata (`storage_tier`, `category`, `pinned`,
+         *       `cloud_synced`, `last_accessed_at`).
+         *     - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+         *       row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+         *     - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+         *       missing digests always return `404 not_found` without leaking existence.
+         */
         get: operations["getBlob"];
         put?: never;
         post?: never;
@@ -2638,14 +2672,73 @@ export interface components {
             /** Format: date-time */
             updated_at?: string;
         };
-        /** @description Projection of table `blobs` (secret and tenant columns never returned). */
+        /**
+         * @description CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+         * @enum {string}
+         */
+        StorageTier: "cloud" | "host" | "local_cache";
+        /**
+         * @description CR-009 storage object category used for quota accounting and local cache LRU eviction.
+         * @enum {string}
+         */
+        StorageCategory: "artifacts" | "recordings" | "browser_cache" | "skill_venvs" | "offline_db" | "logs_temp";
+        /** @description Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned). */
         Blob: {
-            sha256?: string;
-            /** Format: int64 */
-            size?: number;
-            content_type?: string;
-            /** Format: date-time */
-            created_at?: string;
+            /** @description Lowercase 64-character hex SHA-256 content digest. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Exact blob size in bytes.
+             */
+            size: number;
+            /** @description MIME media type of the blob. */
+            content_type: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the blob was stored or upload session was initialized.
+             */
+            created_at: string;
+            /** @description True when the blob already exists for the caller's tenant and no upload URL is issued. */
+            exists: boolean;
+            /**
+             * Format: uri
+             * @description Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+             */
+            upload_url?: string;
+            /** @description HTTP method required for `upload_url` (`PUT` when issued). */
+            upload_method?: string;
+            /** @description Signed HTTP headers that must accompany the upload PUT request. */
+            upload_headers?: {
+                [key: string]: string;
+            };
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `upload_url`.
+             */
+            upload_expires_at?: string;
+            /**
+             * Format: uri
+             * @description Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+             */
+            download_url?: string;
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `download_url`.
+             */
+            download_expires_at?: string;
+            storage_tier?: components["schemas"]["StorageTier"];
+            category?: components["schemas"]["StorageCategory"];
+            /** @description CR-009 pin flag protecting local cache copies from LRU eviction. */
+            pinned?: boolean;
+            /** @description CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage. */
+            cloud_synced?: boolean;
+            /**
+             * Format: date-time
+             * @description CR-009 UTC timestamp when the blob was last uploaded or read.
+             */
+            last_accessed_at?: string;
+            /** @description Optional companion device ULID owning the `storage_object_tiers` row. */
+            device_id?: string;
         };
         /** @description InferenceModel: fields are completed by the owning ticket before code (rule 18). */
         InferenceModel: {
@@ -8051,24 +8144,27 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Blob upload initiate or finalize payload (`sha256` required 64-char lowercase hex; optional `size`, `content_type`, `finalize`, `storage_tier` (`cloud|host|local_cache`, default `cloud`), `category` (`artifacts|recordings|browser_cache|skill_venvs|offline_db|logs_temp`, default `artifacts`), `pinned`, `device_id`, `bot_id`, `run_id`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Blob upload URL issued, deduplicated existing blob, or finalized blob metadata. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so signed URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Blob"];
                 };
             };
@@ -8085,26 +8181,61 @@ export interface operations {
     };
     getBlob: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Set `true` to force a `302 Found` redirect to the signed GET URL, or `false` to return `200 OK` JSON metadata with `download_url`. */
+                redirect?: boolean;
+                /** @description Optional companion device ULID to resolve and refresh `storage_object_tiers.last_accessed_at`. */
+                device_id?: string;
+            };
             header?: never;
             path: {
+                /**
+                 * @description Lowercase 64-character hex SHA-256 digest of the blob.
+                 * @example 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                 */
                 sha: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Blob metadata with short-lived signed GET download URL and CR-009 storage tier metadata. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so signed download URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Blob"];
                 };
+            };
+            /** @description Redirects to a short-lived signed GET URL for direct download from object storage. */
+            302: {
+                headers: {
+                    /** @description Short-lived pre-signed HTTP GET URL for direct blob download. */
+                    Location: string;
+                    /** @description Always `no-store` so signed redirect URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description CR-009 storage tier (`cloud`, `host`, or `local_cache`). */
+                    "X-Hugo-Storage-Tier"?: components["schemas"]["StorageTier"];
+                    /** @description CR-009 storage category (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, or `logs_temp`). */
+                    "X-Hugo-Storage-Category"?: components["schemas"]["StorageCategory"];
+                    /** @description CR-009 pin flag (`true` or `false`). */
+                    "X-Hugo-Storage-Pinned"?: string;
+                    /** @description CR-009 RFC 3339 UTC timestamp when the blob was last accessed. */
+                    "X-Hugo-Last-Accessed-At"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

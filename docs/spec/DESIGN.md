@@ -747,7 +747,7 @@ Every request carries `X-Request-Id`; every error is `application/problem+json` 
 | Plugins (installed) | `/plugins`, `/plugins/install`, `/plugins/{name}` | Commands |
 | Registry | `/registry/plugins`, `/registry/plugins/{name}`, `/registry/plugins/{name}/versions`, `/registry/publish`, `/registry/publishers` | Cloud |
 | Memory | `/bots/{id}/memory`, `/bots/{id}/memory/{path}`, `/memory/shared` | Cloud copy; writes become commands |
-| Files | `/blobs/uploads` (signed URL), `/blobs/{sha}` | Cloud |
+| Files | `/api/v1/blobs/uploads` (`createBlobUpload`: SHA-256 dedupe, signed PUT URL, finalize digest verify, CR-009 tier metadata, CR-012 storage upload metering), `/api/v1/blobs/{sha}` (`getBlob`: tenant-scoped `302` signed GET redirect or `200` JSON download URL, CR-012 egress metering) | Cloud (`SYNC-BLOBS`) |
 | Inference | `/inference/models`, `/inference/chat/completions`, `/inference/responses`, `/inference/embeddings` | Cloud proxy to Bifrost |
 | Billing | `/billing/balance`, `/billing/usage`, `/billing/usage/summary`, `/billing/usage/export`, `/billing/budget`, `/billing/price-list`, `/billing/checkout`, `/billing/invoices`, `/runs/{runId}/usage`, `/operator/price-list` | Cloud |
 | Events | `/events` (WebSocket) | Cloud |
