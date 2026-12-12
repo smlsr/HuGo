@@ -141,9 +141,66 @@ else
   done <<< "$raw_segments"
 fi
 
+write_ci_local_stamp() {
+  local stamp_file head_sha head_tree_oid base_sha merge_out merge_rc merge_oid
+  if [ "$MODE" != "full" ]; then
+    return 0
+  fi
+  if [ -n "$EXPLICIT_SEGMENTS" ]; then
+    printf '[%s] NOTE: skipped local ci freshness stamp because SEGMENTS was overridden (%s).\n' \
+      "$MAKE_TARGET" "$EXPLICIT_SEGMENTS"
+    return 0
+  fi
+  if [ "$BASE_REF" != "origin/main" ] && [ "$BASE_REF" != "refs/remotes/origin/main" ]; then
+    printf '[%s] NOTE: skipped local ci freshness stamp because CI_BASE (%s) is not origin/main.\n' \
+      "$MAKE_TARGET" "$BASE_REF"
+    return 0
+  fi
+  if ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]; then
+    printf '[%s] NOTE: skipped local ci freshness stamp because tracked files have uncommitted changes.\n' \
+      "$MAKE_TARGET"
+    return 0
+  fi
+  if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+    printf '[%s] NOTE: origin/main is unavailable; skipped local ci freshness stamp.\n' "$MAKE_TARGET"
+    return 0
+  fi
+
+  head_sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  head_tree_oid="$(git -C "$REPO_ROOT" write-tree)"
+  base_sha="$(git -C "$REPO_ROOT" rev-parse origin/main)"
+  set +e
+  merge_out="$(git -C "$REPO_ROOT" merge-tree --write-tree --name-only --messages origin/main HEAD 2>&1)"
+  merge_rc=$?
+  set -e
+  merge_oid="$(printf '%s\n' "$merge_out" | awk 'NR == 1 && /^[0-9a-f]{40}$/ { print; exit }')"
+  if [ "$merge_rc" -ne 0 ] || [ -z "$merge_oid" ]; then
+    printf '[%s] NOTE: skipped local ci freshness stamp because HEAD does not cleanly merge with origin/main.\n' "$MAKE_TARGET"
+    return 0
+  fi
+
+  stamp_file="$(git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-ok)"
+  case "$stamp_file" in
+    /*) ;;
+    *) stamp_file="${REPO_ROOT}/${stamp_file}" ;;
+  esac
+  cat > "$stamp_file" <<EOF
+head_sha=$head_sha
+head_tree_oid=$head_tree_oid
+base_sha=$base_sha
+merge_tree_oid=$merge_oid
+EOF
+  printf '[%s] Wrote local ci freshness stamp for HEAD %s (tree %s) vs origin/main %s.\n' \
+    "$MAKE_TARGET" "${head_sha:0:12}" "${head_tree_oid:0:12}" "${base_sha:0:12}"
+}
+
 if [ "${#SEGMENTS[@]}" -eq 0 ]; then
   printf '[%s] No changed files detected against %s; nothing to run (use '\''make %s ALL=1'\'' to run all segments).\n' \
     "$MAKE_TARGET" "$BASE_REF" "$MAKE_TARGET"
+  write_ci_local_stamp
   exit 0
 fi
 
@@ -202,41 +259,6 @@ get_segment_cmd() {
   local seg="$1"
   local phase="$2"
   awk -F'\t' -v s="$seg" -v p="$phase" '$1 == s && $2 == p { print $3; exit }' "$CMD_MAP_FILE"
-}
-
-write_ci_local_stamp() {
-  local stamp_file head_sha base_sha merge_out merge_rc merge_oid
-  if [ "$MODE" != "full" ]; then
-    return 0
-  fi
-  if ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    return 0
-  fi
-  if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
-    printf '[%s] NOTE: origin/main is unavailable; skipped local ci freshness stamp.\n' "$MAKE_TARGET"
-    return 0
-  fi
-
-  head_sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  base_sha="$(git -C "$REPO_ROOT" rev-parse origin/main)"
-  set +e
-  merge_out="$(git -C "$REPO_ROOT" merge-tree --write-tree --name-only --messages origin/main HEAD 2>&1)"
-  merge_rc=$?
-  set -e
-  merge_oid="$(printf '%s\n' "$merge_out" | awk 'NR == 1 && /^[0-9a-f]{40}$/ { print; exit }')"
-  if [ "$merge_rc" -ne 0 ] || [ -z "$merge_oid" ]; then
-    printf '[%s] NOTE: skipped local ci freshness stamp because HEAD does not cleanly merge with origin/main.\n' "$MAKE_TARGET"
-    return 0
-  fi
-
-  stamp_file="$(git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-ok)"
-  cat > "$stamp_file" <<EOF
-head_sha=$head_sha
-base_sha=$base_sha
-merge_tree_oid=$merge_oid
-EOF
-  printf '[%s] Wrote local ci freshness stamp for HEAD %s vs origin/main %s.\n' \
-    "$MAKE_TARGET" "${head_sha:0:12}" "${base_sha:0:12}"
 }
 
 run_with_budget() {

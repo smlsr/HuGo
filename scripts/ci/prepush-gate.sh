@@ -15,7 +15,12 @@ scrub_git_local_env() {
 }
 
 stamp_path() {
-  git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-ok
+  local p
+  p="$(git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-ok)"
+  case "$p" in
+    /*) printf '%s\n' "$p" ;;
+    *) printf '%s/%s\n' "$REPO_ROOT" "$p" ;;
+  esac
 }
 
 parse_merge_tree_output() {
@@ -42,6 +47,7 @@ compute_merge_tree() {
 read_stamp() {
   local path="$1" line key value
   STAMP_HEAD_SHA=""
+  STAMP_HEAD_TREE_OID=""
   STAMP_BASE_SHA=""
   STAMP_MERGE_TREE_OID=""
   if [ ! -f "$path" ]; then
@@ -52,6 +58,7 @@ read_stamp() {
     value="${line#*=}"
     case "$key" in
       head_sha) STAMP_HEAD_SHA="$value" ;;
+      head_tree_oid) STAMP_HEAD_TREE_OID="$value" ;;
       base_sha) STAMP_BASE_SHA="$value" ;;
       merge_tree_oid) STAMP_MERGE_TREE_OID="$value" ;;
     esac
@@ -60,9 +67,11 @@ read_stamp() {
 
 stamp_matches_current_merge() {
   [ -n "${STAMP_HEAD_SHA:-}" ] && \
+  [ -n "${STAMP_HEAD_TREE_OID:-}" ] && \
   [ -n "${STAMP_BASE_SHA:-}" ] && \
   [ -n "${STAMP_MERGE_TREE_OID:-}" ] && \
   [ "$STAMP_HEAD_SHA" = "$HEAD_SHA" ] && \
+  [ "$STAMP_HEAD_TREE_OID" = "$HEAD_TREE_OID" ] && \
   [ "$STAMP_MERGE_TREE_OID" = "$MERGE_TREE_OID" ]
 }
 
@@ -105,12 +114,12 @@ PYEOF
 }
 
 needs_ci_local_rerun() {
-  if [ -z "${STAMP_HEAD_SHA:-}" ] || [ -z "${STAMP_BASE_SHA:-}" ] || [ -z "${STAMP_MERGE_TREE_OID:-}" ]; then
+  if [ -z "${STAMP_HEAD_SHA:-}" ] || [ -z "${STAMP_HEAD_TREE_OID:-}" ] || [ -z "${STAMP_BASE_SHA:-}" ] || [ -z "${STAMP_MERGE_TREE_OID:-}" ]; then
     printf 'missing or malformed local ci stamp'
     return 0
   fi
 
-  if [ "$STAMP_HEAD_SHA" != "$HEAD_SHA" ]; then
+  if [ "$STAMP_HEAD_SHA" != "$HEAD_SHA" ] || [ "$STAMP_HEAD_TREE_OID" != "$HEAD_TREE_OID" ]; then
     printf 'HEAD moved since the last local ci run'
     return 0
   fi
@@ -192,11 +201,13 @@ EOF
   path="$tmp_dir/stamp"
   cat > "$path" <<'EOF'
 head_sha=abc
+head_tree_oid=tree123
 base_sha=def
 merge_tree_oid=ghi
 EOF
   read_stamp "$path"
   [ "$STAMP_HEAD_SHA" = "abc" ]
+  [ "$STAMP_HEAD_TREE_OID" = "tree123" ]
   [ "$STAMP_BASE_SHA" = "def" ]
   [ "$STAMP_MERGE_TREE_OID" = "ghi" ]
 
@@ -219,6 +230,7 @@ if ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+HEAD_TREE_OID="$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')"
 
 if ! git -C "$REPO_ROOT" fetch origin main --quiet; then
   printf '[hugo pre-push] failed to fetch live origin/main; refusing to push.\n' >&2
@@ -249,6 +261,7 @@ if rerun_reason="$(needs_ci_local_rerun)"; then
     CI_BASE=origin/main make ci-local
   )
   HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  HEAD_TREE_OID="$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')"
   BASE_SHA="$(git -C "$REPO_ROOT" rev-parse origin/main)"
   compute_merge_tree
   if [ "$MERGE_TREE_RC" -ne 0 ]; then

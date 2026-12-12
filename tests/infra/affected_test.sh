@@ -333,27 +333,90 @@ test_AC4_segment_fixtures_hooks_and_flags() {
   fi
   assert_contains "$bad_run_out" "cannot resolve base ref" "AC4 run.sh propagates affected.sh failure"
 
-  # Verify .githooks/pre-push delegates to prepush-gate.sh, `make hooks` configures core.hooksPath,
-  # affected.sh auto-installs hooks, train/help targets stay wired, and the CI helper scripts ship
-  # passing selftests.
-  local hook_path hooks_repo hooks_out hook_affected_out hook_selftest_out train_selftest_out help_out stub_dir
+  # Verify .githooks/pre-push delegates to prepush-gate.sh, `make hooks` configures core.hooksPath
+  # unconditionally (even under CI=true / GITHUB_ACTIONS=true), `.githooks/pre-push` cleanly no-ops
+  # on GitHub runners or HUGO_SKIP_PREPUSH_GATE=1, affected.sh auto-installs hooks, train/help targets
+  # stay wired, and the CI helper scripts ship passing selftests.
+  local hook_path hooks_repo hooks_out hook_affected_out ci_hooks_out hook_noop_out hook_selftest_out train_selftest_out help_out stub_dir
   hook_path="${REPO_ROOT}/.githooks/pre-push"
   assert_contains "$(cat "$hook_path")" "scripts/ci/prepush-gate.sh" "AC4 .githooks/pre-push delegates to prepush-gate.sh"
 
   hooks_repo="$(init_temp_repo)"
-  hooks_out="$(cd "$hooks_repo" && env -u CI -u GITHUB_ACTIONS make --no-print-directory hooks 2>&1)"
+  hooks_out="$(cd "$hooks_repo" && make --no-print-directory hooks 2>&1)"
   assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 make hooks configures core.hooksPath"
   assert_contains "$hooks_out" "core.hooksPath=.githooks" "AC4 make hooks reports first-time installation"
 
   git -C "$hooks_repo" config --local --unset core.hooksPath
-  hook_affected_out="$(cd "$hooks_repo" && env -u CI -u GITHUB_ACTIONS bash scripts/ci/affected.sh --files docs/spec/CICD.md 2>&1)"
+  hook_affected_out="$(cd "$hooks_repo" && bash scripts/ci/affected.sh --files docs/spec/CICD.md 2>&1)"
   assert_eq "spec" "$hook_affected_out" "AC4 affected.sh still resolves spec after hook auto-install"
   assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 affected.sh auto-installs core.hooksPath"
 
   git -C "$hooks_repo" config --local --unset core.hooksPath
-  ci_skip_out="$(cd "$hooks_repo" && CI=true GITHUB_ACTIONS=true make --no-print-directory hooks 2>&1)"
-  assert_eq "" "${ci_skip_out}" "AC4 make hooks stays quiet on GitHub runners"
-  assert_eq "" "$(git -C "$hooks_repo" config --local --get core.hooksPath || true)" "AC4 make hooks skips hook installation on GitHub runners"
+  ci_hooks_out="$(cd "$hooks_repo" && CI=true GITHUB_ACTIONS=true make --no-print-directory hooks 2>&1)"
+  assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 make hooks still configures core.hooksPath under CI=true GITHUB_ACTIONS=true"
+  assert_contains "$ci_hooks_out" "core.hooksPath=.githooks" "AC4 make hooks reports installation under CI=true"
+
+  hook_noop_out="$(cd "$hooks_repo" && CI=true GITHUB_ACTIONS=true bash .githooks/pre-push 2>&1)"
+  assert_eq "" "$hook_noop_out" "AC4 .githooks/pre-push cleanly no-ops on GitHub runners"
+  hook_noop_out="$(cd "$hooks_repo" && HUGO_SKIP_PREPUSH_GATE=1 bash .githooks/pre-push 2>&1)"
+  assert_eq "" "$hook_noop_out" "AC4 .githooks/pre-push honors HUGO_SKIP_PREPUSH_GATE=1"
+
+  # Verify write_ci_local_stamp guards in scripts/ci/run.sh:
+  #  - writes .hugo-ci-local-ok when affected legitimately returns 0 segments against origin/main
+  #  - skips writing when SEGMENTS is overridden, CI_BASE != origin/main, or tracked files are dirty
+  #  - writes head_sha, head_tree_oid, base_sha, and merge_tree_oid on clean full run against origin/main
+  local stamp_repo stamp_file stamp_out
+  stamp_repo="$(init_temp_repo)"
+  stamp_file="$(git -C "$stamp_repo" rev-parse --git-path .hugo-ci-local-ok)"
+  case "$stamp_file" in
+    /*) ;;
+    *) stamp_file="${stamp_repo}/${stamp_file}" ;;
+  esac
+  rm -f "$stamp_file"
+
+  # 1. Clean 0-segment noop run against origin/main MUST write stamp (does not block valid noop pushes).
+  stamp_out="$(cd "$stamp_repo" && env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u ALL -u SEGMENTS -u CI_ALL -u CI_SEGMENTS -u CI_BASE -u CI_BUDGET \
+    bash scripts/ci/run.sh --mode full 2>&1)"
+  [ -f "$stamp_file" ] || fail "AC4 expected run.sh to write .hugo-ci-local-ok on clean 0-segment run against origin/main (${stamp_out})"
+  assert_contains "$(cat "$stamp_file")" "head_sha=$(git -C "$stamp_repo" rev-parse HEAD)" "AC4 0-segment stamp records head_sha"
+  assert_contains "$(cat "$stamp_file")" "head_tree_oid=$(git -C "$stamp_repo" rev-parse 'HEAD^{tree}')" "AC4 0-segment stamp records head_tree_oid"
+
+  # Add a real docs/spec change on the branch.
+  printf '\n<!-- stamp test -->\n' >> "${stamp_repo}/docs/spec/CICD.md"
+  git -C "$stamp_repo" add docs/spec/CICD.md
+  git -C "$stamp_repo" commit -q -m "docs: touch spec for stamp checks"
+
+  # 2. SEGMENTS override must NOT write .hugo-ci-local-ok.
+  rm -f "$stamp_file"
+  stamp_out="$(cd "$stamp_repo" && env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u ALL -u SEGMENTS -u CI_ALL -u CI_SEGMENTS -u CI_BASE -u CI_BUDGET \
+    bash scripts/ci/run.sh --mode full --segments spec 2>&1)"
+  [ ! -f "$stamp_file" ] || fail "AC4 run.sh must NOT write .hugo-ci-local-ok when SEGMENTS is overridden"
+  assert_contains "$stamp_out" "SEGMENTS was overridden" "AC4 run.sh logs skipped stamp for SEGMENTS override"
+
+  # 3. Non-origin/main CI_BASE must NOT write .hugo-ci-local-ok.
+  rm -f "$stamp_file"
+  stamp_out="$(cd "$stamp_repo" && env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u ALL -u SEGMENTS -u CI_ALL -u CI_SEGMENTS -u CI_BASE -u CI_BUDGET \
+    bash scripts/ci/run.sh --mode full --base HEAD~1 2>&1)"
+  [ ! -f "$stamp_file" ] || fail "AC4 run.sh must NOT write .hugo-ci-local-ok when CI_BASE != origin/main"
+  assert_contains "$stamp_out" "is not origin/main" "AC4 run.sh logs skipped stamp for non-origin/main base"
+
+  # 4. Dirty tracked file must NOT write .hugo-ci-local-ok.
+  rm -f "$stamp_file"
+  printf '\n<!-- uncommitted edit -->\n' >> "${stamp_repo}/docs/spec/CICD.md"
+  stamp_out="$(cd "$stamp_repo" && env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u ALL -u SEGMENTS -u CI_ALL -u CI_SEGMENTS -u CI_BASE -u CI_BUDGET \
+    bash scripts/ci/run.sh --mode full 2>&1)"
+  [ ! -f "$stamp_file" ] || fail "AC4 run.sh must NOT write .hugo-ci-local-ok when tracked files are dirty"
+  assert_contains "$stamp_out" "uncommitted changes" "AC4 run.sh logs skipped stamp for dirty tracked files"
+  git -C "$stamp_repo" checkout -- docs/spec/CICD.md
+
+  # 5. Clean full run against origin/main MUST write .hugo-ci-local-ok with head_tree_oid.
+  rm -f "$stamp_file"
+  stamp_out="$(cd "$stamp_repo" && env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES -u ALL -u SEGMENTS -u CI_ALL -u CI_SEGMENTS -u CI_BASE -u CI_BUDGET \
+    bash scripts/ci/run.sh --mode full 2>&1)"
+  [ -f "$stamp_file" ] || fail "AC4 expected clean full run.sh against origin/main to write .hugo-ci-local-ok (${stamp_out})"
+  assert_contains "$(cat "$stamp_file")" "head_sha=$(git -C "$stamp_repo" rev-parse HEAD)" "AC4 full stamp records head_sha"
+  assert_contains "$(cat "$stamp_file")" "head_tree_oid=$(git -C "$stamp_repo" rev-parse 'HEAD^{tree}')" "AC4 full stamp records head_tree_oid"
+  assert_contains "$(cat "$stamp_file")" "base_sha=$(git -C "$stamp_repo" rev-parse origin/main)" "AC4 full stamp records base_sha"
 
   hook_selftest_out="$(cd "$hooks_repo" && bash scripts/ci/prepush-gate.sh selftest 2>&1)"
   assert_contains "$hook_selftest_out" "prepush-gate selftest: PASS" "AC4 prepush-gate selftest passes"

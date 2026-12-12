@@ -92,29 +92,156 @@ resolve_branch_ref() {
   return 1
 }
 
+resolve_git_dir() {
+  local repo_dir="$1" gd
+  gd="$(git -C "$repo_dir" rev-parse --git-dir)"
+  case "$gd" in
+    /*) printf '%s\n' "$gd" ;;
+    *) (cd "${repo_dir}/${gd}" && pwd -P) ;;
+  esac
+}
+
 selftest() {
-  local tmp tickets
+  local tmp tickets origin_git main_repo wt_dir train_git_dir commit_msg commit_count
   tmp="$(mktemp -d)"
-  git -C "$tmp" init -q
-  git -C "$tmp" config user.name "HuGo Test"
-  git -C "$tmp" config user.email "hugo-test@example.com"
-  printf 'hello\n' > "$tmp/file.txt"
-  git -C "$tmp" add file.txt
-  git -C "$tmp" commit -q -m $'First\n\nTicket: ABC-1'
-  printf 'more\n' >> "$tmp/file.txt"
-  git -C "$tmp" add file.txt
-  git -C "$tmp" commit -q -m $'Second\n\nTicket: ABC-2\nTicket: ABC-1'
-  TRAIN_REPO_ROOT="$tmp"
+  trap 'rm -rf "$tmp"' RETURN
+
+  # 1. Unit check for Ticket trailer deduplication.
+  local unit_repo="${tmp}/unit"
+  mkdir -p "$unit_repo"
+  git -C "$unit_repo" init -q -b main
+  git -C "$unit_repo" config user.name "HuGo Test"
+  git -C "$unit_repo" config user.email "hugo-test@example.com"
+  printf 'hello\n' > "${unit_repo}/file.txt"
+  git -C "$unit_repo" add file.txt
+  git -C "$unit_repo" commit -q -m $'First\n\nTicket: ABC-1'
+  printf 'more\n' >> "${unit_repo}/file.txt"
+  git -C "$unit_repo" add file.txt
+  git -C "$unit_repo" commit -q -m $'Second\n\nTicket: ABC-2\nTicket: ABC-1'
+  TRAIN_REPO_ROOT="$unit_repo"
   tickets="$(collect_ticket_trailers HEAD~1..HEAD)"
   [ "$tickets" = "$(printf 'ABC-2\nABC-1')" ] || {
     printf 'selftest: unexpected ticket trailer collection:\n%s\n' "$tickets" >&2
-    exit 1
+    return 1
   }
+
+  # 2. End-to-end check on a real temporary linked git worktree (.git is a regular file).
+  origin_git="${tmp}/origin.git"
+  main_repo="${tmp}/repo"
+  wt_dir="${tmp}/train-wt"
+  git init --bare -q "$origin_git"
+  mkdir -p "${main_repo}/scripts/ci"
+  cp "${BASH_SOURCE[0]}" "${main_repo}/scripts/ci/build-integration-train.sh"
+  chmod +x "${main_repo}/scripts/ci/build-integration-train.sh"
+  cat > "${main_repo}/Makefile" <<'MKEOF'
+.PHONY: gen ci-local
+gen:
+	@if [ -f needs_gen.txt ]; then printf 'generated\n' > generated.txt; fi
+ci-local:
+	@if [ -f fail_ci.txt ]; then echo "synthetic ci-local failure" >&2; exit 1; fi
+	@echo "synthetic ci-local pass"
+MKEOF
+  printf 'base\n' > "${main_repo}/shared.txt"
+  git -C "$main_repo" init -q -b main
+  git -C "$main_repo" config user.name "HuGo Test"
+  git -C "$main_repo" config user.email "hugo-test@example.com"
+  git -C "$main_repo" remote add origin "$origin_git"
+  git -C "$main_repo" add -A
+  git -C "$main_repo" commit -q -m "initial baseline"
+  git -C "$main_repo" push -q -u origin main
+
+  # Branch 1: clean merge + triggers make gen auto-amend.
+  git -C "$main_repo" checkout -q -b t/T-01-alpha main
+  printf 'alpha\n' > "${main_repo}/alpha.txt"
+  printf 'yes\n' > "${main_repo}/needs_gen.txt"
+  git -C "$main_repo" add alpha.txt needs_gen.txt
+  git -C "$main_repo" commit -q -m $'[T-01] alpha\n\nTicket: T-01'
+  git -C "$main_repo" push -q origin t/T-01-alpha
+
+  # Branch 2: clean merge editing shared.txt.
+  git -C "$main_repo" checkout -q -b t/T-02-beta main
+  printf 'beta\n' > "${main_repo}/shared.txt"
+  git -C "$main_repo" add shared.txt
+  git -C "$main_repo" commit -q -m $'[T-02] beta\n\nTicket: T-02'
+  git -C "$main_repo" push -q origin t/T-02-beta
+
+  # Branch 3: conflicts with t/T-02-beta on shared.txt -> must be dropped cleanly.
+  git -C "$main_repo" checkout -q -b t/T-03-conflict main
+  printf 'conflict\n' > "${main_repo}/shared.txt"
+  git -C "$main_repo" add shared.txt
+  git -C "$main_repo" commit -q -m $'[T-03] conflict\n\nTicket: T-03'
+  git -C "$main_repo" push -q origin t/T-03-conflict
+
+  # Branch 4: merges cleanly but fails make ci-local -> must be dropped cleanly.
+  git -C "$main_repo" checkout -q -b t/T-04-badci main
+  printf 'boom\n' > "${main_repo}/fail_ci.txt"
+  git -C "$main_repo" add fail_ci.txt
+  git -C "$main_repo" commit -q -m $'[T-04] bad ci\n\nTicket: T-04'
+  git -C "$main_repo" push -q origin t/T-04-badci
+
+  # Branch 5: clean merge after dropped branches.
+  git -C "$main_repo" checkout -q -b t/T-05-gamma main
+  printf 'gamma\n' > "${main_repo}/gamma.txt"
+  git -C "$main_repo" add gamma.txt
+  git -C "$main_repo" commit -q -m $'[T-05] gamma\n\nTicket: T-05'
+  git -C "$main_repo" push -q origin t/T-05-gamma
+
+  git -C "$main_repo" checkout -q main
+  bash "${main_repo}/scripts/ci/build-integration-train.sh" \
+    --name integration-train-selftest \
+    --worktree "$wt_dir" \
+    t/T-01-alpha t/T-02-beta t/T-03-conflict t/T-04-badci t/T-05-gamma >/dev/null
+
+  [ -f "${wt_dir}/.git" ] && [ ! -d "${wt_dir}/.git" ] || {
+    printf 'selftest: expected %s/.git to be a linked-worktree regular file\n' "$wt_dir" >&2
+    return 1
+  }
+  train_git_dir="$(resolve_git_dir "$wt_dir")"
+  [ -d "$train_git_dir" ] && [ -s "${train_git_dir}/.integration-train-message.txt" ] && [ -s "${train_git_dir}/.integration-train-report.txt" ] || {
+    printf 'selftest: expected train metadata files inside resolved gitdir %s\n' "$train_git_dir" >&2
+    return 1
+  }
+  [ -f "${wt_dir}/alpha.txt" ] && [ -f "${wt_dir}/generated.txt" ] && [ -f "${wt_dir}/gamma.txt" ] || {
+    printf 'selftest: missing expected accepted files in train worktree\n' >&2
+    return 1
+  }
+  [ ! -e "${wt_dir}/fail_ci.txt" ] || {
+    printf 'selftest: dropped bad-ci file leaked into train worktree\n' >&2
+    return 1
+  }
+  [ "$(cat "${wt_dir}/shared.txt")" = "beta" ] || {
+    printf 'selftest: unexpected shared.txt contents: %s\n' "$(cat "${wt_dir}/shared.txt")" >&2
+    return 1
+  }
+  [ -z "$(git -C "$wt_dir" status --porcelain)" ] || {
+    printf 'selftest: train worktree is not clean\n' >&2
+    return 1
+  }
+  commit_count="$(git -C "$wt_dir" rev-list --count origin/main..HEAD)"
+  [ "$commit_count" = "1" ] || {
+    printf 'selftest: expected 1 squashed commit ahead of origin/main, got %s\n' "$commit_count" >&2
+    return 1
+  }
+  commit_msg="$(git -C "$wt_dir" log -1 --format=%B)"
+  for expected in "Ticket: T-01" "Ticket: T-02" "Ticket: T-05" "t/T-03-conflict (merge conflict)" "t/T-04-badci (make ci-local failed)"; do
+    printf '%s\n' "$commit_msg" | grep -Fq -- "$expected" || {
+      printf 'selftest: combined commit message missing %q:\n%s\n' "$expected" "$commit_msg" >&2
+      return 1
+    }
+  done
+  for forbidden in "Ticket: T-03" "Ticket: T-04"; do
+    if printf '%s\n' "$commit_msg" | grep -Fq -- "$forbidden"; then
+      printf 'selftest: combined commit message leaked dropped trailer %q:\n%s\n' "$forbidden" "$commit_msg" >&2
+      return 1
+    fi
+  done
+
+  git -C "$main_repo" worktree remove --force "$wt_dir" >/dev/null 2>&1 || true
   printf 'build-integration-train selftest: PASS\n'
-  rm -rf "$tmp"
 }
 
 scrub_git_local_env
+unset MAKEFLAGS MFLAGS MAKEOVERRIDES || true
 
 TRAIN_BRANCH=""
 WORKTREE_DIR=""
@@ -204,8 +331,11 @@ fi
 
 git -C "$REPO_ROOT" worktree add -b "$TRAIN_BRANCH" "$WORKTREE_DIR" "$BASE_MAIN_SHA" >/dev/null
 TRAIN_REPO_ROOT="$WORKTREE_DIR"
-MESSAGE_FILE="${WORKTREE_DIR}/.git/.integration-train-message.txt"
-REPORT_FILE="${WORKTREE_DIR}/.git/.integration-train-report.txt"
+TRAIN_GIT_DIR="$(resolve_git_dir "$WORKTREE_DIR")"
+MESSAGE_FILE="${TRAIN_GIT_DIR}/.integration-train-message.txt"
+REPORT_FILE="${TRAIN_GIT_DIR}/.integration-train-report.txt"
+LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hugo-train-logs.XXXXXX")"
+trap 'rm -rf "$LOG_DIR"' EXIT
 
 included_branches=()
 dropped_branches=()
@@ -216,20 +346,20 @@ for branch in "${BRANCHES[@]}"; do
   before_sha="$(git -C "$TRAIN_REPO_ROOT" rev-parse HEAD)"
 
   printf '[integration-train] merging %s onto %s\n' "$branch" "$TRAIN_BRANCH"
-  if ! git -C "$TRAIN_REPO_ROOT" merge --no-ff --no-edit "$branch_ref" >/tmp/hugo-train-merge.$$ 2>&1; then
+  if ! git -C "$TRAIN_REPO_ROOT" merge --no-ff --no-edit "$branch_ref" >"${LOG_DIR}/merge.log" 2>&1; then
     conflict_files="$(git -C "$TRAIN_REPO_ROOT" diff --name-only --diff-filter=U || true)"
     ensure_clean_merge_abort
     if [ -n "$conflict_files" ]; then
       dropped_branches+=("${branch}|merge conflict|$(printf '%s' "$conflict_files" | tr '\n' ',' | sed 's/,$//')")
     else
-      dropped_branches+=("${branch}|merge failure|$(cat /tmp/hugo-train-merge.$$ | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')")
+      dropped_branches+=("${branch}|merge failure|$(tr '\n' ' ' <"${LOG_DIR}/merge.log" | sed 's/[[:space:]]\+/ /g')")
     fi
     reset_train_to "$before_sha"
     continue
   fi
 
-  if ! (cd "$TRAIN_REPO_ROOT" && make gen >/tmp/hugo-train-gen.$$ 2>&1); then
-    dropped_branches+=("${branch}|make gen failed|$(tr '\n' ' ' </tmp/hugo-train-gen.$$ | sed 's/[[:space:]]\+/ /g')")
+  if ! (cd "$TRAIN_REPO_ROOT" && make gen >"${LOG_DIR}/gen.log" 2>&1); then
+    dropped_branches+=("${branch}|make gen failed|$(tr '\n' ' ' <"${LOG_DIR}/gen.log" | sed 's/[[:space:]]\+/ /g')")
     reset_train_to "$before_sha"
     continue
   fi
@@ -239,8 +369,8 @@ for branch in "${BRANCHES[@]}"; do
     git -C "$TRAIN_REPO_ROOT" commit --amend --no-edit >/dev/null
   fi
 
-  if ! (cd "$TRAIN_REPO_ROOT" && make ci-local >/tmp/hugo-train-ci.$$ 2>&1); then
-    dropped_branches+=("${branch}|make ci-local failed|$(tr '\n' ' ' </tmp/hugo-train-ci.$$ | sed 's/[[:space:]]\+/ /g')")
+  if ! (cd "$TRAIN_REPO_ROOT" && CI_BASE=origin/main make ci-local >"${LOG_DIR}/ci.log" 2>&1); then
+    dropped_branches+=("${branch}|make ci-local failed|$(tr '\n' ' ' <"${LOG_DIR}/ci.log" | sed 's/[[:space:]]\+/ /g')")
     reset_train_to "$before_sha"
     continue
   fi
@@ -259,13 +389,11 @@ EOF
 
   included_branches+=("$branch")
   for ticket in "${branch_tickets[@]}"; do
-    if append_unique "$ticket" "${ticket_ids[@]:-}"; then
+    if [ "${#ticket_ids[@]}" -eq 0 ] || append_unique "$ticket" "${ticket_ids[@]}"; then
       ticket_ids+=("$ticket")
     fi
   done
 done
-
-rm -f /tmp/hugo-train-merge.$$ /tmp/hugo-train-gen.$$ /tmp/hugo-train-ci.$$ 2>/dev/null || true
 
 if [ "${#included_branches[@]}" -eq 0 ]; then
   printf 'build-integration-train: no branches were accepted into the train\n' >&2

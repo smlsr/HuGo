@@ -18,15 +18,18 @@ from pathlib import Path
 
 
 FULL_RUN_EVENTS = {"merge_group", "workflow_dispatch", "slow-full"}
-FULL_RUN_FILES = {"go.mod", "go.sum", "api/oapi-codegen.yaml"}
+FULL_RUN_FILES = {"Makefile", "go.mod", "go.sum", "api/oapi-codegen.yaml"}
 FULL_RUN_PREFIXES = (
     "pkg/ports/",
     "api/gen/",
     "config/casbin/",
     "db/migrations/",
+    "examples/",
     "fixtures/",
     "images/computer/",
-    "make/core/",
+    "make/",
+    "plugins/",
+    "scripts/ci/",
     "scripts/events/",
     "seed/",
 )
@@ -47,24 +50,34 @@ def path_forces_full_run(path: str) -> bool:
     return any(norm.startswith(prefix) for prefix in FULL_RUN_PREFIXES)
 
 
+def _is_non_package_dir(rel_parts: tuple[str, ...]) -> bool:
+    return any(part == "testdata" or part.startswith((".", "_")) for part in rel_parts)
+
+
 def find_nearest_go_dir(path: str, repo_root: Path) -> str | None:
     norm = normalize_repo_path(path)
-    candidate = repo_root / norm
-    if candidate.is_file():
+    root = repo_root.resolve()
+    candidate = (root / norm)
+    if candidate.is_file() or not candidate.exists():
         candidate = candidate.parent
-    if not candidate.exists():
-        candidate = candidate.parent
+    try:
+        candidate = candidate.resolve()
+        candidate.relative_to(root)
+    except ValueError:
+        return None
     while True:
-        if candidate == repo_root.parent:
+        try:
+            rel = candidate.relative_to(root)
+        except ValueError:
             return None
-        if candidate.is_dir():
+        if candidate.is_dir() and not _is_non_package_dir(rel.parts):
             try:
                 if any(entry.is_file() and entry.name.endswith(".go") for entry in os.scandir(candidate)):
-                    rel = candidate.relative_to(repo_root).as_posix()
-                    return rel or "."
+                    rel_str = rel.as_posix()
+                    return "." if rel_str in ("", ".") else rel_str
             except OSError:
                 return None
-        if candidate == repo_root:
+        if candidate == root:
             return None
         candidate = candidate.parent
 
@@ -73,7 +86,7 @@ def derive_changed_dirs(event_name: str, changed_files: list[str], repo_root: Pa
     if is_full_run_event(event_name):
         return ["*"]
 
-    repo_root = repo_root or Path.cwd()
+    repo_root = (repo_root or Path.cwd()).resolve()
     changed_dirs: set[str] = set()
     for raw_path in changed_files:
         norm = normalize_repo_path(raw_path)
@@ -81,25 +94,29 @@ def derive_changed_dirs(event_name: str, changed_files: list[str], repo_root: Pa
             continue
         if path_forces_full_run(norm):
             return ["*"]
+        if norm.endswith(".go") and not (repo_root / norm).exists():
+            return ["*"]
         nearest_go_dir = find_nearest_go_dir(norm, repo_root)
         if nearest_go_dir:
             changed_dirs.add(nearest_go_dir)
     return sorted(changed_dirs)
 
 
-def go_list_packages(go_bin: str, patterns: list[str]) -> list[str]:
-    if not patterns:
-        return []
+def go_list_single_dir(go_bin: str, pattern: str) -> tuple[list[str], str]:
     res = subprocess.run(
-        [go_bin, "list", *patterns],
+        [go_bin, "list", pattern],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     if res.returncode != 0:
-        sys.stderr.write(f"go-race-split: go list failed (falling back): {res.stderr.strip()}\n")
-        return []
-    return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        stderr = res.stderr.strip()
+        if "build constraints exclude all Go files" in stderr:
+            sys.stderr.write(f"go-race-split: skipping build-constrained dir {pattern}: {stderr}\n")
+            return [], "build_excluded"
+        sys.stderr.write(f"go-race-split: go list {pattern} failed (falling back): {stderr}\n")
+        return [], "error"
+    return [line.strip() for line in res.stdout.splitlines() if line.strip()], "ok"
 
 
 def load_transitive_deps(go_bin: str, shard_pkgs: list[str]) -> dict[str, set[str]] | None:
@@ -158,8 +175,9 @@ def load_transitive_deps(go_bin: str, shard_pkgs: list[str]) -> dict[str, set[st
     return deps
 
 
-def resolve_changed_packages(go_bin: str, changed_dirs: list[str]) -> set[str]:
-    patterns: list[str] = []
+def resolve_changed_packages(go_bin: str, changed_dirs: list[str]) -> tuple[set[str], bool]:
+    resolved: set[str] = set()
+    seen: set[str] = set()
     for raw_dir in changed_dirs:
         d = raw_dir.strip().lstrip("./").rstrip("/")
         if not d or d == ".":
@@ -168,15 +186,26 @@ def resolve_changed_packages(go_bin: str, changed_dirs: list[str]) -> set[str]:
         else:
             check_dir = d
             pat = f"./{d}"
-        if not os.path.isdir(check_dir):
+        if pat in seen:
             continue
+        seen.add(pat)
+        if not os.path.isdir(check_dir):
+            sys.stderr.write(f"go-race-split: changed dir {check_dir!r} does not exist (falling back)\n")
+            return set(), True
         has_go = any(
             entry.name.endswith(".go") and entry.is_file()
             for entry in os.scandir(check_dir)
         )
-        if has_go and pat not in patterns:
-            patterns.append(pat)
-    return set(go_list_packages(go_bin, patterns))
+        if not has_go:
+            sys.stderr.write(f"go-race-split: changed dir {check_dir!r} has no .go files (falling back)\n")
+            return set(), True
+        pkgs, status = go_list_single_dir(go_bin, pat)
+        if status == "error":
+            return set(), True
+        resolved.update(pkgs)
+    if not resolved:
+        return set(), True
+    return resolved, False
 
 
 def partition_packages(
@@ -191,15 +220,12 @@ def partition_packages(
     if is_full_run_event(event_name):
         return list(shard_pkgs), []
 
-    if "*" in changed_dirs:
+    if "*" in changed_dirs or not changed_dirs:
         return list(shard_pkgs), []
 
-    if not changed_dirs:
-        return [], []
-
-    changed_pkgs = resolve_changed_packages(go_bin, changed_dirs)
-    if not changed_pkgs:
-        return [], []
+    changed_pkgs, fallback_full = resolve_changed_packages(go_bin, changed_dirs)
+    if fallback_full or not changed_pkgs:
+        return list(shard_pkgs), []
 
     deps_map = load_transitive_deps(go_bin, shard_pkgs)
     if deps_map is None:
@@ -243,9 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         changed_dirs = json.loads(args.changed_dirs_json or "[]")
         if not isinstance(changed_dirs, list):
-            changed_dirs = []
+            changed_dirs = ["*"]
     except json.JSONDecodeError:
-        changed_dirs = []
+        changed_dirs = ["*"]
 
     race_pkgs, std_pkgs = partition_packages(
         args.event_name,

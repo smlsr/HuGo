@@ -1,15 +1,21 @@
 # Cloud CI fast path: consolidated <=4-lane required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
 # Runs build version, affected-segment planning, HUGO_SKIP_CI notice, and `spec` inline in a single
 # fast `plan` job, then fans out affected non-spec segments into AT MOST 4 toolchain-coherent runner
-# lanes via `_segment.yml`. Draft pull requests skip heavy runner lanes entirely and pay only for the
-# lightweight required-check metadata pass. `push` to `main` is gated behind `vars.HUGO_MAIN_CI_ENABLED == 'true'`
-# (zero billed minutes on routine PR merges). `fast-required` is the ONLY required status check.
+# lanes via `_segment.yml`. Draft pull requests skip `plan`, `segment`, and `fast-required` (0 billed
+# minutes and no unverified green check) and run full verification upon `ready_for_review`. `push` to
+# `main` is gated behind `vars.HUGO_MAIN_CI_ENABLED == 'true'` (zero billed minutes on routine PR merges).
+# `fast-required` is the ONLY required status check.
 name: fast
 
 on:
   pull_request:
     branches:
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
   merge_group:
     types:
       - checks_requested
@@ -192,29 +198,35 @@ jobs:
           # Compute changed Go package directories once (using plan's full history) so Go lanes
           # can use shallow fetch-depth: 1 and scope `go vet` / `go test` to changed packages,
           # package-local assets, and reverse-dependents on pull_request.
-          go_diff = subprocess.run(
-              ["git", "diff", "--no-renames", "--name-only", f"{base_ref}...HEAD"],
-              stdout=subprocess.PIPE,
-              stderr=subprocess.PIPE,
-              text=True,
-          )
-          diff_paths = [p.strip() for p in (go_diff.stdout.splitlines() if go_diff.returncode == 0 else []) if p.strip()]
-          split_res = subprocess.run(
-              [
-                  sys.executable,
-                  "scripts/ci/go-race-split.py",
-                  "--event-name",
-                  os.environ.get("EVENT_NAME", "pull_request"),
-                  "--changed-files-json",
-                  json.dumps(diff_paths),
-                  "--print-changed-dirs",
-              ],
-              stdout=subprocess.PIPE,
-              stderr=subprocess.PIPE,
-              text=True,
-              check=True,
-          )
-          changed_go_dirs = json.loads(split_res.stdout or "[]")
+          if os.environ.get("WORKFLOW_ALL", "false") == "true":
+              changed_go_dirs = ["*"]
+          else:
+              go_diff = subprocess.run(
+                  ["git", "diff", "--no-renames", "--name-only", f"{base_ref}...HEAD"],
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+                  text=True,
+              )
+              if go_diff.returncode != 0:
+                  changed_go_dirs = ["*"]
+              else:
+                  diff_paths = [p.strip() for p in go_diff.stdout.splitlines() if p.strip()]
+                  split_res = subprocess.run(
+                      [
+                          sys.executable,
+                          "scripts/ci/go-race-split.py",
+                          "--event-name",
+                          os.environ.get("EVENT_NAME", "pull_request"),
+                          "--changed-files-json",
+                          json.dumps(diff_paths),
+                          "--print-changed-dirs",
+                      ],
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE,
+                      text=True,
+                      check=True,
+                  )
+                  changed_go_dirs = json.loads(split_res.stdout or '["*"]')
 
           with open(out_path, "a", encoding="utf-8") as out:
               out.write(f"base_ref={base_ref}\n")
@@ -337,7 +349,7 @@ jobs:
     needs:
       - plan
       - segment
-    if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')
+    if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true') && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -366,12 +378,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${IS_DRAFT_PR:-false}" = "true" ]; then
-            if [ "$PLAN_RESULT" != "skipped" ] || [ "$SEGMENT_RESULT" != "skipped" ]; then
-              echo "fast-required FAILED: draft PRs must skip both plan and segment jobs" >&2
-              exit 1
-            fi
-            echo "[fast-required] PASS (draft PR: heavy segment lanes intentionally skipped)"
-            exit 0
+            echo "fast-required FAILED: draft PRs must skip fast-required rather than passing unverified" >&2
+            exit 1
           fi
 
           if [ "$PLAN_RESULT" != "success" ]; then

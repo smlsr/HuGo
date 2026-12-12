@@ -44,9 +44,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-1.26.12-${{ hashFiles('go.sum') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-1.26.12-
+            ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-
 
       - name: Warm GOMODCACHE and GOCACHE
         run: |
@@ -56,10 +57,10 @@ jobs:
           go test -run '^$' ./...
 
       - name: Save warmed Go cache
-        if: always()
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-1.26.12-${{ hashFiles('go.sum') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ github.run_id }}

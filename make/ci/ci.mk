@@ -5,7 +5,7 @@ SEGMENTS ?=
 
 .PHONY: hooks ci-local ci-fast ci-affected integration-train
 
-hooks: ## Configure repo-local git hooksPath to .githooks when supported
+hooks: ## Configure repo-local git hooksPath to .githooks
 	@bash scripts/ci/install-hooks.sh
 
 ci-affected: ## Print CI segments affected by changes against origin/main
