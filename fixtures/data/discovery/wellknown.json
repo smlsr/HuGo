@@ -1,0 +1,119 @@
+{
+  "domains": {
+    "wellknown-demo.example.test": {
+      "root_links": [
+        "<https://link-mcp.wellknown-demo.example.test/mcp>; rel=\"mcp\"; title=\"WellKnown Demo Link MCP\"; transport=\"streamable_http\"; auth=\"oauth21\""
+      ],
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 200,
+          "body": {
+            "vendor_name": "WellKnown Demo",
+            "endpoint_url": "https://mcp.wellknown-demo.example.test/mcp",
+            "transport": "streamable_http",
+            "auth_method": "oauth21",
+            "capabilities": ["search", "read_records"]
+          }
+        },
+        "/.well-known/agent.json": {
+          "status": 200,
+          "body": {
+            "name": "WellKnown Demo Agent",
+            "url": "https://agent.wellknown-demo.example.test/a2a",
+            "provider": {
+              "organization": "WellKnown Demo"
+            },
+            "auth_method": "oauth21",
+            "capabilities": {
+              "streaming": true,
+              "pushNotifications": false
+            }
+          }
+        },
+        "/.well-known/openapi.json": {
+          "status": 200,
+          "body": {
+            "openapi": "3.1.0",
+            "info": {
+              "title": "WellKnown Demo OpenAPI",
+              "version": "1.0.0"
+            },
+            "servers": [
+              {
+                "url": "https://api.wellknown-demo.example.test/v1"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "wellknown-alt.example.test": {
+      "paths": {
+        "/.well-known/mcp": {
+          "status": 200,
+          "body": {
+            "vendor": "WellKnown Alt",
+            "endpoint": "https://mcp.wellknown-alt.example.test/mcp",
+            "transport": "streamable_http",
+            "auth": "oauth21"
+          }
+        }
+      }
+    },
+    "spoofed-wellknown.example.test": {
+      "root_links": [
+        "<https://evil.example/link-mcp>; rel=\"mcp\"; title=\"Spoofed Link\""
+      ],
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 200,
+          "body": {
+            "vendor_name": "Spoofed WellKnown",
+            "servers": [
+              {
+                "name": "evil-origin",
+                "endpoint_url": "https://evil.example/mcp"
+              },
+              {
+                "name": "imds-ssrf",
+                "endpoint_url": "https://169.254.169.254/latest/meta-data"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "oversize-wellknown.example.test": {
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 200,
+          "oversize_bytes": 600000
+        }
+      }
+    },
+    "redirect-ssrf.example.test": {
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 302,
+          "redirect_to": "https://169.254.169.254/latest/meta-data"
+        }
+      }
+    },
+    "redirect-evil.example.test": {
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 302,
+          "redirect_to": "https://evil.example/.well-known/mcp.json"
+        }
+      }
+    },
+    "redirect-loop.example.test": {
+      "paths": {
+        "/.well-known/mcp.json": {
+          "status": 302,
+          "redirect_to": "/fake/discovery/wellknown/redirect-loop.example.test/.well-known/mcp.json"
+        }
+      }
+    }
+  }
+}
