@@ -3,11 +3,12 @@ package main
 import (
 	"github.com/hugo-ai/hugo/internal/box/chrome"
 	boxexec "github.com/hugo-ai/hugo/internal/box/exec"
+	boxpty "github.com/hugo-ai/hugo/internal/box/pty"
 	"github.com/hugo-ai/hugo/internal/boxproto"
 )
 
 // ServerRegistrar wires additional RPC handlers (BOX-EXEC, BOX-FILES,
-// BOX-CHROME, BOX-SCREEN) onto the hugo-boxd transport server at startup.
+// BOX-CHROME, BOX-SCREEN, BOX-PTY) onto the hugo-boxd transport server at startup.
 type ServerRegistrar func(srv *boxproto.Server) error
 
 var serverRegistrars []ServerRegistrar
@@ -30,4 +31,12 @@ func applyServerRegistrars(srv *boxproto.Server) error {
 func init() {
 	registerServerHandler(boxexec.Wire)
 	registerServerHandler(chrome.WireServer)
+	registerServerHandler(func(srv *boxproto.Server) error {
+		svc, err := boxpty.NewService(boxpty.Config{})
+		if err != nil {
+			return err
+		}
+		svc.Register(srv)
+		return nil
+	})
 }
