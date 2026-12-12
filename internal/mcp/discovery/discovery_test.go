@@ -1700,3 +1700,504 @@ func TestBugbot6_DNSDetectorPropagatesHardErrorsAfterNXDOMAIN(t *testing.T) {
 		t.Fatalf("DetectDetailed(all NXDOMAIN) = (%+v, %+v, %v), want (nil, nil, nil)", cands, rej, err)
 	}
 }
+
+type mixedDNSResolver struct {
+	txtRecords map[string][]string
+	txtErrs    map[string]error
+	srvErrs    map[string]error
+}
+
+func (r *mixedDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err, ok := r.txtErrs[name]; ok {
+		return nil, err
+	}
+	if recs, ok := r.txtRecords[name]; ok {
+		return recs, nil
+	}
+	return nil, ports.ErrNotFound
+}
+
+func (r *mixedDNSResolver) LookupSRV(ctx context.Context, service, proto, name string) (string, []*prodcap.SRVRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	key := "_" + service + "._" + proto + "." + name
+	if err, ok := r.srvErrs[key]; ok {
+		return "", nil, err
+	}
+	return "", nil, ports.ErrNotFound
+}
+
+// TestBugbotR2_1_WellKnownDNSSSRFBlockedWithResolver verifies that WellKnownDetector
+// rejects discovered endpoint hostnames that resolve to private/metadata IPs via
+// DNS SSRF checks, and that the default production detector fails closed without
+// AllowPrivateForTest.
+func TestBugbotR2_1_WellKnownDNSSSRFBlockedWithResolver(t *testing.T) {
+	ctx := context.Background()
+
+	// Serve a .well-known/mcp.json whose endpoint hostname looks public and is
+	// origin-bound to rebind-wk.example.test, but resolves via DNS to AWS IMDS.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/mcp.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"endpoint":"https://mcp.rebind-wk.example.test/mcp","transport":"streamable-http"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	wk := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{
+		AllowPrivateForTest: true,
+		ProbeURLRewrite: func(_, path string) string {
+			return ts.URL + path
+		},
+		IPResolver: staticIPResolver{
+			ips: map[string][]net.IPAddr{
+				"mcp.rebind-wk.example.test": {{IP: net.ParseIP("169.254.169.254")}},
+			},
+		},
+	})
+
+	acc, rej, err := wk.DetectDetailed(ctx, "rebind-wk.example.test")
+	if err != nil {
+		t.Fatalf("DetectDetailed(rebind-wk.example.test) err = %v", err)
+	}
+	if len(acc) != 0 {
+		t.Fatalf("expected 0 accepted candidates for DNS-rebinding well-known endpoint, got %+v", acc)
+	}
+	if len(rej) != 1 || !errors.Is(rej[0].Err, discovery.ErrSSRFBlocked) || rej[0].Candidate.OriginVerified {
+		t.Fatalf("expected 1 ErrSSRFBlocked rejection, got %+v", rej)
+	}
+
+	// Default production WellKnownDetector (no AllowPrivateForTest, IPResolver nil ->
+	// net.DefaultResolver) must fail closed on localhost/loopback targets.
+	prodWK := discovery.NewWellKnownDetector(discovery.WellKnownDetectorConfig{})
+	prodAcc, _, prodErr := prodWK.DetectDetailed(ctx, "localhost.localdomain")
+	if !errors.Is(prodErr, discovery.ErrSSRFBlocked) || len(prodAcc) != 0 {
+		t.Fatalf("prod DetectDetailed(localhost.localdomain) = (%+v, %v), want ErrSSRFBlocked", prodAcc, prodErr)
+	}
+}
+
+type testAppliersMap map[string]ports.CommandApplier
+
+func (m testAppliersMap) Register(cmdType string, fn ports.CommandApplier) error {
+	m[cmdType] = fn
+	return nil
+}
+
+// TestBugbotR2_2_DigitalOnlyDenialPreservesNoFallbackThroughManager verifies that
+// denying a connector on a digital_only domain preserves an empty FallbackRoute
+// end-to-end through registry.Manager.Connect, Manager.CreateServer, and command
+// appliers (never defaulting back to browser_mcp).
+func TestBugbotR2_2_DigitalOnlyDenialPreservesNoFallbackThroughManager(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+	memStore := discovery.NewMemoryRouterStore()
+
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "strict-only.example.test",
+		Mode:             prodcap.RoutingModeDigitalOnly,
+		DeniedConnectors: []string{"blocked-mcp"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(digital_only): %v", err)
+	}
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "flex-pref.example.test",
+		Mode:             prodcap.RoutingModeDigitalPreferred,
+		DeniedConnectors: []string{"blocked-mcp"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(digital_preferred): %v", err)
+	}
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies: memStore,
+		Approved: memStore,
+	})
+
+	dialCount := 0
+	mgr := registry.NewManager(
+		registry.WithIntegrationRouter(router.RegistryAdapter()),
+		registry.WithRequireExplicitGrants(false),
+		registry.WithDialer(func(_ context.Context, _ registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+			dialCount++
+			return fake.New(), nil
+		}),
+	)
+	t.Cleanup(func() { _ = mgr.CloseAll(context.Background()) })
+
+	strictCfg := registry.ServerConfig{
+		ID:          "srv_strict_blocked",
+		AccountID:   conformance.AcmeAccountID,
+		Name:        "blocked-mcp",
+		ConnectorID: "blocked-mcp",
+		Transport:   registry.TransportStreamableHTTP,
+		URL:         "https://mcp.strict-only.example.test/mcp",
+		Domain:      "strict-only.example.test",
+		RunsOn:      registry.RunsOnGateway,
+		Scope:       registry.ScopeAccount,
+		Source:      registry.SourceUser,
+		Enabled:     true,
+	}
+
+	// 1. Manager.Connect preserves empty FallbackRoute (browser fallback forbidden).
+	_, connErr := mgr.Connect(ctx, strictCfg)
+	var polErr *registry.PolicyDeniedError
+	if !errors.Is(connErr, registry.ErrIntegrationDenied) || !errors.As(connErr, &polErr) {
+		t.Fatalf("Connect(digital_only) err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", connErr)
+	}
+	if polErr.Reason != "denied_connector" || polErr.FallbackRoute != "" {
+		t.Fatalf("Connect(digital_only) PolicyDeniedError = %+v, want Reason=denied_connector FallbackRoute=\"\"", polErr)
+	}
+	if strings.Contains(strings.ToLower(polErr.Error()), registry.FallbackRouteBrowserMCP) {
+		t.Fatalf("Connect(digital_only) error string %q must not advertise browser_mcp", polErr.Error())
+	}
+	if dialCount != 0 {
+		t.Fatalf("dialCount = %d on denied digital_only connect, want 0", dialCount)
+	}
+
+	// 2. Manager.Create preserves empty FallbackRoute as well.
+	_, createErr := mgr.Create(ctx, strictCfg)
+	polErr = nil
+	if !errors.Is(createErr, registry.ErrIntegrationDenied) || !errors.As(createErr, &polErr) {
+		t.Fatalf("Create(digital_only) err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", createErr)
+	}
+	if polErr.Reason != "denied_connector" || polErr.FallbackRoute != "" {
+		t.Fatalf("Create(digital_only) PolicyDeniedError = %+v, want Reason=denied_connector FallbackRoute=\"\"", polErr)
+	}
+
+	// 3. Registry command applier (mcp.server.create) rejects with no browser_mcp fallback.
+	appliers := make(testAppliersMap)
+	if err := registry.RegisterAppliers(appliers, mgr); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+	payload, err := json.Marshal(registry.CreateServerCommand{
+		IdempotencyKey: "idem-strict-1",
+		Server:         strictCfg,
+	})
+	if err != nil {
+		t.Fatalf("marshal CreateServerCommand: %v", err)
+	}
+	cmdRes, err := appliers[registry.CmdServerCreate](ctx, ports.Command{
+		DeviceID:  "dev-strict-1",
+		CSeq:      1,
+		AccountID: conformance.AcmeAccountID,
+		Type:      registry.CmdServerCreate,
+		Payload:   payload,
+	})
+	if err != nil {
+		t.Fatalf("CreateServer applier returned unexpected transport err: %v", err)
+	}
+	if !cmdRes.Rejected || cmdRes.Reason != "policy_denied" {
+		t.Fatalf("CreateServer applier result = %+v, want rejected/policy_denied", cmdRes)
+	}
+	var detail registry.PolicyDeniedError
+	if err := json.Unmarshal(cmdRes.Data, &detail); err != nil {
+		t.Fatalf("unmarshal applier detail %s: %v", string(cmdRes.Data), err)
+	}
+	if detail.Reason != "denied_connector" || detail.FallbackRoute != "" {
+		t.Fatalf("applier detail = %+v (raw=%s), want Reason=denied_connector FallbackRoute=\"\"", detail, string(cmdRes.Data))
+	}
+	if strings.Contains(string(cmdRes.Data), registry.FallbackRouteBrowserMCP) {
+		t.Fatalf("applier detail %s must not contain browser_mcp", string(cmdRes.Data))
+	}
+
+	// 4. Contrast: digital_preferred still returns FallbackRouteBrowserMCP through Manager.Connect.
+	flexCfg := strictCfg
+	flexCfg.ID = "srv_flex_blocked"
+	flexCfg.URL = "https://mcp.flex-pref.example.test/mcp"
+	flexCfg.Domain = "flex-pref.example.test"
+	_, flexErr := mgr.Connect(ctx, flexCfg)
+	polErr = nil
+	if !errors.As(flexErr, &polErr) || polErr.Reason != "denied_connector" || polErr.FallbackRoute != registry.FallbackRouteBrowserMCP {
+		t.Fatalf("Connect(digital_preferred) err = %v (%+v), want FallbackRoute=%q", flexErr, polErr, registry.FallbackRouteBrowserMCP)
+	}
+}
+
+// TestBugbotR2_3_DNSDetectorPropagatesHardErrorsAlongsideRejections verifies that
+// DNSDetector does not suppress hard DNS lookup errors or context cancellations
+// when another probe produced a rejected (invalid/insecure/cross-origin) record.
+func TestBugbotR2_3_DNSDetectorPropagatesHardErrorsAlongsideRejections(t *testing.T) {
+	timeoutErr := errors.New("dns upstream timeout")
+	det, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: &mixedDNSResolver{
+			txtRecords: map[string][]string{
+				// Insecure HTTP record populates rejected without producing an accepted candidate.
+				"_mcp.mixed.example.test": {"v=mcp1; url=http://mcp.mixed.example.test/mcp"},
+			},
+			txtErrs: map[string]error{
+				"_poppy.mixed.example.test": timeoutErr,
+				"_agent.mixed.example.test": ports.ErrNotFound,
+			},
+			srvErrs: map[string]error{
+				"_mcp._tcp.mixed.example.test": ports.ErrNotFound,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(mixed): %v", err)
+	}
+
+	acc, rej, detErr := det.DetectDetailed(context.Background(), "mixed.example.test")
+	if !errors.Is(detErr, timeoutErr) {
+		t.Fatalf("DetectDetailed(rejected + timeout) err = %v, want %v", detErr, timeoutErr)
+	}
+	if len(acc) != 0 {
+		t.Fatalf("DetectDetailed(rejected + timeout) accepted = %+v, want empty", acc)
+	}
+	if len(rej) != 1 || rej[0].Reason != "insecure_scheme" {
+		t.Fatalf("DetectDetailed(rejected + timeout) rejected = %+v, want 1 insecure_scheme rejection preserved", rej)
+	}
+
+	if gotCands, gotErr := det.Detect(context.Background(), "mixed.example.test"); !errors.Is(gotErr, timeoutErr) || len(gotCands) != 0 {
+		t.Fatalf("Detect(rejected + timeout) = (%+v, %v), want (nil, %v)", gotCands, gotErr, timeoutErr)
+	}
+
+	// Rejected cross-origin record + context.Canceled must propagate context.Canceled.
+	cancelDet, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: &mixedDNSResolver{
+			txtRecords: map[string][]string{
+				"_mcp.cancel-rej.example.test": {"v=mcp1; url=https://evil.other.example/mcp"},
+			},
+			txtErrs: map[string]error{
+				"_poppy.cancel-rej.example.test": context.Canceled,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(cancel-rej): %v", err)
+	}
+	_, cancelRej, cancelErr := cancelDet.DetectDetailed(context.Background(), "cancel-rej.example.test")
+	if !errors.Is(cancelErr, context.Canceled) {
+		t.Fatalf("DetectDetailed(rejected + canceled) err = %v, want context.Canceled", cancelErr)
+	}
+	if len(cancelRej) != 1 {
+		t.Fatalf("DetectDetailed(rejected + canceled) rejected = %+v, want 1 rejection preserved", cancelRej)
+	}
+
+	// Partial success: when at least one valid candidate IS accepted alongside a
+	// rejected record and a hard error on another probe, return accepted with err=nil.
+	partialDet, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: &mixedDNSResolver{
+			txtRecords: map[string][]string{
+				"_mcp.partial-ok.example.test": {
+					"v=mcp1; url=https://mcp.partial-ok.example.test/mcp",
+					"v=mcp1; url=http://bad.partial-ok.example.test/mcp",
+				},
+			},
+			txtErrs: map[string]error{
+				"_poppy.partial-ok.example.test": timeoutErr,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(partial-ok): %v", err)
+	}
+	pAcc, pRej, pErr := partialDet.DetectDetailed(context.Background(), "partial-ok.example.test")
+	if pErr != nil || len(pAcc) != 1 || len(pRej) != 1 {
+		t.Fatalf("DetectDetailed(accepted + rejected + timeout) = (%+v, %+v, %v), want 1 accepted, 1 rejected, nil err", pAcc, pRej, pErr)
+	}
+}
+
+// TestBugbotR2_4_StoreBackedListApprovedPrioritizesBotScopedOverTenantWide
+// verifies that StoreBackedRouterStore.ListApprovedConnectors always orders
+// bot-scoped approvals ahead of tenant-wide approvals, even when the tenant-wide
+// row's deterministic SHA-256 id sorts lower in SQLite.
+func TestBugbotR2_4_StoreBackedListApprovedPrioritizesBotScopedOverTenantWide(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(now)
+	store := openMigratedProdcapSQLite(t, clk)
+
+	adapter := &discovery.StoreBackedRouterStore{
+		Policies:   store.IntegrationDomainPolicies(),
+		Discovered: store.DiscoveredIntegrations(),
+		Clock:      clk,
+	}
+
+	const (
+		domain   = "priority.example.test"
+		otherBot = "01J0BOT0000000000000000002"
+	)
+
+	// Pick two connector IDs where the tenant-wide approval's row ID sorts BEFORE
+	// the bot-scoped approval's row ID in Discovered.ListByDomain (ORDER BY id ASC).
+	// Try a few deterministic candidates until we confirm the tenant-wide row sorts first.
+	var tenantConn, botConn discovery.ApprovedConnector
+	var tenantFirst bool
+	for i := 0; i < 32; i++ {
+		tID := "tenant-conn-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+		bID := "bot-conn-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+		dom := domain
+		if i > 0 {
+			dom = "p" + string(rune('a'+i%26)) + ".priority.example.test"
+		}
+		tc := discovery.ApprovedConnector{
+			AccountID:   conformance.AcmeAccountID,
+			BotID:       "",
+			Domain:      dom,
+			ConnectorID: tID,
+			EndpointURL: "https://tenant." + dom + "/mcp",
+			Protocol:    prodcap.ProtocolDNSTXT,
+			TrustTier:   string(prodcap.TrustTierCommunity),
+			ApprovedBy:  "owner@acme.test",
+			ApprovedAt:  now,
+			ExpiresAt:   now.Add(24 * time.Hour),
+		}
+		bc := discovery.ApprovedConnector{
+			AccountID:   conformance.AcmeAccountID,
+			BotID:       conformance.AtlasBotID,
+			Domain:      dom,
+			ConnectorID: bID,
+			EndpointURL: "https://bot." + dom + "/mcp",
+			Protocol:    prodcap.ProtocolDNSTXT,
+			TrustTier:   string(prodcap.TrustTierCommunity),
+			ApprovedBy:  "owner@acme.test",
+			ApprovedAt:  now,
+			ExpiresAt:   now.Add(24 * time.Hour),
+		}
+		if err := adapter.SaveApprovedConnector(ctx, tc); err != nil {
+			t.Fatalf("SaveApprovedConnector(tenant): %v", err)
+		}
+		if err := adapter.SaveApprovedConnector(ctx, bc); err != nil {
+			t.Fatalf("SaveApprovedConnector(bot): %v", err)
+		}
+		rows, err := store.DiscoveredIntegrations().ListByDomain(ctx, dom, now)
+		if err != nil {
+			t.Fatalf("ListByDomain: %v", err)
+		}
+		if len(rows) == 2 && rows[0].EndpointURL == tc.EndpointURL {
+			tenantConn = tc
+			botConn = bc
+			tenantFirst = true
+			break
+		}
+	}
+	if !tenantFirst {
+		t.Fatal("failed to construct a pair where tenant-wide row ID sorts before bot-scoped row ID")
+	}
+
+	listed, err := adapter.ListApprovedConnectors(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, botConn.Domain)
+	if err != nil {
+		t.Fatalf("ListApprovedConnectors(atlas): %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("ListApprovedConnectors(atlas) len = %d, want 2: %+v", len(listed), listed)
+	}
+	if listed[0].BotID != conformance.AtlasBotID || listed[0].ConnectorID != botConn.ConnectorID {
+		t.Fatalf("listed[0] = %+v, want bot-scoped connector %q ahead of tenant-wide %q", listed[0], botConn.ConnectorID, tenantConn.ConnectorID)
+	}
+	if listed[1].BotID != "" || listed[1].ConnectorID != tenantConn.ConnectorID {
+		t.Fatalf("listed[1] = %+v, want tenant-wide connector %q second", listed[1], tenantConn.ConnectorID)
+	}
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies: adapter,
+		Approved: adapter,
+	})
+
+	// Atlas bot must resolve to its bot-scoped approval ahead of the tenant-wide one.
+	resAtlas, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, botConn.Domain)
+	if err != nil {
+		t.Fatalf("ResolveRoute(atlas): %v", err)
+	}
+	if resAtlas.Decision != prodcap.RouteDigital || resAtlas.ConnectorID != botConn.ConnectorID || resAtlas.EndpointURL != botConn.EndpointURL {
+		t.Fatalf("ResolveRoute(atlas) = %+v, want bot-scoped %q (%s)", resAtlas, botConn.ConnectorID, botConn.EndpointURL)
+	}
+
+	// Another bot in the same tenant must still receive the tenant-wide approval.
+	resOther, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, otherBot, botConn.Domain)
+	if err != nil {
+		t.Fatalf("ResolveRoute(otherBot): %v", err)
+	}
+	if resOther.Decision != prodcap.RouteDigital || resOther.ConnectorID != tenantConn.ConnectorID || resOther.EndpointURL != tenantConn.EndpointURL {
+		t.Fatalf("ResolveRoute(otherBot) = %+v, want tenant-wide %q (%s)", resOther, tenantConn.ConnectorID, tenantConn.EndpointURL)
+	}
+}
+
+// TestBugbotR2_5_NestedPublicSuffixPolicyInheritance verifies that nested
+// shared-hosting public suffixes (such as s3.amazonaws.com under amazonaws.com)
+// still evaluate policies configured on parent domains (amazonaws.com), while
+// more-specific suffix policies take precedence and approvals never leak across
+// public suffix boundaries.
+func TestBugbotR2_5_NestedPublicSuffixPolicyInheritance(t *testing.T) {
+	ctx := context.Background()
+	memStore := discovery.NewMemoryRouterStore()
+
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID: conformance.AcmeAccountID,
+		Domain:    "amazonaws.com",
+		Mode:      prodcap.RoutingModeForceBrowser,
+		Reason:    "AWS console/services use browser tier",
+	}); err != nil {
+		t.Fatalf("SetPolicy(amazonaws.com): %v", err)
+	}
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies: memStore,
+		Approved: memStore,
+	})
+
+	// Both s3.amazonaws.com and bucket.s3.amazonaws.com must inherit amazonaws.com policy.
+	for _, dom := range []string{"s3.amazonaws.com", "my-bucket.s3.amazonaws.com"} {
+		res, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, dom)
+		if err != nil || res.Decision != prodcap.RouteForceBrowser || res.Mode != prodcap.RoutingModeForceBrowser {
+			t.Fatalf("ResolveRoute(%q) = %+v, %v; want inherited amazonaws.com force_browser", dom, res, err)
+		}
+		chk, err := router.RegistryAdapter().CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+			AccountID:   conformance.AcmeAccountID,
+			Domain:      dom,
+			ConnectorID: "s3-mcp",
+		})
+		if err != nil || chk.Allowed || chk.Reason != "force_browser" {
+			t.Fatalf("CheckDigitalMCP(%q) = %+v, %v; want denied/force_browser", dom, chk, err)
+		}
+	}
+
+	// More-specific policy on s3.amazonaws.com overrides amazonaws.com for bucket.s3.amazonaws.com,
+	// while sibling ec2.amazonaws.com still inherits amazonaws.com.
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "s3.amazonaws.com",
+		Mode:             prodcap.RoutingModeDigitalOnly,
+		DeniedConnectors: []string{"legacy-s3"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(s3.amazonaws.com): %v", err)
+	}
+
+	resBucket, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, "my-bucket.s3.amazonaws.com")
+	if err != nil || resBucket.Decision != prodcap.RouteDenied || resBucket.Mode != prodcap.RoutingModeDigitalOnly {
+		t.Fatalf("ResolveRoute(my-bucket.s3.amazonaws.com) = %+v, %v; want specific s3.amazonaws.com digital_only", resBucket, err)
+	}
+	resEC2, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, "ec2.amazonaws.com")
+	if err != nil || resEC2.Decision != prodcap.RouteForceBrowser || resEC2.Mode != prodcap.RoutingModeForceBrowser {
+		t.Fatalf("ResolveRoute(ec2.amazonaws.com) = %+v, %v; want inherited amazonaws.com force_browser", resEC2, err)
+	}
+
+	// Approvals bound to amazonaws.com or s3.amazonaws.com must NEVER leak to child subdomains.
+	memApprovals := discovery.NewMemoryRouterStore()
+	for _, dom := range []string{"amazonaws.com", "s3.amazonaws.com"} {
+		if err := memApprovals.SaveApprovedConnector(ctx, discovery.ApprovedConnector{
+			AccountID:   conformance.AcmeAccountID,
+			Domain:      dom,
+			ConnectorID: "root-" + dom,
+			EndpointURL: "https://mcp." + dom + "/mcp",
+			Protocol:    prodcap.ProtocolWellKnownMCP,
+			TrustTier:   string(prodcap.TrustTierCommunity),
+		}); err != nil {
+			t.Fatalf("SaveApprovedConnector(%s): %v", dom, err)
+		}
+	}
+	approvalRouter := discovery.NewRouter(discovery.RouterConfig{
+		Policies: memApprovals,
+		Approved: memApprovals,
+	})
+	resNoLeak, err := approvalRouter.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, "tenant-a.s3.amazonaws.com")
+	if err != nil || resNoLeak.Decision == prodcap.RouteDigital {
+		t.Fatalf("ResolveRoute(tenant-a.s3.amazonaws.com) = %+v, %v; MUST NOT inherit approval from public suffix s3.amazonaws.com or amazonaws.com", resNoLeak, err)
+	}
+}

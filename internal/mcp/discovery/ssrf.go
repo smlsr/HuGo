@@ -570,6 +570,11 @@ func NewSafeHTTPClient(cfg SafeHTTPConfig) *http.Client {
 		}
 	}
 
+	redirectResolver := cfg.IPResolver
+	if !cfg.AllowPrivateForTest && redirectResolver == nil {
+		redirectResolver = net.DefaultResolver
+	}
+
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
@@ -584,7 +589,7 @@ func NewSafeHTTPClient(cfg SafeHTTPConfig) *http.Client {
 			valOpts := URLValidationOptions{
 				AllowInsecureHTTP:   cfg.AllowInsecureHTTP,
 				AllowPrivateForTest: cfg.AllowPrivateForTest,
-				IPResolver:          cfg.IPResolver,
+				IPResolver:          redirectResolver,
 			}
 			if _, err := ValidateEndpointURL(req.Context(), req.URL.String(), valOpts); err != nil {
 				return err

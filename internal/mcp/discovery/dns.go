@@ -265,15 +265,15 @@ func (d *DNSDetector) DetectDetailed(ctx context.Context, domain string) ([]prod
 			attribute.Int("rejected_count", len(rejected)),
 			attribute.Int("error_count", len(hardErrs)),
 		)
-		if len(hardErrs) > 0 && len(accepted) == 0 && len(rejected) == 0 {
+		if len(hardErrs) > 0 && len(accepted) == 0 {
 			span.SetStatus(codes.Error, "DNS lookup failed")
 		} else {
 			span.SetStatus(codes.Ok, "")
 		}
 	}
 
-	if len(hardErrs) > 0 && len(accepted) == 0 && len(rejected) == 0 {
-		return nil, nil, errors.Join(hardErrs...)
+	if len(hardErrs) > 0 && len(accepted) == 0 {
+		return nil, rejected, errors.Join(hardErrs...)
 	}
 	return accepted, rejected, nil
 }

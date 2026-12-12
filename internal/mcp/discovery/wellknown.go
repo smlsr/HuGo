@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -96,6 +97,9 @@ func NewWellKnownDetector(cfg WellKnownDetectorConfig) *WellKnownDetector {
 	}
 	if cfg.MaxRedirects <= 0 {
 		cfg.MaxRedirects = DefaultMaxRedirects
+	}
+	if !cfg.AllowPrivateForTest && cfg.IPResolver == nil {
+		cfg.IPResolver = net.DefaultResolver
 	}
 	tr := cfg.Tracer
 	if tr == nil {

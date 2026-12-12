@@ -830,13 +830,18 @@ type RouteCheckRequest struct {
 }
 
 // RouteCheckDecision reports whether a digital MCP session may open or must
-// fall back to Browser MCP.
+// fall back to Browser MCP (or fail closed with no fallback).
 type RouteCheckDecision struct {
 	Allowed       bool
 	Reason        string
 	Domain        string
 	FallbackRoute string
-	Message       string
+	// NoFallback explicitly suppresses fallback routing (for example on a
+	// digital_only domain where Browser MCP fallback is forbidden) so Manager
+	// preserves an empty PolicyDeniedError.FallbackRoute instead of defaulting
+	// to FallbackRouteBrowserMCP.
+	NoFallback bool
+	Message    string
 }
 
 // IntegrationRouter enforces per-domain and per-connector routing policies
@@ -965,6 +970,16 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 				}
 				for _, deniedID := range pol.DeniedConnectors {
 					if deniedID == "*" || (connectorID != "" && deniedID == connectorID) || (serverName != "" && deniedID == serverName) {
+						if pol.Mode == DomainModeDigitalOnly {
+							return RouteCheckDecision{
+								Allowed:       false,
+								Reason:        "denied_connector",
+								Domain:        domain,
+								FallbackRoute: "",
+								NoFallback:    true,
+								Message:       fmt.Sprintf("connector %q is denied for digital_only domain %q; browser fallback is disabled", firstNonEmpty(connectorID, serverName), pol.Domain),
+							}, nil
+						}
 						return RouteCheckDecision{
 							Allowed:       false,
 							Reason:        "denied_connector",

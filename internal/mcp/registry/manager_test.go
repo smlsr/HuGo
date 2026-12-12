@@ -1236,4 +1236,55 @@ func TestAC_CR009_1_DomainSpoofAndFakePresetNameBlocked(t *testing.T) {
 			t.Fatalf("dialer called %d times on fake preset name, want 0", dialed.Load())
 		}
 	})
+
+	t.Run("digital_only_denial_preserves_empty_fallback_route", func(t *testing.T) {
+		strictRouter := registry.NewDomainPolicyRouter()
+		strictRouter.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain:           "strict.example.test",
+			Mode:             registry.DomainModeDigitalOnly,
+			DeniedConnectors: []string{"blocked-srv"},
+		})
+
+		var strictDialed atomic.Int32
+		strictMgr := registry.NewManager(
+			registry.WithIntegrationRouter(strictRouter),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				strictDialed.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = strictMgr.CloseAll(context.Background()) }()
+
+		cfg := registry.ServerConfig{
+			ID:          "srv-strict-only",
+			AccountID:   acct,
+			Name:        "blocked-srv",
+			ConnectorID: "blocked-srv",
+			Transport:   registry.TransportStreamableHTTP,
+			URL:         "https://mcp.strict.example.test/mcp",
+			Domain:      "strict.example.test",
+			RunsOn:      registry.RunsOnGateway,
+			Scope:       registry.ScopeAccount,
+			Source:      registry.SourceUser,
+			Enabled:     true,
+		}
+		_, err := strictMgr.Connect(ctx, cfg)
+		var denied *registry.PolicyDeniedError
+		if !errors.Is(err, registry.ErrIntegrationDenied) || !errors.As(err, &denied) {
+			t.Fatalf("Connect(digital_only) err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", err)
+		}
+		if denied.Reason != "denied_connector" || denied.FallbackRoute != "" {
+			t.Fatalf("PolicyDeniedError = %+v, want reason=denied_connector fallback=\"\"", denied)
+		}
+		if strictDialed.Load() != 0 {
+			t.Fatalf("dialed %d times on denied digital_only server, want 0", strictDialed.Load())
+		}
+
+		// Create must also preserve empty FallbackRoute on digital_only denial.
+		_, err = strictMgr.Create(ctx, cfg)
+		denied = nil
+		if !errors.As(err, &denied) || denied.Reason != "denied_connector" || denied.FallbackRoute != "" {
+			t.Fatalf("Create(digital_only) err = %v (%+v), want reason=denied_connector fallback=\"\"", err, denied)
+		}
+	})
 }

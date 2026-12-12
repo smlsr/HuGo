@@ -701,6 +701,7 @@ func (a *registryRouterAdapter) CheckDigitalMCP(ctx context.Context, req registr
 					Reason:        "denied_connector",
 					Domain:        domain,
 					FallbackRoute: "",
+					NoFallback:    true,
 					Message:       fmt.Sprintf("connector %q is in denied_connectors for digital_only domain %q; browser fallback is disabled", firstNonEmptyString(connectorID, serverName), pol.Domain),
 				}, nil
 			}
@@ -795,11 +796,11 @@ func (r *Router) listApproved(ctx context.Context, accountID, botID, normDomain 
 	var out []ApprovedConnector
 	seen := make(map[string]struct{})
 	for i, d := range candidates {
-		// Never inherit approvals across a shared public suffix (e.g. github.io)
-		// to unrelated subdomains; exact-domain approvals on normDomain (i == 0)
-		// are still honored.
+		// Never inherit approvals across a shared public suffix (e.g. github.io,
+		// s3.amazonaws.com, amazonaws.com, co.uk) or parents above one; exact-domain
+		// approvals on normDomain (i == 0) are still honored.
 		if i > 0 && isPublicSuffix(d) {
-			continue
+			break
 		}
 		items, err := r.cfg.Approved.ListApprovedConnectors(ctx, accountID, botID, d)
 		if err != nil {
@@ -822,13 +823,13 @@ func domainLookupOrder(normDomain string) []string {
 	if len(parts) < 2 {
 		return []string{normDomain}
 	}
+	// Walk every multi-label suffix from most-specific to least-specific so nested
+	// shared-hosting suffixes (e.g. foo.s3.amazonaws.com -> s3.amazonaws.com ->
+	// amazonaws.com) still evaluate parent domain policies without ever matching
+	// bare single-label TLDs like "com" or "uk".
 	out := make([]string, 0, len(parts)-1)
 	for i := 0; i <= len(parts)-2; i++ {
-		cand := strings.Join(parts[i:], ".")
-		out = append(out, cand)
-		if isPublicSuffix(cand) {
-			break
-		}
+		out = append(out, strings.Join(parts[i:], "."))
 	}
 	return out
 }
@@ -1172,7 +1173,7 @@ func (s *StoreBackedRouterStore) ListApprovedConnectors(ctx context.Context, acc
 		return nil, err
 	}
 	reqBot := strings.TrimSpace(botID)
-	var out []ApprovedConnector
+	var botScoped, tenantWide []ApprovedConnector
 	for _, row := range rows {
 		if prodcap.DiscoveryStatus(row.Status) != prodcap.DiscoveryStatusApproved || !row.OriginVerified {
 			continue
@@ -1198,11 +1199,12 @@ func (s *StoreBackedRouterStore) ListApprovedConnectors(ctx context.Context, acc
 			}
 		}
 		// Tenant-wide approvals (rowBotID == "") apply to any bot in the account;
-		// bot-scoped approvals apply strictly to the matching botID.
+		// bot-scoped approvals apply strictly to the matching botID and always
+		// take precedence over tenant-wide approvals regardless of row ID order.
 		if rowBotID != "" && rowBotID != reqBot {
 			continue
 		}
-		out = append(out, ApprovedConnector{
+		item := ApprovedConnector{
 			AccountID:   row.AccountID,
 			BotID:       rowBotID,
 			Domain:      row.Domain,
@@ -1213,9 +1215,14 @@ func (s *StoreBackedRouterStore) ListApprovedConnectors(ctx context.Context, acc
 			ApprovedBy:  approvedBy,
 			ApprovedAt:  approvedAt,
 			ExpiresAt:   row.ExpiresAt,
-		})
+		}
+		if rowBotID != "" {
+			botScoped = append(botScoped, item)
+		} else {
+			tenantWide = append(tenantWide, item)
+		}
 	}
-	return out, nil
+	return append(botScoped, tenantWide...), nil
 }
 
 // SaveApprovedConnector upserts an approved connector into discovered_integrations
