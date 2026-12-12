@@ -341,14 +341,19 @@ test_AC4_segment_fixtures_hooks_and_flags() {
   assert_contains "$(cat "$hook_path")" "scripts/ci/prepush-gate.sh" "AC4 .githooks/pre-push delegates to prepush-gate.sh"
 
   hooks_repo="$(init_temp_repo)"
-  hooks_out="$(cd "$hooks_repo" && make --no-print-directory hooks 2>&1)"
+  hooks_out="$(cd "$hooks_repo" && env -u CI -u GITHUB_ACTIONS make --no-print-directory hooks 2>&1)"
   assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 make hooks configures core.hooksPath"
   assert_contains "$hooks_out" "core.hooksPath=.githooks" "AC4 make hooks reports first-time installation"
 
   git -C "$hooks_repo" config --local --unset core.hooksPath
-  hook_affected_out="$(cd "$hooks_repo" && bash scripts/ci/affected.sh --files docs/spec/CICD.md 2>&1)"
+  hook_affected_out="$(cd "$hooks_repo" && env -u CI -u GITHUB_ACTIONS bash scripts/ci/affected.sh --files docs/spec/CICD.md 2>&1)"
   assert_eq "spec" "$hook_affected_out" "AC4 affected.sh still resolves spec after hook auto-install"
   assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 affected.sh auto-installs core.hooksPath"
+
+  git -C "$hooks_repo" config --local --unset core.hooksPath
+  ci_skip_out="$(cd "$hooks_repo" && CI=true GITHUB_ACTIONS=true make --no-print-directory hooks 2>&1)"
+  assert_eq "" "${ci_skip_out}" "AC4 make hooks stays quiet on GitHub runners"
+  assert_eq "" "$(git -C "$hooks_repo" config --local --get core.hooksPath || true)" "AC4 make hooks skips hook installation on GitHub runners"
 
   hook_selftest_out="$(cd "$hooks_repo" && bash scripts/ci/prepush-gate.sh selftest 2>&1)"
   assert_contains "$hook_selftest_out" "prepush-gate selftest: PASS" "AC4 prepush-gate selftest passes"
