@@ -1,0 +1,102 @@
+{
+  "id": "mail",
+  "rank": 1,
+  "display_name": "Mail (Gmail / Microsoft 365 / IMAP)",
+  "vendor_name": "HuGo Mail",
+  "category": "communication",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "mailbox": "owner@acme.test",
+    "messages": [
+      {
+        "id": "msg-acme-001",
+        "from": "ops@acme.test",
+        "to": ["owner@acme.test"],
+        "subject": "Weekly Atlas digest",
+        "snippet": "All 3 scheduled checks completed with zero alerts.",
+        "received_at": "2026-12-12T09:00:00Z",
+        "unread": true
+      },
+      {
+        "id": "msg-acme-002",
+        "from": "billing@vendor.example",
+        "to": ["owner@acme.test"],
+        "subject": "December invoice ready",
+        "snippet": "Invoice INV-2026-1201 is available for review.",
+        "received_at": "2026-12-11T16:30:00Z",
+        "unread": false
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_messages",
+      "title": "Search Messages",
+      "description": "Query inbox and folder messages using provider search syntax.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string" },
+          "limit": { "type": "integer" }
+        }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "matched": 2, "message_ids": ["msg-acme-001", "msg-acme-002"] }
+    },
+    {
+      "name": "read_message",
+      "title": "Read Message",
+      "description": "Fetch message headers, body, and attachment metadata by message ID.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["message_id"],
+        "properties": { "message_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "id": "msg-acme-001", "subject": "Weekly Atlas digest", "body": "All 3 scheduled checks completed with zero alerts." }
+    },
+    {
+      "name": "draft_message",
+      "title": "Create Draft",
+      "description": "Save a draft e-mail without transmitting it to external recipients.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["to", "subject", "body"],
+        "properties": { "to": { "type": "string" }, "subject": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "draft_id": "drf-acme-001", "status": "saved" }
+    },
+    {
+      "name": "send_message",
+      "title": "Send Message",
+      "description": "Transmit an e-mail to one or more recipients (always asks for human approval).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["to", "subject", "body"],
+        "properties": { "to": { "type": "string" }, "subject": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "message_id": "msg-acme-sent-001", "status": "queued_offline" }
+    },
+    {
+      "name": "delete_message",
+      "title": "Delete Message",
+      "description": "Move a message to trash or permanently delete it (always asks for human approval).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["message_id"],
+        "properties": { "message_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "message_id": "msg-acme-002", "status": "trashed_offline" }
+    }
+  ]
+}

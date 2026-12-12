@@ -1,0 +1,96 @@
+schema_version: 1
+rank: 9
+id: linear
+slug: linear
+vendor_name: Linear
+display_name: Linear
+category: engineering
+description: Query Linear issues, projects, and sprint cycles, and create or update work items with explicit approval defaults.
+providers:
+  - Linear
+domain_patterns:
+  - linear.app
+  - mcp.linear.app
+connector_kind: top20
+endpoint_url: https://mcp.linear.app/mcp
+fake_endpoint_path: /fake/integrations/linear
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://linear.app/docs/mcp
+default_scopes:
+  - read
+  - issues:create
+  - write
+capabilities:
+  - list_issues
+  - get_cycle
+  - create_issue
+  - update_issue
+required_secrets:
+  - name: LINEAR_ACCESS_TOKEN
+    label: Linear OAuth / API Key
+    help: Linear OAuth 2.1 token or personal API key stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_issues
+    title: List Linear Issues
+    description: Filter Linear issues by team, state, assignee, or cycle.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_cycle
+    title: Get Linear Cycle
+    description: Read active or upcoming Linear sprint cycle progress and scope.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_issue
+    title: Create Linear Issue
+    description: Create a new issue in a Linear team.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: update_issue
+    title: Update Linear Issue
+    description: Update state, priority, or assignee on an existing Linear issue.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_issues: allow
+  get_cycle: allow
+  create_issue: ask
+  update_issue: ask
+setup_card:
+  cta_label: Connect Linear
+  test_id: integration-top20-connect-linear
+  hint: Connect Linear via OAuth 2.1 or an API key reference. Issue and cycle reads run immediately; writes ask for approval.
+  auth_flow: oauth21
+  fields:
+    - key: LINEAR_ACCESS_TOKEN
+      label: Linear Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:LINEAR_ACCESS_TOKEN
+      required: true
+      help: Linear OAuth or API token stored as a HuGo secret reference.

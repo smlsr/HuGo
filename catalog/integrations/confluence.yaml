@@ -1,0 +1,109 @@
+schema_version: 1
+rank: 8
+id: confluence
+slug: confluence
+vendor_name: Atlassian
+display_name: Confluence
+category: knowledge
+description: Search and read Atlassian Confluence pages and spaces via CQL, and publish or delete wiki pages with human approval.
+providers:
+  - Atlassian Confluence Cloud
+domain_patterns:
+  - atlassian.net
+  - api.atlassian.com
+  - mcp.atlassian.com
+connector_kind: top20
+endpoint_url: https://mcp.atlassian.com/v1/mcp
+fake_endpoint_path: /fake/integrations/confluence
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://developer.atlassian.com/cloud/confluence/
+default_scopes:
+  - read:confluence-content.all
+  - write:confluence-content
+capabilities:
+  - search_pages
+  - get_page
+  - create_page
+  - update_page
+  - delete_page
+required_secrets:
+  - name: CONFLUENCE_ACCESS_TOKEN
+    label: Atlassian Confluence OAuth Token
+    help: Scoped Atlassian OAuth 2.1 token reference for Confluence Cloud.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: search_pages
+    title: Search Confluence Pages
+    description: Search wiki pages and spaces using Confluence Query Language (CQL).
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_page
+    title: Read Confluence Page
+    description: Fetch structured content and version metadata for a Confluence page.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: create_page
+    title: Create Confluence Page
+    description: Create a new Confluence wiki page inside a space.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: update_page
+    title: Update Confluence Page
+    description: Publish an updated revision of an existing Confluence page.
+    policy: ask
+    action_kind: change
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: delete_page
+    title: Delete Confluence Page
+    description: Move a Confluence page to trash or purge it (always asks).
+    policy: ask
+    action_kind: delete
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  search_pages: allow
+  get_page: allow
+  create_page: ask
+  update_page: ask
+  delete_page: ask
+  delete: ask
+setup_card:
+  cta_label: Connect Confluence
+  test_id: integration-top20-connect-confluence
+  hint: Connect Atlassian Confluence Cloud via OAuth 2.1. Wiki search and reading work out of the box; edits and deletions ask first.
+  auth_flow: oauth21
+  fields:
+    - key: CONFLUENCE_ACCESS_TOKEN
+      label: Confluence OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:CONFLUENCE_ACCESS_TOKEN
+      required: true
+      help: Atlassian OAuth token stored as a HuGo secret reference.

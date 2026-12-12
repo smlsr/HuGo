@@ -1,0 +1,65 @@
+{
+  "id": "web",
+  "rank": 2,
+  "display_name": "Web Search & Multi-Backend Browser",
+  "vendor_name": "HuGo Web",
+  "category": "research",
+  "auth_method": "api_key",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "results": [
+      {
+        "title": "HuGo Architecture Overview",
+        "url": "https://docs.hugo.test/architecture",
+        "snippet": "MCP-first connector mesh with policy-gated execution and multi-backend browser fallback."
+      },
+      {
+        "title": "Model Context Protocol Specification",
+        "url": "https://spec.modelcontextprotocol.example/2025-03-26",
+        "snippet": "Streamable HTTP JSON-RPC 2.0 transport with explicit tool annotations."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "web_search",
+      "title": "Web Search",
+      "description": "Run structured read-only web search queries and return ranked citations.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "count": 2, "top_url": "https://docs.hugo.test/architecture" }
+    },
+    {
+      "name": "fetch_page",
+      "title": "Fetch Web Page",
+      "description": "Retrieve clean text and metadata from a public HTTPS URL (tainted untrusted content).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["url"],
+        "properties": { "url": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "url": "https://docs.hugo.test/architecture", "title": "HuGo Architecture Overview", "tainted": true }
+    },
+    {
+      "name": "browser_snapshot",
+      "title": "Capture Accessibility Snapshot",
+      "description": "Capture a read-only accessibility tree snapshot via HuGo's multi-backend browser router.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["url"],
+        "properties": { "url": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "backend": "playwright-mcp", "nodes": 42, "title": "HuGo Docs" }
+    }
+  ]
+}

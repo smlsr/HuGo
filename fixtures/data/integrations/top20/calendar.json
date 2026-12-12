@@ -1,0 +1,87 @@
+{
+  "id": "calendar",
+  "rank": 3,
+  "display_name": "Calendar (Google / Outlook / CalDAV)",
+  "vendor_name": "HuGo Calendar",
+  "category": "productivity",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "calendar_id": "primary",
+    "events": [
+      {
+        "id": "evt-acme-001",
+        "summary": "Acme Operations Standup",
+        "start": "2026-12-14T14:00:00Z",
+        "end": "2026-12-14T14:30:00Z",
+        "attendees": ["owner@acme.test", "ops@acme.test"]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_events",
+      "title": "List Calendar Events",
+      "description": "List events within a time window for the selected calendar.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "start": { "type": "string" }, "end": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "count": 1, "event_ids": ["evt-acme-001"] }
+    },
+    {
+      "name": "check_availability",
+      "title": "Check Free/Busy Availability",
+      "description": "Query free/busy intervals for attendees without disclosing private details.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "attendees": { "type": "array", "items": { "type": "string" } } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "busy_slots": [{"start": "2026-12-14T14:00:00Z", "end": "2026-12-14T14:30:00Z"}] }
+    },
+    {
+      "name": "create_event",
+      "title": "Create Calendar Event",
+      "description": "Schedule a new event and optionally send attendee invitations.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["summary", "start", "end"],
+        "properties": { "summary": { "type": "string" }, "start": { "type": "string" }, "end": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "event_id": "evt-acme-new-002", "status": "created_offline" }
+    },
+    {
+      "name": "update_event",
+      "title": "Update Calendar Event",
+      "description": "Reschedule or edit an existing calendar event.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["event_id"],
+        "properties": { "event_id": { "type": "string" }, "summary": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "event_id": "evt-acme-001", "status": "updated_offline" }
+    },
+    {
+      "name": "delete_event",
+      "title": "Cancel Calendar Event",
+      "description": "Cancel or delete a calendar event and notify attendees (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["event_id"],
+        "properties": { "event_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "event_id": "evt-acme-001", "status": "canceled_offline" }
+    }
+  ]
+}

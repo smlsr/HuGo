@@ -1,0 +1,67 @@
+{
+  "id": "teams",
+  "rank": 5,
+  "display_name": "Microsoft Teams",
+  "vendor_name": "Microsoft",
+  "category": "communication",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "tenant": "acme.onmicrosoft.test",
+    "channels": [
+      { "id": "19:acme-general@thread.tacv2", "display_name": "General" },
+      { "id": "19:acme-ops@thread.tacv2", "display_name": "Operations" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_channels",
+      "title": "List Teams Channels",
+      "description": "List joined Teams workspaces and their channels.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channels": ["19:acme-general@thread.tacv2", "19:acme-ops@thread.tacv2"] }
+    },
+    {
+      "name": "read_messages",
+      "title": "Read Teams Messages",
+      "description": "Fetch recent messages and replies from a Teams channel or chat.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel_id"],
+        "properties": { "channel_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channel_id": "19:acme-ops@thread.tacv2", "messages": ["Deployment window opens at 15:00 UTC."] }
+    },
+    {
+      "name": "send_message",
+      "title": "Send Teams Message",
+      "description": "Post a message to a Microsoft Teams channel or chat (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel_id", "body"],
+        "properties": { "channel_id": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "id": "teams-msg-001", "status": "posted_offline" }
+    },
+    {
+      "name": "schedule_meeting",
+      "title": "Schedule Teams Meeting",
+      "description": "Create a Microsoft Teams online meeting link and calendar entry.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["subject", "start"],
+        "properties": { "subject": { "type": "string" }, "start": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "meeting_id": "teams-mtg-001", "join_url": "https://teams.microsoft.test/l/meetup-join/acme-001" }
+    }
+  ]
+}

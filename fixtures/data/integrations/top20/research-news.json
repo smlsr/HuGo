@@ -1,0 +1,50 @@
+{
+  "id": "research-news",
+  "rank": 20,
+  "display_name": "Research & News (RSS / SEC EDGAR / arXiv)",
+  "vendor_name": "HuGo Research",
+  "category": "research",
+  "auth_method": "none",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "papers": [
+      { "arxiv_id": "2612.00123", "title": "Deterministic Evaluation of Policy-Gated Tool Agents", "authors": ["A. Researcher"] }
+    ],
+    "filings": [
+      { "accession": "0000000000-26-000001", "form": "10-K", "company": "Acme Fixtures Inc." }
+    ],
+    "feeds": [
+      { "source": "feeds.hugo.internal/changelog", "title": "HuGo Top-20 Integrations Catalog Released" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_papers",
+      "title": "Search arXiv Papers",
+      "description": "Search academic preprints on arXiv by keyword, author, or category.",
+      "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "papers": ["2612.00123"] }
+    },
+    {
+      "name": "fetch_feed",
+      "title": "Fetch RSS/Atom Feed",
+      "description": "Read recent entries from an RSS or Atom syndication feed (tainted untrusted content).",
+      "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "items": 1, "latest_title": "HuGo Top-20 Integrations Catalog Released", "tainted": true }
+    },
+    {
+      "name": "search_filings",
+      "title": "Search SEC EDGAR Filings",
+      "description": "Query public 10-K, 10-Q, and 8-K corporate filings from SEC EDGAR.",
+      "inputSchema": { "type": "object", "properties": { "ticker": { "type": "string" }, "form": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "filings": ["0000000000-26-000001"] }
+    }
+  ]
+}

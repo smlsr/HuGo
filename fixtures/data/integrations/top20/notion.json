@@ -1,0 +1,69 @@
+{
+  "id": "notion",
+  "rank": 10,
+  "display_name": "Notion",
+  "vendor_name": "Notion",
+  "category": "knowledge",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "workspace": "Acme Knowledge Base",
+    "pages": [
+      { "id": "not-page-001", "title": "Q4 Launch Checklist", "last_edited": "2026-12-11T18:00:00Z" }
+    ],
+    "databases": [
+      { "id": "not-db-001", "title": "Vendor Contracts", "row_count": 14 }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_pages",
+      "title": "Search Notion Pages",
+      "description": "Search accessible Notion pages and databases by title or text.",
+      "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "pages": ["not-page-001"] }
+    },
+    {
+      "name": "read_database",
+      "title": "Query Notion Database",
+      "description": "Read rows and property schemas from a Notion database.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["database_id"],
+        "properties": { "database_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "database_id": "not-db-001", "row_count": 14 }
+    },
+    {
+      "name": "append_block",
+      "title": "Append Notion Block",
+      "description": "Append structured markdown or content blocks to a Notion page.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page_id", "content"],
+        "properties": { "page_id": { "type": "string" }, "content": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "block_id": "not-blk-009", "status": "appended_offline" }
+    },
+    {
+      "name": "update_page",
+      "title": "Update Notion Page",
+      "description": "Modify page properties or archive a Notion page.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page_id"],
+        "properties": { "page_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "page_id": "not-page-001", "status": "updated_offline" }
+    }
+  ]
+}
