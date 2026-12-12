@@ -148,6 +148,15 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**getKnowledgeEntry**](doc/KnowledgeApi.md#getknowledgeentry) | **GET** /api/v1/knowledge/{entryId} | Get a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**listKnowledgeEntries**](doc/KnowledgeApi.md#listknowledgeentries) | **GET** /api/v1/knowledge | List layered knowledge entries
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**listKnowledgeRevisions**](doc/KnowledgeApi.md#listknowledgerevisions) | **GET** /api/v1/knowledge/{entryId}/revisions | List revision history for a knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**promoteKnowledgeEntry**](doc/KnowledgeApi.md#promoteknowledgeentry) | **POST** /api/v1/knowledge/{entryId}/promote | Promote a knowledge entry to a higher layer
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**putKnowledgeEntry**](doc/KnowledgeApi.md#putknowledgeentry) | **PUT** /api/v1/knowledge | Create or update a layered knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**rejectKnowledgeProposal**](doc/KnowledgeApi.md#rejectknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/reject | Reject a proposed knowledge entry
+[*KnowledgeApi*](doc/KnowledgeApi.md) | [**undoKnowledgeEntry**](doc/KnowledgeApi.md#undoknowledgeentry) | **POST** /api/v1/knowledge/{entryId}/undo | Roll back a knowledge entry to a prior revision
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
 [*McpApi*](doc/McpApi.md) | [**getMcpServer**](doc/McpApi.md#getmcpserver) | **GET** /api/v1/mcp/servers/{serverId} | Get mcp server
@@ -238,6 +247,7 @@ Class | Method | HTTP request | Description
  - [Account](doc/Account.md)
  - [ApiKey](doc/ApiKey.md)
  - [Approval](doc/Approval.md)
+ - [ApproveKnowledgeProposalRequest](doc/ApproveKnowledgeProposalRequest.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
@@ -248,6 +258,12 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [KnowledgeEntry](doc/KnowledgeEntry.md)
+ - [KnowledgeEntryList](doc/KnowledgeEntryList.md)
+ - [KnowledgeLayer](doc/KnowledgeLayer.md)
+ - [KnowledgeRevision](doc/KnowledgeRevision.md)
+ - [KnowledgeRevisionList](doc/KnowledgeRevisionList.md)
+ - [KnowledgeStatus](doc/KnowledgeStatus.md)
  - [ListApiKeys200Response](doc/ListApiKeys200Response.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
@@ -281,14 +297,18 @@ Class | Method | HTTP request | Description
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)
+ - [PromoteKnowledgeEntryRequest](doc/PromoteKnowledgeEntryRequest.md)
  - [PushToken](doc/PushToken.md)
+ - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RejectKnowledgeProposalRequest](doc/RejectKnowledgeProposalRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 

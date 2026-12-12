@@ -1,0 +1,211 @@
+# Contract test cases for CAP-KNOWLEDGE-API (9 operations: listKnowledgeEntries,
+# getKnowledgeEntry, putKnowledgeEntry, deleteKnowledgeEntry, listKnowledgeRevisions,
+# undoKnowledgeEntry, approveKnowledgeProposal, rejectKnowledgeProposal,
+# promoteKnowledgeEntry).
+# Covers allow personas, Casbin 403 deny personas (including member blocked on
+# global_knowledge writes and admin-only operations), cross-tenant 404 isolation,
+# and 422 RFC 6901 JSON pointer validation errors per docs/spec/VERIFICATION.md.
+cases:
+  # --- Matrix cases (allow / deny / cross-tenant 404) for all 9 knowledge operations ---
+  - id: knowledge-list-entries
+    name: "CAP-KNOWLEDGE-API AC-1 AC-3 listKnowledgeEntries persona matrix"
+    operationId: listKnowledgeEntries
+    area: knowledge
+    method: GET
+    path: /api/v1/knowledge
+    query:
+      layer: global_knowledge
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: knowledge-get-entry
+    name: "CAP-KNOWLEDGE-API AC-1 AC-3 getKnowledgeEntry persona matrix"
+    operationId: getKnowledgeEntry
+    area: knowledge
+    method: GET
+    path: /api/v1/knowledge/{entryId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-put-entry
+    name: "CAP-KNOWLEDGE-API AC-1 AC-3 putKnowledgeEntry persona matrix"
+    operationId: putKnowledgeEntry
+    area: knowledge
+    method: PUT
+    path: /api/v1/knowledge
+    body:
+      layer: agent_knowledge
+      scope_id: "01J000000000000000000B0T01"
+      key: preferences/contract-check
+      title: Contract Check
+      content: "Verify layered knowledge write."
+      base_rev: 0
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  - id: knowledge-delete-entry
+    name: "CAP-KNOWLEDGE-API AC-3 deleteKnowledgeEntry persona matrix"
+    operationId: deleteKnowledgeEntry
+    area: knowledge
+    method: DELETE
+    path: /api/v1/knowledge/{entryId}
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-list-revisions
+    name: "CAP-KNOWLEDGE-API AC-1 AC-3 listKnowledgeRevisions persona matrix"
+    operationId: listKnowledgeRevisions
+    area: knowledge
+    method: GET
+    path: /api/v1/knowledge/{entryId}/revisions
+    query:
+      limit: "20"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-undo-entry
+    name: "CAP-KNOWLEDGE-API AC-1 AC-3 undoKnowledgeEntry persona matrix"
+    operationId: undoKnowledgeEntry
+    area: knowledge
+    method: POST
+    path: /api/v1/knowledge/{entryId}/undo
+    body:
+      target_rev: 1
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-approve-proposal
+    name: "CAP-KNOWLEDGE-API AC-2 AC-3 approveKnowledgeProposal persona matrix"
+    operationId: approveKnowledgeProposal
+    area: knowledge
+    method: POST
+    path: /api/v1/knowledge/{entryId}/approve
+    body:
+      expected_rev: 1
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-reject-proposal
+    name: "CAP-KNOWLEDGE-API AC-3 rejectKnowledgeProposal persona matrix"
+    operationId: rejectKnowledgeProposal
+    area: knowledge
+    method: POST
+    path: /api/v1/knowledge/{entryId}/reject
+    body:
+      expected_rev: 1
+      reason: "Out of scope for org policy"
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: knowledge-promote-entry
+    name: "CAP-KNOWLEDGE-API AC-3 promoteKnowledgeEntry persona matrix"
+    operationId: promoteKnowledgeEntry
+    area: knowledge
+    method: POST
+    path: /api/v1/knowledge/{entryId}/promote
+    body:
+      target_layer: global_knowledge
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  # --- Negative governance & validation cases ---
+  - id: knowledge-put-global-member-forbidden
+    name: "CAP-KNOWLEDGE-API AC-3 member direct putKnowledgeEntry on global_knowledge returns 403"
+    operationId: putKnowledgeEntry
+    area: knowledge
+    method: PUT
+    path: /api/v1/knowledge
+    persona: member@acme.test
+    account: acme
+    body:
+      layer: global_knowledge
+      key: brand/unauthorized-edit
+      content: "Member should not write global_knowledge directly"
+      base_rev: 0
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: knowledge-put-entry-missing-content
+    name: "CAP-KNOWLEDGE-API putKnowledgeEntry missing content returns 422 with pointer"
+    operationId: putKnowledgeEntry
+    area: knowledge
+    method: PUT
+    path: /api/v1/knowledge
+    persona: owner@acme.test
+    account: acme
+    body:
+      layer: agent_knowledge
+      scope_id: "01J000000000000000000B0T01"
+      key: preferences/missing-content
+      base_rev: 0
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /content
+
+  - id: knowledge-get-entry-cross-tenant
+    name: "CAP-KNOWLEDGE-API AC-3 owner@globex.test requesting acme entry returns 404"
+    operationId: getKnowledgeEntry
+    area: knowledge
+    method: GET
+    path: /api/v1/knowledge/{entryId}
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found

@@ -15,3 +15,6 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 version: 1
 manifests:
+  - file: 165-knowledge.yaml
+    owner: CAP-KNOWLEDGE-API
+    description: Seeded layered knowledge entries (global/agent/task + pending proposal) and revision history for acme and globex

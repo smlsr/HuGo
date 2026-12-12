@@ -1334,3 +1334,102 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listKnowledgeEntries
+  method: GET
+  path: /api/v1/knowledge
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getKnowledgeEntry
+  method: GET
+  path: /api/v1/knowledge/{entryId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putKnowledgeEntry
+  method: PUT
+  path: /api/v1/knowledge
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: deleteKnowledgeEntry
+  method: DELETE
+  path: /api/v1/knowledge/{entryId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listKnowledgeRevisions
+  method: GET
+  path: /api/v1/knowledge/{entryId}/revisions
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: undoKnowledgeEntry
+  method: POST
+  path: /api/v1/knowledge/{entryId}/undo
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: approveKnowledgeProposal
+  method: POST
+  path: /api/v1/knowledge/{entryId}/approve
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: rejectKnowledgeProposal
+  method: POST
+  path: /api/v1/knowledge/{entryId}/reject
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: promoteKnowledgeEntry
+  method: POST
+  path: /api/v1/knowledge/{entryId}/promote
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'

@@ -23,6 +23,51 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for KnowledgeLayer.
+const (
+	AgentKnowledge  KnowledgeLayer = "agent_knowledge"
+	GlobalKnowledge KnowledgeLayer = "global_knowledge"
+	TaskKnowledge   KnowledgeLayer = "task_knowledge"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeLayer enum.
+func (e KnowledgeLayer) Valid() bool {
+	switch e {
+	case AgentKnowledge:
+		return true
+	case GlobalKnowledge:
+		return true
+	case TaskKnowledge:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KnowledgeStatus.
+const (
+	Active   KnowledgeStatus = "active"
+	Archived KnowledgeStatus = "archived"
+	Proposed KnowledgeStatus = "proposed"
+	Rejected KnowledgeStatus = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the KnowledgeStatus enum.
+func (e KnowledgeStatus) Valid() bool {
+	switch e {
+	case Active:
+		return true
+	case Archived:
+		return true
+	case Proposed:
+		return true
+	case Rejected:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -55,6 +100,11 @@ type Approval struct {
 	Status     *string    `json:"status,omitempty"`
 	Summary    *string    `json:"summary,omitempty"`
 	ToolCallId *string    `json:"tool_call_id,omitempty"`
+}
+
+// ApproveKnowledgeProposalRequest Request body to approve a proposed knowledge entry under optimistic concurrency.
+type ApproveKnowledgeProposalRequest struct {
+	ExpectedRev int64 `json:"expected_rev"`
 }
 
 // AuditEvent Projection of table `audit_events` (secret and tenant columns never returned).
@@ -203,6 +253,97 @@ type FleetServiceRow struct {
 
 // InferenceModel InferenceModel: fields are completed by the owning ticket before code (rule 18).
 type InferenceModel map[string]any
+
+// KnowledgeEntry Projection of table `knowledge_entries` (secret and tenant columns never returned).
+type KnowledgeEntry struct {
+	// ApprovedBy Optional ULID of the org admin/owner who approved the entry.
+	ApprovedBy *string `json:"approved_by,omitempty"`
+
+	// Content Secret-scrubbed Markdown or text body of the knowledge entry.
+	Content string `json:"content"`
+
+	// CreatedAt UTC RFC 3339 timestamp when the entry was created.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Canonical ULID identifying this knowledge entry.
+	Id string `json:"id"`
+
+	// Key Logical slash-separated knowledge entry key unique within `(account, layer, scope_id)`.
+	Key string `json:"key"`
+
+	// Layer Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+	Layer KnowledgeLayer `json:"layer"`
+
+	// Rev Monotonic optimistic-concurrency revision counter.
+	Rev int64 `json:"rev"`
+
+	// ScopeId Layer scope identifier (bot ULID, task/routine/skill key, or account ULID).
+	ScopeId string `json:"scope_id"`
+
+	// SourceBotId Optional originating bot ULID.
+	SourceBotId *string `json:"source_bot_id,omitempty"`
+
+	// SourceRunId Optional originating run ULID.
+	SourceRunId *string `json:"source_run_id,omitempty"`
+
+	// Status Lifecycle and proposal approval status of a knowledge entry.
+	Status KnowledgeStatus `json:"status"`
+
+	// Title Human-readable secret-scrubbed title.
+	Title string `json:"title"`
+
+	// UpdatedAt UTC RFC 3339 timestamp of the latest revision.
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// UpdatedBy Canonical actor label that produced the latest revision.
+	UpdatedBy string `json:"updated_by"`
+}
+
+// KnowledgeEntryList defines model for KnowledgeEntryList.
+type KnowledgeEntryList struct {
+	Items      []KnowledgeEntry `json:"items"`
+	NextCursor *string          `json:"next_cursor,omitempty"`
+}
+
+// KnowledgeLayer Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+type KnowledgeLayer string
+
+// KnowledgeRevision Projection of table `knowledge_revisions` (secret and tenant columns never returned).
+type KnowledgeRevision struct {
+	Actor string `json:"actor"`
+
+	// After Secret-scrubbed content after the revision.
+	After string `json:"after"`
+
+	// Before Secret-scrubbed content before the revision (omitted on initial creation).
+	Before    *string   `json:"before,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// EntryId Parent knowledge entry ULID.
+	EntryId string `json:"entry_id"`
+
+	// Id Canonical ULID identifying this append-only revision row.
+	Id  string `json:"id"`
+	Key string `json:"key"`
+
+	// Layer Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+	Layer   KnowledgeLayer `json:"layer"`
+	Rev     int64          `json:"rev"`
+	RunId   *string        `json:"run_id,omitempty"`
+	ScopeId string         `json:"scope_id"`
+
+	// Summary Secret-scrubbed change summary or rationale.
+	Summary string `json:"summary"`
+}
+
+// KnowledgeRevisionList defines model for KnowledgeRevisionList.
+type KnowledgeRevisionList struct {
+	Items      []KnowledgeRevision `json:"items"`
+	NextCursor *string             `json:"next_cursor,omitempty"`
+}
+
+// KnowledgeStatus Lifecycle and proposal approval status of a knowledge entry.
+type KnowledgeStatus string
 
 // McpGateway McpGateway: fields are completed by the owning ticket before code (rule 18).
 type McpGateway map[string]any
@@ -381,12 +522,42 @@ type Problem struct {
 	Type    string  `json:"type"`
 }
 
+// PromoteKnowledgeEntryRequest Request body to promote a knowledge entry into a higher layer (defaults to `global_knowledge`).
+type PromoteKnowledgeEntryRequest struct {
+	// TargetLayer Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+	TargetLayer   *KnowledgeLayer `json:"target_layer,omitempty"`
+	TargetScopeId *string         `json:"target_scope_id,omitempty"`
+}
+
 // PushToken Projection of table `push_tokens` (secret and tenant columns never returned).
 type PushToken struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 	Id        *string    `json:"id,omitempty"`
 	Platform  *string    `json:"platform,omitempty"`
 	UserId    *string    `json:"user_id,omitempty"`
+}
+
+// PutKnowledgeEntryRequest Request body to create (`base_rev: 0`) or update (`base_rev: N`) a layered knowledge entry.
+type PutKnowledgeEntryRequest struct {
+	BaseRev int64   `json:"base_rev"`
+	BotId   *string `json:"bot_id,omitempty"`
+	Content string  `json:"content"`
+
+	// EntryId Optional existing entry ULID to update (or explicit ULID on creation).
+	EntryId *string `json:"entry_id,omitempty"`
+	Key     string  `json:"key"`
+
+	// Layer Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+	Layer KnowledgeLayer `json:"layer"`
+	RunId *string        `json:"run_id,omitempty"`
+
+	// ScopeId Layer scope identifier (optional for `global_knowledge`, which defaults to the caller's account ULID).
+	ScopeId *string `json:"scope_id,omitempty"`
+
+	// Status Lifecycle and proposal approval status of a knowledge entry.
+	Status  *KnowledgeStatus `json:"status,omitempty"`
+	Summary *string          `json:"summary,omitempty"`
+	Title   *string          `json:"title,omitempty"`
 }
 
 // RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
@@ -396,6 +567,12 @@ type RegistryPlugin struct {
 	Listing     *string `json:"listing,omitempty"`
 	Name        *string `json:"name,omitempty"`
 	PublisherId *string `json:"publisher_id,omitempty"`
+}
+
+// RejectKnowledgeProposalRequest Request body to reject a proposed knowledge entry under optimistic concurrency.
+type RejectKnowledgeProposalRequest struct {
+	ExpectedRev int64   `json:"expected_rev"`
+	Reason      *string `json:"reason,omitempty"`
 }
 
 // Routine Projection of table `routines` (secret and tenant columns never returned).
@@ -465,6 +642,14 @@ type TeachSession struct {
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	Status    *string    `json:"status,omitempty"`
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+}
+
+// UndoKnowledgeEntryRequest Request body to roll back a knowledge entry to `target_rev` or undo a specific `revision_id`.
+type UndoKnowledgeEntryRequest struct {
+	ArchiveOnRev1 *bool   `json:"archive_on_rev1,omitempty"`
+	ExpectedRev   *int64  `json:"expected_rev,omitempty"`
+	RevisionId    *string `json:"revision_id,omitempty"`
+	TargetRev     *int64  `json:"target_rev,omitempty"`
 }
 
 // WebhookEndpoint Projection of table `webhook_endpoints` (secret and tenant columns never returned).
@@ -1043,6 +1228,63 @@ type CreateResponseParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// ListKnowledgeEntriesParams defines parameters for ListKnowledgeEntries.
+type ListKnowledgeEntriesParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Layer Optional knowledge layer filter (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+	Layer *KnowledgeLayer `form:"layer,omitempty" json:"layer,omitempty"`
+
+	// ScopeId Optional layer scope identifier (bot ULID for `agent_knowledge`, routine/skill/task key for `task_knowledge`, account ULID for `global_knowledge`).
+	ScopeId *string `form:"scope_id,omitempty" json:"scope_id,omitempty"`
+
+	// Status Optional lifecycle status filter (`active`, `proposed`, `rejected`, or `archived`).
+	Status *KnowledgeStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Key Optional exact logical key filter within the selected layer/scope.
+	Key *string `form:"key,omitempty" json:"key,omitempty"`
+
+	// Q Optional case-insensitive search substring matched against title, key, and content.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+}
+
+// PutKnowledgeEntryParams defines parameters for PutKnowledgeEntry.
+type PutKnowledgeEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// DeleteKnowledgeEntryParams defines parameters for DeleteKnowledgeEntry.
+type DeleteKnowledgeEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ApproveKnowledgeProposalParams defines parameters for ApproveKnowledgeProposal.
+type ApproveKnowledgeProposalParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// PromoteKnowledgeEntryParams defines parameters for PromoteKnowledgeEntry.
+type PromoteKnowledgeEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// RejectKnowledgeProposalParams defines parameters for RejectKnowledgeProposal.
+type RejectKnowledgeProposalParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListKnowledgeRevisionsParams defines parameters for ListKnowledgeRevisions.
+type ListKnowledgeRevisionsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// UndoKnowledgeEntryParams defines parameters for UndoKnowledgeEntry.
+type UndoKnowledgeEntryParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // McpGatewayJSONBody defines body for McpGateway for application/json ContentType.
 type McpGatewayJSONBody map[string]any
 
@@ -1594,6 +1836,21 @@ type CreateEmbeddingJSONRequestBody CreateEmbeddingJSONBody
 
 // CreateResponseJSONRequestBody defines body for CreateResponse for application/json ContentType.
 type CreateResponseJSONRequestBody CreateResponseJSONBody
+
+// PutKnowledgeEntryJSONRequestBody defines body for PutKnowledgeEntry for application/json ContentType.
+type PutKnowledgeEntryJSONRequestBody = PutKnowledgeEntryRequest
+
+// ApproveKnowledgeProposalJSONRequestBody defines body for ApproveKnowledgeProposal for application/json ContentType.
+type ApproveKnowledgeProposalJSONRequestBody = ApproveKnowledgeProposalRequest
+
+// PromoteKnowledgeEntryJSONRequestBody defines body for PromoteKnowledgeEntry for application/json ContentType.
+type PromoteKnowledgeEntryJSONRequestBody = PromoteKnowledgeEntryRequest
+
+// RejectKnowledgeProposalJSONRequestBody defines body for RejectKnowledgeProposal for application/json ContentType.
+type RejectKnowledgeProposalJSONRequestBody = RejectKnowledgeProposalRequest
+
+// UndoKnowledgeEntryJSONRequestBody defines body for UndoKnowledgeEntry for application/json ContentType.
+type UndoKnowledgeEntryJSONRequestBody = UndoKnowledgeEntryRequest
 
 // McpGatewayJSONRequestBody defines body for McpGateway for application/json ContentType.
 type McpGatewayJSONRequestBody McpGatewayJSONBody
@@ -2746,6 +3003,205 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/inference/responses (the `CreateResponse` operationId).
 	CreateResponse(ctx context.Context, params *CreateResponseParams, body CreateResponseJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListKnowledgeEntries List layered knowledge entries
+	//
+	// Returns a cursor-paginated list of layered self-learning knowledge entries
+	// (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+	// authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+	// F13, `D-043`, `CAP-KNOWLEDGE-API`).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+	// - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+	//
+	// Corresponds with GET /api/v1/knowledge (the `ListKnowledgeEntries` operationId).
+	ListKnowledgeEntries(ctx context.Context, params *ListKnowledgeEntriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutKnowledgeEntryWithBody Create or update a layered knowledge entry
+	//
+	// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+	// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+	// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Writes targeting `global_knowledge` additionally require Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	// - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+	// - Secrets are scrubbed before persistence, revision journaling, and event emission.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+	PutKnowledgeEntryWithBody(ctx context.Context, params *PutKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutKnowledgeEntry Create or update a layered knowledge entry
+	//
+	// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+	// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+	// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Writes targeting `global_knowledge` additionally require Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	// - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+	// - Secrets are scrubbed before persistence, revision journaling, and event emission.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+	PutKnowledgeEntry(ctx context.Context, params *PutKnowledgeEntryParams, body PutKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteKnowledgeEntry Delete a knowledge entry
+	//
+	// Deletes a tenant-scoped knowledge entry and its revision rows, records an
+	// audit entry first, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+	//
+	// Corresponds with DELETE /api/v1/knowledge/{entryId} (the `DeleteKnowledgeEntry` operationId).
+	DeleteKnowledgeEntry(ctx context.Context, entryId string, params *DeleteKnowledgeEntryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetKnowledgeEntry Get a knowledge entry
+	//
+	// Returns a single tenant-scoped knowledge entry by ULID.
+	// Cross-tenant or unknown `entryId` requests return `404 not_found` without
+	// leaking existence.
+	//
+	// Corresponds with GET /api/v1/knowledge/{entryId} (the `GetKnowledgeEntry` operationId).
+	GetKnowledgeEntry(ctx context.Context, entryId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveKnowledgeProposalWithBody Approve a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `active` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records `approved_by`, appends a revision row, and emits
+	// `knowledge.approved`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+	ApproveKnowledgeProposalWithBody(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApproveKnowledgeProposal Approve a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `active` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records `approved_by`, appends a revision row, and emits
+	// `knowledge.approved`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+	ApproveKnowledgeProposal(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, body ApproveKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PromoteKnowledgeEntryWithBody Promote a knowledge entry to a higher layer
+	//
+	// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+	// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+	// where promoted entries enter `proposed` status awaiting review), records a
+	// hash-chained audit row first, appends a revision row, and emits
+	// `knowledge.proposed` or `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+	PromoteKnowledgeEntryWithBody(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PromoteKnowledgeEntry Promote a knowledge entry to a higher layer
+	//
+	// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+	// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+	// where promoted entries enter `proposed` status awaiting review), records a
+	// hash-chained audit row first, appends a revision row, and emits
+	// `knowledge.proposed` or `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+	PromoteKnowledgeEntry(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, body PromoteKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RejectKnowledgeProposalWithBody Reject a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+	// `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+	RejectKnowledgeProposalWithBody(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RejectKnowledgeProposal Reject a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+	// `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+	RejectKnowledgeProposal(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, body RejectKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListKnowledgeRevisions List revision history for a knowledge entry
+	//
+	// Returns cursor-paginated append-only revision rows (`before`, `after`,
+	// `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+	// descending revision (`rev DESC`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+	// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+	//
+	// Corresponds with GET /api/v1/knowledge/{entryId}/revisions (the `ListKnowledgeRevisions` operationId).
+	ListKnowledgeRevisions(ctx context.Context, entryId string, params *ListKnowledgeRevisionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UndoKnowledgeEntryWithBody Roll back a knowledge entry to a prior revision
+	//
+	// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+	// archiving a rev-1 creation when requested), appends a new compensating
+	// revision row, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Rolling back a `global_knowledge` entry additionally requires Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+	UndoKnowledgeEntryWithBody(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UndoKnowledgeEntry Roll back a knowledge entry to a prior revision
+	//
+	// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+	// archiving a rev-1 creation when requested), appends a new compensating
+	// revision row, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Rolling back a `global_knowledge` entry additionally requires Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+	UndoKnowledgeEntry(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, body UndoKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// McpGatewayWithBody Mcp gateway
 	//
@@ -5839,6 +6295,345 @@ func (c *Client) CreateResponseWithBody(ctx context.Context, params *CreateRespo
 // Corresponds with POST /api/v1/inference/responses (the `CreateResponse` operationId).
 func (c *Client) CreateResponse(ctx context.Context, params *CreateResponseParams, body CreateResponseJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateResponseRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListKnowledgeEntries List layered knowledge entries
+//
+// Returns a cursor-paginated list of layered self-learning knowledge entries
+// (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+// authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+// F13, `D-043`, `CAP-KNOWLEDGE-API`).
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+// - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+//
+// Corresponds with GET /api/v1/knowledge (the `ListKnowledgeEntries` operationId).
+func (c *Client) ListKnowledgeEntries(ctx context.Context, params *ListKnowledgeEntriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListKnowledgeEntriesRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutKnowledgeEntryWithBody Create or update a layered knowledge entry
+//
+// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Writes targeting `global_knowledge` additionally require Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//   - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+//   - Secrets are scrubbed before persistence, revision journaling, and event emission.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+func (c *Client) PutKnowledgeEntryWithBody(ctx context.Context, params *PutKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutKnowledgeEntryRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutKnowledgeEntry Create or update a layered knowledge entry
+//
+// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Writes targeting `global_knowledge` additionally require Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//   - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+//   - Secrets are scrubbed before persistence, revision journaling, and event emission.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+func (c *Client) PutKnowledgeEntry(ctx context.Context, params *PutKnowledgeEntryParams, body PutKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutKnowledgeEntryRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteKnowledgeEntry Delete a knowledge entry
+//
+// Deletes a tenant-scoped knowledge entry and its revision rows, records an
+// audit entry first, and emits `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+//
+// Corresponds with DELETE /api/v1/knowledge/{entryId} (the `DeleteKnowledgeEntry` operationId).
+func (c *Client) DeleteKnowledgeEntry(ctx context.Context, entryId string, params *DeleteKnowledgeEntryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteKnowledgeEntryRequest(c.Server, entryId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetKnowledgeEntry Get a knowledge entry
+//
+// Returns a single tenant-scoped knowledge entry by ULID.
+// Cross-tenant or unknown `entryId` requests return `404 not_found` without
+// leaking existence.
+//
+// Corresponds with GET /api/v1/knowledge/{entryId} (the `GetKnowledgeEntry` operationId).
+func (c *Client) GetKnowledgeEntry(ctx context.Context, entryId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetKnowledgeEntryRequest(c.Server, entryId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveKnowledgeProposalWithBody Approve a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `active` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records `approved_by`, appends a revision row, and emits
+// `knowledge.approved`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+func (c *Client) ApproveKnowledgeProposalWithBody(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveKnowledgeProposalRequestWithBody(c.Server, entryId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ApproveKnowledgeProposal Approve a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `active` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records `approved_by`, appends a revision row, and emits
+// `knowledge.approved`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+func (c *Client) ApproveKnowledgeProposal(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, body ApproveKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApproveKnowledgeProposalRequest(c.Server, entryId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PromoteKnowledgeEntryWithBody Promote a knowledge entry to a higher layer
+//
+// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+// where promoted entries enter `proposed` status awaiting review), records a
+// hash-chained audit row first, appends a revision row, and emits
+// `knowledge.proposed` or `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+func (c *Client) PromoteKnowledgeEntryWithBody(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPromoteKnowledgeEntryRequestWithBody(c.Server, entryId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PromoteKnowledgeEntry Promote a knowledge entry to a higher layer
+//
+// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+// where promoted entries enter `proposed` status awaiting review), records a
+// hash-chained audit row first, appends a revision row, and emits
+// `knowledge.proposed` or `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+func (c *Client) PromoteKnowledgeEntry(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, body PromoteKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPromoteKnowledgeEntryRequest(c.Server, entryId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RejectKnowledgeProposalWithBody Reject a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+// `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+func (c *Client) RejectKnowledgeProposalWithBody(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRejectKnowledgeProposalRequestWithBody(c.Server, entryId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RejectKnowledgeProposal Reject a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+// `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+func (c *Client) RejectKnowledgeProposal(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, body RejectKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRejectKnowledgeProposalRequest(c.Server, entryId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListKnowledgeRevisions List revision history for a knowledge entry
+//
+// Returns cursor-paginated append-only revision rows (`before`, `after`,
+// `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+// descending revision (`rev DESC`).
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+//
+// Corresponds with GET /api/v1/knowledge/{entryId}/revisions (the `ListKnowledgeRevisions` operationId).
+func (c *Client) ListKnowledgeRevisions(ctx context.Context, entryId string, params *ListKnowledgeRevisionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListKnowledgeRevisionsRequest(c.Server, entryId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UndoKnowledgeEntryWithBody Roll back a knowledge entry to a prior revision
+//
+// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+// archiving a rev-1 creation when requested), appends a new compensating
+// revision row, and emits `knowledge.updated`.
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Rolling back a `global_knowledge` entry additionally requires Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+func (c *Client) UndoKnowledgeEntryWithBody(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUndoKnowledgeEntryRequestWithBody(c.Server, entryId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UndoKnowledgeEntry Roll back a knowledge entry to a prior revision
+//
+// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+// archiving a rev-1 creation when requested), appends a new compensating
+// revision row, and emits `knowledge.updated`.
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Rolling back a `global_knowledge` entry additionally requires Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+func (c *Client) UndoKnowledgeEntry(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, body UndoKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUndoKnowledgeEntryRequest(c.Server, entryId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -12809,6 +13604,591 @@ func NewCreateResponseRequestWithBody(server string, params *CreateResponseParam
 	return req, nil
 }
 
+// NewListKnowledgeEntriesRequest constructs an http.Request for the ListKnowledgeEntries method
+func NewListKnowledgeEntriesRequest(server string, params *ListKnowledgeEntriesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Layer != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "layer", *params.Layer, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ScopeId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "scope_id", *params.ScopeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Key != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "key", *params.Key, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "q", *params.Q, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutKnowledgeEntryRequest calls the generic PutKnowledgeEntry builder with application/json body
+func NewPutKnowledgeEntryRequest(server string, params *PutKnowledgeEntryParams, body PutKnowledgeEntryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutKnowledgeEntryRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutKnowledgeEntryRequestWithBody constructs an http.Request for the PutKnowledgeEntry method, with any body, and a specified content type
+func NewPutKnowledgeEntryRequestWithBody(server string, params *PutKnowledgeEntryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteKnowledgeEntryRequest constructs an http.Request for the DeleteKnowledgeEntry method
+func NewDeleteKnowledgeEntryRequest(server string, entryId string, params *DeleteKnowledgeEntryParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetKnowledgeEntryRequest constructs an http.Request for the GetKnowledgeEntry method
+func NewGetKnowledgeEntryRequest(server string, entryId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewApproveKnowledgeProposalRequest calls the generic ApproveKnowledgeProposal builder with application/json body
+func NewApproveKnowledgeProposalRequest(server string, entryId string, params *ApproveKnowledgeProposalParams, body ApproveKnowledgeProposalJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewApproveKnowledgeProposalRequestWithBody(server, entryId, params, "application/json", bodyReader)
+}
+
+// NewApproveKnowledgeProposalRequestWithBody constructs an http.Request for the ApproveKnowledgeProposal method, with any body, and a specified content type
+func NewApproveKnowledgeProposalRequestWithBody(server string, entryId string, params *ApproveKnowledgeProposalParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0 + "/approve"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPromoteKnowledgeEntryRequest calls the generic PromoteKnowledgeEntry builder with application/json body
+func NewPromoteKnowledgeEntryRequest(server string, entryId string, params *PromoteKnowledgeEntryParams, body PromoteKnowledgeEntryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPromoteKnowledgeEntryRequestWithBody(server, entryId, params, "application/json", bodyReader)
+}
+
+// NewPromoteKnowledgeEntryRequestWithBody constructs an http.Request for the PromoteKnowledgeEntry method, with any body, and a specified content type
+func NewPromoteKnowledgeEntryRequestWithBody(server string, entryId string, params *PromoteKnowledgeEntryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0 + "/promote"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewRejectKnowledgeProposalRequest calls the generic RejectKnowledgeProposal builder with application/json body
+func NewRejectKnowledgeProposalRequest(server string, entryId string, params *RejectKnowledgeProposalParams, body RejectKnowledgeProposalJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRejectKnowledgeProposalRequestWithBody(server, entryId, params, "application/json", bodyReader)
+}
+
+// NewRejectKnowledgeProposalRequestWithBody constructs an http.Request for the RejectKnowledgeProposal method, with any body, and a specified content type
+func NewRejectKnowledgeProposalRequestWithBody(server string, entryId string, params *RejectKnowledgeProposalParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0 + "/reject"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListKnowledgeRevisionsRequest constructs an http.Request for the ListKnowledgeRevisions method
+func NewListKnowledgeRevisionsRequest(server string, entryId string, params *ListKnowledgeRevisionsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0 + "/revisions"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUndoKnowledgeEntryRequest calls the generic UndoKnowledgeEntry builder with application/json body
+func NewUndoKnowledgeEntryRequest(server string, entryId string, params *UndoKnowledgeEntryParams, body UndoKnowledgeEntryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUndoKnowledgeEntryRequestWithBody(server, entryId, params, "application/json", bodyReader)
+}
+
+// NewUndoKnowledgeEntryRequestWithBody constructs an http.Request for the UndoKnowledgeEntry method, with any body, and a specified content type
+func NewUndoKnowledgeEntryRequestWithBody(server string, entryId string, params *UndoKnowledgeEntryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/knowledge/" + pathParam0 + "/undo"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewMcpGatewayRequest calls the generic McpGateway builder with application/json body
 func NewMcpGatewayRequest(server string, params *McpGatewayParams, body McpGatewayJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -17861,6 +19241,213 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/inference/responses (the `CreateResponse` operationId).
 	CreateResponseWithResponse(ctx context.Context, params *CreateResponseParams, body CreateResponseJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateResponseResponse, error)
+
+	// ListKnowledgeEntriesWithResponse List layered knowledge entries
+	//
+	// Returns a cursor-paginated list of layered self-learning knowledge entries
+	// (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+	// authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+	// F13, `D-043`, `CAP-KNOWLEDGE-API`).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+	// - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/knowledge (the `ListKnowledgeEntries` operationId).
+	ListKnowledgeEntriesWithResponse(ctx context.Context, params *ListKnowledgeEntriesParams, reqEditors ...RequestEditorFn) (*ListKnowledgeEntriesResponse, error)
+
+	// PutKnowledgeEntryWithBodyWithResponse Create or update a layered knowledge entry
+	//
+	// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+	// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+	// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Writes targeting `global_knowledge` additionally require Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	// - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+	// - Secrets are scrubbed before persistence, revision journaling, and event emission.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+	PutKnowledgeEntryWithBodyWithResponse(ctx context.Context, params *PutKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutKnowledgeEntryResponse, error)
+
+	// PutKnowledgeEntryWithResponse Create or update a layered knowledge entry
+	//
+	// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+	// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+	// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Writes targeting `global_knowledge` additionally require Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	// - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+	// - Secrets are scrubbed before persistence, revision journaling, and event emission.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+	PutKnowledgeEntryWithResponse(ctx context.Context, params *PutKnowledgeEntryParams, body PutKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutKnowledgeEntryResponse, error)
+
+	// DeleteKnowledgeEntryWithResponse Delete a knowledge entry
+	//
+	// Deletes a tenant-scoped knowledge entry and its revision rows, records an
+	// audit entry first, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/knowledge/{entryId} (the `DeleteKnowledgeEntry` operationId).
+	DeleteKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *DeleteKnowledgeEntryParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeEntryResponse, error)
+
+	// GetKnowledgeEntryWithResponse Get a knowledge entry
+	//
+	// Returns a single tenant-scoped knowledge entry by ULID.
+	// Cross-tenant or unknown `entryId` requests return `404 not_found` without
+	// leaking existence.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/knowledge/{entryId} (the `GetKnowledgeEntry` operationId).
+	GetKnowledgeEntryWithResponse(ctx context.Context, entryId string, reqEditors ...RequestEditorFn) (*GetKnowledgeEntryResponse, error)
+
+	// ApproveKnowledgeProposalWithBodyWithResponse Approve a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `active` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records `approved_by`, appends a revision row, and emits
+	// `knowledge.approved`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+	ApproveKnowledgeProposalWithBodyWithResponse(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveKnowledgeProposalResponse, error)
+
+	// ApproveKnowledgeProposalWithResponse Approve a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `active` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records `approved_by`, appends a revision row, and emits
+	// `knowledge.approved`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+	ApproveKnowledgeProposalWithResponse(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, body ApproveKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveKnowledgeProposalResponse, error)
+
+	// PromoteKnowledgeEntryWithBodyWithResponse Promote a knowledge entry to a higher layer
+	//
+	// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+	// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+	// where promoted entries enter `proposed` status awaiting review), records a
+	// hash-chained audit row first, appends a revision row, and emits
+	// `knowledge.proposed` or `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+	PromoteKnowledgeEntryWithBodyWithResponse(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PromoteKnowledgeEntryResponse, error)
+
+	// PromoteKnowledgeEntryWithResponse Promote a knowledge entry to a higher layer
+	//
+	// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+	// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+	// where promoted entries enter `proposed` status awaiting review), records a
+	// hash-chained audit row first, appends a revision row, and emits
+	// `knowledge.proposed` or `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+	PromoteKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, body PromoteKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PromoteKnowledgeEntryResponse, error)
+
+	// RejectKnowledgeProposalWithBodyWithResponse Reject a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+	// `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+	RejectKnowledgeProposalWithBodyWithResponse(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RejectKnowledgeProposalResponse, error)
+
+	// RejectKnowledgeProposalWithResponse Reject a proposed knowledge entry
+	//
+	// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+	// concurrency (`expected_rev`), writes a hash-chained audit row first,
+	// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+	// `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+	// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+	RejectKnowledgeProposalWithResponse(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, body RejectKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*RejectKnowledgeProposalResponse, error)
+
+	// ListKnowledgeRevisionsWithResponse List revision history for a knowledge entry
+	//
+	// Returns cursor-paginated append-only revision rows (`before`, `after`,
+	// `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+	// descending revision (`rev DESC`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+	// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/knowledge/{entryId}/revisions (the `ListKnowledgeRevisions` operationId).
+	ListKnowledgeRevisionsWithResponse(ctx context.Context, entryId string, params *ListKnowledgeRevisionsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeRevisionsResponse, error)
+
+	// UndoKnowledgeEntryWithBodyWithResponse Roll back a knowledge entry to a prior revision
+	//
+	// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+	// archiving a rev-1 creation when requested), appends a new compensating
+	// revision row, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Rolling back a `global_knowledge` entry additionally requires Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+	UndoKnowledgeEntryWithBodyWithResponse(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UndoKnowledgeEntryResponse, error)
+
+	// UndoKnowledgeEntryWithResponse Roll back a knowledge entry to a prior revision
+	//
+	// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+	// archiving a rev-1 creation when requested), appends a new compensating
+	// revision row, and emits `knowledge.updated`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+	// - Rolling back a `global_knowledge` entry additionally requires Casbin
+	//   `knowledge:admin` (`member` callers receive `403 forbidden`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+	UndoKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, body UndoKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*UndoKnowledgeEntryResponse, error)
 
 	// McpGatewayWithBodyWithResponse Mcp gateway
 	//
@@ -28850,6 +30437,1027 @@ func (r CreateResponseResponse) ContentType() string {
 	return ""
 }
 
+// ListKnowledgeEntriesResponse200Headers the declared response headers of an HTTP 200 response for ListKnowledgeEntries
+type ListKnowledgeEntriesResponse200Headers struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnowledgeEntriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntryList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListKnowledgeEntriesResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListKnowledgeEntriesResponse) GetJSON200() *KnowledgeEntryList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListKnowledgeEntriesResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListKnowledgeEntriesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListKnowledgeEntriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListKnowledgeEntriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListKnowledgeEntriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutKnowledgeEntryResponse200Headers the declared response headers of an HTTP 200 response for PutKnowledgeEntry
+type PutKnowledgeEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutKnowledgeEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutKnowledgeEntryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutKnowledgeEntryResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutKnowledgeEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutKnowledgeEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutKnowledgeEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutKnowledgeEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutKnowledgeEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DeleteKnowledgeEntryResponse204Headers the declared response headers of an HTTP 204 response for DeleteKnowledgeEntry
+type DeleteKnowledgeEntryResponse204Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DeleteKnowledgeEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers204 the parsed response headers for an HTTP 204 response
+	Headers204 *DeleteKnowledgeEntryResponse204Headers
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteKnowledgeEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteKnowledgeEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteKnowledgeEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteKnowledgeEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteKnowledgeEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetKnowledgeEntryResponse200Headers the declared response headers of an HTTP 200 response for GetKnowledgeEntry
+type GetKnowledgeEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetKnowledgeEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetKnowledgeEntryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetKnowledgeEntryResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetKnowledgeEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetKnowledgeEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetKnowledgeEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetKnowledgeEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetKnowledgeEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ApproveKnowledgeProposalResponse200Headers the declared response headers of an HTTP 200 response for ApproveKnowledgeProposal
+type ApproveKnowledgeProposalResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ApproveKnowledgeProposalResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ApproveKnowledgeProposalResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ApproveKnowledgeProposalResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ApproveKnowledgeProposalResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ApproveKnowledgeProposalResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ApproveKnowledgeProposalResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApproveKnowledgeProposalResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ApproveKnowledgeProposalResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PromoteKnowledgeEntryResponse200Headers the declared response headers of an HTTP 200 response for PromoteKnowledgeEntry
+type PromoteKnowledgeEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PromoteKnowledgeEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PromoteKnowledgeEntryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PromoteKnowledgeEntryResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PromoteKnowledgeEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PromoteKnowledgeEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PromoteKnowledgeEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PromoteKnowledgeEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PromoteKnowledgeEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// RejectKnowledgeProposalResponse200Headers the declared response headers of an HTTP 200 response for RejectKnowledgeProposal
+type RejectKnowledgeProposalResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RejectKnowledgeProposalResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *RejectKnowledgeProposalResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RejectKnowledgeProposalResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r RejectKnowledgeProposalResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r RejectKnowledgeProposalResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RejectKnowledgeProposalResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RejectKnowledgeProposalResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RejectKnowledgeProposalResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListKnowledgeRevisionsResponse200Headers the declared response headers of an HTTP 200 response for ListKnowledgeRevisions
+type ListKnowledgeRevisionsResponse200Headers struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnowledgeRevisionsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeRevisionList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListKnowledgeRevisionsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListKnowledgeRevisionsResponse) GetJSON200() *KnowledgeRevisionList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListKnowledgeRevisionsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListKnowledgeRevisionsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListKnowledgeRevisionsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListKnowledgeRevisionsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListKnowledgeRevisionsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// UndoKnowledgeEntryResponse200Headers the declared response headers of an HTTP 200 response for UndoKnowledgeEntry
+type UndoKnowledgeEntryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UndoKnowledgeEntryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *KnowledgeEntry
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *UndoKnowledgeEntryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UndoKnowledgeEntryResponse) GetJSON200() *KnowledgeEntry {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UndoKnowledgeEntryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r UndoKnowledgeEntryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UndoKnowledgeEntryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UndoKnowledgeEntryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UndoKnowledgeEntryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // McpGatewayResponse200Headers the declared response headers of an HTTP 200 response for McpGateway
 type McpGatewayResponse200Headers struct {
 	XHugoVersion        *string
@@ -38956,6 +41564,297 @@ func (c *ClientWithResponses) CreateResponseWithResponse(ctx context.Context, pa
 		return nil, err
 	}
 	return ParseCreateResponseResponse(rsp)
+}
+
+// ListKnowledgeEntriesWithResponse List layered knowledge entries
+//
+// Returns a cursor-paginated list of layered self-learning knowledge entries
+// (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+// authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+// F13, `D-043`, `CAP-KNOWLEDGE-API`).
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+// - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/knowledge (the `ListKnowledgeEntries` operationId).
+func (c *ClientWithResponses) ListKnowledgeEntriesWithResponse(ctx context.Context, params *ListKnowledgeEntriesParams, reqEditors ...RequestEditorFn) (*ListKnowledgeEntriesResponse, error) {
+	rsp, err := c.ListKnowledgeEntries(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListKnowledgeEntriesResponse(rsp)
+}
+
+// PutKnowledgeEntryWithBodyWithResponse Create or update a layered knowledge entry
+//
+// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Writes targeting `global_knowledge` additionally require Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//   - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+//   - Secrets are scrubbed before persistence, revision journaling, and event emission.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+func (c *ClientWithResponses) PutKnowledgeEntryWithBodyWithResponse(ctx context.Context, params *PutKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutKnowledgeEntryResponse, error) {
+	rsp, err := c.PutKnowledgeEntryWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutKnowledgeEntryResponse(rsp)
+}
+
+// PutKnowledgeEntryWithResponse Create or update a layered knowledge entry
+//
+// Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+// across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+// optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Writes targeting `global_knowledge` additionally require Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//   - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+//   - Secrets are scrubbed before persistence, revision journaling, and event emission.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/knowledge (the `PutKnowledgeEntry` operationId).
+func (c *ClientWithResponses) PutKnowledgeEntryWithResponse(ctx context.Context, params *PutKnowledgeEntryParams, body PutKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutKnowledgeEntryResponse, error) {
+	rsp, err := c.PutKnowledgeEntry(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutKnowledgeEntryResponse(rsp)
+}
+
+// DeleteKnowledgeEntryWithResponse Delete a knowledge entry
+//
+// Deletes a tenant-scoped knowledge entry and its revision rows, records an
+// audit entry first, and emits `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/knowledge/{entryId} (the `DeleteKnowledgeEntry` operationId).
+func (c *ClientWithResponses) DeleteKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *DeleteKnowledgeEntryParams, reqEditors ...RequestEditorFn) (*DeleteKnowledgeEntryResponse, error) {
+	rsp, err := c.DeleteKnowledgeEntry(ctx, entryId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteKnowledgeEntryResponse(rsp)
+}
+
+// GetKnowledgeEntryWithResponse Get a knowledge entry
+//
+// Returns a single tenant-scoped knowledge entry by ULID.
+// Cross-tenant or unknown `entryId` requests return `404 not_found` without
+// leaking existence.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/knowledge/{entryId} (the `GetKnowledgeEntry` operationId).
+func (c *ClientWithResponses) GetKnowledgeEntryWithResponse(ctx context.Context, entryId string, reqEditors ...RequestEditorFn) (*GetKnowledgeEntryResponse, error) {
+	rsp, err := c.GetKnowledgeEntry(ctx, entryId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetKnowledgeEntryResponse(rsp)
+}
+
+// ApproveKnowledgeProposalWithBodyWithResponse Approve a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `active` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records `approved_by`, appends a revision row, and emits
+// `knowledge.approved`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+func (c *ClientWithResponses) ApproveKnowledgeProposalWithBodyWithResponse(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApproveKnowledgeProposalResponse, error) {
+	rsp, err := c.ApproveKnowledgeProposalWithBody(ctx, entryId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveKnowledgeProposalResponse(rsp)
+}
+
+// ApproveKnowledgeProposalWithResponse Approve a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `active` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records `approved_by`, appends a revision row, and emits
+// `knowledge.approved`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/approve (the `ApproveKnowledgeProposal` operationId).
+func (c *ClientWithResponses) ApproveKnowledgeProposalWithResponse(ctx context.Context, entryId string, params *ApproveKnowledgeProposalParams, body ApproveKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveKnowledgeProposalResponse, error) {
+	rsp, err := c.ApproveKnowledgeProposal(ctx, entryId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApproveKnowledgeProposalResponse(rsp)
+}
+
+// PromoteKnowledgeEntryWithBodyWithResponse Promote a knowledge entry to a higher layer
+//
+// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+// where promoted entries enter `proposed` status awaiting review), records a
+// hash-chained audit row first, appends a revision row, and emits
+// `knowledge.proposed` or `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+func (c *ClientWithResponses) PromoteKnowledgeEntryWithBodyWithResponse(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PromoteKnowledgeEntryResponse, error) {
+	rsp, err := c.PromoteKnowledgeEntryWithBody(ctx, entryId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePromoteKnowledgeEntryResponse(rsp)
+}
+
+// PromoteKnowledgeEntryWithResponse Promote a knowledge entry to a higher layer
+//
+// Promotes an active or proposed knowledge entry from `agent_knowledge` or
+// `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+// where promoted entries enter `proposed` status awaiting review), records a
+// hash-chained audit row first, appends a revision row, and emits
+// `knowledge.proposed` or `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/promote (the `PromoteKnowledgeEntry` operationId).
+func (c *ClientWithResponses) PromoteKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *PromoteKnowledgeEntryParams, body PromoteKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*PromoteKnowledgeEntryResponse, error) {
+	rsp, err := c.PromoteKnowledgeEntry(ctx, entryId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePromoteKnowledgeEntryResponse(rsp)
+}
+
+// RejectKnowledgeProposalWithBodyWithResponse Reject a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+// `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+func (c *ClientWithResponses) RejectKnowledgeProposalWithBodyWithResponse(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RejectKnowledgeProposalResponse, error) {
+	rsp, err := c.RejectKnowledgeProposalWithBody(ctx, entryId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRejectKnowledgeProposalResponse(rsp)
+}
+
+// RejectKnowledgeProposalWithResponse Reject a proposed knowledge entry
+//
+// Transitions a `proposed` knowledge entry to `rejected` under optimistic
+// concurrency (`expected_rev`), writes a hash-chained audit row first,
+// records the scrubbed rejection reason in `knowledge_revisions`, and emits
+// `knowledge.updated`.
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+// - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/reject (the `RejectKnowledgeProposal` operationId).
+func (c *ClientWithResponses) RejectKnowledgeProposalWithResponse(ctx context.Context, entryId string, params *RejectKnowledgeProposalParams, body RejectKnowledgeProposalJSONRequestBody, reqEditors ...RequestEditorFn) (*RejectKnowledgeProposalResponse, error) {
+	rsp, err := c.RejectKnowledgeProposal(ctx, entryId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRejectKnowledgeProposalResponse(rsp)
+}
+
+// ListKnowledgeRevisionsWithResponse List revision history for a knowledge entry
+//
+// Returns cursor-paginated append-only revision rows (`before`, `after`,
+// `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+// descending revision (`rev DESC`).
+//
+// - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+// - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/knowledge/{entryId}/revisions (the `ListKnowledgeRevisions` operationId).
+func (c *ClientWithResponses) ListKnowledgeRevisionsWithResponse(ctx context.Context, entryId string, params *ListKnowledgeRevisionsParams, reqEditors ...RequestEditorFn) (*ListKnowledgeRevisionsResponse, error) {
+	rsp, err := c.ListKnowledgeRevisions(ctx, entryId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListKnowledgeRevisionsResponse(rsp)
+}
+
+// UndoKnowledgeEntryWithBodyWithResponse Roll back a knowledge entry to a prior revision
+//
+// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+// archiving a rev-1 creation when requested), appends a new compensating
+// revision row, and emits `knowledge.updated`.
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Rolling back a `global_knowledge` entry additionally requires Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+func (c *ClientWithResponses) UndoKnowledgeEntryWithBodyWithResponse(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UndoKnowledgeEntryResponse, error) {
+	rsp, err := c.UndoKnowledgeEntryWithBody(ctx, entryId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUndoKnowledgeEntryResponse(rsp)
+}
+
+// UndoKnowledgeEntryWithResponse Roll back a knowledge entry to a prior revision
+//
+// Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+// archiving a rev-1 creation when requested), appends a new compensating
+// revision row, and emits `knowledge.updated`.
+//
+//   - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+//   - Rolling back a `global_knowledge` entry additionally requires Casbin
+//     `knowledge:admin` (`member` callers receive `403 forbidden`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/knowledge/{entryId}/undo (the `UndoKnowledgeEntry` operationId).
+func (c *ClientWithResponses) UndoKnowledgeEntryWithResponse(ctx context.Context, entryId string, params *UndoKnowledgeEntryParams, body UndoKnowledgeEntryJSONRequestBody, reqEditors ...RequestEditorFn) (*UndoKnowledgeEntryResponse, error) {
+	rsp, err := c.UndoKnowledgeEntry(ctx, entryId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUndoKnowledgeEntryResponse(rsp)
 }
 
 // McpGatewayWithBodyWithResponse Mcp gateway
@@ -50350,6 +53249,1123 @@ func ParseCreateResponseResponse(rsp *http.Response) (*CreateResponseResponse, e
 	return response, nil
 }
 
+// ParseListKnowledgeEntriesResponse parses an HTTP response from a ListKnowledgeEntriesWithResponse call
+func ParseListKnowledgeEntriesResponse(rsp *http.Response) (*ListKnowledgeEntriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListKnowledgeEntriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntryList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListKnowledgeEntriesResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutKnowledgeEntryResponse parses an HTTP response from a PutKnowledgeEntryWithResponse call
+func ParsePutKnowledgeEntryResponse(rsp *http.Response) (*PutKnowledgeEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutKnowledgeEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutKnowledgeEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteKnowledgeEntryResponse parses an HTTP response from a DeleteKnowledgeEntryWithResponse call
+func ParseDeleteKnowledgeEntryResponse(rsp *http.Response) (*DeleteKnowledgeEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteKnowledgeEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		var headers DeleteKnowledgeEntryResponse204Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers204 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetKnowledgeEntryResponse parses an HTTP response from a GetKnowledgeEntryWithResponse call
+func ParseGetKnowledgeEntryResponse(rsp *http.Response) (*GetKnowledgeEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetKnowledgeEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetKnowledgeEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseApproveKnowledgeProposalResponse parses an HTTP response from a ApproveKnowledgeProposalWithResponse call
+func ParseApproveKnowledgeProposalResponse(rsp *http.Response) (*ApproveKnowledgeProposalResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApproveKnowledgeProposalResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ApproveKnowledgeProposalResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePromoteKnowledgeEntryResponse parses an HTTP response from a PromoteKnowledgeEntryWithResponse call
+func ParsePromoteKnowledgeEntryResponse(rsp *http.Response) (*PromoteKnowledgeEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PromoteKnowledgeEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PromoteKnowledgeEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseRejectKnowledgeProposalResponse parses an HTTP response from a RejectKnowledgeProposalWithResponse call
+func ParseRejectKnowledgeProposalResponse(rsp *http.Response) (*RejectKnowledgeProposalResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RejectKnowledgeProposalResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers RejectKnowledgeProposalResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListKnowledgeRevisionsResponse parses an HTTP response from a ListKnowledgeRevisionsWithResponse call
+func ParseListKnowledgeRevisionsResponse(rsp *http.Response) (*ListKnowledgeRevisionsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListKnowledgeRevisionsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeRevisionList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListKnowledgeRevisionsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUndoKnowledgeEntryResponse parses an HTTP response from a UndoKnowledgeEntryWithResponse call
+func ParseUndoKnowledgeEntryResponse(rsp *http.Response) (*UndoKnowledgeEntryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UndoKnowledgeEntryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest KnowledgeEntry
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers UndoKnowledgeEntryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseMcpGatewayResponse parses an HTTP response from a McpGatewayWithResponse call
 func ParseMcpGatewayResponse(rsp *http.Response) (*McpGatewayResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -58574,6 +62590,33 @@ type ServerInterface interface {
 	// CreateResponse Create response
 	// (POST /api/v1/inference/responses)
 	CreateResponse(w http.ResponseWriter, r *http.Request, params CreateResponseParams)
+	// ListKnowledgeEntries List layered knowledge entries
+	// (GET /api/v1/knowledge)
+	ListKnowledgeEntries(w http.ResponseWriter, r *http.Request, params ListKnowledgeEntriesParams)
+	// PutKnowledgeEntry Create or update a layered knowledge entry
+	// (PUT /api/v1/knowledge)
+	PutKnowledgeEntry(w http.ResponseWriter, r *http.Request, params PutKnowledgeEntryParams)
+	// DeleteKnowledgeEntry Delete a knowledge entry
+	// (DELETE /api/v1/knowledge/{entryId})
+	DeleteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params DeleteKnowledgeEntryParams)
+	// GetKnowledgeEntry Get a knowledge entry
+	// (GET /api/v1/knowledge/{entryId})
+	GetKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string)
+	// ApproveKnowledgeProposal Approve a proposed knowledge entry
+	// (POST /api/v1/knowledge/{entryId}/approve)
+	ApproveKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params ApproveKnowledgeProposalParams)
+	// PromoteKnowledgeEntry Promote a knowledge entry to a higher layer
+	// (POST /api/v1/knowledge/{entryId}/promote)
+	PromoteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params PromoteKnowledgeEntryParams)
+	// RejectKnowledgeProposal Reject a proposed knowledge entry
+	// (POST /api/v1/knowledge/{entryId}/reject)
+	RejectKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params RejectKnowledgeProposalParams)
+	// ListKnowledgeRevisions List revision history for a knowledge entry
+	// (GET /api/v1/knowledge/{entryId}/revisions)
+	ListKnowledgeRevisions(w http.ResponseWriter, r *http.Request, entryId string, params ListKnowledgeRevisionsParams)
+	// UndoKnowledgeEntry Roll back a knowledge entry to a prior revision
+	// (POST /api/v1/knowledge/{entryId}/undo)
+	UndoKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params UndoKnowledgeEntryParams)
 	// McpGateway Mcp gateway
 	// (POST /api/v1/mcp/gateway)
 	McpGateway(w http.ResponseWriter, r *http.Request, params McpGatewayParams)
@@ -59344,6 +63387,60 @@ func (_ Unimplemented) ListInferenceModels(w http.ResponseWriter, r *http.Reques
 // CreateResponse Create response
 // (POST /api/v1/inference/responses)
 func (_ Unimplemented) CreateResponse(w http.ResponseWriter, r *http.Request, params CreateResponseParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListKnowledgeEntries List layered knowledge entries
+// (GET /api/v1/knowledge)
+func (_ Unimplemented) ListKnowledgeEntries(w http.ResponseWriter, r *http.Request, params ListKnowledgeEntriesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutKnowledgeEntry Create or update a layered knowledge entry
+// (PUT /api/v1/knowledge)
+func (_ Unimplemented) PutKnowledgeEntry(w http.ResponseWriter, r *http.Request, params PutKnowledgeEntryParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DeleteKnowledgeEntry Delete a knowledge entry
+// (DELETE /api/v1/knowledge/{entryId})
+func (_ Unimplemented) DeleteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params DeleteKnowledgeEntryParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetKnowledgeEntry Get a knowledge entry
+// (GET /api/v1/knowledge/{entryId})
+func (_ Unimplemented) GetKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ApproveKnowledgeProposal Approve a proposed knowledge entry
+// (POST /api/v1/knowledge/{entryId}/approve)
+func (_ Unimplemented) ApproveKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params ApproveKnowledgeProposalParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PromoteKnowledgeEntry Promote a knowledge entry to a higher layer
+// (POST /api/v1/knowledge/{entryId}/promote)
+func (_ Unimplemented) PromoteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params PromoteKnowledgeEntryParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RejectKnowledgeProposal Reject a proposed knowledge entry
+// (POST /api/v1/knowledge/{entryId}/reject)
+func (_ Unimplemented) RejectKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params RejectKnowledgeProposalParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListKnowledgeRevisions List revision history for a knowledge entry
+// (GET /api/v1/knowledge/{entryId}/revisions)
+func (_ Unimplemented) ListKnowledgeRevisions(w http.ResponseWriter, r *http.Request, entryId string, params ListKnowledgeRevisionsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UndoKnowledgeEntry Roll back a knowledge entry to a prior revision
+// (POST /api/v1/knowledge/{entryId}/undo)
+func (_ Unimplemented) UndoKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params UndoKnowledgeEntryParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -63695,6 +67792,489 @@ func (siw *ServerInterfaceWrapper) CreateResponse(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListKnowledgeEntries operation middleware
+func (siw *ServerInterfaceWrapper) ListKnowledgeEntries(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListKnowledgeEntriesParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "layer" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "layer", r.URL.Query(), &params.Layer, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "layer"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "layer", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "scope_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope_id", r.URL.Query(), &params.ScopeId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "key" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "key", r.URL.Query(), &params.Key, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "key"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "key", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListKnowledgeEntries(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutKnowledgeEntry operation middleware
+func (siw *ServerInterfaceWrapper) PutKnowledgeEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutKnowledgeEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutKnowledgeEntry(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteKnowledgeEntry operation middleware
+func (siw *ServerInterfaceWrapper) DeleteKnowledgeEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteKnowledgeEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteKnowledgeEntry(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetKnowledgeEntry operation middleware
+func (siw *ServerInterfaceWrapper) GetKnowledgeEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetKnowledgeEntry(w, r, entryId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ApproveKnowledgeProposal operation middleware
+func (siw *ServerInterfaceWrapper) ApproveKnowledgeProposal(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApproveKnowledgeProposalParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApproveKnowledgeProposal(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PromoteKnowledgeEntry operation middleware
+func (siw *ServerInterfaceWrapper) PromoteKnowledgeEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PromoteKnowledgeEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PromoteKnowledgeEntry(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectKnowledgeProposal operation middleware
+func (siw *ServerInterfaceWrapper) RejectKnowledgeProposal(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RejectKnowledgeProposalParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectKnowledgeProposal(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListKnowledgeRevisions operation middleware
+func (siw *ServerInterfaceWrapper) ListKnowledgeRevisions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListKnowledgeRevisionsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListKnowledgeRevisions(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UndoKnowledgeEntry operation middleware
+func (siw *ServerInterfaceWrapper) UndoKnowledgeEntry(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "entryId" -------------
+	var entryId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "entryId", chi.URLParam(r, "entryId"), &entryId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "entryId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UndoKnowledgeEntryParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UndoKnowledgeEntry(w, r, entryId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // McpGateway operation middleware
 func (siw *ServerInterfaceWrapper) McpGateway(w http.ResponseWriter, r *http.Request) {
 
@@ -67277,6 +71857,33 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/api/v1/memory/shared", wrapper.PutSharedMemory)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/knowledge", wrapper.ListKnowledgeEntries)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/knowledge", wrapper.PutKnowledgeEntry)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/knowledge/{entryId}", wrapper.DeleteKnowledgeEntry)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/knowledge/{entryId}", wrapper.GetKnowledgeEntry)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/knowledge/{entryId}/revisions", wrapper.ListKnowledgeRevisions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/knowledge/{entryId}/undo", wrapper.UndoKnowledgeEntry)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/knowledge/{entryId}/approve", wrapper.ApproveKnowledgeProposal)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/knowledge/{entryId}/reject", wrapper.RejectKnowledgeProposal)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/knowledge/{entryId}/promote", wrapper.PromoteKnowledgeEntry)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/blobs/uploads", wrapper.CreateBlobUpload)
@@ -84844,6 +89451,1937 @@ func (response CreateResponse503ApplicationProblemPlusJSONResponse) VisitCreateR
 	return err
 }
 
+type ListKnowledgeEntriesRequestObject struct {
+	Params ListKnowledgeEntriesParams
+}
+
+type ListKnowledgeEntriesResponseObject interface {
+	VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error
+}
+
+type ListKnowledgeEntries200ResponseHeaders struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnowledgeEntries200JSONResponse struct {
+	Body    KnowledgeEntryList
+	Headers ListKnowledgeEntries200ResponseHeaders
+}
+
+func (response ListKnowledgeEntries200JSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries400ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries401ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries403ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries404ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries409ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries422ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries429ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries500ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeEntries503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeEntries503ApplicationProblemPlusJSONResponse) VisitListKnowledgeEntriesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntryRequestObject struct {
+	Params PutKnowledgeEntryParams
+	Body   *PutKnowledgeEntryJSONRequestBody
+}
+
+type PutKnowledgeEntryResponseObject interface {
+	VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error
+}
+
+type PutKnowledgeEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutKnowledgeEntry200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers PutKnowledgeEntry200ResponseHeaders
+}
+
+func (response PutKnowledgeEntry200JSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry400ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry401ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry403ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry404ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry409ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry422ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry429ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry500ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutKnowledgeEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutKnowledgeEntry503ApplicationProblemPlusJSONResponse) VisitPutKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntryRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  DeleteKnowledgeEntryParams
+}
+
+type DeleteKnowledgeEntryResponseObject interface {
+	VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error
+}
+
+type DeleteKnowledgeEntry204ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DeleteKnowledgeEntry204Response struct {
+	Headers DeleteKnowledgeEntry204ResponseHeaders
+}
+
+func (response DeleteKnowledgeEntry204Response) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteKnowledgeEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry400ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry401ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry403ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry404ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry409ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry422ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry429ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry500ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteKnowledgeEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteKnowledgeEntry503ApplicationProblemPlusJSONResponse) VisitDeleteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntryRequestObject struct {
+	EntryId string `json:"entryId"`
+}
+
+type GetKnowledgeEntryResponseObject interface {
+	VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error
+}
+
+type GetKnowledgeEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetKnowledgeEntry200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers GetKnowledgeEntry200ResponseHeaders
+}
+
+func (response GetKnowledgeEntry200JSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry400ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry401ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry403ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry404ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry409ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry422ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry429ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry500ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetKnowledgeEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetKnowledgeEntry503ApplicationProblemPlusJSONResponse) VisitGetKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposalRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  ApproveKnowledgeProposalParams
+	Body    *ApproveKnowledgeProposalJSONRequestBody
+}
+
+type ApproveKnowledgeProposalResponseObject interface {
+	VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error
+}
+
+type ApproveKnowledgeProposal200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ApproveKnowledgeProposal200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers ApproveKnowledgeProposal200ResponseHeaders
+}
+
+func (response ApproveKnowledgeProposal200JSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal400ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal401ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal403ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal404ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal409ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal422ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal429ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal500ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApproveKnowledgeProposal503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveKnowledgeProposal503ApplicationProblemPlusJSONResponse) VisitApproveKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntryRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  PromoteKnowledgeEntryParams
+	Body    *PromoteKnowledgeEntryJSONRequestBody
+}
+
+type PromoteKnowledgeEntryResponseObject interface {
+	VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error
+}
+
+type PromoteKnowledgeEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PromoteKnowledgeEntry200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers PromoteKnowledgeEntry200ResponseHeaders
+}
+
+func (response PromoteKnowledgeEntry200JSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry400ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry401ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry403ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry404ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry409ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry422ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry429ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry500ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PromoteKnowledgeEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PromoteKnowledgeEntry503ApplicationProblemPlusJSONResponse) VisitPromoteKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposalRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  RejectKnowledgeProposalParams
+	Body    *RejectKnowledgeProposalJSONRequestBody
+}
+
+type RejectKnowledgeProposalResponseObject interface {
+	VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error
+}
+
+type RejectKnowledgeProposal200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RejectKnowledgeProposal200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers RejectKnowledgeProposal200ResponseHeaders
+}
+
+func (response RejectKnowledgeProposal200JSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal400ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal401ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal403ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal404ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal409ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal422ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal429ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal500ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RejectKnowledgeProposal503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response RejectKnowledgeProposal503ApplicationProblemPlusJSONResponse) VisitRejectKnowledgeProposalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisionsRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  ListKnowledgeRevisionsParams
+}
+
+type ListKnowledgeRevisionsResponseObject interface {
+	VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error
+}
+
+type ListKnowledgeRevisions200ResponseHeaders struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnowledgeRevisions200JSONResponse struct {
+	Body    KnowledgeRevisionList
+	Headers ListKnowledgeRevisions200ResponseHeaders
+}
+
+func (response ListKnowledgeRevisions200JSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions400ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions401ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions403ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions404ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions409ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions422ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions429ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions500ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnowledgeRevisions503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnowledgeRevisions503ApplicationProblemPlusJSONResponse) VisitListKnowledgeRevisionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntryRequestObject struct {
+	EntryId string `json:"entryId"`
+	Params  UndoKnowledgeEntryParams
+	Body    *UndoKnowledgeEntryJSONRequestBody
+}
+
+type UndoKnowledgeEntryResponseObject interface {
+	VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error
+}
+
+type UndoKnowledgeEntry200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UndoKnowledgeEntry200JSONResponse struct {
+	Body    KnowledgeEntry
+	Headers UndoKnowledgeEntry200ResponseHeaders
+}
+
+func (response UndoKnowledgeEntry200JSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry400ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry401ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry403ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry404ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry409ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry422ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry429ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry500ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UndoKnowledgeEntry503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response UndoKnowledgeEntry503ApplicationProblemPlusJSONResponse) VisitUndoKnowledgeEntryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type McpGatewayRequestObject struct {
 	Params McpGatewayParams
 	Body   *McpGatewayJSONRequestBody
@@ -99219,6 +105757,33 @@ type StrictServerInterface interface {
 	// CreateResponse Create response
 	// (POST /api/v1/inference/responses)
 	CreateResponse(ctx context.Context, request CreateResponseRequestObject) (CreateResponseResponseObject, error)
+	// ListKnowledgeEntries List layered knowledge entries
+	// (GET /api/v1/knowledge)
+	ListKnowledgeEntries(ctx context.Context, request ListKnowledgeEntriesRequestObject) (ListKnowledgeEntriesResponseObject, error)
+	// PutKnowledgeEntry Create or update a layered knowledge entry
+	// (PUT /api/v1/knowledge)
+	PutKnowledgeEntry(ctx context.Context, request PutKnowledgeEntryRequestObject) (PutKnowledgeEntryResponseObject, error)
+	// DeleteKnowledgeEntry Delete a knowledge entry
+	// (DELETE /api/v1/knowledge/{entryId})
+	DeleteKnowledgeEntry(ctx context.Context, request DeleteKnowledgeEntryRequestObject) (DeleteKnowledgeEntryResponseObject, error)
+	// GetKnowledgeEntry Get a knowledge entry
+	// (GET /api/v1/knowledge/{entryId})
+	GetKnowledgeEntry(ctx context.Context, request GetKnowledgeEntryRequestObject) (GetKnowledgeEntryResponseObject, error)
+	// ApproveKnowledgeProposal Approve a proposed knowledge entry
+	// (POST /api/v1/knowledge/{entryId}/approve)
+	ApproveKnowledgeProposal(ctx context.Context, request ApproveKnowledgeProposalRequestObject) (ApproveKnowledgeProposalResponseObject, error)
+	// PromoteKnowledgeEntry Promote a knowledge entry to a higher layer
+	// (POST /api/v1/knowledge/{entryId}/promote)
+	PromoteKnowledgeEntry(ctx context.Context, request PromoteKnowledgeEntryRequestObject) (PromoteKnowledgeEntryResponseObject, error)
+	// RejectKnowledgeProposal Reject a proposed knowledge entry
+	// (POST /api/v1/knowledge/{entryId}/reject)
+	RejectKnowledgeProposal(ctx context.Context, request RejectKnowledgeProposalRequestObject) (RejectKnowledgeProposalResponseObject, error)
+	// ListKnowledgeRevisions List revision history for a knowledge entry
+	// (GET /api/v1/knowledge/{entryId}/revisions)
+	ListKnowledgeRevisions(ctx context.Context, request ListKnowledgeRevisionsRequestObject) (ListKnowledgeRevisionsResponseObject, error)
+	// UndoKnowledgeEntry Roll back a knowledge entry to a prior revision
+	// (POST /api/v1/knowledge/{entryId}/undo)
+	UndoKnowledgeEntry(ctx context.Context, request UndoKnowledgeEntryRequestObject) (UndoKnowledgeEntryResponseObject, error)
 	// McpGateway Mcp gateway
 	// (POST /api/v1/mcp/gateway)
 	McpGateway(ctx context.Context, request McpGatewayRequestObject) (McpGatewayResponseObject, error)
@@ -102212,6 +108777,284 @@ func (sh *strictHandler) CreateResponse(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+// ListKnowledgeEntries operation middleware
+func (sh *strictHandler) ListKnowledgeEntries(w http.ResponseWriter, r *http.Request, params ListKnowledgeEntriesParams) {
+	var request ListKnowledgeEntriesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListKnowledgeEntries(ctx, request.(ListKnowledgeEntriesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListKnowledgeEntries")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListKnowledgeEntriesResponseObject); ok {
+		if err := validResponse.VisitListKnowledgeEntriesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutKnowledgeEntry operation middleware
+func (sh *strictHandler) PutKnowledgeEntry(w http.ResponseWriter, r *http.Request, params PutKnowledgeEntryParams) {
+	var request PutKnowledgeEntryRequestObject
+
+	request.Params = params
+
+	var body PutKnowledgeEntryJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutKnowledgeEntry(ctx, request.(PutKnowledgeEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutKnowledgeEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutKnowledgeEntryResponseObject); ok {
+		if err := validResponse.VisitPutKnowledgeEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteKnowledgeEntry operation middleware
+func (sh *strictHandler) DeleteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params DeleteKnowledgeEntryParams) {
+	var request DeleteKnowledgeEntryRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteKnowledgeEntry(ctx, request.(DeleteKnowledgeEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteKnowledgeEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteKnowledgeEntryResponseObject); ok {
+		if err := validResponse.VisitDeleteKnowledgeEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetKnowledgeEntry operation middleware
+func (sh *strictHandler) GetKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string) {
+	var request GetKnowledgeEntryRequestObject
+
+	request.EntryId = entryId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetKnowledgeEntry(ctx, request.(GetKnowledgeEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetKnowledgeEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetKnowledgeEntryResponseObject); ok {
+		if err := validResponse.VisitGetKnowledgeEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApproveKnowledgeProposal operation middleware
+func (sh *strictHandler) ApproveKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params ApproveKnowledgeProposalParams) {
+	var request ApproveKnowledgeProposalRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	var body ApproveKnowledgeProposalJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ApproveKnowledgeProposal(ctx, request.(ApproveKnowledgeProposalRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApproveKnowledgeProposal")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApproveKnowledgeProposalResponseObject); ok {
+		if err := validResponse.VisitApproveKnowledgeProposalResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PromoteKnowledgeEntry operation middleware
+func (sh *strictHandler) PromoteKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params PromoteKnowledgeEntryParams) {
+	var request PromoteKnowledgeEntryRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	var body PromoteKnowledgeEntryJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PromoteKnowledgeEntry(ctx, request.(PromoteKnowledgeEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PromoteKnowledgeEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PromoteKnowledgeEntryResponseObject); ok {
+		if err := validResponse.VisitPromoteKnowledgeEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RejectKnowledgeProposal operation middleware
+func (sh *strictHandler) RejectKnowledgeProposal(w http.ResponseWriter, r *http.Request, entryId string, params RejectKnowledgeProposalParams) {
+	var request RejectKnowledgeProposalRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	var body RejectKnowledgeProposalJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RejectKnowledgeProposal(ctx, request.(RejectKnowledgeProposalRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RejectKnowledgeProposal")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RejectKnowledgeProposalResponseObject); ok {
+		if err := validResponse.VisitRejectKnowledgeProposalResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListKnowledgeRevisions operation middleware
+func (sh *strictHandler) ListKnowledgeRevisions(w http.ResponseWriter, r *http.Request, entryId string, params ListKnowledgeRevisionsParams) {
+	var request ListKnowledgeRevisionsRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListKnowledgeRevisions(ctx, request.(ListKnowledgeRevisionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListKnowledgeRevisions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListKnowledgeRevisionsResponseObject); ok {
+		if err := validResponse.VisitListKnowledgeRevisionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UndoKnowledgeEntry operation middleware
+func (sh *strictHandler) UndoKnowledgeEntry(w http.ResponseWriter, r *http.Request, entryId string, params UndoKnowledgeEntryParams) {
+	var request UndoKnowledgeEntryRequestObject
+
+	request.EntryId = entryId
+	request.Params = params
+
+	var body UndoKnowledgeEntryJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UndoKnowledgeEntry(ctx, request.(UndoKnowledgeEntryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UndoKnowledgeEntry")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UndoKnowledgeEntryResponseObject); ok {
+		if err := validResponse.VisitUndoKnowledgeEntryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // McpGateway operation middleware
 func (sh *strictHandler) McpGateway(w http.ResponseWriter, r *http.Request, params McpGatewayParams) {
 	var request McpGatewayRequestObject
@@ -104428,262 +111271,318 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"/f8PAAD//w==",
+	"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",
+	"//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

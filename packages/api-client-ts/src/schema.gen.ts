@@ -1857,6 +1857,203 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List layered knowledge entries
+         * @description Returns a cursor-paginated list of layered self-learning knowledge entries
+         *     (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+         *     authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+         *     F13, `D-043`, `CAP-KNOWLEDGE-API`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+         *     - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+         */
+        get: operations["listKnowledgeEntries"];
+        /**
+         * Create or update a layered knowledge entry
+         * @description Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+         *     across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+         *     optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+         *     - Writes targeting `global_knowledge` additionally require Casbin
+         *       `knowledge:admin` (`member` callers receive `403 forbidden`).
+         *     - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+         *     - Secrets are scrubbed before persistence, revision journaling, and event emission.
+         */
+        put: operations["putKnowledgeEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a knowledge entry
+         * @description Returns a single tenant-scoped knowledge entry by ULID.
+         *     Cross-tenant or unknown `entryId` requests return `404 not_found` without
+         *     leaking existence.
+         */
+        get: operations["getKnowledgeEntry"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a knowledge entry
+         * @description Deletes a tenant-scoped knowledge entry and its revision rows, records an
+         *     audit entry first, and emits `knowledge.updated`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+         *     - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+         */
+        delete: operations["deleteKnowledgeEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List revision history for a knowledge entry
+         * @description Returns cursor-paginated append-only revision rows (`before`, `after`,
+         *     `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+         *     descending revision (`rev DESC`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+         *     - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+         */
+        get: operations["listKnowledgeRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll back a knowledge entry to a prior revision
+         * @description Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+         *     archiving a rev-1 creation when requested), appends a new compensating
+         *     revision row, and emits `knowledge.updated`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+         *     - Rolling back a `global_knowledge` entry additionally requires Casbin
+         *       `knowledge:admin` (`member` callers receive `403 forbidden`).
+         */
+        post: operations["undoKnowledgeEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a proposed knowledge entry
+         * @description Transitions a `proposed` knowledge entry to `active` under optimistic
+         *     concurrency (`expected_rev`), writes a hash-chained audit row first,
+         *     records `approved_by`, appends a revision row, and emits
+         *     `knowledge.approved`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+         *     - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+         */
+        post: operations["approveKnowledgeProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject a proposed knowledge entry
+         * @description Transitions a `proposed` knowledge entry to `rejected` under optimistic
+         *     concurrency (`expected_rev`), writes a hash-chained audit row first,
+         *     records the scrubbed rejection reason in `knowledge_revisions`, and emits
+         *     `knowledge.updated`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+         *     - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+         */
+        post: operations["rejectKnowledgeProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/knowledge/{entryId}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote a knowledge entry to a higher layer
+         * @description Promotes an active or proposed knowledge entry from `agent_knowledge` or
+         *     `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+         *     where promoted entries enter `proposed` status awaiting review), records a
+         *     hash-chained audit row first, appends a revision row, and emits
+         *     `knowledge.proposed` or `knowledge.updated`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+         */
+        post: operations["promoteKnowledgeEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/blobs/uploads": {
         parameters: {
             query?: never;
@@ -2754,6 +2951,126 @@ export interface components {
              * @description UTC RFC 3339 timestamp when this revision was recorded.
              */
             created_at: string;
+        };
+        /**
+         * @description Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+         * @enum {string}
+         */
+        KnowledgeLayer: "agent_knowledge" | "task_knowledge" | "global_knowledge";
+        /**
+         * @description Lifecycle and proposal approval status of a knowledge entry.
+         * @enum {string}
+         */
+        KnowledgeStatus: "active" | "proposed" | "rejected" | "archived";
+        /** @description Projection of table `knowledge_entries` (secret and tenant columns never returned). */
+        KnowledgeEntry: {
+            /** @description Canonical ULID identifying this knowledge entry. */
+            id: string;
+            layer: components["schemas"]["KnowledgeLayer"];
+            /** @description Layer scope identifier (bot ULID, task/routine/skill key, or account ULID). */
+            scope_id: string;
+            /** @description Logical slash-separated knowledge entry key unique within `(account, layer, scope_id)`. */
+            key: string;
+            /** @description Human-readable secret-scrubbed title. */
+            title: string;
+            /** @description Secret-scrubbed Markdown or text body of the knowledge entry. */
+            content: string;
+            status: components["schemas"]["KnowledgeStatus"];
+            /**
+             * Format: int64
+             * @description Monotonic optimistic-concurrency revision counter.
+             */
+            rev: number;
+            /** @description Optional originating run ULID. */
+            source_run_id?: string;
+            /** @description Optional originating bot ULID. */
+            source_bot_id?: string;
+            /** @description Canonical actor label that produced the latest revision. */
+            updated_by: string;
+            /** @description Optional ULID of the org admin/owner who approved the entry. */
+            approved_by?: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp of the latest revision.
+             */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when the entry was created.
+             */
+            created_at: string;
+        };
+        KnowledgeEntryList: {
+            items: components["schemas"]["KnowledgeEntry"][];
+            next_cursor?: string;
+        };
+        /** @description Projection of table `knowledge_revisions` (secret and tenant columns never returned). */
+        KnowledgeRevision: {
+            /** @description Canonical ULID identifying this append-only revision row. */
+            id: string;
+            /** @description Parent knowledge entry ULID. */
+            entry_id: string;
+            layer: components["schemas"]["KnowledgeLayer"];
+            scope_id: string;
+            key: string;
+            /** Format: int64 */
+            rev: number;
+            /** @description Secret-scrubbed content before the revision (omitted on initial creation). */
+            before?: string;
+            /** @description Secret-scrubbed content after the revision. */
+            after: string;
+            /** @description Secret-scrubbed change summary or rationale. */
+            summary: string;
+            run_id?: string;
+            actor: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        KnowledgeRevisionList: {
+            items: components["schemas"]["KnowledgeRevision"][];
+            next_cursor?: string;
+        };
+        /** @description Request body to create (`base_rev: 0`) or update (`base_rev: N`) a layered knowledge entry. */
+        PutKnowledgeEntryRequest: {
+            /** @description Optional existing entry ULID to update (or explicit ULID on creation). */
+            entry_id?: string;
+            layer: components["schemas"]["KnowledgeLayer"];
+            /** @description Layer scope identifier (optional for `global_knowledge`, which defaults to the caller's account ULID). */
+            scope_id?: string;
+            key: string;
+            title?: string;
+            content: string;
+            summary?: string;
+            /** Format: int64 */
+            base_rev: number;
+            status?: components["schemas"]["KnowledgeStatus"];
+            run_id?: string;
+            bot_id?: string;
+        };
+        /** @description Request body to roll back a knowledge entry to `target_rev` or undo a specific `revision_id`. */
+        UndoKnowledgeEntryRequest: {
+            /** Format: int64 */
+            target_rev?: number;
+            revision_id?: string;
+            /** Format: int64 */
+            expected_rev?: number;
+            archive_on_rev1?: boolean;
+        };
+        /** @description Request body to approve a proposed knowledge entry under optimistic concurrency. */
+        ApproveKnowledgeProposalRequest: {
+            /** Format: int64 */
+            expected_rev: number;
+        };
+        /** @description Request body to reject a proposed knowledge entry under optimistic concurrency. */
+        RejectKnowledgeProposalRequest: {
+            /** Format: int64 */
+            expected_rev: number;
+            reason?: string;
+        };
+        /** @description Request body to promote a knowledge entry into a higher layer (defaults to `global_knowledge`). */
+        PromoteKnowledgeEntryRequest: {
+            target_layer?: components["schemas"]["KnowledgeLayer"];
+            target_scope_id?: string;
         };
         /** @description Projection of table `blobs` (secret and tenant columns never returned). */
         Blob: {
@@ -8308,6 +8625,577 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["MemoryFile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listKnowledgeEntries: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional knowledge layer filter (`agent_knowledge`, `task_knowledge`, or `global_knowledge`). */
+                layer?: components["schemas"]["KnowledgeLayer"];
+                /** @description Optional layer scope identifier (bot ULID for `agent_knowledge`, routine/skill/task key for `task_knowledge`, account ULID for `global_knowledge`). */
+                scope_id?: string;
+                /** @description Optional lifecycle status filter (`active`, `proposed`, `rejected`, or `archived`). */
+                status?: components["schemas"]["KnowledgeStatus"];
+                /** @description Optional exact logical key filter within the selected layer/scope. */
+                key?: string;
+                /** @description Optional case-insensitive search substring matched against title, key, and content. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J000000000000000000KN001",
+                     *           "layer": "global_knowledge",
+                     *           "scope_id": "01J0000000000000000000ACME",
+                     *           "key": "brand/reporting-rules",
+                     *           "title": "Acme Brand and Reporting Rules",
+                     *           "content": "Always open weekly reports with key metrics and risks.",
+                     *           "status": "active",
+                     *           "rev": 2,
+                     *           "updated_by": "person:01J00000000000000000000001",
+                     *           "approved_by": "01J00000000000000000000001",
+                     *           "updated_at": "2026-12-10T12:00:00Z",
+                     *           "created_at": "2026-12-09T09:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntryList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putKnowledgeEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "layer": "agent_knowledge",
+                 *       "scope_id": "01J000000000000000000AT1A5",
+                 *       "key": "reporting/preferences",
+                 *       "title": "Atlas Reporting Preferences",
+                 *       "content": "Prefer concise bullet points grouped by owner.",
+                 *       "summary": "Set default Atlas summary style",
+                 *       "base_rev": 0
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutKnowledgeEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN002",
+                     *       "layer": "agent_knowledge",
+                     *       "scope_id": "01J000000000000000000AT1A5",
+                     *       "key": "reporting/preferences",
+                     *       "title": "Atlas Reporting Preferences",
+                     *       "content": "Prefer concise bullet points grouped by owner.",
+                     *       "status": "active",
+                     *       "rev": 1,
+                     *       "updated_by": "person:01J00000000000000000000001",
+                     *       "updated_at": "2026-12-10T12:00:00Z",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getKnowledgeEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the knowledge entry within the caller's tenant account.
+                 * @example 01J000000000000000000KN001
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN001",
+                     *       "layer": "global_knowledge",
+                     *       "scope_id": "01J0000000000000000000ACME",
+                     *       "key": "brand/reporting-rules",
+                     *       "title": "Acme Brand and Reporting Rules",
+                     *       "content": "Always open weekly reports with key metrics and risks.",
+                     *       "status": "active",
+                     *       "rev": 2,
+                     *       "updated_by": "person:01J00000000000000000000001",
+                     *       "approved_by": "01J00000000000000000000001",
+                     *       "updated_at": "2026-12-10T12:00:00Z",
+                     *       "created_at": "2026-12-09T09:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteKnowledgeEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the knowledge entry to delete.
+                 * @example 01J000000000000000000KN001
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listKnowledgeRevisions: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the knowledge entry within the caller's tenant account.
+                 * @example 01J000000000000000000KN001
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J000000000000000000KR002",
+                     *           "entry_id": "01J000000000000000000KN001",
+                     *           "layer": "global_knowledge",
+                     *           "scope_id": "01J0000000000000000000ACME",
+                     *           "key": "brand/reporting-rules",
+                     *           "rev": 2,
+                     *           "before": "Always open weekly reports with key metrics.",
+                     *           "after": "Always open weekly reports with key metrics and risks.",
+                     *           "summary": "Added risk section requirement",
+                     *           "actor": "person:01J00000000000000000000001",
+                     *           "created_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeRevisionList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    undoKnowledgeEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the knowledge entry to roll back.
+                 * @example 01J000000000000000000KN002
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "target_rev": 1,
+                 *       "expected_rev": 2
+                 *     }
+                 */
+                "application/json": components["schemas"]["UndoKnowledgeEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN002",
+                     *       "layer": "agent_knowledge",
+                     *       "scope_id": "01J000000000000000000AT1A5",
+                     *       "key": "reporting/preferences",
+                     *       "title": "Atlas Reporting Preferences",
+                     *       "content": "Prefer concise bullet points grouped by owner.",
+                     *       "status": "active",
+                     *       "rev": 3,
+                     *       "updated_by": "person:01J00000000000000000000001",
+                     *       "updated_at": "2026-12-10T12:10:00Z",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    approveKnowledgeProposal: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the proposed knowledge entry to approve.
+                 * @example 01J000000000000000000KN004
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expected_rev": 1
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApproveKnowledgeProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN004",
+                     *       "layer": "global_knowledge",
+                     *       "scope_id": "01J0000000000000000000ACME",
+                     *       "key": "ops/escalation-rubric",
+                     *       "title": "Acme Escalation Rubric",
+                     *       "content": "Escalate P1 customer outages to",
+                     *       "status": "active",
+                     *       "rev": 2,
+                     *       "updated_by": "01J00000000000000000000002",
+                     *       "approved_by": "01J00000000000000000000002",
+                     *       "updated_at": "2026-12-10T12:15:00Z",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    rejectKnowledgeProposal: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the proposed knowledge entry to reject.
+                 * @example 01J000000000000000000KN004
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expected_rev": 1,
+                 *       "reason": "Needs security review before applying org-wide."
+                 *     }
+                 */
+                "application/json": components["schemas"]["RejectKnowledgeProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN004",
+                     *       "layer": "global_knowledge",
+                     *       "scope_id": "01J0000000000000000000ACME",
+                     *       "key": "ops/escalation-rubric",
+                     *       "title": "Acme Escalation Rubric",
+                     *       "content": "Escalate P1 customer outages to",
+                     *       "status": "rejected",
+                     *       "rev": 2,
+                     *       "updated_by": "01J00000000000000000000002",
+                     *       "updated_at": "2026-12-10T12:15:00Z",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    promoteKnowledgeEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the source knowledge entry to promote.
+                 * @example 01J000000000000000000KN003
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "target_layer": "global_knowledge"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PromoteKnowledgeEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped knowledge responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J000000000000000000KN006",
+                     *       "layer": "global_knowledge",
+                     *       "scope_id": "01J0000000000000000000ACME",
+                     *       "key": "morning-brief/lessons",
+                     *       "title": "Morning Brief Lessons",
+                     *       "content": "Lead with blocked deploys before calendar highlights.",
+                     *       "status": "proposed",
+                     *       "rev": 1,
+                     *       "updated_by": "person:01J00000000000000000000001",
+                     *       "updated_at": "2026-12-10T12:20:00Z",
+                     *       "created_at": "2026-12-10T12:20:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnowledgeEntry"];
                 };
             };
             400: components["responses"]["BadRequest"];

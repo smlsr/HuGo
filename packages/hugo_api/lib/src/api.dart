@@ -25,6 +25,7 @@ import 'package:hugo_api/src/api/events_api.dart';
 import 'package:hugo_api/src/api/health_api.dart';
 import 'package:hugo_api/src/api/hooks_api.dart';
 import 'package:hugo_api/src/api/inference_api.dart';
+import 'package:hugo_api/src/api/knowledge_api.dart';
 import 'package:hugo_api/src/api/mcp_api.dart';
 import 'package:hugo_api/src/api/mcpgateway_api.dart';
 import 'package:hugo_api/src/api/me_api.dart';
@@ -240,6 +241,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   InferenceApi getInferenceApi() {
     return InferenceApi(dio);
+  }
+
+  /// Get KnowledgeApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  KnowledgeApi getKnowledgeApi() {
+    return KnowledgeApi(dio);
   }
 
   /// Get McpApi instance, base route and serializer can be overridden by a given but be careful,

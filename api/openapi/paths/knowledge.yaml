@@ -1,0 +1,803 @@
+/api/v1/knowledge:
+  get:
+    operationId: listKnowledgeEntries
+    tags:
+    - knowledge
+    summary: List layered knowledge entries
+    description: |
+      Returns a cursor-paginated list of layered self-learning knowledge entries
+      (`agent_knowledge`, `task_knowledge`, `global_knowledge`) scoped to the
+      authenticated caller's active tenant account (`docs/spec/DOMAIN-FLOWS.md`
+      F13, `D-043`, `CAP-KNOWLEDGE-API`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+      - Filterable by `layer`, `scope_id`, `status`, `key`, and full-text query `q`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: layer
+      in: query
+      required: false
+      description: Optional knowledge layer filter (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeLayer'
+    - name: scope_id
+      in: query
+      required: false
+      description: Optional layer scope identifier (bot ULID for `agent_knowledge`, routine/skill/task key for `task_knowledge`, account ULID for `global_knowledge`).
+      schema:
+        type: string
+        maxLength: 128
+    - name: status
+      in: query
+      required: false
+      description: Optional lifecycle status filter (`active`, `proposed`, `rejected`, or `archived`).
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeStatus'
+    - name: key
+      in: query
+      required: false
+      description: Optional exact logical key filter within the selected layer/scope.
+      schema:
+        type: string
+        maxLength: 256
+    - name: q
+      in: query
+      required: false
+      description: Optional case-insensitive search substring matched against title, key, and content.
+      schema:
+        type: string
+        maxLength: 256
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntryList'
+            example:
+              items:
+              - id: 01J000000000000000000KN001
+                layer: global_knowledge
+                scope_id: 01J0000000000000000000ACME
+                key: brand/reporting-rules
+                title: Acme Brand and Reporting Rules
+                content: Always open weekly reports with key metrics and risks.
+                status: active
+                rev: 2
+                updated_by: person:01J00000000000000000000001
+                approved_by: 01J00000000000000000000001
+                updated_at: '2026-12-10T12:00:00Z'
+                created_at: '2026-12-09T09:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  put:
+    operationId: putKnowledgeEntry
+    tags:
+    - knowledge
+    summary: Create or update a layered knowledge entry
+    description: |
+      Creates (`base_rev: 0`) or updates (`base_rev: N`) a knowledge entry
+      across `agent_knowledge`, `task_knowledge`, or `global_knowledge` under
+      optimistic revision concurrency (`docs/spec/DOMAIN-FLOWS.md` F13, `D-043`).
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+      - Writes targeting `global_knowledge` additionally require Casbin
+        `knowledge:admin` (`member` callers receive `403 forbidden`).
+      - Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+      - Secrets are scrubbed before persistence, revision journaling, and event emission.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutKnowledgeEntryRequest'
+          example:
+            layer: agent_knowledge
+            scope_id: 01J000000000000000000AT1A5
+            key: reporting/preferences
+            title: Atlas Reporting Preferences
+            content: Prefer concise bullet points grouped by owner.
+            summary: Set default Atlas summary style
+            base_rev: 0
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN002
+              layer: agent_knowledge
+              scope_id: 01J000000000000000000AT1A5
+              key: reporting/preferences
+              title: Atlas Reporting Preferences
+              content: Prefer concise bullet points grouped by owner.
+              status: active
+              rev: 1
+              updated_by: person:01J00000000000000000000001
+              updated_at: '2026-12-10T12:00:00Z'
+              created_at: '2026-12-10T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}:
+  get:
+    operationId: getKnowledgeEntry
+    tags:
+    - knowledge
+    summary: Get a knowledge entry
+    description: |
+      Returns a single tenant-scoped knowledge entry by ULID.
+      Cross-tenant or unknown `entryId` requests return `404 not_found` without
+      leaking existence.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: read
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the knowledge entry within the caller's tenant account.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN001
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN001
+              layer: global_knowledge
+              scope_id: 01J0000000000000000000ACME
+              key: brand/reporting-rules
+              title: Acme Brand and Reporting Rules
+              content: Always open weekly reports with key metrics and risks.
+              status: active
+              rev: 2
+              updated_by: person:01J00000000000000000000001
+              approved_by: 01J00000000000000000000001
+              updated_at: '2026-12-10T12:00:00Z'
+              created_at: '2026-12-09T09:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: deleteKnowledgeEntry
+    tags:
+    - knowledge
+    summary: Delete a knowledge entry
+    description: |
+      Deletes a tenant-scoped knowledge entry and its revision rows, records an
+      audit entry first, and emits `knowledge.updated`.
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+      - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: admin
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the knowledge entry to delete.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN001
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}/revisions:
+  get:
+    operationId: listKnowledgeRevisions
+    tags:
+    - knowledge
+    summary: List revision history for a knowledge entry
+    description: |
+      Returns cursor-paginated append-only revision rows (`before`, `after`,
+      `summary`, `run_id`, `actor`, `created_at`) for `entryId` ordered by
+      descending revision (`rev DESC`).
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: read}`).
+      - Cross-tenant or unknown `entryId` requests return `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: read
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the knowledge entry within the caller's tenant account.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN001
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeRevisionList'
+            example:
+              items:
+              - id: 01J000000000000000000KR002
+                entry_id: 01J000000000000000000KN001
+                layer: global_knowledge
+                scope_id: 01J0000000000000000000ACME
+                key: brand/reporting-rules
+                rev: 2
+                before: Always open weekly reports with key metrics.
+                after: Always open weekly reports with key metrics and risks.
+                summary: Added risk section requirement
+                actor: person:01J00000000000000000000001
+                created_at: '2026-12-10T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}/undo:
+  post:
+    operationId: undoKnowledgeEntry
+    tags:
+    - knowledge
+    summary: Roll back a knowledge entry to a prior revision
+    description: |
+      Restores a knowledge entry to `target_rev` (or undoes `revision_id`,
+      archiving a rev-1 creation when requested), appends a new compensating
+      revision row, and emits `knowledge.updated`.
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: write}`).
+      - Rolling back a `global_knowledge` entry additionally requires Casbin
+        `knowledge:admin` (`member` callers receive `403 forbidden`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: write
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the knowledge entry to roll back.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN002
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UndoKnowledgeEntryRequest'
+          example:
+            target_rev: 1
+            expected_rev: 2
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN002
+              layer: agent_knowledge
+              scope_id: 01J000000000000000000AT1A5
+              key: reporting/preferences
+              title: Atlas Reporting Preferences
+              content: Prefer concise bullet points grouped by owner.
+              status: active
+              rev: 3
+              updated_by: person:01J00000000000000000000001
+              updated_at: '2026-12-10T12:10:00Z'
+              created_at: '2026-12-10T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}/approve:
+  post:
+    operationId: approveKnowledgeProposal
+    tags:
+    - knowledge
+    summary: Approve a proposed knowledge entry
+    description: |
+      Transitions a `proposed` knowledge entry to `active` under optimistic
+      concurrency (`expected_rev`), writes a hash-chained audit row first,
+      records `approved_by`, appends a revision row, and emits
+      `knowledge.approved`.
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+      - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: admin
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the proposed knowledge entry to approve.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN004
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ApproveKnowledgeProposalRequest'
+          example:
+            expected_rev: 1
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN004
+              layer: global_knowledge
+              scope_id: 01J0000000000000000000ACME
+              key: ops/escalation-rubric
+              title: Acme Escalation Rubric
+              content: Escalate P1 customer outages to #ops within 15 minutes.
+              status: active
+              rev: 2
+              updated_by: 01J00000000000000000000002
+              approved_by: 01J00000000000000000000002
+              updated_at: '2026-12-10T12:15:00Z'
+              created_at: '2026-12-10T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}/reject:
+  post:
+    operationId: rejectKnowledgeProposal
+    tags:
+    - knowledge
+    summary: Reject a proposed knowledge entry
+    description: |
+      Transitions a `proposed` knowledge entry to `rejected` under optimistic
+      concurrency (`expected_rev`), writes a hash-chained audit row first,
+      records the scrubbed rejection reason in `knowledge_revisions`, and emits
+      `knowledge.updated`.
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+      - Non-`proposed` entries or stale `expected_rev` return `409 conflict`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: admin
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the proposed knowledge entry to reject.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN004
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/RejectKnowledgeProposalRequest'
+          example:
+            expected_rev: 1
+            reason: Needs security review before applying org-wide.
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN004
+              layer: global_knowledge
+              scope_id: 01J0000000000000000000ACME
+              key: ops/escalation-rubric
+              title: Acme Escalation Rubric
+              content: Escalate P1 customer outages to #ops within 15 minutes.
+              status: rejected
+              rev: 2
+              updated_by: 01J00000000000000000000002
+              updated_at: '2026-12-10T12:15:00Z'
+              created_at: '2026-12-10T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/knowledge/{entryId}/promote:
+  post:
+    operationId: promoteKnowledgeEntry
+    tags:
+    - knowledge
+    summary: Promote a knowledge entry to a higher layer
+    description: |
+      Promotes an active or proposed knowledge entry from `agent_knowledge` or
+      `task_knowledge` into `target_layer` (defaults to `global_knowledge`,
+      where promoted entries enter `proposed` status awaiting review), records a
+      hash-chained audit row first, appends a revision row, and emits
+      `knowledge.proposed` or `knowledge.updated`.
+
+      - Enforced by Casbin (`x-authz: {obj: knowledge, act: admin}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-KNOWLEDGE-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: admin
+    parameters:
+    - name: entryId
+      in: path
+      required: true
+      description: ULID of the source knowledge entry to promote.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+      example: 01J000000000000000000KN003
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PromoteKnowledgeEntryRequest'
+          example:
+            target_layer: global_knowledge
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped knowledge responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/KnowledgeEntry'
+            example:
+              id: 01J000000000000000000KN006
+              layer: global_knowledge
+              scope_id: 01J0000000000000000000ACME
+              key: morning-brief/lessons
+              title: Morning Brief Lessons
+              content: Lead with blocked deploys before calendar highlights.
+              status: proposed
+              rev: 1
+              updated_by: person:01J00000000000000000000001
+              updated_at: '2026-12-10T12:20:00Z'
+              created_at: '2026-12-10T12:20:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

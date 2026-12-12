@@ -96,6 +96,12 @@ channels:
         $ref: '#/components/messages/UsageRecorded'
       FleetDrift:
         $ref: '#/components/messages/FleetDrift'
+      KnowledgeUpdated:
+        $ref: '#/components/messages/KnowledgeUpdated'
+      KnowledgeProposed:
+        $ref: '#/components/messages/KnowledgeProposed'
+      KnowledgeApproved:
+        $ref: '#/components/messages/KnowledgeApproved'
 
 operations:
   receiveEvents:
@@ -1195,6 +1201,155 @@ components:
           type: string
           format: date-time
 
+    KnowledgeUpdatedData:
+      type: object
+      description: Payload for knowledge.updated emitted by bot or cloud when an agent or user/admin creates, updates, rejects, rolls back, or deletes a knowledge entry (strictly metadata and scrubbed summary, zero secret material).
+      required:
+        - entry_id
+        - layer
+        - scope_id
+        - key
+        - rev
+        - status
+        - summary
+        - actor
+      properties:
+        entry_id:
+          type: string
+        layer:
+          type: string
+          enum:
+            - agent_knowledge
+            - task_knowledge
+            - global_knowledge
+        scope_id:
+          type: string
+        key:
+          type: string
+        rev:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - active
+            - proposed
+            - rejected
+            - archived
+        summary:
+          type: string
+        run_id:
+          type: string
+        bot_id:
+          type: string
+        revision_id:
+          type: string
+        actor:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+
+    KnowledgeProposedData:
+      type: object
+      description: Payload for knowledge.proposed emitted by bot or cloud when a learning proposal enters proposed status awaiting knowledge:admin approval (strictly metadata and scrubbed summary, zero secret material).
+      required:
+        - entry_id
+        - layer
+        - scope_id
+        - key
+        - rev
+        - status
+        - summary
+        - actor
+      properties:
+        entry_id:
+          type: string
+        layer:
+          type: string
+          enum:
+            - agent_knowledge
+            - task_knowledge
+            - global_knowledge
+        scope_id:
+          type: string
+        key:
+          type: string
+        rev:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - active
+            - proposed
+            - rejected
+            - archived
+        summary:
+          type: string
+        run_id:
+          type: string
+        bot_id:
+          type: string
+        revision_id:
+          type: string
+        actor:
+          type: string
+        proposed_at:
+          type: string
+          format: date-time
+
+    KnowledgeApprovedData:
+      type: object
+      description: Payload for knowledge.approved emitted by cloud when an admin/owner approves a proposed knowledge entry into active status (strictly metadata and scrubbed summary, zero secret material).
+      required:
+        - entry_id
+        - layer
+        - scope_id
+        - key
+        - rev
+        - status
+        - summary
+        - actor
+      properties:
+        entry_id:
+          type: string
+        layer:
+          type: string
+          enum:
+            - agent_knowledge
+            - task_knowledge
+            - global_knowledge
+        scope_id:
+          type: string
+        key:
+          type: string
+        rev:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+            - active
+            - proposed
+            - rejected
+            - archived
+        summary:
+          type: string
+        run_id:
+          type: string
+        bot_id:
+          type: string
+        revision_id:
+          type: string
+        actor:
+          type: string
+        approved_by:
+          type: string
+        approved_at:
+          type: string
+          format: date-time
+
   messages:
     MessageCreated:
       name: message.created
@@ -1964,3 +2119,79 @@ components:
               hugo-cloud-api: 0.1.0.24.abcdef123
               hugo-cloud-worker: 0.1.0.23.987654321
             detected_at: "2026-12-10T15:10:00Z"
+
+    KnowledgeUpdated:
+      name: knowledge.updated
+      title: Knowledge Updated
+      summary: Emitted by bot or cloud when a layered knowledge entry is created, updated, rejected, rolled back, or deleted.
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/KnowledgeUpdatedData'
+      examples:
+        - name: default
+          summary: Atlas agent knowledge entry updated
+          payload:
+            entry_id: 01J000000000000000000KN002
+            layer: agent_knowledge
+            scope_id: 01J000000000000000000AT1A5
+            key: reporting/preferences
+            rev: 2
+            status: active
+            summary: Updated weekly report format preference
+            run_id: 01J000000000000000000RN001
+            bot_id: 01J000000000000000000AT1A5
+            revision_id: 01J000000000000000000KR002
+            actor: person:01J00000000000000000000001
+            updated_at: "2026-12-10T15:12:00Z"
+
+    KnowledgeProposed:
+      name: knowledge.proposed
+      title: Knowledge Proposed
+      summary: Emitted by bot or cloud when a learning proposal enters proposed status awaiting admin approval.
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/KnowledgeProposedData'
+      examples:
+        - name: default
+          summary: Global knowledge entry proposed by Atlas
+          payload:
+            entry_id: 01J000000000000000000KN004
+            layer: global_knowledge
+            scope_id: 01J0000000000000000000ACME
+            key: ops/escalation-rubric
+            rev: 1
+            status: proposed
+            summary: Proposed org-wide escalation checklist from morning brief
+            run_id: 01J000000000000000000RN002
+            bot_id: 01J000000000000000000AT1A5
+            revision_id: 01J000000000000000000KR004
+            actor: bot:01J000000000000000000AT1A5
+            proposed_at: "2026-12-10T15:14:00Z"
+
+    KnowledgeApproved:
+      name: knowledge.approved
+      title: Knowledge Approved
+      summary: Emitted by cloud when an org admin or owner approves a proposed knowledge entry into active status.
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/KnowledgeApprovedData'
+      examples:
+        - name: default
+          summary: Admin approved global knowledge escalation rubric
+          payload:
+            entry_id: 01J000000000000000000KN004
+            layer: global_knowledge
+            scope_id: 01J0000000000000000000ACME
+            key: ops/escalation-rubric
+            rev: 2
+            status: active
+            summary: proposal approved
+            run_id: 01J000000000000000000RN002
+            bot_id: 01J000000000000000000AT1A5
+            revision_id: 01J000000000000000000KR005
+            actor: 01J00000000000000000000002
+            approved_by: 01J00000000000000000000002
+            approved_at: "2026-12-10T15:16:00Z"

@@ -277,6 +277,7 @@ type WriteRequest struct {
 	Summary       string
 	BaseRev       int64
 	Status        ports.KnowledgeStatus
+	SourceBotID   string
 	ForceProposed bool
 	// AllowDirectGlobal permits an untainted bot write to global_knowledge to
 	// activate directly only when explicitly authorized by an org CEL rule.
@@ -803,11 +804,15 @@ func (s *Service) Write(ctx context.Context, req WriteRequest) (WriteResult, err
 	if err := validateOptionalChar26("entry_id", req.EntryID); err != nil {
 		return WriteResult{}, err
 	}
+	if err := validateOptionalChar26("source_bot_id", req.SourceBotID); err != nil {
+		return WriteResult{}, err
+	}
+	botID := firstNonEmpty(strings.TrimSpace(req.SourceBotID), actorBotID(req.Actor, req.Layer, normScope))
 
 	if err := enforceGuestWrite(req.Layer, normKey, req.Actor); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "guest_read_only")
-		s.logEvent(ctx, acct, actorBotID(req.Actor, req.Layer, normScope), req.Actor.RunID, "guest_denied")
+		s.logEvent(ctx, acct, botID, req.Actor.RunID, "guest_denied")
 		return WriteResult{}, err
 	}
 
@@ -820,7 +825,7 @@ func (s *Service) Write(ctx context.Context, req WriteRequest) (WriteResult, err
 		if err := s.enforceTaintedPolicy(ctx, acct, req.Layer, normScope, normKey, toolName, req.Actor); err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "policy_denied")
-			s.logEvent(ctx, acct, actorBotID(req.Actor, req.Layer, normScope), req.Actor.RunID, "taint_escalated_denied")
+			s.logEvent(ctx, acct, botID, req.Actor.RunID, "taint_escalated_denied")
 			return WriteResult{}, err
 		}
 	}
@@ -854,7 +859,7 @@ func (s *Service) Write(ctx context.Context, req WriteRequest) (WriteResult, err
 	if req.ForceProposed {
 		idemOp = "propose"
 	}
-	fp := requestFingerprint(idemOp, acct, string(req.Layer), normScope, normKey, scrubbedTitle, scrubbedContent, scrubbedSummary, string(status), fmt.Sprintf("%d", req.BaseRev))
+	fp := requestFingerprint(idemOp, acct, string(req.Layer), normScope, normKey, scrubbedTitle, scrubbedContent, scrubbedSummary, string(status), botID, fmt.Sprintf("%d", req.BaseRev))
 	if cached, hit, idemErr := s.checkIdempotency(acct, idemOp, req.IdempotencyKey, fp); idemErr != nil {
 		return WriteResult{}, idemErr
 	} else if hit {
@@ -866,7 +871,6 @@ func (s *Service) Write(ctx context.Context, req WriteRequest) (WriteResult, err
 		beforePtr  *string
 		revisionID = newULID(s.clock)
 		actorLabel = req.Actor.Label()
-		botID      = actorBotID(req.Actor, req.Layer, normScope)
 		runIDPtr   = optionalChar26Ptr(req.Actor.RunID)
 		botIDPtr   = optionalChar26Ptr(botID)
 	)
