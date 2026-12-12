@@ -20,74 +20,79 @@ class MemoryFile {
   /// Returns a new [MemoryFile] instance.
   MemoryFile({
 
-     this.botId,
+    required  this.botId,
 
-     this.path,
+    required  this.path,
 
-     this.content,
+    required  this.content,
 
-     this.rev,
+    required  this.rev,
 
-     this.updatedAt,
+    required  this.updatedAt,
   });
 
+      /// Bot ULID owning this memory file (or account ULID for account-wide shared memory).
   @JsonKey(
     
     name: r'bot_id',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? botId;
+  final String botId;
 
 
 
+      /// Canonical slash-separated relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/_*.md`, or `shared/MEMORY.md`).
   @JsonKey(
     
     name: r'path',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? path;
+  final String path;
 
 
 
+      /// Secret-scrubbed Markdown content of the memory file.
   @JsonKey(
     
     name: r'content',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? content;
+  final String content;
 
 
 
+      /// Monotonic optimistic-concurrency revision counter (0 when the file does not yet exist or was removed by undo).
   @JsonKey(
     
     name: r'rev',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final int? rev;
+  final int rev;
 
 
 
+      /// UTC RFC 3339 timestamp of the last recorded revision.
   @JsonKey(
     
     name: r'updated_at',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final DateTime? updatedAt;
+  final DateTime updatedAt;
 
 
 

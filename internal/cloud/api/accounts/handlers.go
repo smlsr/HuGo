@@ -86,9 +86,9 @@ var (
 	}
 
 	validAuthTypes = map[string]gen.AccountAuthType{
-		string(gen.Local): gen.Local,
-		string(gen.Oidc):  gen.Oidc,
-		string(gen.Scim):  gen.Scim,
+		string(gen.AccountAuthTypeLocal): gen.AccountAuthTypeLocal,
+		string(gen.AccountAuthTypeOidc):  gen.AccountAuthTypeOidc,
+		string(gen.AccountAuthTypeScim):  gen.AccountAuthTypeScim,
 	}
 
 	validUserStatuses = map[string]gen.AccountStatus{
@@ -1499,7 +1499,7 @@ func parseInviteMemberBody(body *gen.InviteMemberJSONRequestBody) (parsedInvite,
 	out := parsedInvite{
 		email:    email,
 		role:     role,
-		authType: gen.Oidc,
+		authType: gen.AccountAuthTypeOidc,
 	}
 
 	if rawDN, hasDN := (*body)["display_name"]; hasDN && rawDN != nil {

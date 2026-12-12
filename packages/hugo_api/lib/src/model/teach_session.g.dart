@@ -23,6 +23,20 @@ abstract class _$TeachSessionCWProxy {
 
   TeachSession stoppedAt(DateTime? stoppedAt);
 
+  TeachSession maxDurationSeconds(int? maxDurationSeconds);
+
+  TeachSession targetMode(String? targetMode);
+
+  TeachSession startUrl(String? startUrl);
+
+  TeachSession deviceId(String? deviceId);
+
+  TeachSession commandId(String? commandId);
+
+  TeachSession queued(bool? queued);
+
+  TeachSession draft(TeachDraft? draft);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `TeachSession(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -38,6 +52,13 @@ abstract class _$TeachSessionCWProxy {
     String? skillId,
     DateTime? startedAt,
     DateTime? stoppedAt,
+    int? maxDurationSeconds,
+    String? targetMode,
+    String? startUrl,
+    String? deviceId,
+    String? commandId,
+    bool? queued,
+    TeachDraft? draft,
   });
 }
 
@@ -72,6 +93,28 @@ class _$TeachSessionCWProxyImpl implements _$TeachSessionCWProxy {
   TeachSession stoppedAt(DateTime? stoppedAt) => this(stoppedAt: stoppedAt);
 
   @override
+  TeachSession maxDurationSeconds(int? maxDurationSeconds) =>
+      this(maxDurationSeconds: maxDurationSeconds);
+
+  @override
+  TeachSession targetMode(String? targetMode) => this(targetMode: targetMode);
+
+  @override
+  TeachSession startUrl(String? startUrl) => this(startUrl: startUrl);
+
+  @override
+  TeachSession deviceId(String? deviceId) => this(deviceId: deviceId);
+
+  @override
+  TeachSession commandId(String? commandId) => this(commandId: commandId);
+
+  @override
+  TeachSession queued(bool? queued) => this(queued: queued);
+
+  @override
+  TeachSession draft(TeachDraft? draft) => this(draft: draft);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `TeachSession(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -87,6 +130,13 @@ class _$TeachSessionCWProxyImpl implements _$TeachSessionCWProxy {
     Object? skillId = const $CopyWithPlaceholder(),
     Object? startedAt = const $CopyWithPlaceholder(),
     Object? stoppedAt = const $CopyWithPlaceholder(),
+    Object? maxDurationSeconds = const $CopyWithPlaceholder(),
+    Object? targetMode = const $CopyWithPlaceholder(),
+    Object? startUrl = const $CopyWithPlaceholder(),
+    Object? deviceId = const $CopyWithPlaceholder(),
+    Object? commandId = const $CopyWithPlaceholder(),
+    Object? queued = const $CopyWithPlaceholder(),
+    Object? draft = const $CopyWithPlaceholder(),
   }) {
     return TeachSession(
       id: id == const $CopyWithPlaceholder()
@@ -121,6 +171,34 @@ class _$TeachSessionCWProxyImpl implements _$TeachSessionCWProxy {
           ? _value.stoppedAt
           // ignore: cast_nullable_to_non_nullable
           : stoppedAt as DateTime?,
+      maxDurationSeconds: maxDurationSeconds == const $CopyWithPlaceholder()
+          ? _value.maxDurationSeconds
+          // ignore: cast_nullable_to_non_nullable
+          : maxDurationSeconds as int?,
+      targetMode: targetMode == const $CopyWithPlaceholder()
+          ? _value.targetMode
+          // ignore: cast_nullable_to_non_nullable
+          : targetMode as String?,
+      startUrl: startUrl == const $CopyWithPlaceholder()
+          ? _value.startUrl
+          // ignore: cast_nullable_to_non_nullable
+          : startUrl as String?,
+      deviceId: deviceId == const $CopyWithPlaceholder()
+          ? _value.deviceId
+          // ignore: cast_nullable_to_non_nullable
+          : deviceId as String?,
+      commandId: commandId == const $CopyWithPlaceholder()
+          ? _value.commandId
+          // ignore: cast_nullable_to_non_nullable
+          : commandId as String?,
+      queued: queued == const $CopyWithPlaceholder()
+          ? _value.queued
+          // ignore: cast_nullable_to_non_nullable
+          : queued as bool?,
+      draft: draft == const $CopyWithPlaceholder()
+          ? _value.draft
+          // ignore: cast_nullable_to_non_nullable
+          : draft as TeachDraft?,
     );
   }
 }
@@ -155,6 +233,21 @@ TeachSession _$TeachSessionFromJson(Map<String, dynamic> json) =>
             'stopped_at',
             (v) => v == null ? null : DateTime.parse(v as String),
           ),
+          maxDurationSeconds: $checkedConvert(
+            'max_duration_seconds',
+            (v) => (v as num?)?.toInt(),
+          ),
+          targetMode: $checkedConvert('target_mode', (v) => v as String?),
+          startUrl: $checkedConvert('start_url', (v) => v as String?),
+          deviceId: $checkedConvert('device_id', (v) => v as String?),
+          commandId: $checkedConvert('command_id', (v) => v as String?),
+          queued: $checkedConvert('queued', (v) => v as bool?),
+          draft: $checkedConvert(
+            'draft',
+            (v) => v == null
+                ? null
+                : TeachDraft.fromJson(v as Map<String, dynamic>),
+          ),
         );
         return val;
       },
@@ -164,6 +257,11 @@ TeachSession _$TeachSessionFromJson(Map<String, dynamic> json) =>
         'skillId': 'skill_id',
         'startedAt': 'started_at',
         'stoppedAt': 'stopped_at',
+        'maxDurationSeconds': 'max_duration_seconds',
+        'targetMode': 'target_mode',
+        'startUrl': 'start_url',
+        'deviceId': 'device_id',
+        'commandId': 'command_id',
       },
     );
 
@@ -177,4 +275,11 @@ Map<String, dynamic> _$TeachSessionToJson(TeachSession instance) =>
       'skill_id': ?instance.skillId,
       'started_at': ?instance.startedAt?.toIso8601String(),
       'stopped_at': ?instance.stoppedAt?.toIso8601String(),
+      'max_duration_seconds': ?instance.maxDurationSeconds,
+      'target_mode': ?instance.targetMode,
+      'start_url': ?instance.startUrl,
+      'device_id': ?instance.deviceId,
+      'command_id': ?instance.commandId,
+      'queued': ?instance.queued,
+      'draft': ?instance.draft?.toJson(),
     };

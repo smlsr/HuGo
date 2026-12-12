@@ -436,7 +436,7 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 	}
 	authType := strings.TrimSpace(payload.AuthType)
 	if authType == "" {
-		authType = string(gen.Oidc)
+		authType = string(gen.AccountAuthTypeOidc)
 	}
 	status := strings.TrimSpace(payload.Status)
 	if status == "" {

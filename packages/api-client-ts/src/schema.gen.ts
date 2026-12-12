@@ -615,10 +615,45 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List bots */
+        /**
+         * List bots
+         * @description Returns a deterministically ordered, cursor-paginated page of active
+         *     (non-deleted) bots owned by the caller's active tenant account, served
+         *     from the cloud store copy (available when paired devices are offline per
+         *     `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+         *     when additional pages exist.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Supports optional exact-match filters via query parameters (`placement`,
+         *       `approval_mode`, `name`, `computer_id`, `memory_on`).
+         */
         get: operations["listBots"];
         put?: never;
-        /** Create bot */
+        /**
+         * Create bot
+         * @description Creates a new bot in the caller's tenant account, validates optional
+         *     `default_selection` (`cloud | profile | manual`) against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+         *     and enqueues an ordered `bot.create` command for the target device so
+         *     writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+         *
+         *     Accepted JSON fields:
+         *     - `name` (string, required, 1..128 chars)
+         *     - `id` (optional 26-char Crockford ULID)
+         *     - `avatar` (optional string)
+         *     - `instructions` (optional string, standing SOUL.md instructions)
+         *     - `models` (optional JSON object mapping roles to engine/model specs)
+         *     - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+         *     - `computer_id` (optional 26-char ULID)
+         *     - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+         *     - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+         *     - `memory_on` (optional boolean; default `true`)
+         *     - `device_id` (optional target device ULID for initial command routing)
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["createBot"];
         delete?: never;
         options?: never;
@@ -635,7 +670,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Import bot */
+        /**
+         * Import bot
+         * @description Imports a bot definition (flat template or `{bot, grants}` envelope) into
+         *     the caller's tenant account, excluding any credentials or cross-tenant
+         *     identifiers, validates optional `default_selection` against org policy,
+         *     atomically persists the bot and its non-secret `bot_grants`, and enqueues
+         *     an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["importBot"];
         delete?: never;
         options?: never;
@@ -650,15 +695,44 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot */
+        /**
+         * Get bot
+         * @description Fetches one active bot by ULID (or unique tenant-scoped name) from the
+         *     cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+         *     with no existence leak.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         */
         get: operations["getBot"];
         put?: never;
         post?: never;
-        /** Delete bot */
+        /**
+         * Delete bot
+         * @description Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+         *     `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+         *       `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+         *     - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         delete: operations["deleteBot"];
         options?: never;
         head?: never;
-        /** Update bot */
+        /**
+         * Update bot
+         * @description Partially updates a bot in the caller's tenant account, enforcing
+         *     optimistic concurrency when `version` / `base_version` is supplied
+         *     (`409 conflict`), validating optional `default_selection` against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+         *     enqueueing an ordered `bot.update` command for device sync
+         *     (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         patch: operations["updateBot"];
         trace?: never;
     };
@@ -670,7 +744,16 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put bot instructions */
+        /**
+         * Put bot instructions
+         * @description Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+         *     or `content`), optionally checks `version`/`base_version` for optimistic
+         *     concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+         *     `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotInstructions"];
         post?: never;
         delete?: never;
@@ -686,9 +769,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot grants */
+        /**
+         * Get bot grants
+         * @description Returns the bot projection with its current non-secret `grants` array from
+         *     `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         get: operations["getBotGrants"];
-        /** Put bot grants */
+        /**
+         * Put bot grants
+         * @description Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+         *     `version`, and enqueues an ordered `bot.grants.put` command for device
+         *     sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+         *     `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotGrants"];
         post?: never;
         delete?: never;
@@ -705,7 +804,17 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set bot placement */
+        /**
+         * Set bot placement
+         * @description Updates a bot's execution placement (`host`, `companion`,
+         *     `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+         *     optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+         *     ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+         *     F5).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+         */
         put: operations["setBotPlacement"];
         post?: never;
         delete?: never;
@@ -723,7 +832,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Export bot */
+        /**
+         * Export bot
+         * @description Exports a portable, secret-free bot definition (including standing
+         *     instructions, model role mappings, `default_selection`, non-secret
+         *     capability grants, and `exported_at` timestamp; credentials, API keys,
+         *     connections, and tenant IDs are strictly excluded) from the cloud copy.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         post: operations["exportBot"];
         delete?: never;
         options?: never;
@@ -1050,10 +1168,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List routines */
+        /**
+         * List routines
+         * @description Returns cursor-paginated routines configured for `botId` in the caller's
+         *     tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+         *     and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+         */
         get: operations["listRoutines"];
         put?: never;
-        /** Create routine */
+        /**
+         * Create routine
+         * @description Creates a routine on `botId` in the cloud store and enqueues a
+         *     `routine.create` sync command for the bot's lease holder (queued when the
+         *     bot is offline per DOMAIN-FLOWS F4).
+         *
+         *     Accepted JSON fields: `name` (required), `instruction` (required for
+         *     `single` mode; optional for `dag` mode), `model`, `enabled` (default
+         *     `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+         *     default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+         *     `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+         *     acyclicity; cyclic graphs return `422 validation_failed` with JSON
+         *     `pointer`). Enforces the 50-routines-per-bot cap.
+         */
         post: operations["createRoutine"];
         delete?: never;
         options?: never;
@@ -1068,15 +1204,34 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get routine */
+        /**
+         * Get routine
+         * @description Returns one routine by `routineId` in the caller's tenant account,
+         *     including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+         *     Cross-tenant or unknown `routineId` returns `404 not_found`.
+         */
         get: operations["getRoutine"];
         put?: never;
         post?: never;
-        /** Delete routine */
+        /**
+         * Delete routine
+         * @description Deletes a routine and its child triggers, runs, steps, and step runs from
+         *     the cloud store and enqueues a `routine.delete` sync command for the
+         *     bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+         */
         delete: operations["deleteRoutine"];
         options?: never;
         head?: never;
-        /** Update routine */
+        /**
+         * Update routine
+         * @description Updates a routine in the cloud store (supporting optimistic concurrency
+         *     via `base_version` / `version`, returning `409 conflict` on mismatch) and
+         *     enqueues a `routine.update` sync command for the bot's lease holder.
+         *     Supports updating `name`, `instruction`, `model`, `enabled`,
+         *     `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+         *     `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+         *     `422 validation_failed` with JSON `pointer`).
+         */
         patch: operations["updateRoutine"];
         trace?: never;
     };
@@ -1089,7 +1244,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run routine now */
+        /**
+         * Run routine now
+         * @description Claims a deterministic manual `fire_id` for `routineId` and dispatches
+         *     execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+         *     (`routine.fire`). When the bot is offline, either queues the fire and
+         *     returns `202` (`queued: true`, `status: pending`) or returns
+         *     `503 bot_offline` when immediate live forwarding is required without a
+         *     command queue.
+         */
         post: operations["runRoutineNow"];
         delete?: never;
         options?: never;
@@ -1104,8 +1267,36 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List routine runs */
+        /**
+         * List routine runs
+         * @description Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+         *     the caller's tenant account. Cross-tenant or unknown `routineId` returns
+         *     `404 not_found`.
+         */
         get: operations["listRoutineRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routines/{routineId}/runs/{fireId}/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List routine run steps
+         * @description Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+         *     and the consolidated briefing link for one routine run fire (`fireId`) in
+         *     the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+         *     `routineId` or `fireId` returns `404 not_found`.
+         */
+        get: operations["listRoutineRunSteps"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1384,7 +1575,20 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start teach session */
+        /**
+         * Start teach session
+         * @description Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+         *     - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+         *     - Accepted JSON body fields:
+         *       - `goal` (string, required, non-empty, <= 2000 chars)
+         *       - `max_duration_seconds` (integer, optional, 1..600, default 600)
+         *       - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+         *       - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+         *       - `device_id` (string, optional, 26-char ULID)
+         */
         post: operations["startTeachSession"];
         delete?: never;
         options?: never;
@@ -1401,7 +1605,19 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop teach session */
+        /**
+         * Stop teach session
+         * @description Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         *     - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+         *     - Accepted JSON body fields (all optional):
+         *       - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+         *       - `events_ref` (string, optional blob reference <= 512 chars)
+         *       - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+         *       - `compile` (boolean, optional, default `true`)
+         */
         post: operations["stopTeachSession"];
         delete?: never;
         options?: never;
@@ -1416,7 +1632,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get teach draft */
+        /**
+         * Get teach draft
+         * @description Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+         *     - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         */
         get: operations["getTeachDraft"];
         put?: never;
         post?: never;
@@ -1435,7 +1658,22 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save teach draft */
+        /**
+         * Save teach draft
+         * @description Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         *     - Accepted JSON body fields:
+         *       - `name` (string, required, non-empty, <= 100 chars, no path separators)
+         *       - `description` (string, optional, <= 1000 chars)
+         *       - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+         *       - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+         *       - `enabled` (boolean, optional, default `true`)
+         *       - `scope` (string, optional: `bot` | `account`, default `bot`)
+         *       - `skill_id` (string, optional 26-char ULID)
+         *       - `device_id` (string, optional 26-char ULID)
+         */
         post: operations["saveTeachDraft"];
         delete?: never;
         options?: never;
@@ -1850,7 +2088,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mcp gateway */
+        /**
+         * Mcp gateway
+         * @description Streamable HTTP MCP JSON-RPC 2.0 gateway endpoint for account-level
+         *     shared MCP server connections (`runs_on: gateway`) and CR-007 managed
+         *     cloud Browser MCP backends (`browserbase-mcp`, `kernel-mcp`,
+         *     `custom-mcp-browser` with `runs_on: gateway`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: mcp_gateway, act: use}`)
+         *       in domain `acct:<account_id>`.
+         *     - Unauthenticated callers receive `401 invalid_credentials`; callers
+         *       addressing another tenant's account or server receive `404 not_found`
+         *       with an audit row omitting the target name; visible but unpermitted
+         *       callers receive `403 forbidden`.
+         *     - Multiplexes the caller's enabled `runs_on: gateway` MCP servers and
+         *       cloud Browser MCP backends under `<server>__<tool>` namespacing so host
+         *       and companion devices share one cloud OAuth/BYOK connection without a
+         *       second sign-in, leaving direct-mode servers (`runs_on: host`,
+         *       `computer`, `cloud`) untouched.
+         *     - OAuth tokens are KMS envelope-encrypted in `mcp_gateway_connections`
+         *       with single-flight refresh; CR-007 provider credentials (KMS-decrypted
+         *       BYOK keys or platform secrets) are injected strictly server-side and
+         *       scrubbed from responses, errors, and logs.
+         *     - Enforces SSRF private-IP and metadata egress blocking on remote and
+         *       `custom-mcp-browser` endpoints.
+         */
         post: operations["mcpGateway"];
         delete?: never;
         options?: never;
@@ -2136,7 +2398,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List memory files */
+        /**
+         * List memory files
+         * @description Returns a paginated list of Markdown memory files belonging to `botId`
+         *     within the authenticated caller's tenant account (`docs/spec/DESIGN.md`
+         *     §16, `API-MEMORY`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         *     - Cross-tenant or unknown `botId` requests return `404 not_found` without
+         *       leaking existence.
+         */
         get: operations["listMemoryFiles"];
         put?: never;
         post?: never;
@@ -2153,9 +2424,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read memory file */
+        /**
+         * Read memory file
+         * @description Reads one Markdown memory file for `botId` within the caller's tenant
+         *     account. When `path` is omitted, defaults to `MEMORY.md` (returning an
+         *     empty `rev: 0` stub if `MEMORY.md` has not yet been written for an owned
+         *     bot; explicit non-existent paths return `404 not_found`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         *     - Path traversal or disallowed paths return `400 path_escape` or
+         *       `422 validation_failed` with `pointer: /query/path`.
+         */
         get: operations["readMemoryFile"];
-        /** Write memory file */
+        /**
+         * Write memory file
+         * @description Writes a bot Markdown memory file using optimistic concurrency
+         *     (`base_rev`), scrubs secrets before persistence, appends a
+         *     `memory_journal` entry, and enqueues an ordered `memory.write` command to
+         *     the bot's device (`docs/spec/DOMAIN-FLOWS.md` F4).
+         *
+         *     Request body JSON fields:
+         *     - `path` (string, required): canonical per-bot path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`).
+         *     - `content` (string, required): Markdown body to store (max 1 MiB).
+         *     - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+         *     - `run_id` (string, optional): originating run ULID recorded in `memory_journal`.
+         *
+         *     Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
+         */
         put: operations["writeMemoryFile"];
         post?: never;
         delete?: never;
@@ -2173,8 +2468,43 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Undo memory change */
+        /**
+         * Undo memory change
+         * @description Reverts the memory revision identified by `journal_id`, restoring the
+         *     file's `before` content (or removing it with `rev: 0` when the journal
+         *     entry created the file), appends a compensating `memory_journal` entry,
+         *     and enqueues an ordered `memory.undo` command to the bot's device.
+         *
+         *     Request body JSON fields:
+         *     - `journal_id` (string, required): ULID of the `memory_journal` entry to undo.
+         */
         post: operations["undoMemoryChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/memory/journal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List memory revision journal
+         * @description Returns paginated memory revision journal entries (`before`, `after`,
+         *     `run_id`, `actor`, `created_at`) for `botId` in chronological ULID order
+         *     for changelog inspection and one-click undo (`D-043`, `S18`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+         *     - Cross-tenant or unknown `botId` requests return `404 not_found` without
+         *       leaking existence.
+         */
+        get: operations["listMemoryJournal"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2188,9 +2518,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get shared memory */
+        /**
+         * Get shared memory
+         * @description Returns the authenticated tenant account's shared Markdown memory file
+         *     (`shared/MEMORY.md`). When shared memory has not yet been written,
+         *     returns an empty `rev: 0` stub ready for initial creation.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+         */
         get: operations["getSharedMemory"];
-        /** Put shared memory */
+        /**
+         * Put shared memory
+         * @description Updates the authenticated tenant account's shared Markdown memory file
+         *     (`shared/MEMORY.md`) using optimistic concurrency (`base_rev`), scrubs
+         *     secrets before persistence, appends a `memory_journal` entry, and
+         *     enqueues ordered `memory.shared.write` commands to active account devices.
+         *
+         *     Request body JSON fields:
+         *     - `content` (string, required): Markdown body to store (max 1 MiB).
+         *     - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+         *     - `path` (string, optional): defaults to `shared/MEMORY.md`; if supplied must stay under `shared/`.
+         */
         put: operations["putSharedMemory"];
         post?: never;
         delete?: never;
@@ -2208,7 +2556,24 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create blob upload */
+        /**
+         * Create blob upload
+         * @description Initiates a content-addressed blob upload or finalizes a completed upload
+         *     scoped strictly to the authenticated caller's tenant account.
+         *
+         *     - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+         *       exists for the caller's tenant, returns `200 OK` with `exists: true` and
+         *       omits `upload_url` and `download_url` (no URL is issued). Otherwise
+         *       returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+         *       URL targeting `accounts/<account_id>/blobs/<sha256>`.
+         *     - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+         *       object in object storage, rejects digest mismatches with `422
+         *       validation_failed` (removing the corrupt object), records metadata in
+         *       `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+         *       `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+         *       row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+         *     - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
+         */
         post: operations["createBlobUpload"];
         delete?: never;
         options?: never;
@@ -2223,7 +2588,24 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get blob */
+        /**
+         * Get blob
+         * @description Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+         *     short-lived pre-signed GET URL for direct object storage download.
+         *
+         *     - By default (or when `redirect=true`), responds with `302 Found` and a
+         *       `Location` header pointing to the short-lived signed GET URL along with
+         *       CR-009 storage tier headers.
+         *     - When `redirect=false` or `Accept: application/json` is requested
+         *       (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+         *       document containing `download_url`, `download_expires_at`, and CR-009
+         *       storage tier metadata (`storage_tier`, `category`, `pinned`,
+         *       `cloud_synced`, `last_accessed_at`).
+         *     - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+         *       row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+         *     - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+         *       missing digests always return `404 not_found` without leaking existence.
+         */
         get: operations["getBlob"];
         put?: never;
         post?: never;
@@ -2676,7 +3058,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get fleet detail */
+        /**
+         * Get fleet detail
+         * @description Returns the full unredacted fleet health, build identity, schema version,
+         *     heartbeat agents (`runnerd`), and version-parity report across all
+         *     configured fleet services for platform operators.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         *     - Unlike public `GET /api/v1/healthz`, internal service details and error
+         *       messages are never redacted for authorized platform operators.
+         */
         get: operations["getFleetDetail"];
         put?: never;
         post?: never;
@@ -2693,7 +3084,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List plans */
+        /**
+         * List plans
+         * @description Returns a cursor-paginated list of global subscription plans and their
+         *     entitlement definitions ordered deterministically by `id`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         */
         get: operations["listPlans"];
         put?: never;
         post?: never;
@@ -2711,8 +3108,120 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put plan */
+        /**
+         * Put plan
+         * @description Creates or updates a global subscription plan (`plans`) with its display
+         *     name and entitlement map, recording a hash-chained `audit_events` row.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication and conflict detection.
+         */
         put: operations["putPlan"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/version-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get client version policy
+         * @description Returns the active runtime client version policy for the requested
+         *     platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+         *     including `min_supported_version`, `recommended_version`, `force_update`,
+         *     and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Intentionally public (`security: []`) so clients can inspect upgrade
+         *       requirements before authentication or after receiving `426 Upgrade Required`.
+         *     - Always returns `Cache-Control: no-store`.
+         */
+        get: operations["getClientVersionPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/client-version-policies/{platform}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put client version policy
+         * @description Creates or updates the global force-update version policy for a client or
+         *     daemon platform (`client_version_policies`) without rebuilding binaries,
+         *     and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication.
+         */
+        put: operations["putClientVersionPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/directory/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put known connector directory entry
+         * @description Creates or updates a curated entry in the global signed Known Connectors
+         *     Directory (`known_connector_directory`) used by the multi-protocol
+         *     integration discovery engine (`CR-009`, `D-058`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putKnownDirectoryEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operator/price-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put versioned SKU price list entry
+         * @description Publishes a new versioned rate-card window in `price_list` for an LLM
+         *     model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+         *     exists for `model`, the prior rate-card window is archived with its
+         *     `effective_to` closed at the new `effective_from` timestamp, and the new
+         *     active row is stored with per-bucket micro-dollar rates and `markup_bps`
+         *     without mutating any historical `usage_ledger` rows.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putPriceListEntry"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3136,6 +3645,36 @@ export interface components {
             expires_at?: string;
             device?: components["schemas"]["Device"];
         };
+        /** @description Non-secret capability grant attached to a bot (`bot_grants`). */
+        BotGrant: {
+            /** @description Unique grant ULID. */
+            id?: string;
+            /** @description Owning bot ULID. */
+            bot_id?: string;
+            /** @description Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`). */
+            kind: string;
+            /** @description Non-secret grant target reference within `kind`. */
+            ref: string;
+        };
+        /** @description Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`). */
+        ModelSelection: {
+            /**
+             * @description Routing mode (`cloud`, `profile`, or `manual`).
+             * @enum {string}
+             */
+            mode: "cloud" | "profile" | "manual";
+            /** @description Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`). */
+            profile_id?: string;
+            /** @description Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`). */
+            profile_text?: string;
+            /** @description Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`). */
+            model_ref?: string;
+            /**
+             * @description Adaptive or explicit reasoning effort depth ceiling.
+             * @enum {string}
+             */
+            reasoning_effort?: "auto" | "none" | "low" | "medium" | "high" | "max";
+        };
         /** @description Projection of table `bots` (secret and tenant columns never returned). */
         Bot: {
             id?: string;
@@ -3143,10 +3682,23 @@ export interface components {
             avatar?: string;
             instructions?: string;
             models?: unknown;
+            default_selection?: components["schemas"]["ModelSelection"];
             computer_id?: string;
             placement?: string;
             approval_mode?: string;
             memory_on?: boolean;
+            /** @description Attached non-secret capability grants returned by grants and export operations. */
+            grants?: components["schemas"]["BotGrant"][];
+            /**
+             * Format: int64
+             * @description Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+             */
+            command_cseq?: number;
+            /**
+             * Format: date-time
+             * @description UTC export timestamp populated on `exportBot` responses.
+             */
+            exported_at?: string;
             /** Format: int64 */
             version?: number;
             /** Format: date-time */
@@ -3323,7 +3875,7 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
-        /** @description Projection of table `routines` (secret and tenant columns never returned). */
+        /** @description Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned). */
         Routine: {
             id?: string;
             bot_id?: string;
@@ -3335,6 +3887,112 @@ export interface components {
             retry?: string;
             /** Format: int64 */
             version?: number;
+            /**
+             * @description Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+             * @enum {string}
+             */
+            workflow_mode?: "single" | "dag";
+            /** @description Optional consolidated briefing template used when workflow_mode is 'dag'. */
+            briefing_template?: string;
+            /** @description Triggers configured on this routine. */
+            triggers?: components["schemas"]["RoutineTrigger"][];
+            /** @description Ordered DAG step definitions when workflow_mode is 'dag'. */
+            steps?: components["schemas"]["RoutineStep"][];
+            /** @description True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+             */
+            command_seq?: number;
+            /** @description Deterministic routine fire identifier (populated on manual fire and run-history items). */
+            fire_id?: string;
+            /** @description Parent routine ULID (populated on manual fire and run-history items). */
+            routine_id?: string;
+            /** @description Trigger ULID associated with a routine fire. */
+            trigger_id?: string;
+            /**
+             * Format: date-time
+             * @description Scheduled UTC execution timestamp for a routine fire.
+             */
+            scheduled_at?: string;
+            /** @description Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`). */
+            status?: string;
+            /** @description Underlying agent run ULID when started. */
+            run_id?: string;
+            /** @description Target or executing device ULID. */
+            device_id?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the routine run record was created.
+             */
+            created_at?: string;
+            /** @description Consolidated briefing link for a DAG routine run, when produced. */
+            briefing_url?: string;
+        };
+        /** @description Projection of table `routine_triggers` (tenant column never returned). */
+        RoutineTrigger: {
+            id?: string;
+            routine_id?: string;
+            /** @enum {string} */
+            kind?: "schedule" | "once" | "webhook" | "email" | "app_event" | "watch" | "page" | "manual";
+            spec?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned). */
+        RoutineStep: {
+            id?: string;
+            routine_id?: string;
+            step_key?: string;
+            title?: string;
+            step_order?: number;
+            depends_on?: string[];
+            condition_cel?: string;
+            tool_or_prompt?: {
+                [key: string]: unknown;
+            };
+            timeout_sec?: number;
+            retry_policy?: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            on_failure?: "continue" | "abort" | "fallback";
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned). */
+        RoutineStepRun: {
+            id: string;
+            fire_id: string;
+            routine_id: string;
+            step_id: string;
+            step_key?: string;
+            title?: string;
+            step_order?: number;
+            /** @enum {string} */
+            status: "pending" | "running" | "waiting_approval" | "done" | "failed" | "skipped";
+            attempt: number;
+            output_blob_sha?: string;
+            output_summary?: string;
+            error_code?: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        /** @description Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055). */
+        RoutineRunStepsPage: {
+            fire_id: string;
+            routine_id: string;
+            /** @enum {string} */
+            workflow_mode: "single" | "dag";
+            status?: string;
+            /** @description Consolidated briefing link for this DAG routine run, when produced. */
+            briefing_url?: string;
+            briefing_template?: string;
+            items: components["schemas"]["RoutineStepRun"][];
+            next_cursor?: string;
         };
         /** @description Projection of table `skills` (secret and tenant columns never returned). */
         Skill: {
@@ -3593,18 +4251,61 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6). */
+        TeachDraft: {
+            /** @description Suggested or saved skill name (lowercase slug or printable label without path separators). */
+            name?: string;
+            /** @description Human-readable summary of what the taught skill accomplishes. */
+            description?: string;
+            /** @description Generated seven-section `SKILL.md` instructions (never contains secrets). */
+            skill_md?: string;
+            /** @description Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors. */
+            replay_yaml?: string;
+            /** @description Number of recorded interaction steps compiled into the draft. */
+            steps_count?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the draft was compiled.
+             */
+            compiled_at?: string;
+        };
         /** @description Projection of table `teach_recordings` (secret and tenant columns never returned). */
         TeachSession: {
+            /** @description Canonical ULID of the teach session (`teach_recordings.id`). */
             id?: string;
+            /** @description Canonical ULID of the bot being taught. */
             bot_id?: string;
+            /** @description Operator-provided goal statement describing the task being taught. */
             goal?: string;
+            /** @description Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`). */
             status?: string;
+            /** @description Content-addressed blob reference to the scrubbed recorded teach events, when stopped. */
             events_ref?: string;
+            /** @description Canonical ULID of the saved skill once `saveTeachDraft` completes. */
             skill_id?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when recording started.
+             */
             started_at?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when recording stopped or expired.
+             */
             stopped_at?: string;
+            /** @description Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6). */
+            max_duration_seconds?: number;
+            /** @description Recording capture target (`bot_browser` or `extension`). */
+            target_mode?: string;
+            /** @description Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted). */
+            start_url?: string;
+            /** @description Target device ULID executing or receiving the teach session command, when resolved. */
+            device_id?: string;
+            /** @description Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`). */
+            command_id?: string;
+            /** @description True when the cloud persisted the change and queued a bot-side command for delivery. */
+            queued?: boolean;
+            draft?: components["schemas"]["TeachDraft"];
         };
         /** @description Projection of table `computers` (secret and tenant columns never returned). */
         Computer: {
@@ -3656,8 +4357,50 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
-        /** @description McpGateway: fields are completed by the owning ticket before code (rule 18). */
+        /** @description JSON-RPC 2.0 error object returned inside a Streamable HTTP MCP Gateway response. */
+        McpGatewayError: {
+            /** @description JSON-RPC 2.0 error code (for example -32600, -32601, -32602, -32603, -32001, -32003). */
+            code: number;
+            /** @description Sanitized, secret-scrubbed human-readable error message. */
+            message: string;
+            /** @description Optional non-secret structured error detail (for example `{"code":"ssrf_blocked"}`). */
+            data?: unknown;
+        };
+        /**
+         * @description Streamable HTTP MCP JSON-RPC 2.0 request envelope accepted by `POST /api/v1/mcp/gateway`.
+         * @default {
+         *       "jsonrpc": "2.0",
+         *       "id": 1,
+         *       "method": "tools/list",
+         *       "params": {}
+         *     }
+         */
+        McpGatewayRequest: {
+            /** @description JSON-RPC protocol version (`"2.0"`). */
+            jsonrpc?: string;
+            /** @description Caller-chosen JSON-RPC correlation identifier (string or integer; omitted for notifications). */
+            id?: unknown;
+            /** @description MCP JSON-RPC method (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`). */
+            method?: string;
+            /** @description Optional method-specific JSON-RPC parameters. */
+            params?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Streamable HTTP MCP JSON-RPC 2.0 response envelope returned by `POST /api/v1/mcp/gateway`. Never exposes OAuth tokens, KMS-encrypted BYOK keys, or provider auth headers. */
         McpGateway: {
+            /** @description JSON-RPC protocol version (`"2.0"`). */
+            jsonrpc: string;
+            /** @description Matching JSON-RPC correlation identifier from the request. */
+            id?: unknown;
+            /** @description Method result payload on success (multiplexed `<server>__<tool>` lists, tool call content blocks, resources, prompts, or capabilities). */
+            result?: {
+                [key: string]: unknown;
+            };
+            error?: components["schemas"]["McpGatewayError"];
+        } & {
             [key: string]: unknown;
         };
         /** @description Projection of table `plugins_installed` (secret and tenant columns never returned). */
@@ -3690,22 +4433,112 @@ export interface components {
         };
         /** @description Projection of table `memory_files` (secret and tenant columns never returned). */
         MemoryFile: {
-            bot_id?: string;
-            path?: string;
-            content?: string;
-            /** Format: int64 */
-            rev?: number;
-            /** Format: date-time */
-            updated_at?: string;
+            /** @description Bot ULID owning this memory file (or account ULID for account-wide shared memory). */
+            bot_id: string;
+            /** @description Canonical slash-separated relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/*.md`, or `shared/MEMORY.md`). */
+            path: string;
+            /** @description Secret-scrubbed Markdown content of the memory file. */
+            content: string;
+            /**
+             * Format: int64
+             * @description Monotonic optimistic-concurrency revision counter (0 when the file does not yet exist or was removed by undo).
+             */
+            rev: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp of the last recorded revision.
+             */
+            updated_at: string;
         };
-        /** @description Projection of table `blobs` (secret and tenant columns never returned). */
+        /** @description Projection of table `memory_journal` (secret and tenant columns never returned). */
+        MemoryJournalEntry: {
+            /** @description Monotonic ULID identifying this memory revision journal entry. */
+            id: string;
+            /** @description Bot ULID owning this memory revision (or account ULID for shared memory). */
+            bot_id: string;
+            /** @description Canonical slash-separated relative Markdown memory path modified by this revision. */
+            path: string;
+            /** @description Secret-scrubbed content before the change (omitted when the change created the file). */
+            before?: string;
+            /** @description Secret-scrubbed content after the change (omitted when an undo removed a newly created file). */
+            after?: string;
+            /** @description Optional run ULID associated with this memory revision. */
+            run_id?: string;
+            /** @description Canonical initiator label recorded for the revision (e.g. `person:<user_id>`, `bot:<bot_id>`, `undo:<journal_id>`). */
+            actor: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when this revision was recorded.
+             */
+            created_at: string;
+        };
+        /**
+         * @description CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+         * @enum {string}
+         */
+        StorageTier: "cloud" | "host" | "local_cache";
+        /**
+         * @description CR-009 storage object category used for quota accounting and local cache LRU eviction.
+         * @enum {string}
+         */
+        StorageCategory: "artifacts" | "recordings" | "browser_cache" | "skill_venvs" | "offline_db" | "logs_temp";
+        /** @description Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned). */
         Blob: {
-            sha256?: string;
-            /** Format: int64 */
-            size?: number;
-            content_type?: string;
-            /** Format: date-time */
-            created_at?: string;
+            /** @description Lowercase 64-character hex SHA-256 content digest. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Exact blob size in bytes.
+             */
+            size: number;
+            /** @description MIME media type of the blob. */
+            content_type: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the blob was stored or upload session was initialized.
+             */
+            created_at: string;
+            /** @description True when the blob already exists for the caller's tenant and no upload URL is issued. */
+            exists: boolean;
+            /**
+             * Format: uri
+             * @description Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+             */
+            upload_url?: string;
+            /** @description HTTP method required for `upload_url` (`PUT` when issued). */
+            upload_method?: string;
+            /** @description Signed HTTP headers that must accompany the upload PUT request. */
+            upload_headers?: {
+                [key: string]: string;
+            };
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `upload_url`.
+             */
+            upload_expires_at?: string;
+            /**
+             * Format: uri
+             * @description Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+             */
+            download_url?: string;
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp of `download_url`.
+             */
+            download_expires_at?: string;
+            storage_tier?: components["schemas"]["StorageTier"];
+            category?: components["schemas"]["StorageCategory"];
+            /** @description CR-009 pin flag protecting local cache copies from LRU eviction. */
+            pinned?: boolean;
+            /** @description CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage. */
+            cloud_synced?: boolean;
+            /**
+             * Format: date-time
+             * @description CR-009 UTC timestamp when the blob was last uploaded or read.
+             */
+            last_accessed_at?: string;
+            /** @description Optional companion device ULID owning the `storage_object_tiers` row. */
+            device_id?: string;
         };
         /** @description InferenceModel: fields are completed by the owning ticket before code (rule 18). */
         InferenceModel: {
@@ -4071,9 +4904,154 @@ export interface components {
         };
         /** @description Projection of table `plans` (secret and tenant columns never returned). */
         Plan: {
-            id?: string;
+            id: string;
+            name: string;
+            entitlements: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`). */
+        PutPlanRequest: {
             name?: string;
-            entitlements?: unknown;
+            entitlements?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * @description HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+         * @enum {string}
+         */
+        ClientPlatform: "macos" | "windows" | "linux" | "ios" | "android" | "web" | "hugod";
+        /** @description Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`. */
+        ClientVersionPolicy: {
+            platform: components["schemas"]["ClientPlatform"];
+            min_supported_version: string;
+            recommended_version: string;
+            force_update: boolean;
+            update_url: string;
+            release_notes_url?: string;
+            message?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`). */
+        PutClientVersionPolicyRequest: {
+            min_supported_version?: string;
+            recommended_version?: string;
+            force_update?: boolean;
+            update_url?: string;
+            release_notes_url?: string;
+            message?: string;
+        };
+        /** @description Curated entry in the global signed Known Connectors Directory (`known_connector_directory`). */
+        KnownDirectoryEntry: {
+            id: string;
+            domain_pattern: string;
+            vendor_name: string;
+            /** @enum {string} */
+            connector_kind: "mcp" | "openapi" | "a2a" | "top20";
+            endpoint_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_method: "oauth21" | "api_key" | "oidc" | "none";
+            /** @enum {string} */
+            trust_tier: "verified_first_party" | "verified_vendor" | "community";
+            capabilities: string[];
+            signature: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`). */
+        PutKnownDirectoryEntryRequest: {
+            domain_pattern?: string;
+            vendor_name?: string;
+            connector_kind?: string;
+            endpoint_url?: string;
+            transport?: string;
+            auth_method?: string;
+            trust_tier?: string;
+            capabilities?: string[];
+            signature?: string;
+        };
+        /** @description Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`). */
+        PriceListEntry: {
+            model: string;
+            /** @enum {string} */
+            sku_kind: "llm" | "router" | "embedding" | "multimodal" | "computer" | "browser" | "mcp" | "routine" | "storage";
+            provider: string;
+            upstream_model: string;
+            /** @enum {string} */
+            unit_kind: "token" | "second" | "minute" | "execution" | "gb_month" | "gb_egress" | "image";
+            /** Format: int64 */
+            unit_price_micros: number;
+            /** Format: int64 */
+            input_per_mtok_micros: number;
+            /** Format: int64 */
+            output_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros: number;
+            /** Format: int64 */
+            audio_in_per_min_micros: number;
+            /** Format: int64 */
+            audio_out_per_min_micros: number;
+            /** Format: int64 */
+            image_per_unit_micros: number;
+            markup_bps: number;
+            rate_card_version: string;
+            /** Format: date-time */
+            effective_from: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled: boolean;
+            previous_rate_card_version?: string;
+            /** Format: date-time */
+            previous_effective_to?: string;
+            archived_model_key?: string;
+        };
+        /** @description Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`). */
+        PutPriceListEntryRequest: {
+            model?: string;
+            sku_kind?: string;
+            provider?: string;
+            upstream_model?: string;
+            unit_kind?: string;
+            /** Format: int64 */
+            unit_price_micros?: number;
+            /** Format: int64 */
+            input_per_mtok_micros?: number;
+            /** Format: int64 */
+            output_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros?: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros?: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros?: number;
+            /** Format: int64 */
+            audio_in_per_min_micros?: number;
+            /** Format: int64 */
+            audio_out_per_min_micros?: number;
+            /** Format: int64 */
+            image_per_unit_micros?: number;
+            markup_bps?: number;
+            rate_card_version?: string;
+            /** Format: date-time */
+            effective_from?: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled?: boolean;
         };
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
@@ -5865,6 +6843,16 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Optional exact-match filter on bot placement. */
+                placement?: "host" | "companion" | "host_with_failover" | "local" | "cloud" | "hybrid";
+                /** @description Optional exact-match filter on bot approval mode. */
+                approval_mode?: "ask" | "auto" | "full" | "safe" | "normal" | "ask_all" | "full_auto";
+                /** @description Optional exact-match filter on bot name. */
+                name?: string;
+                /** @description Optional exact-match filter on target computer ULID. */
+                computer_id?: string;
+                /** @description Optional exact-match filter on whether bot memory is enabled. */
+                memory_on?: boolean;
             };
             header?: never;
             path?: never;
@@ -5876,13 +6864,38 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`). */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "name": "atlas",
+                     *           "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *           "models": {
+                     *             "main": {
+                     *               "engine": "hugo",
+                     *               "model": "hugo/smart"
+                     *             }
+                     *           },
+                     *           "default_selection": {
+                     *             "mode": "cloud",
+                     *             "reasoning_effort": "auto"
+                     *           },
+                     *           "placement": "host_with_failover",
+                     *           "approval_mode": "auto",
+                     *           "memory_on": true,
+                     *           "version": 1,
+                     *           "created_at": "2026-12-12T00:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -5911,9 +6924,22 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Bot configuration fields; see operation description for validation rules. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "sales-ops",
+                 *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                 *       "placement": "host_with_failover",
+                 *       "approval_mode": "auto",
+                 *       "memory_on": true,
+                 *       "default_selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -5924,11 +6950,30 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000105",
+                     *       "name": "sales-ops",
+                     *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 1,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -5952,9 +6997,30 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Flat bot export template or `{bot, grants}` bundle (secrets excluded). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "bot": {
+                 *         "name": "research-ops",
+                 *         "instructions": "Gather cited research summaries without external side effects.",
+                 *         "placement": "host_with_failover",
+                 *         "approval_mode": "ask",
+                 *         "memory_on": true
+                 *       },
+                 *       "grants": [
+                 *         {
+                 *           "kind": "skill",
+                 *           "ref": "export-leads"
+                 *         },
+                 *         {
+                 *           "kind": "builtin",
+                 *           "ref": "browser"
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -5965,11 +7031,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000106",
+                     *       "name": "research-ops",
+                     *       "instructions": "Gather cited research summaries without external side effects.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "ask",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000201",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "skill",
+                     *           "ref": "export-leads"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000202",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "builtin",
+                     *           "ref": "browser"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 2,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -5989,6 +7084,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -5999,11 +7095,34 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6025,6 +7144,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -6056,13 +7176,26 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Partial bot update payload (`name`, `avatar`, `instructions`, `models`, `default_selection`, `computer_id`, `placement`, `approval_mode`, `memory_on`, optional `version`/`base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "atlas-ops",
+                 *       "approval_mode": "auto",
+                 *       "default_selection": {
+                 *         "mode": "manual",
+                 *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                 *         "reasoning_effort": "medium"
+                 *       },
+                 *       "base_version": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6073,11 +7206,31 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas-ops",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "manual",
+                     *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *         "reasoning_effort": "medium"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 3,
+                     *       "version": 2,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6099,13 +7252,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Standing instructions payload (`instructions` string; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "instructions": "You are Atlas. Always confirm before external sends.",
+                 *       "base_version": 2
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6116,11 +7276,26 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas. Always confirm before external sends.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 4,
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6140,6 +7315,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -6150,11 +7326,33 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000210",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6176,13 +7374,29 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Full replacement grant set (`grants` array of `{kind, ref}` or category map; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "grants": [
+                 *         {
+                 *           "kind": "mcp",
+                 *           "ref": "acme-crm"
+                 *         },
+                 *         {
+                 *           "kind": "delegate",
+                 *           "ref": "scout"
+                 *         }
+                 *       ],
+                 *       "base_version": 3
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6193,11 +7407,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000212",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 5,
+                     *       "version": 4,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6219,13 +7462,21 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Placement update (`placement` required; optional `computer_id`, `device_id`, `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "placement": "host_with_failover",
+                 *       "computer_id": "01J00000000000000000000301",
+                 *       "base_version": 4
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6236,11 +7487,27 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "computer_id": "01J00000000000000000000301",
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 6,
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -6262,13 +7529,19 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Optional export options (`include_grants` boolean, default `true`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "include_grants": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6279,11 +7552,43 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         }
+                     *       ],
+                     *       "exported_at": "2026-12-12T00:05:00Z",
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7349,6 +8654,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Target bot ULID. */
                 botId: string;
             };
             cookie?: never;
@@ -7360,12 +8666,39 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "name": "Morning brief",
+                     *           "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *           "enabled": true,
+                     *           "remember_items": true,
+                     *           "retry": "safe",
+                     *           "version": 1,
+                     *           "workflow_mode": "single",
+                     *           "triggers": [
+                     *             {
+                     *               "id": "01J00000000000000000000201",
+                     *               "routine_id": "01J00000000000000000000101",
+                     *               "kind": "schedule",
+                     *               "spec": {
+                     *                 "preset": "weekdays",
+                     *                 "hour": 8,
+                     *                 "minute": 0,
+                     *                 "tz": "America/New_York"
+                     *               }
+                     *             }
+                     *           ]
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -7392,13 +8725,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Target bot ULID. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7413,7 +8746,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (stored in cloud; sync command queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -7433,6 +8804,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -7447,7 +8819,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -7469,6 +8853,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -7500,13 +8885,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "Morning brief (updated)",
+                 *       "enabled": false,
+                 *       "base_version": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7521,7 +8913,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief (updated)",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": false,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 2,
+                     *       "workflow_mode": "single",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (stored in cloud; sync command queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief (updated)",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": false,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 2,
+                     *       "workflow_mode": "single",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -7543,20 +8973,28 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "event_id": "manual-2026-12-12T08:00:00Z",
+                 *       "payload": {
+                 *         "reason": "operator_test"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (dispatched) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -7564,7 +9002,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "trigger_id": "01J00000000000000000000201",
+                     *       "scheduled_at": "2026-12-12T08:00:00Z",
+                     *       "status": "dispatched",
+                     *       "created_at": "2026-12-12T08:00:00Z",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (fire claimed and queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "trigger_id": "01J00000000000000000000201",
+                     *       "scheduled_at": "2026-12-12T08:00:00Z",
+                     *       "status": "pending",
+                     *       "created_at": "2026-12-12T08:00:00Z",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -7587,6 +9067,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -7598,18 +9079,100 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "name": "Morning brief",
+                     *           "workflow_mode": "single",
+                     *           "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *           "routine_id": "01J00000000000000000000101",
+                     *           "trigger_id": "01J00000000000000000000201",
+                     *           "scheduled_at": "2026-12-12T08:00:00Z",
+                     *           "status": "done",
+                     *           "created_at": "2026-12-12T08:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
                         items: components["schemas"]["Routine"][];
                         next_cursor?: string;
                     };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRoutineRunSteps: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description Routine ULID. */
+                routineId: string;
+                /** @description Routine fire identifier. */
+                fireId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "workflow_mode": "dag",
+                     *       "status": "done",
+                     *       "briefing_url": "/api/v1/blobs/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *       "briefing_template": "morning-executive-v1",
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000301",
+                     *           "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *           "routine_id": "01J00000000000000000000101",
+                     *           "step_id": "01J00000000000000000000401",
+                     *           "step_key": "calendar",
+                     *           "title": "Check calendar",
+                     *           "step_order": 1,
+                     *           "status": "done",
+                     *           "attempt": 1,
+                     *           "output_summary": "3 meetings scheduled today.",
+                     *           "started_at": "2026-12-12T08:00:01Z",
+                     *           "finished_at": "2026-12-12T08:00:04Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RoutineRunStepsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -8717,20 +10280,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the bot to teach.
+                 * @example 01J00000000000000000000020
+                 */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Teach session start parameters (`goal` required; optional `max_duration_seconds`, `target_mode`, `start_url`, `device_id`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach session started in `recording` state. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -8738,7 +10305,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -8760,20 +10326,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the teach session to stop.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
+        /** @description Optional stop metadata and recorded teach events (`events`, `events_ref`, `reason`, `compile`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach session stopped and compiled into a draft. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -8781,7 +10351,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -8801,13 +10370,17 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Canonical ULID of the teach session.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Teach session and compiled draft. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -8815,7 +10388,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -8837,20 +10409,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the teach session to save as a skill.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
+        /** @description Skill metadata and optional edited `SKILL.md` / `replay.yaml` content (`name` required). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach draft saved as a skill and synchronized via durable command queue. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -8858,7 +10434,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    "application/json": components["schemas"]["TeachSession"];
+                };
+            };
+            /** @description Teach draft saved in cloud and queued via durable command for an offline bot. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -10073,16 +11659,19 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional Streamable HTTP MCP gateway session identifier reused across requests from the caller's device. */
+                "Mcp-Session-Id"?: string;
+                /** @description Optional caller device identifier (host or companion) sharing the account's cloud MCP gateway sessions. */
+                "X-Hugo-Device-Id"?: string;
+                /** @description Optional bot identifier used to scope `bot:<id>` MCP server visibility and explicit `bot_grants` checks. */
+                "X-Hugo-Bot-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["McpGatewayRequest"];
             };
         };
         responses: {
@@ -10090,19 +11679,56 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache MCP gateway payloads. */
+                    "Cache-Control"?: string;
+                    /** @description Streamable HTTP MCP gateway session identifier for the caller's device connection. */
+                    "Mcp-Session-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["McpGateway"];
                 };
+            };
+            /** @description Accepted (JSON-RPC 2.0 notification acknowledged with no response body) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description Streamable HTTP MCP gateway session identifier for the caller's device connection. */
+                    "Mcp-Session-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description Payload too large (request body exceeds the 1 MiB MCP gateway frame limit) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Payload too large",
+                     *       "status": 413,
+                     *       "code": "payload_too_large"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -10641,6 +12267,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
@@ -10651,13 +12278,27 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "bot_id": "01J000000000000000000AT1A5",
+                     *           "path": "MEMORY.md",
+                     *           "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *           "rev": 2,
+                     *           "updated_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -10679,9 +12320,13 @@ export interface operations {
     };
     readMemoryFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`). Defaults to `MEMORY.md`. */
+                path?: string;
+            };
             header?: never;
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
@@ -10692,11 +12337,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *       "rev": 2,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -10718,13 +12375,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "path": "MEMORY.md",
+                 *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                 *       "base_rev": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -10735,11 +12399,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *       "rev": 2,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -10761,13 +12437,18 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID within the caller's tenant account. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "journal_id": "01J000000000000000000JR001"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -10778,12 +12459,90 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J000000000000000000AT1A5",
+                     *       "path": "MEMORY.md",
+                     *       "content": "# Atlas Memory\n",
+                     *       "rev": 3,
+                     *       "updated_at": "2026-12-10T12:05:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMemoryJournal: {
+        parameters: {
+            query?: {
+                /** @description Optional relative Markdown memory path filter (e.g. `MEMORY.md`, `SOUL.md`, `memory/notes.md`). */
+                path?: string;
+                /** @description Optional run ULID filter returning only revisions authored during that run. */
+                run_id?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description Bot ULID within the caller's tenant account. */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J000000000000000000JR001",
+                     *           "bot_id": "01J000000000000000000AT1A5",
+                     *           "path": "MEMORY.md",
+                     *           "before": "# Atlas Memory\n",
+                     *           "after": "# Atlas Memory\n\n- Weekly status summary every Friday.\n",
+                     *           "run_id": "01J000000000000000000RN001",
+                     *           "actor": "person:01J00000000000000000000001",
+                     *           "created_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["MemoryJournalEntry"][];
+                        next_cursor?: string;
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -10810,11 +12569,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J0000000000000000000ACME",
+                     *       "path": "shared/MEMORY.md",
+                     *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                     *       "rev": 1,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -10840,7 +12611,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                 *       "base_rev": 0
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -10851,11 +12627,23 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant-scoped memory responses. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "bot_id": "01J0000000000000000000ACME",
+                     *       "path": "shared/MEMORY.md",
+                     *       "content": "# Acme Shared Memory\n\n- Production deploys require change ticket.\n",
+                     *       "rev": 1,
+                     *       "updated_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["MemoryFile"];
                 };
             };
@@ -10879,24 +12667,27 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Blob upload initiate or finalize payload (`sha256` required 64-char lowercase hex; optional `size`, `content_type`, `finalize`, `storage_tier` (`cloud|host|local_cache`, default `cloud`), `category` (`artifacts|recordings|browser_cache|skill_venvs|offline_db|logs_temp`, default `artifacts`), `pinned`, `device_id`, `bot_id`, `run_id`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Blob upload URL issued, deduplicated existing blob, or finalized blob metadata. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so signed URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Blob"];
                 };
             };
@@ -10913,26 +12704,61 @@ export interface operations {
     };
     getBlob: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Set `true` to force a `302 Found` redirect to the signed GET URL, or `false` to return `200 OK` JSON metadata with `download_url`. */
+                redirect?: boolean;
+                /** @description Optional companion device ULID to resolve and refresh `storage_object_tiers.last_accessed_at`. */
+                device_id?: string;
+            };
             header?: never;
             path: {
+                /**
+                 * @description Lowercase 64-character hex SHA-256 digest of the blob.
+                 * @example 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                 */
                 sha: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Blob metadata with short-lived signed GET download URL and CR-009 storage tier metadata. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so signed download URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Blob"];
                 };
+            };
+            /** @description Redirects to a short-lived signed GET URL for direct download from object storage. */
+            302: {
+                headers: {
+                    /** @description Short-lived pre-signed HTTP GET URL for direct blob download. */
+                    Location: string;
+                    /** @description Always `no-store` so signed redirect URLs are never cached by intermediaries. */
+                    "Cache-Control"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description CR-009 storage tier (`cloud`, `host`, or `local_cache`). */
+                    "X-Hugo-Storage-Tier"?: components["schemas"]["StorageTier"];
+                    /** @description CR-009 storage category (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, or `logs_temp`). */
+                    "X-Hugo-Storage-Category"?: components["schemas"]["StorageCategory"];
+                    /** @description CR-009 pin flag (`true` or `false`). */
+                    "X-Hugo-Storage-Pinned"?: string;
+                    /** @description CR-009 RFC 3339 UTC timestamp when the blob was last accessed. */
+                    "X-Hugo-Last-Accessed-At"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -11820,12 +13646,59 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache operator fleet diagnostics. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Plan"];
+                    /**
+                     * @example {
+                     *       "status": "ok",
+                     *       "service": "hugo-cloud-api",
+                     *       "mode": "live",
+                     *       "checkedAt": "2026-12-12T15:00:00Z",
+                     *       "version": "0.1.0.184.9d6463c87",
+                     *       "baseVersion": "0.1.0",
+                     *       "build": "184",
+                     *       "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *       "shortHash": "9d6463c87",
+                     *       "buildDate": "2026-12-12T14:00:00Z",
+                     *       "go": "go1.26.12",
+                     *       "startedAt": "2026-12-12T14:05:00Z",
+                     *       "uptimeSec": "3300",
+                     *       "schemaVersion": "0017",
+                     *       "allUp": true,
+                     *       "allVersionMatch": true,
+                     *       "totalServices": 1,
+                     *       "upServices": 1,
+                     *       "matchedServices": 1,
+                     *       "services": [
+                     *         {
+                     *           "service": "hugo-cloud-api",
+                     *           "program": "Platform",
+                     *           "module": "API",
+                     *           "kind": "gateway",
+                     *           "status": "ok",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "build": "184",
+                     *           "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *           "shortHash": "9d6463c87",
+                     *           "buildDate": "2026-12-12T14:00:00Z",
+                     *           "go": "go1.26.12",
+                     *           "startedAt": "2026-12-12T14:05:00Z",
+                     *           "uptimeSec": "3300",
+                     *           "latencyMs": 0,
+                     *           "versionMatch": true
+                     *         }
+                     *       ],
+                     *       "runnerd": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FleetReport"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -11855,13 +13728,36 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 next-page link header when additional pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "free",
+                     *           "name": "Free",
+                     *           "entitlements": {
+                     *             "max_bots": 2,
+                     *             "max_companions": 0
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "pro",
+                     *           "name": "Pro",
+                     *           "entitlements": {
+                     *             "max_bots": 10,
+                     *             "max_companions": 3
+                     *           }
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -11888,16 +13784,27 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Stable plan identifier (e.g. `free`, `pro`, `enterprise`).
+                 * @example pro
+                 */
                 planId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "name": "Pro",
+                 *       "entitlements": {
+                 *         "max_bots": 10,
+                 *         "max_companions": 3,
+                 *         "cloud_inference": true
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlanRequest"];
             };
         };
         responses: {
@@ -11905,12 +13812,317 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "pro",
+                     *       "name": "Pro",
+                     *       "entitlements": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "cloud_inference": true
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["Plan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getClientVersionPolicy: {
+        parameters: {
+            query: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so outdated clients immediately observe updated policies. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.1.0",
+                     *       "recommended_version": "0.1.0",
+                     *       "force_update": false,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.1.0",
+                     *       "message": "Update available for HuGo Web.",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putClientVersionPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "min_supported_version": "0.2.0",
+                 *       "recommended_version": "0.2.1",
+                 *       "force_update": true,
+                 *       "update_url": "https://hugo.localtest.me/",
+                 *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                 *       "message": "Security update required."
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutClientVersionPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.2.0",
+                     *       "recommended_version": "0.2.1",
+                     *       "force_update": true,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                     *       "message": "Security update required.",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putKnownDirectoryEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Stable directory entry identifier (e.g. `dir_github`).
+                 * @example dir_github
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain_pattern": "github.com",
+                 *       "vendor_name": "GitHub",
+                 *       "connector_kind": "mcp",
+                 *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                 *       "transport": "streamable_http",
+                 *       "auth_method": "oauth21",
+                 *       "trust_tier": "verified_first_party",
+                 *       "capabilities": [
+                 *         "issues",
+                 *         "pull_requests"
+                 *       ],
+                 *       "signature": "ed25519:sig_github_v1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutKnownDirectoryEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "dir_github",
+                     *       "domain_pattern": "github.com",
+                     *       "vendor_name": "GitHub",
+                     *       "connector_kind": "mcp",
+                     *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *       "transport": "streamable_http",
+                     *       "auth_method": "oauth21",
+                     *       "trust_tier": "verified_first_party",
+                     *       "capabilities": [
+                     *         "issues",
+                     *         "pull_requests"
+                     *       ],
+                     *       "signature": "ed25519:sig_github_v1",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnownDirectoryEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPriceListEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "model": "gpt-5",
+                 *       "sku_kind": "llm",
+                 *       "provider": "openai",
+                 *       "upstream_model": "openai/gpt-5",
+                 *       "unit_kind": "token",
+                 *       "unit_price_micros": 0,
+                 *       "input_per_mtok_micros": 2600000,
+                 *       "output_per_mtok_micros": 10500000,
+                 *       "cache_read_per_mtok_micros": 260000,
+                 *       "cache_write_per_mtok_micros": 0,
+                 *       "reasoning_per_mtok_micros": 10500000,
+                 *       "embedding_per_mtok_micros": 0,
+                 *       "audio_in_per_min_micros": 0,
+                 *       "audio_out_per_min_micros": 0,
+                 *       "image_per_unit_micros": 0,
+                 *       "markup_bps": 1000,
+                 *       "rate_card_version": "2026-12-v2",
+                 *       "effective_from": "2026-12-12T15:00:00Z",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPriceListEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "model": "gpt-5",
+                     *       "sku_kind": "llm",
+                     *       "provider": "openai",
+                     *       "upstream_model": "openai/gpt-5",
+                     *       "unit_kind": "token",
+                     *       "unit_price_micros": 0,
+                     *       "input_per_mtok_micros": 2600000,
+                     *       "output_per_mtok_micros": 10500000,
+                     *       "cache_read_per_mtok_micros": 260000,
+                     *       "cache_write_per_mtok_micros": 0,
+                     *       "reasoning_per_mtok_micros": 10500000,
+                     *       "embedding_per_mtok_micros": 0,
+                     *       "audio_in_per_min_micros": 0,
+                     *       "audio_out_per_min_micros": 0,
+                     *       "image_per_unit_micros": 0,
+                     *       "markup_bps": 1000,
+                     *       "rate_card_version": "2026-12-v2",
+                     *       "effective_from": "2026-12-12T15:00:00Z",
+                     *       "enabled": true,
+                     *       "previous_rate_card_version": "v1",
+                     *       "previous_effective_to": "2026-12-12T15:00:00Z",
+                     *       "archived_model_key": "gpt-5@v1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PriceListEntry"];
                 };
             };
             400: components["responses"]["BadRequest"];

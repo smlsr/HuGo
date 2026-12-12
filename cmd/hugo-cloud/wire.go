@@ -13,15 +13,22 @@ import (
 	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
+	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
+	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
+	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -92,4 +99,11 @@ func init() {
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
+	register(platformapi.WireApp)
+	register(mcpgateway.WireApp)
+	register(teachapi.WireApp)
+	register(blobs.WireApp)
+	register(routinesapi.WireApp)
+	register(cloudmemory.WireApp)
+	register(botsapi.WireApp)
 }

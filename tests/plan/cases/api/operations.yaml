@@ -498,6 +498,13 @@ cases:
   deny:
   - approver
   cross_tenant: '404'
+- operationId: listRoutineRunSteps
+  method: GET
+  path: /api/v1/routines/{routineId}/runs/{fireId}/steps
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: getRoutineWebhook
   method: GET
   path: /api/v1/routines/{routineId}/webhook
@@ -1076,6 +1083,13 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listMemoryJournal
+  method: GET
+  path: /api/v1/bots/{botId}/memory/journal
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: getSharedMemory
   method: GET
   path: /api/v1/memory/shared
@@ -1292,6 +1306,46 @@ cases:
 - operationId: putPlan
   method: PUT
   path: /api/v1/admin/plans/{planId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getClientVersionPolicy
+  method: GET
+  path: /api/v1/client/version-policy
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: putClientVersionPolicy
+  method: PUT
+  path: /api/v1/admin/client-version-policies/{platform}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putKnownDirectoryEntry
+  method: PUT
+  path: /api/v1/admin/integrations/directory/{entryId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putPriceListEntry
+  method: PUT
+  path: /api/v1/operator/price-list
   allow: *id012
   deny:
   - owner

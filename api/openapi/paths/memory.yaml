@@ -4,8 +4,16 @@
     tags:
     - memory
     summary: List memory files
+    description: |
+      Returns a paginated list of Markdown memory files belonging to `botId`
+      within the authenticated caller's tenant account (`docs/spec/DESIGN.md`
+      §16, `API-MEMORY`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+      - Cross-tenant or unknown `botId` requests return `404 not_found` without
+        leaking existence.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -17,6 +25,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID within the caller's tenant account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
@@ -27,8 +36,20 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -43,7 +64,12 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - bot_id: 01J000000000000000000AT1A5
+                path: MEMORY.md
+                content: "# Atlas Memory\n\n- Weekly status summary every Friday.\n"
+                rev: 2
+                updated_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -68,8 +94,17 @@
     tags:
     - memory
     summary: Read memory file
+    description: |
+      Reads one Markdown memory file for `botId` within the caller's tenant
+      account. When `path` is omitted, defaults to `MEMORY.md` (returning an
+      empty `rev: 0` stub if `MEMORY.md` has not yet been written for an owned
+      bot; explicit non-existent paths return `404 not_found`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
+      - Path traversal or disallowed paths return `400 path_escape` or
+        `422 validation_failed` with `pointer: /query/path`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -81,6 +116,13 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID within the caller's tenant account.
+      schema:
+        type: string
+    - name: path
+      in: query
+      required: false
+      description: Optional relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`). Defaults to `MEMORY.md`.
       schema:
         type: string
     responses:
@@ -89,13 +131,26 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/MemoryFile'
-            example: {}
+            example:
+              bot_id: 01J000000000000000000AT1A5
+              path: MEMORY.md
+              content: "# Atlas Memory\n\n- Weekly status summary every Friday.\n"
+              rev: 2
+              updated_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -119,8 +174,21 @@
     tags:
     - memory
     summary: Write memory file
+    description: |
+      Writes a bot Markdown memory file using optimistic concurrency
+      (`base_rev`), scrubs secrets before persistence, appends a
+      `memory_journal` entry, and enqueues an ordered `memory.write` command to
+      the bot's device (`docs/spec/DOMAIN-FLOWS.md` F4).
+
+      Request body JSON fields:
+      - `path` (string, required): canonical per-bot path (`MEMORY.md`, `SOUL.md`, `memory/<topic>.md`, `memory/log/YYYY-MM-DD.md`).
+      - `content` (string, required): Markdown body to store (max 1 MiB).
+      - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+      - `run_id` (string, optional): originating run ULID recorded in `memory_journal`.
+
+      Stale `base_rev` returns `409 conflict` with `pointer: /base_rev`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -132,6 +200,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID within the caller's tenant account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -142,20 +211,36 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            path: MEMORY.md
+            content: "# Atlas Memory\n\n- Weekly status summary every Friday.\n"
+            base_rev: 1
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/MemoryFile'
-            example: {}
+            example:
+              bot_id: 01J000000000000000000AT1A5
+              path: MEMORY.md
+              content: "# Atlas Memory\n\n- Weekly status summary every Friday.\n"
+              rev: 2
+              updated_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -180,8 +265,16 @@
     tags:
     - memory
     summary: Undo memory change
+    description: |
+      Reverts the memory revision identified by `journal_id`, restoring the
+      file's `before` content (or removing it with `rev: 0` when the journal
+      entry created the file), appends a compensating `memory_journal` entry,
+      and enqueues an ordered `memory.undo` command to the bot's device.
+
+      Request body JSON fields:
+      - `journal_id` (string, required): ULID of the `memory_journal` entry to undo.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -193,6 +286,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID within the caller's tenant account.
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -203,20 +297,139 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            journal_id: 01J000000000000000000JR001
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/MemoryFile'
-            example: {}
+            example:
+              bot_id: 01J000000000000000000AT1A5
+              path: MEMORY.md
+              content: "# Atlas Memory\n"
+              rev: 3
+              updated_at: '2026-12-10T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/bots/{botId}/memory/journal:
+  get:
+    operationId: listMemoryJournal
+    tags:
+    - memory
+    summary: List memory revision journal
+    description: |
+      Returns paginated memory revision journal entries (`before`, `after`,
+      `run_id`, `actor`, `created_at`) for `botId` in chronological ULID order
+      for changelog inspection and one-click undo (`D-043`, `S18`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: knowledge, act: read}`).
+      - Cross-tenant or unknown `botId` requests return `404 not_found` without
+        leaking existence.
+    x-audience: external
+    x-status: implemented
+    x-ticket: API-MEMORY
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: knowledge
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID within the caller's tenant account.
+      schema:
+        type: string
+    - name: path
+      in: query
+      required: false
+      description: Optional relative Markdown memory path filter (e.g. `MEMORY.md`, `SOUL.md`, `memory/notes.md`).
+      schema:
+        type: string
+    - name: run_id
+      in: query
+      required: false
+      description: Optional run ULID filter returning only revisions authored during that run.
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/MemoryJournalEntry'
+                next_cursor:
+                  type: string
+            example:
+              items:
+              - id: 01J000000000000000000JR001
+                bot_id: 01J000000000000000000AT1A5
+                path: MEMORY.md
+                before: "# Atlas Memory\n"
+                after: "# Atlas Memory\n\n- Weekly status summary every Friday.\n"
+                run_id: 01J000000000000000000RN001
+                actor: person:01J00000000000000000000001
+                created_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -241,8 +454,14 @@
     tags:
     - memory
     summary: Get shared memory
+    description: |
+      Returns the authenticated tenant account's shared Markdown memory file
+      (`shared/MEMORY.md`). When shared memory has not yet been written,
+      returns an empty `rev: 0` stub ready for initial creation.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: memory, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -256,13 +475,26 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/MemoryFile'
-            example: {}
+            example:
+              bot_id: 01J0000000000000000000ACME
+              path: shared/MEMORY.md
+              content: "# Acme Shared Memory\n\n- Production deploys require change ticket.\n"
+              rev: 1
+              updated_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -286,8 +518,18 @@
     tags:
     - memory
     summary: Put shared memory
+    description: |
+      Updates the authenticated tenant account's shared Markdown memory file
+      (`shared/MEMORY.md`) using optimistic concurrency (`base_rev`), scrubs
+      secrets before persistence, appends a `memory_journal` entry, and
+      enqueues ordered `memory.shared.write` commands to active account devices.
+
+      Request body JSON fields:
+      - `content` (string, required): Markdown body to store (max 1 MiB).
+      - `base_rev` (integer >= 0, required): expected current revision (`0` to create).
+      - `path` (string, optional): defaults to `shared/MEMORY.md`; if supplied must stay under `shared/`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-MEMORY
     security:
     - session: []
@@ -304,20 +546,35 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            content: "# Acme Shared Memory\n\n- Production deploys require change ticket.\n"
+            base_rev: 0
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant-scoped memory responses.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/MemoryFile'
-            example: {}
+            example:
+              bot_id: 01J0000000000000000000ACME
+              path: shared/MEMORY.md
+              content: "# Acme Shared Memory\n\n- Production deploys require change ticket.\n"
+              rev: 1
+              updated_at: '2026-12-10T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

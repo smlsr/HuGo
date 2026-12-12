@@ -1,0 +1,200 @@
+# Contract test cases for API-MEMORY (7 operations: listMemoryFiles, readMemoryFile,
+# writeMemoryFile, undoMemoryChange, listMemoryJournal, getSharedMemory, putSharedMemory).
+# Covers allow personas, Casbin 403 deny personas, cross-tenant 404 isolation,
+# and 422 RFC 6901 JSON pointer validation errors per docs/spec/VERIFICATION.md.
+cases:
+  # --- Matrix cases (allow / deny / cross-tenant 404) for all 7 memory operations ---
+  - id: memory-list-files
+    name: "API-MEMORY AC-1 AC-4 AC-5 listMemoryFiles persona matrix"
+    operationId: listMemoryFiles
+    area: memory
+    method: GET
+    path: /api/v1/bots/{botId}/memory
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: memory-read-file
+    name: "API-MEMORY AC-1 AC-4 AC-5 readMemoryFile persona matrix"
+    operationId: readMemoryFile
+    area: memory
+    method: GET
+    path: /api/v1/bots/{botId}/memory/file
+    query:
+      path: MEMORY.md
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: memory-write-file
+    name: "API-MEMORY AC-1 AC-4 AC-5 writeMemoryFile persona matrix"
+    operationId: writeMemoryFile
+    area: memory
+    method: PUT
+    path: /api/v1/bots/{botId}/memory/file
+    body:
+      path: memory/contract-check.md
+      content: "# Contract check\nSeeded memory write test.\n"
+      base_rev: 0
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: memory-undo-change
+    name: "API-MEMORY AC-1 AC-4 AC-5 undoMemoryChange persona matrix"
+    operationId: undoMemoryChange
+    area: memory
+    method: POST
+    path: /api/v1/bots/{botId}/memory/undo
+    body:
+      journal_id: "01J00000000000000000000001"
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: memory-list-journal
+    name: "API-MEMORY AC-1 AC-4 AC-5 listMemoryJournal persona matrix"
+    operationId: listMemoryJournal
+    area: memory
+    method: GET
+    path: /api/v1/bots/{botId}/memory/journal
+    query:
+      limit: "20"
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: memory-get-shared
+    name: "API-MEMORY AC-1 AC-4 AC-5 getSharedMemory persona matrix"
+    operationId: getSharedMemory
+    area: memory
+    method: GET
+    path: /api/v1/memory/shared
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: n/a
+
+  - id: memory-put-shared
+    name: "API-MEMORY AC-1 AC-4 AC-5 putSharedMemory persona matrix"
+    operationId: putSharedMemory
+    area: memory
+    method: PUT
+    path: /api/v1/memory/shared
+    body:
+      path: shared/contract-check.md
+      content: "# Shared contract check\n"
+      base_rev: 0
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: n/a
+
+  # --- Negative validation cases (422 problem+json with RFC 6901 JSON pointer) ---
+  - id: memory-write-file-invalid-body
+    name: "API-MEMORY AC-2 writeMemoryFile invalid body returns 422 with pointer"
+    operationId: writeMemoryFile
+    area: memory
+    method: PUT
+    path: /api/v1/bots/{botId}/memory/file
+    persona: owner@acme.test
+    account: acme
+    body:
+      path: MEMORY.md
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /content
+
+  - id: memory-undo-change-invalid-body
+    name: "API-MEMORY AC-2 undoMemoryChange missing journal_id returns 422 with pointer"
+    operationId: undoMemoryChange
+    area: memory
+    method: POST
+    path: /api/v1/bots/{botId}/memory/undo
+    persona: owner@acme.test
+    account: acme
+    body: {}
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /journal_id
+
+  - id: memory-put-shared-invalid-path
+    name: "API-MEMORY AC-2 putSharedMemory non-shared path returns 422 with pointer"
+    operationId: putSharedMemory
+    area: memory
+    method: PUT
+    path: /api/v1/memory/shared
+    persona: owner@acme.test
+    account: acme
+    body:
+      path: MEMORY.md
+      content: "wrong scope"
+      base_rev: 0
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /path
+
+  - id: memory-write-file-path-escape
+    name: "API-MEMORY AC-2 writeMemoryFile path traversal returns 400 path_escape"
+    operationId: writeMemoryFile
+    area: memory
+    method: PUT
+    path: /api/v1/bots/{botId}/memory/file
+    persona: owner@acme.test
+    account: acme
+    body:
+      path: "../etc/passwd"
+      content: "escape"
+      base_rev: 0
+    expected_status: 400
+    expected_json:
+      code: path_escape
+      pointer: /path
+
+  - id: memory-list-journal-cross-tenant
+    name: "API-MEMORY AC-5 listMemoryJournal cross-tenant owner@globex.test gets 404"
+    operationId: listMemoryJournal
+    area: memory
+    method: GET
+    path: /api/v1/bots/{botId}/memory/journal
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
