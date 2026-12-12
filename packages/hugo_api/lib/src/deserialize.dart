@@ -24,6 +24,11 @@ import 'package:hugo_api/src/model/entitlement_limits.dart';
 import 'package:hugo_api/src/model/entitlement_override_entry.dart';
 import 'package:hugo_api/src/model/entitlement_usage.dart';
 import 'package:hugo_api/src/model/entitlements.dart';
+import 'package:hugo_api/src/model/event.dart';
+import 'package:hugo_api/src/model/event_stream_error_frame.dart';
+import 'package:hugo_api/src/model/event_stream_subscribe_frame.dart';
+import 'package:hugo_api/src/model/event_stream_subscribed_frame.dart';
+import 'package:hugo_api/src/model/event_stream_unsubscribe_frame.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
@@ -193,6 +198,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return EntitlementUsage.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Entitlements':
           return Entitlements.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Event':
+          return Event.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EventStreamErrorFrame':
+          return EventStreamErrorFrame.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EventStreamSubscribeFrame':
+          return EventStreamSubscribeFrame.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EventStreamSubscribedFrame':
+          return EventStreamSubscribedFrame.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EventStreamUnsubscribeFrame':
+          return EventStreamUnsubscribeFrame.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
           return FleetReport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetServiceRow':

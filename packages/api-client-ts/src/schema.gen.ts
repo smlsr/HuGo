@@ -963,7 +963,40 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open event stream */
+        /**
+         * Open event stream
+         * @description Upgrades an authenticated client connection to a WebSocket stream for
+         *     real-time and replayed HUGO domain events (`api/asyncapi/events.v1.yaml`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: event, act: read}`)
+         *       in domain `acct:<account_id>`. Roles `owner`, `admin`, `member`, `viewer`,
+         *       and `approver` are allowed; `operator` receives `403 forbidden`.
+         *     - Plain HTTP requests without RFC 6455 WebSocket upgrade headers receive
+         *       `400 Bad Request` (`application/problem+json`, `code: invalid_request`,
+         *       `X-Hugo-Version`, `X-Hugo-Commit`).
+         *     - Addressing another tenant's account (`X-Hugo-Account`, `account_id`) or
+         *       a cross-tenant `bot_id`/`conversation_id` query parameter returns
+         *       `404 not_found` and records a hash-chained refusal audit row omitting
+         *       the target name.
+         *     - Over the upgraded WebSocket, clients send JSON control frames:
+         *       - `subscribe`: `{"type":"subscribe","bot_id":"...","conversation_id":"...","since":0}`
+         *         (validated per subscription against Casbin and the caller's tenant;
+         *         subscribing to a bot or conversation owned by another tenant answers
+         *         an `{"type":"error","code":"not_found",...}` frame, writes a refusal
+         *         audit row omitting the target name, and keeps the socket open).
+         *       - `unsubscribe`: `{"type":"unsubscribe","bot_id":"...","conversation_id":"..."}`
+         *       - `ping`: `{"type":"ping"}` (answered with `{"type":"pong"}`).
+         *     - Each accepted subscription performs a gapless, deduplicated replay of
+         *       matching rows from `device_events` strictly after `since` (integer `seq`
+         *       or `<device_id>:<seq>` cursor) followed by live `ports.Bus` fan-out
+         *       (including `bot.presence` and `computer.state` events), then sends a
+         *       `subscribed` frame carrying the caught-up cursor.
+         *     - Slow consumers whose outbound send queue saturates are evicted without
+         *       blocking other subscribers: the server emits a terminal
+         *       `{"type":"error","code":"slow_consumer","cursor":N,...}` frame and
+         *       closes the WebSocket with code `4429` carrying the resumable cursor so
+         *       reconnecting with `since: N` resumes without gaps or duplicates.
+         */
         get: operations["openEventStream"];
         put?: never;
         post?: never;
@@ -3331,9 +3364,97 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description Event: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Canonical domain event envelope streamed over `GET /api/v1/events` (mirroring `api/asyncapi/events.v1.yaml`; secret values, tokens, passwords, and raw page HTML are never emitted). */
         Event: {
+            /** @description Canonical AsyncAPI event type (e.g. `message.created`, `run.delta`, `bot.presence`, `computer.state`). */
+            type?: string;
+            /** @description Tenant account ULID owning this event. */
+            account_id?: string;
+            /** @description Originating device or computer ULID (may be empty for cloud-generated presence events). */
+            device_id?: string;
+            /**
+             * Format: int64
+             * @description Monotonic per-device sequence number (`0` for ephemeral cloud presence/state events).
+             */
+            seq?: number;
+            /**
+             * Format: int64
+             * @description Monotonic bot controller lease fencing epoch.
+             */
+            fence?: number;
+            /**
+             * Format: date-time
+             * @description RFC 3339 UTC timestamp when the event occurred.
+             */
+            at?: string;
+            /** @description Optional bot ULID associated with the event. */
+            bot_id?: string;
+            /** @description Optional conversation ULID associated with the event. */
+            conversation_id?: string;
+            /** @description Optional agent run ULID associated with the event. */
+            run_id?: string;
+            /** @description Event-type-specific payload defined in `api/asyncapi/events.v1.yaml`. */
+            data?: {
+                [key: string]: unknown;
+            };
+        } & {
             [key: string]: unknown;
+        };
+        /** @description Client-to-server WebSocket control frame sent on `GET /api/v1/events` to subscribe to a bot, conversation, or account scope with optional replay cursor. */
+        EventStreamSubscribeFrame: {
+            /** @enum {string} */
+            type: "subscribe";
+            /** @description Optional account ULID; must match the authenticated caller's active account (otherwise answered with `not_found` keeping the socket open). */
+            account_id?: string;
+            /** @description Optional bot ULID to subscribe to (includes `bot.presence` and bound companion `computer.state` events). */
+            bot_id?: string;
+            /** @description Optional conversation ULID to subscribe to. */
+            conversation_id?: string;
+            /**
+             * Format: int64
+             * @description Optional non-negative replay cursor; server replays matching events with `seq > since` before live fan-out.
+             */
+            since?: number;
+        };
+        /** @description Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope. */
+        EventStreamUnsubscribeFrame: {
+            /** @enum {string} */
+            type: "unsubscribe";
+            account_id?: string;
+            bot_id?: string;
+            conversation_id?: string;
+        };
+        /** @description Server-to-client WebSocket acknowledgement emitted once initial replay for a subscription has caught up to live fan-out. */
+        EventStreamSubscribedFrame: {
+            /** @enum {string} */
+            type: "subscribed";
+            /** @description Canonical subscription scope key (`bot:<id>`, `conversation:<id>`, `account:<id>`, or `all`). */
+            stream_key: string;
+            bot_id?: string;
+            conversation_id?: string;
+            /** Format: int64 */
+            since?: number;
+            /**
+             * Format: int64
+             * @description Highest sequence number delivered at catch-up; usable as `since` on reconnect.
+             */
+            cursor: number;
+            /** @description Number of persisted `device_events` replayed before switching to live delivery. */
+            replayed?: number;
+        };
+        /** @description Structured server-to-client WebSocket error frame delivered over `GET /api/v1/events`. Non-fatal errors (`not_found`, `forbidden`, `invalid_request`) keep the WebSocket open; `slow_consumer` includes the resumable `cursor` immediately before closing with code `4429`. */
+        EventStreamErrorFrame: {
+            /** @enum {string} */
+            type: "error";
+            /** @enum {string} */
+            code: "not_found" | "forbidden" | "invalid_request" | "slow_consumer" | "internal_error";
+            message: string;
+            stream_key?: string;
+            /**
+             * Format: int64
+             * @description Resumable sequence cursor reported on `slow_consumer` eviction.
+             */
+            cursor?: number;
         };
         /** @description Projection of table `channels` (secret and tenant columns never returned). */
         Channel: {
@@ -7121,16 +7242,47 @@ export interface operations {
     };
     openEventStream: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /**
+                 * @description Optional initial bot ULID scope validated against the caller's active tenant before WebSocket upgrade.
+                 * @example 01J00000000000000000000021
+                 */
+                bot_id?: string;
+                /**
+                 * @description Optional initial conversation ULID scope validated against the caller's active tenant before WebSocket upgrade.
+                 * @example 01J00000000000000000000041
+                 */
+                conversation_id?: string;
+                /**
+                 * @description Optional non-negative replay cursor (`seq` integer or `<device_id>:<seq>`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.
+                 * @example 0
+                 */
+                since?: string;
+            };
+            header?: {
+                /**
+                 * @description Optional WebSocket subprotocol (`hugo.events.v1`).
+                 * @example hugo.events.v1
+                 */
+                "Sec-WebSocket-Protocol"?: string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml */
+            /** @description Switching Protocols (WebSocket); frames follow `Event` (`api/asyncapi/events.v1.yaml`) plus `EventStreamSubscribeFrame`, `EventStreamUnsubscribeFrame`, `EventStreamSubscribedFrame`, and `EventStreamErrorFrame`. */
             101: {
                 headers: {
+                    /** @description Negotiated upgrade protocol (`websocket`). */
+                    Upgrade?: string;
+                    /** @description Connection upgrade indicator (`Upgrade`). */
+                    Connection?: string;
+                    /** @description Negotiated WebSocket subprotocol when requested (`hugo.events.v1`). */
+                    "Sec-WebSocket-Protocol"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
