@@ -120,8 +120,6 @@ jobs:
 
       - name: Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI
         id: plan
-        env:
-          HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
         run: |
           set -euo pipefail
 
@@ -183,22 +181,21 @@ jobs:
           )
           matrix = json.loads(plan_res.stdout)
 
-          # Select CI execution backend: Google Cloud Build by default whenever GCP_SA is
-          # available on non-fork runs and HUGO_CI_BACKEND != 'github'; GitHub Actions
+          # Select CI execution backend: Google Cloud Build by default on non-fork runs unless
+          # HUGO_CI_BACKEND=github (or workflow_dispatch ci_backend=github); GitHub Actions
           # `_segment.yml` serves strictly as fallback for fork PRs or explicit opt-out.
+          # Keep GCP_SA strictly out of `jobs.plan` so multi-line JSON secret values never
+          # populate `plan`'s masker (`{`/`}`) and cause GitHub Actions to drop `outputs.matrix`.
           requested_backend = (os.environ.get("INPUT_CI_BACKEND") or "").strip().lower()
           if not requested_backend or requested_backend == "auto":
               requested_backend = (os.environ.get("VAR_CI_BACKEND") or "").strip().lower()
 
-          has_gcp_sa = (os.environ.get("HAS_GCP_SA") or "").strip().lower() == "true"
           is_fork = (os.environ.get("IS_FORK") or "").strip().lower() == "true"
 
-          if requested_backend == "github":
+          if requested_backend == "github" or is_fork:
               ci_backend = "github"
-          elif has_gcp_sa and not is_fork:
-              ci_backend = "cloudbuild"
           else:
-              ci_backend = "github"
+              ci_backend = "cloudbuild"
 
           # Detect HUGO_SKIP_CI=1 signals (env/dispatch input, commit messages, PR body, or PR labels).
           skip_reasons = []
@@ -378,6 +375,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify GCP_SA secret is configured
+        env:
+          HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
+        run: |
+          if [ "${HAS_GCP_SA:-false}" != "true" ]; then
+            echo "::error::secrets.GCP_SA is not configured. Add repository secret GCP_SA for Google Cloud Build CI (hugo-517401), or set repository variable HUGO_CI_BACKEND=github to use GitHub Actions fallback." >&2
+            exit 1
+          fi
 
       - name: Authenticate to Google Cloud (GCP_SA)
         uses: google-github-actions/auth@v2

@@ -618,20 +618,31 @@ cancel_steps = [s for s in cb_job["steps"] if str(s.get("if", "")).strip() == "c
 assert cancel_steps and "--cancel-from-state" in str(cancel_steps[0].get("run", "")), "missing if: cancelled() cancel step"
 assert "RUNNER_TEMP" in str(cancel_steps[0].get("run", "")), "cloud-build Cancel step must compute state file from RUNNER_TEMP inside run:"
 
+# Regression guard: jobs.plan MUST NEVER reference secrets.* anywhere (multi-line JSON secrets
+# such as GCP_SA register '{' and '}' in GitHub Actions' job masker and cause GHA to drop
+# plan.outputs.matrix with "Skip output 'matrix' since it may contain secret").
+plan_serialized = yaml.safe_dump(wf["jobs"]["plan"])
+assert "secrets." not in plan_serialized, f"jobs.plan must never reference secrets.*: {plan_serialized}"
+
+# Verify cloud-build fails fast with clear message when secrets.GCP_SA is absent.
+verify_sa_idx = next(i for i, s in enumerate(cb_job["steps"]) if s.get("name") == "Verify GCP_SA secret is configured")
+auth_idx = next(i for i, s in enumerate(cb_job["steps"]) if str(s.get("uses", "")).startswith("google-github-actions/auth@"))
+assert verify_sa_idx < auth_idx, "Verify GCP_SA step must run before google-github-actions/auth"
+assert "secrets.GCP_SA" in str((cb_job["steps"][verify_sa_idx].get("env") or {}).get("HAS_GCP_SA", "")), "Verify GCP_SA step must check secrets.GCP_SA"
+
 # Extract plan step python script and verify ci_backend resolution across all 4 matrix cases.
 plan_steps = wf["jobs"]["plan"]["steps"]
 plan_step = next(s for s in plan_steps if s.get("name") == "Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI")
-assert "secrets.GCP_SA" in str((plan_step.get("env") or {}).get("HAS_GCP_SA", "")), "plan step env must set HAS_GCP_SA from secrets.GCP_SA"
 m = re.search(r"<<'PYEOF'\n(.*?)\n\s*PYEOF", plan_step["run"], re.DOTALL)
 assert m, "could not extract python block from fast.yml plan step"
 py_path = os.path.join(work_dir, "plan_routing.py")
 open(py_path, "w", encoding="utf-8").write(textwrap.dedent(m.group(1)))
 
 cases = [
-    ("nonfork-gcp-sa-default", {"HAS_GCP_SA": "true", "IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "cloudbuild"),
-    ("nonfork-var-github-optout", {"HAS_GCP_SA": "true", "IS_FORK": "false", "VAR_CI_BACKEND": "github", "INPUT_CI_BACKEND": "auto"}, "github"),
-    ("nonfork-dispatch-github", {"HAS_GCP_SA": "true", "IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "github"}, "github"),
-    ("fork-pr-no-secret-fallback", {"HAS_GCP_SA": "false", "IS_FORK": "true", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "github"),
+    ("nonfork-default", {"IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "cloudbuild"),
+    ("nonfork-var-github-optout", {"IS_FORK": "false", "VAR_CI_BACKEND": "github", "INPUT_CI_BACKEND": "auto"}, "github"),
+    ("nonfork-dispatch-github", {"IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "github"}, "github"),
+    ("fork-pr-fallback", {"IS_FORK": "true", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "github"),
 ]
 for label, env_patch, want in cases:
     out_file = os.path.join(work_dir, f"out-{label}.txt")
@@ -646,6 +657,29 @@ for label, env_patch, want in cases:
     )
     kv = dict(line.rstrip("\n").split("=", 1) for line in open(out_file, encoding="utf-8") if "=" in line)
     assert kv.get("ci_backend") == want, f"case {label}: expected ci_backend={want!r}, got {kv.get('ci_backend')!r}"
+PYEOF
+
+  # 5. Defense-in-depth: cloudbuild-run.sh derives matrix via scripts/ci/plan.py when MATRIX_JSON is empty.
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["go-core","spec"]' \
+  MATRIX_JSON="" \
+  VERSION="0.1.0.104.abcdef998" \
+    bash "$RUN_SH" --dry-run --run-key "ac2-derived-dry" >/dev/null
+
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_BUILD_ID="cb-derived-matrix-001" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra","spec"]' \
+  MATRIX_JSON="" \
+  VERSION="0.1.0.104.abcdef999" \
+    bash "$RUN_SH" --state-file "${work}/derived.env" --artifacts-dir "${work}/derived-art" --run-key "ac2-derived" >/dev/null
+  python3 - "${state}/captured-plan.json" <<'PYEOF'
+import json, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+assert len(plan["matrix"]) == 1 and plan["matrix"][0]["lane"] == "infra", f"expected derived infra lane, got {plan['matrix']}"
 PYEOF
 }
 

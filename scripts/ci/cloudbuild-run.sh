@@ -412,18 +412,47 @@ LOGS_URI="gs://${CI_BUCKET}/logs/${RUN_KEY}"
 ARTIFACTS_URI="gs://${CI_BUCKET}/artifacts/${RUN_KEY}"
 CACHE_PREFIX="gs://${CI_BUCKET}/caches"
 
-# Write plan.json and validate matrix is non-empty.
+# Write plan.json and validate matrix is non-empty (re-deriving matrix from SEGMENTS_JSON
+# via scripts/ci/plan.py if MATRIX_JSON was omitted/empty as defense in depth).
 PLAN_LOCAL="${WORK_TMP}/plan.json"
-export PROJECT_ID REGION CI_BUCKET RUN_KEY ARTIFACTS_URI CACHE_PREFIX
+export PROJECT_ID REGION CI_BUCKET RUN_KEY ARTIFACTS_URI CACHE_PREFIX REPO_ROOT
 export VERSION BASE_VERSION BUILD_NUMBER COMMIT_HASH BUILD_DATE
 export BASE_REF CALLER_EVENT_NAME PR_BODY SEGMENTS_JSON MATRIX_JSON CHANGED_GO_DIRS
 python3 - "$PLAN_LOCAL" <<'PYEOF'
-import json, os, sys
+import json, os, subprocess, sys
 
 out_path = sys.argv[1]
 segments = json.loads(os.environ.get("SEGMENTS_JSON", "[]") or "[]")
-matrix = json.loads(os.environ.get("MATRIX_JSON", "[]") or "[]")
+raw_matrix = (os.environ.get("MATRIX_JSON", "") or "").strip()
+matrix = json.loads(raw_matrix) if raw_matrix else []
 changed_go_dirs = json.loads(os.environ.get("CHANGED_GO_DIRS", '["*"]') or '["*"]')
+
+if (
+    (not isinstance(matrix, list) or len(matrix) == 0)
+    and isinstance(segments, list)
+    and any(s != "spec" for s in segments)
+):
+    repo_root = os.environ.get("REPO_ROOT", "")
+    plan_py = os.path.join(repo_root, "scripts", "ci", "plan.py")
+    seg_yaml = os.path.join(repo_root, "scripts", "ci", "segments.yaml")
+    if os.path.isfile(plan_py) and os.path.isfile(seg_yaml):
+        res = subprocess.run(
+            [
+                sys.executable,
+                plan_py,
+                "--segments-json",
+                json.dumps(segments, separators=(",", ":")),
+                "--segments-file",
+                seg_yaml,
+                "--max-lanes",
+                "4",
+                "--exclude-spec",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        matrix = json.loads(res.stdout)
 
 if not isinstance(matrix, list) or len(matrix) == 0:
     raise SystemExit("MATRIX_JSON must be a non-empty JSON list of planned lanes")
