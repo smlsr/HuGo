@@ -1,0 +1,2546 @@
+// Package mcp implements the HUGO Cloud HTTP API for MCP servers and CR-009
+// digital integration discovery and routing policies (ticket API-MCP).
+//
+// It depends solely on pkg/ports interfaces and domain packages under
+// internal/mcp/* so every handler can be tested hermetically with fakes.
+// Secrets, tokens, passwords, and tenant columns are never returned in HTTP
+// responses or emitted in structured logs.
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
+	"github.com/hugo-ai/hugo/internal/mcp/paste"
+	"github.com/hugo-ai/hugo/internal/mcp/registry"
+	"github.com/hugo-ai/hugo/internal/mcp/toolpolicy"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/store/prodcap"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
+)
+
+const (
+	// LogEvent is the canonical structured log event name for API-MCP.
+	LogEvent = "api.api_mcp"
+
+	// DefaultCloudCallbackPath is appended to BaseURL when constructing the
+	// default cloud OAuth callback URL.
+	DefaultCloudCallbackPath = "/api/v1/mcp/oauth/callback"
+
+	// DefaultCloudCallbackURL is used when no explicit callback URL or BaseURL
+	// is configured.
+	DefaultCloudCallbackURL = "https://hugo.localtest.me" + DefaultCloudCallbackPath
+
+	// codeInvalidState matches AUTH-TENANCY.md §4 for expired/replayed/unknown OAuth state.
+	codeInvalidState = "invalid_state"
+
+	maxTestTimeoutMS = 120_000
+	maxJSONBodyBytes = 1 << 20 // 1 MiB cap on JSON request bodies
+)
+
+// KnownConnectorDirectoryStore abstracts the global signed known-connector
+// directory repository (`known_connector_directory`).
+type KnownConnectorDirectoryStore interface {
+	ports.Repo[prodcap.KnownConnectorEntry]
+	FindByDomain(ctx context.Context, domain string) ([]prodcap.KnownConnectorEntry, error)
+}
+
+// IntegrationDomainPolicyStore abstracts the tenant-scoped domain routing
+// policy repository (`integration_domain_policies`).
+type IntegrationDomainPolicyStore interface {
+	ports.Repo[prodcap.IntegrationDomainPolicy]
+	LookupByDomain(ctx context.Context, botID, domain string) (prodcap.IntegrationDomainPolicy, error)
+}
+
+// DiscoveredIntegrationStore abstracts the tenant-scoped discovered
+// integrations cache repository (`discovered_integrations`).
+type DiscoveredIntegrationStore interface {
+	ports.Repo[prodcap.DiscoveredIntegration]
+	ListByDomain(ctx context.Context, domain string, activeAt time.Time) ([]prodcap.DiscoveredIntegration, error)
+}
+
+// AuditEntry captures a non-secret mutation or decision audit record.
+type AuditEntry struct {
+	AccountID    string
+	Actor        string
+	Action       string
+	ResourceType string
+	ResourceID   string
+	Decision     string
+	CreatedAt    time.Time
+}
+
+// AuditRecorder persists append-only audit entries for API-MCP mutations.
+type AuditRecorder interface {
+	Record(ctx context.Context, entry AuditEntry) error
+}
+
+// Config configures a Handler serving all 17 API-MCP operations (11 MCP server
+// operations plus 6 CR-009 integration catalog/discovery/policy operations).
+type Config struct {
+	Servers            ports.VersionedRepo[mcpskills.MCPServer]
+	GatewayConnections ports.Repo[mcpskills.MCPGatewayConnection]
+	Directory          KnownConnectorDirectoryStore
+	DomainPolicies     IntegrationDomainPolicyStore
+	Discoveries        DiscoveredIntegrationStore
+	Catalog            registry.IntegrationCatalog
+	Detectors          []portprodcap.IntegrationDetector
+	Commands           ports.Commands
+	Forwarder          ports.Forwarder
+	RegistryManager    *registry.Manager
+	OAuthFlows         *mcpoauth.FlowManager
+	Secrets            ports.Secrets
+	Audit              AuditRecorder
+	IdempotencyRepo    ports.Repo[httpx.IdempotencyRecord]
+	Clock              ports.Clock
+	Logger             *slog.Logger
+	CloudCallbackURL   string
+	DefaultDeviceID    string
+}
+
+// Handler serves the API-MCP OpenAPI operations.
+type Handler struct {
+	servers            ports.VersionedRepo[mcpskills.MCPServer]
+	gatewayConnections ports.Repo[mcpskills.MCPGatewayConnection]
+	directory          KnownConnectorDirectoryStore
+	domainPolicies     IntegrationDomainPolicyStore
+	discoveries        DiscoveredIntegrationStore
+	catalog            registry.IntegrationCatalog
+	detectors          []portprodcap.IntegrationDetector
+	commands           ports.Commands
+	forwarder          ports.Forwarder
+	registryMgr        *registry.Manager
+	oauthFlows         *mcpoauth.FlowManager
+	audit              AuditRecorder
+	idempotency        *httpx.IdempotencyMiddleware
+	clock              ports.Clock
+	logger             *slog.Logger
+	cloudCallbackURL   string
+	defaultDeviceID    string
+
+	metaMu   sync.RWMutex
+	metaByID map[string]serverSecretMeta
+}
+
+// serverSecretMeta tracks non-secret metadata (env/header key names, domain,
+// connector_id, oauth flag) alongside persisted mcp_servers rows. Secret values
+// are never stored here.
+type serverSecretMeta struct {
+	accountID      string
+	envKeys        []string
+	headerKeys     []string
+	domain         string
+	connectorID    string
+	oauthConnected bool
+}
+
+// NewHandler constructs a Handler from cfg with safe defaults.
+func NewHandler(cfg Config) *Handler {
+	clk := cfg.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	cat := cfg.Catalog
+	if cat == nil {
+		cat = registry.NewDefaultIntegrationCatalog()
+	}
+	cbURL := strings.TrimSpace(cfg.CloudCallbackURL)
+	if cbURL == "" {
+		cbURL = DefaultCloudCallbackURL
+	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = fakes.NewMemoryRepo(
+			httpx.IdempotencyRecordID,
+			fakes.WithClone(httpx.CloneIdempotencyRecord),
+		)
+	}
+	idemMW := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:  idemRepo,
+		Clock: clk,
+	})
+
+	oauthFlows := cfg.OAuthFlows
+	if oauthFlows == nil && cfg.Secrets != nil {
+		tm := mcpoauth.NewTokenManager(cfg.Secrets, mcpoauth.WithTokenClock(clk), mcpoauth.WithTokenLogger(logger))
+		oauthFlows = mcpoauth.NewFlowManager(tm,
+			mcpoauth.WithFlowClock(clk),
+			mcpoauth.WithFlowLogger(logger),
+			mcpoauth.WithCloudCallbackURL(cbURL),
+			mcpoauth.WithFlowSecrets(cfg.Secrets),
+		)
+	}
+
+	return &Handler{
+		servers:            cfg.Servers,
+		gatewayConnections: cfg.GatewayConnections,
+		directory:          cfg.Directory,
+		domainPolicies:     cfg.DomainPolicies,
+		discoveries:        cfg.Discoveries,
+		catalog:            cat,
+		detectors:          slices.Clone(cfg.Detectors),
+		commands:           cfg.Commands,
+		forwarder:          cfg.Forwarder,
+		registryMgr:        cfg.RegistryManager,
+		oauthFlows:         oauthFlows,
+		audit:              cfg.Audit,
+		idempotency:        idemMW,
+		clock:              clk,
+		logger:             logger,
+		cloudCallbackURL:   cbURL,
+		defaultDeviceID:    strings.TrimSpace(cfg.DefaultDeviceID),
+		metaByID:           make(map[string]serverSecretMeta),
+	}
+}
+
+// mcpServer wraps a base gen.ServerInterface to serve the 17 API-MCP
+// operations while delegating every other OpenAPI operation to base.
+type mcpServer struct {
+	gen.ServerInterface
+	handler *Handler
+	base    gen.ServerInterface
+	app     *app.App
+	once    sync.Once
+}
+
+// WrapServer composes h onto base so all 17 API-MCP operations are served by h
+// while every other OpenAPI operation delegates to base (defaulting to
+// gen.Unimplemented{}).
+func WrapServer(base gen.ServerInterface, h *Handler) gen.ServerInterface {
+	s := newMCPServer(base, h, nil)
+	s.resolve()
+	return s
+}
+
+func newMCPServer(base gen.ServerInterface, h *Handler, a *app.App) *mcpServer {
+	if prev, ok := base.(*mcpServer); ok {
+		base = prev.base
+		if a == nil {
+			a = prev.app
+		}
+	}
+	return &mcpServer{handler: h, base: base, app: a}
+}
+
+func (s *mcpServer) resolve() {
+	s.once.Do(func() {
+		switch {
+		case s.base != nil:
+			s.ServerInterface = s.base
+		case s.app != nil && s.app.StrictServer != nil:
+			s.ServerInterface = gen.NewStrictHandlerWithOptions(s.app.StrictServer, s.app.StrictMiddlewares, gen.StrictHTTPServerOptions{
+				RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+				},
+				ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.FromError(w, r, err)
+				},
+			})
+		default:
+			s.ServerInterface = gen.Unimplemented{}
+		}
+	})
+}
+
+func (s *mcpServer) resolveMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.resolve()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Compile-time assertions confirming concrete store repositories satisfy the
+// API-MCP port interfaces.
+var (
+	_ ports.VersionedRepo[mcpskills.MCPServer]   = (*mcpskills.MCPServerRepo)(nil)
+	_ ports.Repo[mcpskills.MCPGatewayConnection] = (*mcpskills.MCPGatewayConnectionRepo)(nil)
+	_ KnownConnectorDirectoryStore               = (*prodcap.KnownConnectorDirectoryRepo)(nil)
+	_ IntegrationDomainPolicyStore               = (*prodcap.IntegrationDomainPolicyRepo)(nil)
+	_ DiscoveredIntegrationStore                 = (*prodcap.DiscoveredIntegrationRepo)(nil)
+)
+
+// WireApp wires the API-MCP handlers into hugo-cloud's API App from
+// cmd/hugo-cloud/wire.go when the backing repositories are registered.
+func WireApp(a *app.App) {
+	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
+		return
+	}
+
+	var cfg Config
+	cfg.Clock = a.Clock
+	cfg.Logger = a.Logger
+	cfg.Secrets = a.Secrets
+	cfg.Commands = a.Commands
+	cfg.Forwarder = a.Forwarder
+	cfg.IdempotencyRepo = a.Repos.Idempotency
+
+	if base := strings.TrimRight(strings.TrimSpace(a.Config.BaseURL), "/"); base != "" {
+		cfg.CloudCallbackURL = base + DefaultCloudCallbackPath
+	}
+	if raw, ok := a.Repos.Lookup(mcpskills.RepoNameMCPServers); ok {
+		if repo, ok := raw.(ports.VersionedRepo[mcpskills.MCPServer]); ok {
+			cfg.Servers = repo
+		}
+	}
+	if raw, ok := a.Repos.Lookup(mcpskills.RepoNameMCPGatewayConnections); ok {
+		if repo, ok := raw.(ports.Repo[mcpskills.MCPGatewayConnection]); ok {
+			cfg.GatewayConnections = repo
+		}
+	}
+	if raw, ok := a.Repos.Lookup(prodcap.RepoNameKnownConnectorDirectory); ok {
+		if repo, ok := raw.(KnownConnectorDirectoryStore); ok {
+			cfg.Directory = repo
+		}
+	}
+	if raw, ok := a.Repos.Lookup(prodcap.RepoNameIntegrationDomainPolicies); ok {
+		if repo, ok := raw.(IntegrationDomainPolicyStore); ok {
+			cfg.DomainPolicies = repo
+		}
+	}
+	if raw, ok := a.Repos.Lookup(prodcap.RepoNameDiscoveredIntegrations); ok {
+		if repo, ok := raw.(DiscoveredIntegrationStore); ok {
+			cfg.Discoveries = repo
+		}
+	}
+	if cfg.Commands == nil {
+		if raw, ok := a.Repos.Lookup("remote.commands"); ok {
+			if cmds, ok := raw.(ports.Commands); ok {
+				cfg.Commands = cmds
+			}
+		}
+	}
+	if cfg.Forwarder == nil {
+		if raw, ok := a.Repos.Lookup("remote.forwarder"); ok {
+			if fwd, ok := raw.(ports.Forwarder); ok {
+				cfg.Forwarder = fwd
+			}
+		}
+	}
+	if raw, ok := a.Repos.Lookup("mcp.registry.manager"); ok {
+		if mgr, ok := raw.(*registry.Manager); ok {
+			cfg.RegistryManager = mgr
+		}
+	}
+	if raw, ok := a.Repos.Lookup("mcp.oauth.flow_manager"); ok {
+		if fm, ok := raw.(*mcpoauth.FlowManager); ok {
+			cfg.OAuthFlows = fm
+		}
+	}
+	if cfg.Secrets == nil {
+		if raw, ok := a.Repos.Lookup("secrets.store"); ok {
+			if sec, ok := raw.(ports.Secrets); ok {
+				cfg.Secrets = sec
+			}
+		}
+	}
+	if raw, ok := a.Repos.Lookup("audit.writer"); ok {
+		if aud, ok := raw.(AuditRecorder); ok {
+			cfg.Audit = aud
+		}
+	}
+
+	if cfg.Servers == nil && cfg.Directory == nil && cfg.DomainPolicies == nil && cfg.Discoveries == nil {
+		return
+	}
+
+	h := NewHandler(cfg)
+	wrapped := newMCPServer(a.Server, h, a)
+	if a.Server != nil {
+		wrapped.resolve()
+	} else {
+		a.APIMiddlewares = append(a.APIMiddlewares, wrapped.resolveMiddleware)
+	}
+	a.Server = wrapped
+	a.Repos.Register("api.mcp", h)
+}
+
+// --- ServerInterface delegation methods ---
+
+func (s *mcpServer) ListMcpServers(w http.ResponseWriter, r *http.Request, params gen.ListMcpServersParams) {
+	s.handler.ListMcpServers(w, r, params)
+}
+
+func (s *mcpServer) CreateMcpServer(w http.ResponseWriter, r *http.Request, params gen.CreateMcpServerParams) {
+	s.handler.CreateMcpServer(w, r, params)
+}
+
+func (s *mcpServer) ParseMcpPaste(w http.ResponseWriter, r *http.Request, params gen.ParseMcpPasteParams) {
+	s.handler.ParseMcpPaste(w, r, params)
+}
+
+func (s *mcpServer) GetMcpServer(w http.ResponseWriter, r *http.Request, serverId string) {
+	s.handler.GetMcpServer(w, r, serverId)
+}
+
+func (s *mcpServer) UpdateMcpServer(w http.ResponseWriter, r *http.Request, serverId string, params gen.UpdateMcpServerParams) {
+	s.handler.UpdateMcpServer(w, r, serverId, params)
+}
+
+func (s *mcpServer) DeleteMcpServer(w http.ResponseWriter, r *http.Request, serverId string, params gen.DeleteMcpServerParams) {
+	s.handler.DeleteMcpServer(w, r, serverId, params)
+}
+
+func (s *mcpServer) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId string, params gen.TestMcpServerParams) {
+	s.handler.TestMcpServer(w, r, serverId, params)
+}
+
+func (s *mcpServer) ListMcpTools(w http.ResponseWriter, r *http.Request, serverId string, params gen.ListMcpToolsParams) {
+	s.handler.ListMcpTools(w, r, serverId, params)
+}
+
+func (s *mcpServer) PutMcpToolPolicy(w http.ResponseWriter, r *http.Request, serverId string, tool string, params gen.PutMcpToolPolicyParams) {
+	s.handler.PutMcpToolPolicy(w, r, serverId, tool, params)
+}
+
+func (s *mcpServer) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId string, params gen.StartMcpOAuthParams) {
+	s.handler.StartMcpOAuth(w, r, serverId, params)
+}
+
+func (s *mcpServer) McpOAuthCallback(w http.ResponseWriter, r *http.Request, params gen.McpOAuthCallbackParams) {
+	s.handler.McpOAuthCallback(w, r, params)
+}
+
+func (s *mcpServer) ListTop20Integrations(w http.ResponseWriter, r *http.Request, params gen.ListTop20IntegrationsParams) {
+	s.handler.ListTop20Integrations(w, r, params)
+}
+
+func (s *mcpServer) ListKnownDirectory(w http.ResponseWriter, r *http.Request, params gen.ListKnownDirectoryParams) {
+	s.handler.ListKnownDirectory(w, r, params)
+}
+
+func (s *mcpServer) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request, params gen.DiscoverDomainIntegrationsParams) {
+	s.handler.DiscoverDomainIntegrations(w, r, params)
+}
+
+func (s *mcpServer) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, params gen.DecideDiscoveredIntegrationParams) {
+	s.handler.DecideDiscoveredIntegration(w, r, id, params)
+}
+
+func (s *mcpServer) ListDomainPolicies(w http.ResponseWriter, r *http.Request, params gen.ListDomainPoliciesParams) {
+	s.handler.ListDomainPolicies(w, r, params)
+}
+
+func (s *mcpServer) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request, params gen.PutDomainRoutingPolicyParams) {
+	s.handler.PutDomainRoutingPolicy(w, r, params)
+}
+
+// --- 11 Base MCP Server Operations ---
+
+// ListMcpServers handles GET /api/v1/mcp/servers.
+func (h *Handler) ListMcpServers(w http.ResponseWriter, r *http.Request, params gen.ListMcpServersParams) {
+	acct, ok := h.requireAccount(w, r, "listMcpServers")
+	if !ok {
+		return
+	}
+	if h.servers == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+		return
+	}
+
+	pageParams, err := httpx.ParsePageParams(r)
+	if err != nil {
+		h.logOutcome(r.Context(), acct, "", "invalid_page_params", "listMcpServers")
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	filter := make(map[string]string)
+	if params.Name != nil && strings.TrimSpace(*params.Name) != "" {
+		filter["name"] = strings.TrimSpace(*params.Name)
+	}
+	if params.Transport != nil && strings.TrimSpace(string(*params.Transport)) != "" {
+		norm, err := normalizeTransport(string(*params.Transport))
+		if err != nil {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/transport", Message: err.Error()})
+			return
+		}
+		filter["transport"] = string(norm)
+	}
+	if params.RunsOn != nil && strings.TrimSpace(string(*params.RunsOn)) != "" {
+		norm, err := normalizeRunsOn(string(*params.RunsOn))
+		if err != nil {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/runs_on", Message: err.Error()})
+			return
+		}
+		filter["runs_on"] = string(norm)
+	}
+	if params.Scope != nil && strings.TrimSpace(*params.Scope) != "" {
+		filter["scope"] = strings.TrimSpace(*params.Scope)
+	}
+	if params.Source != nil && strings.TrimSpace(*params.Source) != "" {
+		filter["source"] = strings.TrimSpace(*params.Source)
+	}
+	if params.Health != nil && strings.TrimSpace(*params.Health) != "" {
+		filter["health"] = strings.TrimSpace(*params.Health)
+	}
+	if params.Enabled != nil {
+		filter["enabled"] = strconv.FormatBool(*params.Enabled)
+	}
+
+	page, err := h.servers.List(r.Context(), pageParams.ListOpts(filter))
+	if err != nil {
+		h.logOutcome(r.Context(), acct, "", "list_error", "listMcpServers")
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	items := make([]gen.McpServer, 0, len(page.Items))
+	for _, row := range page.Items {
+		items = append(items, h.projectServer(r.Context(), row, false))
+	}
+
+	httpx.WriteNextLink(w, r, page.NextCursor)
+	resp := struct {
+		Items      []gen.McpServer `json:"items"`
+		NextCursor *string         `json:"next_cursor,omitempty"`
+	}{
+		Items: items,
+	}
+	if page.NextCursor != "" {
+		nc := page.NextCursor
+		resp.NextCursor = &nc
+	}
+	h.logOutcome(r.Context(), acct, "", "ok", "listMcpServers")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// CreateMcpServer handles POST /api/v1/mcp/servers.
+func (h *Handler) CreateMcpServer(w http.ResponseWriter, r *http.Request, params gen.CreateMcpServerParams) {
+	acct, ok := h.requireAccount(w, r, "createMcpServer")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+
+		rawBody, err := decodeJSONObject(r)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "invalid_body", "createMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		cfg, meta, deviceID, err := parseCreateServerInput(acct, rawBody)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "validation_failed", "createMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		row, err := cfg.ToStoreModel()
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "validation_failed", "createMcpServer")
+			httpx.FromError(w, r, mapRegistryValidationError(err))
+			return
+		}
+
+		if err := h.servers.PutIfVersion(r.Context(), row, 0); err != nil {
+			h.logOutcome(r.Context(), acct, "", "put_error", "createMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		h.recordServerMeta(row.ID, meta)
+
+		queued := false
+		if target := h.resolveTargetDevice(cfg.RunsOn, deviceID); target != "" && h.commands != nil {
+			payload, mErr := json.Marshal(registry.CreateServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				Server:         cfg,
+			})
+			if mErr == nil {
+				if _, qErr := h.commands.Enqueue(r.Context(), target, registry.CmdServerCreate, payload); qErr == nil {
+					queued = true
+				}
+			}
+		}
+
+		h.appendAudit(r.Context(), acct, "mcp_server.create", "mcp_server", row.ID, "allow")
+		h.logOutcome(r.Context(), acct, botIDFromScope(cfg.Scope), "ok", "createMcpServer")
+		_ = httpx.WriteJSON(w, http.StatusOK, h.projectServer(r.Context(), row, queued))
+	})
+}
+
+// ParseMcpPaste handles POST /api/v1/mcp/parse.
+func (h *Handler) ParseMcpPaste(w http.ResponseWriter, r *http.Request, _ gen.ParseMcpPasteParams) {
+	acct, ok := h.requireAccount(w, r, "parseMcpPaste")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		rawBody, err := decodeJSONObject(r)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "invalid_body", "parseMcpPaste")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		input, err := extractPasteInput(rawBody)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "validation_failed", "parseMcpPaste")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		parsed, err := paste.ParseWithLogger(input, h.logger, acct, "", "")
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "parse_failed", "parseMcpPaste")
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/input", Message: sanitizePasteError(err)})
+			return
+		}
+
+		drafts := make([]gen.McpParseDraft, 0, len(parsed.Drafts))
+		for _, d := range parsed.Drafts {
+			drafts = append(drafts, projectParseDraft(d))
+		}
+
+		resp := gen.McpParseResponse{
+			Kind:   string(parsed.Kind),
+			Drafts: drafts,
+		}
+		h.logOutcome(r.Context(), acct, "", "ok", "parseMcpPaste")
+		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	})
+}
+
+// GetMcpServer handles GET /api/v1/mcp/servers/{serverId}.
+func (h *Handler) GetMcpServer(w http.ResponseWriter, r *http.Request, serverId string) {
+	acct, ok := h.requireAccount(w, r, "getMcpServer")
+	if !ok {
+		return
+	}
+	if h.servers == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+		return
+	}
+
+	row, err := h.servers.Get(r.Context(), strings.TrimSpace(serverId))
+	if err != nil {
+		h.logOutcome(r.Context(), acct, "", "not_found", "getMcpServer")
+		httpx.FromError(w, r, err)
+		return
+	}
+	if row.AccountID != acct {
+		h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "getMcpServer")
+		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+		return
+	}
+
+	h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "ok", "getMcpServer")
+	_ = httpx.WriteJSON(w, http.StatusOK, h.projectServer(r.Context(), row, false))
+}
+
+// UpdateMcpServer handles PATCH /api/v1/mcp/servers/{serverId}.
+func (h *Handler) UpdateMcpServer(w http.ResponseWriter, r *http.Request, serverId string, params gen.UpdateMcpServerParams) {
+	acct, ok := h.requireAccount(w, r, "updateMcpServer")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+
+		existing, err := h.servers.Get(r.Context(), strings.TrimSpace(serverId))
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "not_found", "updateMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+		if existing.AccountID != acct {
+			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "updateMcpServer")
+			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
+		}
+
+		rawBody, err := decodeJSONObject(r)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "invalid_body", "updateMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		baseCfg, err := registry.FromStoreModel(existing)
+		if err != nil {
+			// Fall back to direct field copy if row had non-registry defaults.
+			baseCfg = storeRowToConfig(existing)
+		}
+		existingMeta := h.getServerMeta(existing.ID, acct)
+
+		updatedCfg, updatedMeta, baseVersion, deviceID, enabledOnly, err := applyUpdateServerInput(baseCfg, existingMeta, rawBody)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "validation_failed", "updateMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		expectVersion := existing.Version
+		if baseVersion != nil {
+			if *baseVersion != existing.Version {
+				h.logOutcome(r.Context(), acct, "", "version_conflict", "updateMcpServer")
+				httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict,
+					fmt.Errorf("version conflict: expected %d, current %d", *baseVersion, existing.Version))
+				return
+			}
+			expectVersion = *baseVersion
+		}
+		updatedCfg.Version = existing.Version + 1
+
+		row, err := updatedCfg.ToStoreModel()
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "validation_failed", "updateMcpServer")
+			httpx.FromError(w, r, mapRegistryValidationError(err))
+			return
+		}
+
+		if err := h.servers.PutIfVersion(r.Context(), row, expectVersion); err != nil {
+			h.logOutcome(r.Context(), acct, "", "put_error", "updateMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		h.recordServerMeta(row.ID, updatedMeta)
+
+		queued := false
+		if target := h.resolveTargetDevice(updatedCfg.RunsOn, deviceID); target != "" && h.commands != nil {
+			var cmdType string
+			var payload []byte
+			var mErr error
+			if enabledOnly {
+				cmdType = registry.CmdServerEnable
+				bv := expectVersion
+				payload, mErr = json.Marshal(registry.EnableServerCommand{
+					IdempotencyKey: idemKeyString(params.IdempotencyKey),
+					ServerID:       row.ID,
+					Enabled:        row.Enabled,
+					BaseVersion:    &bv,
+				})
+			} else {
+				cmdType = registry.CmdServerUpdate
+				bv := expectVersion
+				payload, mErr = json.Marshal(registry.UpdateServerCommand{
+					IdempotencyKey: idemKeyString(params.IdempotencyKey),
+					BaseVersion:    &bv,
+					Server:         updatedCfg,
+				})
+			}
+			if mErr == nil {
+				if _, qErr := h.commands.Enqueue(r.Context(), target, cmdType, payload); qErr == nil {
+					queued = true
+				}
+			}
+		}
+
+		h.appendAudit(r.Context(), acct, "mcp_server.update", "mcp_server", row.ID, "allow")
+		h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "ok", "updateMcpServer")
+		_ = httpx.WriteJSON(w, http.StatusOK, h.projectServer(r.Context(), row, queued))
+	})
+}
+
+// DeleteMcpServer handles DELETE /api/v1/mcp/servers/{serverId}.
+func (h *Handler) DeleteMcpServer(w http.ResponseWriter, r *http.Request, serverId string, params gen.DeleteMcpServerParams) {
+	acct, ok := h.requireAccount(w, r, "deleteMcpServer")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+
+		id := strings.TrimSpace(serverId)
+		existing, err := h.servers.Get(r.Context(), id)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "not_found", "deleteMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+		if existing.AccountID != acct {
+			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "deleteMcpServer")
+			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
+		}
+
+		if err := h.servers.Delete(r.Context(), id); err != nil {
+			h.logOutcome(r.Context(), acct, "", "delete_error", "deleteMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+		h.deleteServerMeta(id)
+
+		if target := h.resolveTargetDevice(registry.Placement(existing.RunsOn), ""); target != "" && h.commands != nil {
+			if payload, mErr := json.Marshal(registry.DeleteServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				ServerID:       id,
+			}); mErr == nil {
+				_, _ = h.commands.Enqueue(r.Context(), target, registry.CmdServerDelete, payload)
+			}
+		}
+
+		h.appendAudit(r.Context(), acct, "mcp_server.delete", "mcp_server", id, "allow")
+		h.logOutcome(r.Context(), acct, botIDFromScope(existing.Scope), "ok", "deleteMcpServer")
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// TestMcpServer handles POST /api/v1/mcp/servers/{serverId}/test.
+func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId string, _ gen.TestMcpServerParams) {
+	acct, ok := h.requireAccount(w, r, "testMcpServer")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+
+		id := strings.TrimSpace(serverId)
+		row, err := h.servers.Get(r.Context(), id)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "not_found", "testMcpServer")
+			httpx.FromError(w, r, err)
+			return
+		}
+		if row.AccountID != acct {
+			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "testMcpServer")
+			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
+		}
+
+		bodyBytes, err := readBoundedBody(r, maxJSONBodyBytes)
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+
+		var testReq struct {
+			DeviceID  string `json:"device_id"`
+			BotID     string `json:"bot_id"`
+			TimeoutMS *int   `json:"timeout_ms"`
+		}
+		if len(bytes.TrimSpace(bodyBytes)) > 0 {
+			if err := decodeStrictMapOrStruct(bodyBytes, &testReq); err != nil {
+				h.logOutcome(r.Context(), acct, "", "invalid_body", "testMcpServer")
+				httpx.FromError(w, r, err)
+				return
+			}
+		}
+		if testReq.TimeoutMS != nil && (*testReq.TimeoutMS <= 0 || *testReq.TimeoutMS > maxTestTimeoutMS) {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/timeout_ms",
+				Message: fmt.Sprintf("timeout_ms must be between 1 and %d", maxTestTimeoutMS),
+			})
+			return
+		}
+
+		cfg := storeRowToConfig(row)
+		meta := h.getServerMeta(row.ID, acct)
+		if meta.domain != "" && cfg.Domain == "" {
+			cfg.Domain = meta.domain
+		}
+		if meta.connectorID != "" && cfg.ConnectorID == "" {
+			cfg.ConnectorID = meta.connectorID
+		}
+
+		botID := strings.TrimSpace(testReq.BotID)
+		if botID == "" {
+			botID = botIDFromScope(row.Scope)
+		}
+
+		// Evaluate CR-009 integration domain policy before probing or forwarding.
+		if domain := cfg.EffectiveDomain(); domain != "" && h.domainPolicies != nil {
+			if pol, pErr := h.lookupDomainPolicy(r.Context(), botID, domain); pErr == nil {
+				if blocked, reason := isServerBlockedByDomainPolicy(cfg, pol); blocked {
+					now := h.clock.Now().UTC()
+					rm := pol.RoutingMode
+					detail := reason
+					zero := int64(0)
+					tc := 0
+					emptyTools := []gen.McpTool{}
+					resp := gen.McpTestResult{
+						ServerId:     row.ID,
+						Ok:           false,
+						Health:       "blocked_by_policy",
+						LatencyMs:    &zero,
+						ToolCount:    &tc,
+						Tools:        &emptyTools,
+						RoutingMode:  &rm,
+						PolicyReason: &reason,
+						Detail:       &detail,
+						CheckedAt:    &now,
+					}
+					h.logOutcome(r.Context(), acct, botID, "blocked_by_policy", "testMcpServer")
+					_ = httpx.WriteJSON(w, http.StatusOK, resp)
+					return
+				}
+			}
+		}
+
+		// Live operation: bot-hosted servers (or requests targeting an explicit
+		// device_id) forward over the live tunnel and return 503 bot_offline when
+		// the target bot is disconnected (docs/spec/DOMAIN-FLOWS.md F4).
+		reqDevice := strings.TrimSpace(testReq.DeviceID)
+		isBotHosted := cfg.RunsOn == registry.RunsOnHost || cfg.RunsOn == registry.RunsOnComputer
+		if reqDevice != "" || isBotHosted {
+			targetDevice := h.resolveTargetDevice(cfg.RunsOn, reqDevice)
+			if h.forwarder != nil {
+				if targetDevice == "" {
+					h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
+					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+					return
+				}
+				// Rewind request body for the forwarder.
+				r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				err := h.forwarder.Forward(w, r, targetDevice)
+				if err == nil {
+					h.logOutcome(r.Context(), acct, botID, "forwarded", "testMcpServer")
+					return
+				}
+				if errors.Is(err, ports.ErrBotOffline) {
+					h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
+					httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+					return
+				}
+				h.logOutcome(r.Context(), acct, botID, "forward_error", "testMcpServer")
+				httpx.FromError(w, r, err)
+				return
+			}
+			if h.registryMgr == nil && reqDevice != "" {
+				h.logOutcome(r.Context(), acct, botID, "bot_offline", "testMcpServer")
+				httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+				return
+			}
+		}
+
+		started := h.clock.Now().UTC()
+		if !row.Enabled {
+			lat := h.clock.Now().UTC().Sub(started).Milliseconds()
+			tc := 0
+			empty := []gen.McpTool{}
+			detail := "server is disabled"
+			resp := gen.McpTestResult{
+				ServerId:  row.ID,
+				Ok:        false,
+				Health:    string(registry.HealthDisconnected),
+				LatencyMs: &lat,
+				ToolCount: &tc,
+				Tools:     &empty,
+				Detail:    &detail,
+				CheckedAt: &started,
+			}
+			h.logOutcome(r.Context(), acct, botID, "disabled", "testMcpServer")
+			_ = httpx.WriteJSON(w, http.StatusOK, resp)
+			return
+		}
+
+		var tools []gen.McpTool
+		health := string(registry.HealthHealthy)
+		okResult := true
+		detail := "connectivity check passed"
+
+		if h.registryMgr != nil {
+			probeCtx := r.Context()
+			if testReq.TimeoutMS != nil {
+				var cancel context.CancelFunc
+				probeCtx, cancel = context.WithTimeout(probeCtx, time.Duration(*testReq.TimeoutMS)*time.Millisecond)
+				defer cancel()
+			}
+			sess, cErr := h.registryMgr.Connect(probeCtx, cfg)
+			if cErr != nil {
+				okResult = false
+				health = string(registry.HealthUnhealthy)
+				detail = "connection failed"
+			} else if listed, lErr := sess.Tools(probeCtx); lErr == nil {
+				tools = projectMCPTools(cfg, listed)
+			}
+		}
+		if tools == nil {
+			tools = projectStoredTools(cfg)
+		}
+
+		lat := h.clock.Now().UTC().Sub(started).Milliseconds()
+		if lat < 0 {
+			lat = 0
+		}
+		checkedAt := h.clock.Now().UTC()
+		tc := len(tools)
+		resp := gen.McpTestResult{
+			ServerId:  row.ID,
+			Ok:        okResult,
+			Health:    health,
+			LatencyMs: &lat,
+			ToolCount: &tc,
+			Tools:     &tools,
+			Detail:    &detail,
+			CheckedAt: &checkedAt,
+		}
+		h.logOutcome(r.Context(), acct, botID, "ok", "testMcpServer")
+		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	})
+}
+
+// ListMcpTools handles GET /api/v1/mcp/servers/{serverId}/tools.
+func (h *Handler) ListMcpTools(w http.ResponseWriter, r *http.Request, serverId string, _ gen.ListMcpToolsParams) {
+	acct, ok := h.requireAccount(w, r, "listMcpTools")
+	if !ok {
+		return
+	}
+	if h.servers == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+		return
+	}
+
+	pageParams, err := httpx.ParsePageParams(r)
+	if err != nil {
+		h.logOutcome(r.Context(), acct, "", "invalid_page_params", "listMcpTools")
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	row, err := h.servers.Get(r.Context(), strings.TrimSpace(serverId))
+	if err != nil {
+		h.logOutcome(r.Context(), acct, "", "not_found", "listMcpTools")
+		httpx.FromError(w, r, err)
+		return
+	}
+	if row.AccountID != acct {
+		h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "listMcpTools")
+		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+		return
+	}
+
+	cfg := storeRowToConfig(row)
+	var allTools []gen.McpTool
+	if h.registryMgr != nil {
+		if sess, ok, sErr := h.registryMgr.Session(r.Context(), row.ID); sErr == nil && ok && sess != nil {
+			if listed, lErr := sess.Tools(r.Context()); lErr == nil && len(listed) > 0 {
+				allTools = projectMCPTools(cfg, listed)
+			}
+		}
+	}
+	if allTools == nil {
+		allTools = projectStoredTools(cfg)
+	}
+
+	paged, nextCursor, err := paginateByKey(allTools, func(t gen.McpTool) string { return t.Name }, pageParams)
+	if err != nil {
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	httpx.WriteNextLink(w, r, nextCursor)
+	resp := struct {
+		Items      []gen.McpTool `json:"items"`
+		NextCursor *string       `json:"next_cursor,omitempty"`
+	}{
+		Items: paged,
+	}
+	if nextCursor != "" {
+		nc := nextCursor
+		resp.NextCursor = &nc
+	}
+	h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "ok", "listMcpTools")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// PutMcpToolPolicy handles PUT /api/v1/mcp/servers/{serverId}/tools/{tool}/policy.
+func (h *Handler) PutMcpToolPolicy(w http.ResponseWriter, r *http.Request, serverId string, tool string, params gen.PutMcpToolPolicyParams) {
+	acct, ok := h.requireAccount(w, r, "putMcpToolPolicy")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+
+		toolName := strings.TrimSpace(tool)
+		if toolName == "" {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/tool", Message: "tool name is required"})
+			return
+		}
+
+		existing, err := h.servers.Get(r.Context(), strings.TrimSpace(serverId))
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "not_found", "putMcpToolPolicy")
+			httpx.FromError(w, r, err)
+			return
+		}
+		if existing.AccountID != acct {
+			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "putMcpToolPolicy")
+			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
+		}
+
+		rawBody, err := decodeJSONObject(r)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "invalid_body", "putMcpToolPolicy")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		policyStr, ok := stringField(rawBody, "policy")
+		if !ok || strings.TrimSpace(policyStr) == "" {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/policy", Message: "policy is required (allow, ask, or block)"})
+			return
+		}
+		pol := registry.ToolPolicy(strings.ToLower(strings.TrimSpace(policyStr)))
+		if !pol.Valid() {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/policy",
+				Message: fmt.Sprintf("invalid policy %q; expected allow, ask, or block", policyStr),
+			})
+			return
+		}
+
+		deviceID, _ := stringField(rawBody, "device_id")
+
+		cfg := storeRowToConfig(existing)
+		if cfg.Tools == nil {
+			cfg.Tools = make(map[string]registry.ToolPolicy)
+		}
+		cfg.Tools[toolName] = pol
+		expectVersion := existing.Version
+		cfg.Version = existing.Version + 1
+
+		row, err := cfg.ToStoreModel()
+		if err != nil {
+			httpx.FromError(w, r, mapRegistryValidationError(err))
+			return
+		}
+
+		if err := h.servers.PutIfVersion(r.Context(), row, expectVersion); err != nil {
+			h.logOutcome(r.Context(), acct, "", "put_error", "putMcpToolPolicy")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		queued := false
+		if target := h.resolveTargetDevice(cfg.RunsOn, deviceID); target != "" && h.commands != nil {
+			bv := expectVersion
+			if payload, mErr := json.Marshal(registry.UpdateServerCommand{
+				IdempotencyKey: idemKeyString(params.IdempotencyKey),
+				BaseVersion:    &bv,
+				Server:         cfg,
+			}); mErr == nil {
+				if _, qErr := h.commands.Enqueue(r.Context(), target, registry.CmdServerUpdate, payload); qErr == nil {
+					queued = true
+				}
+			}
+		}
+
+		h.appendAudit(r.Context(), acct, "mcp_server.tool_policy.put", "mcp_server", row.ID, "allow")
+		h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "ok", "putMcpToolPolicy")
+		_ = httpx.WriteJSON(w, http.StatusOK, h.projectServer(r.Context(), row, queued))
+	})
+}
+
+// StartMcpOAuth handles POST /api/v1/mcp/servers/{serverId}/oauth/start.
+func (h *Handler) StartMcpOAuth(w http.ResponseWriter, r *http.Request, serverId string, _ gen.StartMcpOAuthParams) {
+	w.Header().Set("Cache-Control", "no-store")
+	acct, ok := h.requireAccount(w, r, "startMcpOAuth")
+	if !ok {
+		return
+	}
+	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+		if h.servers == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp server store unavailable"))
+			return
+		}
+		if h.oauthFlows == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp oauth flow manager unavailable"))
+			return
+		}
+
+		row, err := h.servers.Get(r.Context(), strings.TrimSpace(serverId))
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "not_found", "startMcpOAuth")
+			httpx.FromError(w, r, err)
+			return
+		}
+		if row.AccountID != acct {
+			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "startMcpOAuth")
+			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			return
+		}
+
+		cfg := storeRowToConfig(row)
+		if cfg.Transport == registry.TransportStdio {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/transport",
+				Message: "OAuth 2.1 requires a remote streamable-http or sse MCP server",
+			})
+			return
+		}
+		if strings.TrimSpace(cfg.URL) == "" {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/url",
+				Message: "server url is required to start OAuth",
+			})
+			return
+		}
+
+		rawBody, err := decodeJSONObjectAllowEmpty(r)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, "", "invalid_body", "startMcpOAuth")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		// Plaintext client secrets must never be sent directly over the MCP API.
+		if _, hasPlainSecret := rawBody["client_secret"]; hasPlainSecret {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/client_secret",
+				Message: "plaintext client_secret is forbidden; supply client_secret_ref instead",
+			})
+			return
+		}
+
+		startReq := mcpoauth.StartRequest{
+			AccountID:            acct,
+			ServerID:             row.ID,
+			ServerName:           row.Name,
+			ServerURL:            cfg.URL,
+			Placement:            cfg.RunsOn,
+			CallbackMode:         mcpoauth.CallbackModeCloud,
+			SkipLoopbackListener: true,
+		}
+		if redirectURI, ok := stringField(rawBody, "redirect_uri"); ok && strings.TrimSpace(redirectURI) != "" {
+			startReq.RedirectURI = strings.TrimSpace(redirectURI)
+		}
+		if rmURL, ok := stringField(rawBody, "resource_metadata_url"); ok && strings.TrimSpace(rmURL) != "" {
+			startReq.ResourceMetadataURL = strings.TrimSpace(rmURL)
+		}
+		if modeStr, ok := stringField(rawBody, "callback_mode"); ok && strings.TrimSpace(modeStr) != "" {
+			switch strings.ToLower(strings.TrimSpace(modeStr)) {
+			case "cloud":
+				startReq.CallbackMode = mcpoauth.CallbackModeCloud
+			case "loopback", "local_loopback":
+				startReq.CallbackMode = mcpoauth.CallbackModeLoopback
+			default:
+				httpx.FromError(w, r, &httpx.FieldError{
+					Field:   "/callback_mode",
+					Message: fmt.Sprintf("invalid callback_mode %q; expected cloud or local_loopback", modeStr),
+				})
+				return
+			}
+		}
+		if rawScopes, exists := rawBody["scopes"]; exists && rawScopes != nil {
+			scopes, sErr := parseStringSliceField("/scopes", rawScopes)
+			if sErr != nil {
+				httpx.FromError(w, r, sErr)
+				return
+			}
+			startReq.Scopes = scopes
+		}
+		clientID, hasClientID := stringField(rawBody, "client_id")
+		clientSecretRef, hasClientSecretRef := stringField(rawBody, "client_secret_ref")
+		if hasClientSecretRef && strings.TrimSpace(clientSecretRef) != "" {
+			if _, sErr := ports.ParseSecretRef(strings.TrimSpace(clientSecretRef)); sErr != nil {
+				httpx.FromError(w, r, &httpx.FieldError{
+					Field:   "/client_secret_ref",
+					Message: "client_secret_ref must be a valid secret reference (keychain:, gsm:, or env:)",
+				})
+				return
+			}
+		}
+		if hasClientID && strings.TrimSpace(clientID) != "" {
+			startReq.ManualClient = &mcpoauth.ManualClient{
+				ClientID:        strings.TrimSpace(clientID),
+				ClientSecretRef: strings.TrimSpace(clientSecretRef),
+			}
+			if pref, ok := boolField(rawBody, "prefer_manual_client"); ok {
+				startReq.PreferManualClient = pref
+			}
+		}
+
+		res, err := h.oauthFlows.StartOAuth(r.Context(), startReq)
+		if err != nil {
+			h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "oauth_start_failed", "startMcpOAuth")
+			h.writeOAuthError(w, r, err)
+			return
+		}
+
+		cbMode := gen.McpOAuthStartResponseCallbackModeCloud
+		if res.CallbackMode == mcpoauth.CallbackModeLoopback {
+			cbMode = gen.McpOAuthStartResponseCallbackModeLocalLoopback
+		}
+		dyn := res.DynamicClient
+		resp := gen.McpOAuthStartResponse{
+			ServerId:         res.ServerID,
+			AuthorizationUrl: res.AuthorizationURL,
+			State:            res.State,
+			RedirectUri:      res.RedirectURI,
+			CallbackMode:     cbMode,
+			DynamicClient:    &dyn,
+			ExpiresAt:        res.ExpiresAt.UTC(),
+		}
+		if res.ClientID != "" {
+			cid := res.ClientID
+			resp.ClientId = &cid
+		}
+		if len(res.Scopes) > 0 {
+			sc := slices.Clone(res.Scopes)
+			resp.Scopes = &sc
+		}
+
+		w.Header().Set("Cache-Control", "no-store")
+		h.appendAudit(r.Context(), acct, "mcp_server.oauth.start", "mcp_server", row.ID, "allow")
+		h.logOutcome(r.Context(), acct, botIDFromScope(row.Scope), "ok", "startMcpOAuth")
+		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	})
+}
+
+// McpOAuthCallback handles public GET /api/v1/mcp/oauth/callback (security: []).
+// It authenticates the callback exclusively via the single-use OAuth state and
+// never returns access tokens, refresh tokens, client secrets, or auth codes.
+func (h *Handler) McpOAuthCallback(w http.ResponseWriter, r *http.Request, params gen.McpOAuthCallbackParams) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.oauthFlows == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("mcp oauth flow manager unavailable"))
+		return
+	}
+
+	state := strings.TrimSpace(derefString(params.State))
+	if state == "" {
+		h.logOutcome(r.Context(), "", "", "missing_state", "mcpOAuthCallback")
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/state", Message: "state query parameter is required"})
+		return
+	}
+	errParam := strings.TrimSpace(derefString(params.Error))
+	errDesc := strings.TrimSpace(derefString(params.ErrorDescription))
+	code := strings.TrimSpace(derefString(params.Code))
+	if errParam == "" && code == "" {
+		h.logOutcome(r.Context(), "", "", "missing_code", "mcpOAuthCallback")
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/code", Message: "code query parameter is required"})
+		return
+	}
+
+	res, err := h.oauthFlows.HandleCallback(r.Context(), mcpoauth.CallbackRequest{
+		State:            state,
+		Code:             code,
+		Error:            errParam,
+		ErrorDescription: errDesc,
+	})
+	if err != nil {
+		h.logOutcome(r.Context(), "", "", "oauth_callback_failed", "mcpOAuthCallback")
+		h.writeOAuthError(w, r, err)
+		return
+	}
+
+	h.markOAuthConnected(res.ServerID, res.AccountID)
+
+	resp := gen.McpOAuthCallbackResult{
+		Status:   "connected",
+		ServerId: res.ServerID,
+	}
+	if res.ClientID != "" {
+		cid := res.ClientID
+		resp.ClientId = &cid
+	}
+	if strings.TrimSpace(res.Scope) != "" {
+		sc := strings.Fields(res.Scope)
+		resp.Scopes = &sc
+	}
+	if !res.ExpiresAt.IsZero() {
+		exp := res.ExpiresAt.UTC()
+		resp.ExpiresAt = &exp
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	h.appendAudit(r.Context(), res.AccountID, "mcp_server.oauth.callback", "mcp_server", res.ServerID, "allow")
+	h.logOutcome(r.Context(), res.AccountID, "", "ok", "mcpOAuthCallback")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// --- Internal helpers ---
+
+func (h *Handler) requireAccount(w http.ResponseWriter, r *http.Request, op string) (string, bool) {
+	acct, err := ports.RequireAccount(r.Context())
+	if err != nil {
+		h.logOutcome(r.Context(), "", "", "unauthenticated", op)
+		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+		return "", false
+	}
+	return acct, true
+}
+
+func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
+	if h.idempotency == nil {
+		fn(w, r)
+		return
+	}
+	h.idempotency.Middleware(fn).ServeHTTP(w, r)
+}
+
+func (h *Handler) actorSubject(ctx context.Context, acct string) string {
+	if p, ok := authzenforcer.PrincipalFromContext(ctx); ok {
+		if strings.TrimSpace(p.Subject) != "" {
+			return strings.TrimSpace(p.Subject)
+		}
+		if strings.TrimSpace(p.UserID) != "" {
+			return "user:" + strings.TrimSpace(p.UserID)
+		}
+	}
+	return "account:" + acct
+}
+
+func (h *Handler) logOutcome(ctx context.Context, accountID, botID, outcome, operation string) {
+	if h.logger == nil {
+		return
+	}
+	h.logger.LogAttrs(ctx, slog.LevelInfo, LogEvent,
+		slog.String("account_id", accountID),
+		slog.String("bot_id", botID),
+		slog.String("run_id", ""),
+		slog.String("outcome", outcome),
+		slog.String("operation", operation),
+	)
+}
+
+func (h *Handler) appendAudit(ctx context.Context, accountID, action, resourceType, resourceID, decision string) {
+	if h.audit == nil || strings.TrimSpace(accountID) == "" {
+		return
+	}
+	_ = h.audit.Record(ports.WithAccount(ctx, accountID), AuditEntry{
+		AccountID:    accountID,
+		Actor:        h.actorSubject(ctx, accountID),
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		Decision:     decision,
+		CreatedAt:    h.clock.Now().UTC(),
+	})
+}
+
+func (h *Handler) writeOAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, mcpoauth.ErrInvalidState), errors.Is(err, mcpoauth.ErrStateExpired):
+		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, codeInvalidState, errors.New("oauth state is invalid or expired"))
+	case errors.Is(err, mcpoauth.ErrAuthorizationDenied):
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("oauth authorization was denied"))
+	case errors.Is(err, mcpoauth.ErrSSRFBlocked), errors.Is(err, mcpoauth.ErrRedirectBlocked):
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/url", Message: "oauth endpoint blocked by security policy"})
+	case errors.Is(err, mcpoauth.ErrManualClientRequired):
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/client_id", Message: "authorization server requires manual client_id"})
+	case errors.Is(err, mcpoauth.ErrDiscoveryFailed), errors.Is(err, mcpoauth.ErrDynamicRegistrationFailed), errors.Is(err, mcpoauth.ErrTokenExchangeFailed):
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUpstreamUnavailable, errors.New("upstream oauth server unavailable"))
+	case errors.Is(err, ports.ErrInvalidInput):
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/oauth", Message: "invalid oauth request"})
+	default:
+		httpx.FromError(w, r, err)
+	}
+}
+
+func (h *Handler) resolveTargetDevice(runsOn registry.Placement, explicitDeviceID string) string {
+	if id := strings.TrimSpace(explicitDeviceID); id != "" {
+		return id
+	}
+	if runsOn == registry.RunsOnHost || runsOn == registry.RunsOnComputer {
+		return h.defaultDeviceID
+	}
+	return ""
+}
+
+func (h *Handler) recordServerMeta(serverID string, meta serverSecretMeta) {
+	h.metaMu.Lock()
+	h.metaByID[serverID] = meta
+	h.metaMu.Unlock()
+}
+
+func (h *Handler) getServerMeta(serverID, acct string) serverSecretMeta {
+	h.metaMu.RLock()
+	meta, ok := h.metaByID[serverID]
+	h.metaMu.RUnlock()
+	if !ok || meta.accountID != acct {
+		return serverSecretMeta{accountID: acct}
+	}
+	return meta
+}
+
+func (h *Handler) deleteServerMeta(serverID string) {
+	h.metaMu.Lock()
+	delete(h.metaByID, serverID)
+	h.metaMu.Unlock()
+}
+
+func (h *Handler) markOAuthConnected(serverID, acct string) {
+	h.metaMu.Lock()
+	meta := h.metaByID[serverID]
+	meta.accountID = acct
+	meta.oauthConnected = true
+	h.metaByID[serverID] = meta
+	h.metaMu.Unlock()
+}
+
+func (h *Handler) projectServer(ctx context.Context, row mcpskills.MCPServer, queued bool) gen.McpServer {
+	id := row.ID
+	name := row.Name
+	transport := row.Transport
+	runsOn := row.RunsOn
+	scope := row.Scope
+	source := row.Source
+	enabled := row.Enabled
+	sampling := row.Sampling
+	version := row.Version
+
+	out := gen.McpServer{
+		Id:        &id,
+		Name:      &name,
+		Transport: &transport,
+		RunsOn:    &runsOn,
+		Scope:     &scope,
+		Source:    &source,
+		Enabled:   &enabled,
+		Sampling:  &sampling,
+		Version:   &version,
+	}
+	if row.Command != nil && *row.Command != "" {
+		cmd := *row.Command
+		out.Command = &cmd
+	}
+	if len(row.Args) > 0 && string(row.Args) != "null" {
+		var args []string
+		if json.Unmarshal(row.Args, &args) == nil {
+			out.Args = args
+		}
+	}
+	if row.URL != nil && *row.URL != "" {
+		u := redactURLForDisplay(*row.URL)
+		out.Url = &u
+	}
+	if len(row.Tools) > 0 && string(row.Tools) != "null" {
+		var tools map[string]string
+		if json.Unmarshal(row.Tools, &tools) == nil {
+			out.Tools = tools
+		}
+	}
+	if row.Health != nil && *row.Health != "" {
+		health := *row.Health
+		out.Health = &health
+	} else {
+		health := string(registry.HealthUnknown)
+		out.Health = &health
+	}
+
+	meta := h.getServerMeta(row.ID, row.AccountID)
+	if len(meta.envKeys) > 0 {
+		ek := slices.Clone(meta.envKeys)
+		out.EnvKeys = &ek
+	}
+	if len(meta.headerKeys) > 0 {
+		hk := slices.Clone(meta.headerKeys)
+		out.HeaderKeys = &hk
+	}
+	oauthConn := meta.oauthConnected
+	if !oauthConn && h.gatewayConnections != nil {
+		if page, err := h.gatewayConnections.List(ctx, ports.ListOpts{
+			Limit:  1,
+			Filter: map[string]string{"server_id": row.ID},
+		}); err == nil && len(page.Items) > 0 && page.Items[0].Status == "connected" {
+			oauthConn = true
+		}
+	}
+	if oauthConn {
+		out.OauthConnected = &oauthConn
+	}
+	if queued {
+		q := true
+		out.Queued = &q
+	}
+	return out
+}
+
+func projectParseDraft(d paste.Draft) gen.McpParseDraft {
+	out := gen.McpParseDraft{
+		Name:      d.Config.Name,
+		Transport: string(d.Config.Transport),
+	}
+	if d.Config.Command != "" {
+		cmd := d.Config.Command
+		out.Command = &cmd
+	}
+	if len(d.Config.Args) > 0 {
+		args := slices.Clone(d.Config.Args)
+		out.Args = &args
+	}
+	if d.Config.URL != "" {
+		u := redactURLForDisplay(d.Config.URL)
+		out.Url = &u
+	}
+	if d.Config.RunsOn != "" {
+		ro := string(d.Config.RunsOn)
+		out.RunsOn = &ro
+	}
+	if d.Config.Scope != "" {
+		sc := d.Config.Scope
+		out.Scope = &sc
+	}
+	if len(d.Config.Env) > 0 {
+		keys := sortedMapKeys(d.Config.Env)
+		out.EnvKeys = &keys
+	}
+	if len(d.Config.Headers) > 0 {
+		keys := sortedMapKeys(d.Config.Headers)
+		out.HeaderKeys = &keys
+	}
+	if len(d.MissingFields) > 0 {
+		missing := make([]string, 0, len(d.MissingFields))
+		for _, mf := range d.MissingFields {
+			if strings.TrimSpace(mf.Name) != "" {
+				missing = append(missing, mf.Name)
+			} else if strings.TrimSpace(mf.Target) != "" {
+				missing = append(missing, mf.Target)
+			}
+		}
+		if len(missing) > 0 {
+			out.MissingFields = &missing
+		}
+	}
+	if len(d.Warnings) > 0 {
+		w := slices.Clone(d.Warnings)
+		out.Warnings = &w
+	}
+	return out
+}
+
+func projectMCPTools(cfg registry.ServerConfig, tools []ports.MCPTool) []gen.McpTool {
+	out := make([]gen.McpTool, 0, len(tools))
+	for _, t := range tools {
+		eff, _ := toolpolicy.EffectivePolicy(cfg, t)
+		def := toolpolicy.DefaultPolicy(t)
+		defVal := gen.McpToolDefaultPolicy(def)
+		item := gen.McpTool{
+			Name:          t.Name,
+			Policy:        gen.McpToolPolicy(eff),
+			DefaultPolicy: &defVal,
+		}
+		if t.Description != "" {
+			desc := t.Description
+			item.Description = &desc
+		}
+		if t.Annotations != nil {
+			ro := t.Annotations.ReadOnlyHint
+			item.ReadOnly = &ro
+			if t.Annotations.DestructiveHint != nil {
+				dest := *t.Annotations.DestructiveHint
+				item.Destructive = &dest
+			}
+			if t.Annotations.OpenWorldHint != nil {
+				ow := *t.Annotations.OpenWorldHint
+				item.OpenWorld = &ow
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func projectStoredTools(cfg registry.ServerConfig) []gen.McpTool {
+	if len(cfg.Tools) == 0 {
+		return []gen.McpTool{}
+	}
+	names := make([]string, 0, len(cfg.Tools))
+	for name := range cfg.Tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]gen.McpTool, 0, len(names))
+	for _, name := range names {
+		pol := cfg.Tools[name]
+		if !pol.Valid() {
+			pol = registry.ToolPolicyAsk
+		}
+		def := gen.McpToolDefaultPolicyAsk
+		out = append(out, gen.McpTool{
+			Name:          name,
+			Policy:        gen.McpToolPolicy(pol),
+			DefaultPolicy: &def,
+		})
+	}
+	return out
+}
+
+func parseCreateServerInput(acct string, body map[string]any) (registry.ServerConfig, serverSecretMeta, string, error) {
+	name, ok := stringField(body, "name")
+	if !ok || strings.TrimSpace(name) == "" {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/name", Message: "name is required"}
+	}
+
+	transportRaw, ok := stringField(body, "transport")
+	if !ok || strings.TrimSpace(transportRaw) == "" {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/transport", Message: "transport is required (stdio, streamable-http, or sse)"}
+	}
+	transport, err := normalizeTransport(transportRaw)
+	if err != nil {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/transport", Message: err.Error()}
+	}
+
+	runsOn := registry.RunsOnCloud
+	if transport == registry.TransportStdio {
+		runsOn = registry.RunsOnHost
+	}
+	if raw, exists := body["runs_on"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/runs_on", Message: "runs_on must be a string"}
+		}
+		if strings.TrimSpace(s) != "" {
+			runsOn, err = normalizeRunsOn(s)
+			if err != nil {
+				return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/runs_on", Message: err.Error()}
+			}
+		}
+	}
+
+	scope := registry.ScopeAccount
+	if raw, exists := body["scope"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/scope", Message: "scope must be a string"}
+		}
+		if strings.TrimSpace(s) != "" {
+			scope = strings.TrimSpace(s)
+		}
+	}
+
+	source := registry.SourceUser
+	if raw, exists := body["source"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/source", Message: "source must be a string"}
+		}
+		if strings.TrimSpace(s) != "" {
+			source = strings.TrimSpace(s)
+		}
+	}
+
+	enabled := true
+	if raw, exists := body["enabled"]; exists && raw != nil {
+		b, ok := raw.(bool)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/enabled", Message: "enabled must be a boolean"}
+		}
+		enabled = b
+	}
+
+	sampling := false
+	if raw, exists := body["sampling"]; exists && raw != nil {
+		b, ok := raw.(bool)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/sampling", Message: "sampling must be a boolean"}
+		}
+		sampling = b
+	}
+
+	// Always mint a fresh server-side ULID to prevent cross-tenant primary-key probing.
+	id := mcpskills.NewULID()
+
+	cfg := registry.ServerConfig{
+		ID:        id,
+		AccountID: acct,
+		Name:      strings.TrimSpace(name),
+		Transport: transport,
+		RunsOn:    runsOn,
+		Scope:     scope,
+		Source:    source,
+		Enabled:   enabled,
+		Sampling:  sampling,
+		Health:    registry.HealthUnknown,
+		Version:   1,
+	}
+
+	if raw, exists := body["command"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/command", Message: "command must be a string"}
+		}
+		cfg.Command = strings.TrimSpace(s)
+	}
+	if raw, exists := body["args"]; exists && raw != nil {
+		args, aErr := parseStringSliceField("/args", raw)
+		if aErr != nil {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", aErr
+		}
+		cfg.Args = args
+	}
+	if raw, exists := body["url"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/url", Message: "url must be a string"}
+		}
+		cfg.URL = strings.TrimSpace(s)
+	}
+	if raw, exists := body["domain"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/domain", Message: "domain must be a string"}
+		}
+		cfg.Domain = normalizeDomain(s)
+	}
+	if raw, exists := body["connector_id"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", &httpx.FieldError{Field: "/connector_id", Message: "connector_id must be a string"}
+		}
+		cfg.ConnectorID = strings.TrimSpace(s)
+	}
+
+	// Secret-ref maps: accept both "env"/"env_refs" and "headers"/"header_refs",
+	// strictly rejecting plaintext values or ${...} placeholders with a JSON pointer.
+	envMap, err := parseSecretRefMapField(body, "env", "env_refs", false)
+	if err != nil {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", err
+	}
+	cfg.Env = envMap
+
+	hdrMap, err := parseSecretRefMapField(body, "headers", "header_refs", true)
+	if err != nil {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", err
+	}
+	cfg.Headers = hdrMap
+
+	if raw, exists := body["tools"]; exists && raw != nil {
+		tools, tErr := parseToolPoliciesField(raw)
+		if tErr != nil {
+			return registry.ServerConfig{}, serverSecretMeta{}, "", tErr
+		}
+		cfg.Tools = tools
+	}
+
+	deviceID, _ := stringField(body, "device_id")
+
+	if err := validateServerConfigWithPointers(cfg); err != nil {
+		return registry.ServerConfig{}, serverSecretMeta{}, "", err
+	}
+
+	meta := serverSecretMeta{
+		accountID:   acct,
+		envKeys:     sortedMapKeys(cfg.Env),
+		headerKeys:  sortedMapKeys(cfg.Headers),
+		domain:      cfg.EffectiveDomain(),
+		connectorID: cfg.ConnectorID,
+	}
+	return cfg.Normalized(), meta, strings.TrimSpace(deviceID), nil
+}
+
+func applyUpdateServerInput(base registry.ServerConfig, meta serverSecretMeta, body map[string]any) (registry.ServerConfig, serverSecretMeta, *int64, string, bool, error) {
+	if len(body) == 0 {
+		return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/", Message: "at least one field must be provided for update"}
+	}
+
+	cfg := base.Clone()
+	var baseVersion *int64
+	if raw, exists := body["base_version"]; exists && raw != nil {
+		v, err := parseInt64Field("/base_version", raw)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		baseVersion = &v
+	} else if raw, exists := body["version"]; exists && raw != nil {
+		v, err := parseInt64Field("/version", raw)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		baseVersion = &v
+	}
+
+	changedFields := 0
+	enabledChanged := false
+
+	if raw, exists := body["name"]; exists {
+		s, ok := raw.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/name", Message: "name must be a non-empty string"}
+		}
+		cfg.Name = strings.TrimSpace(s)
+		changedFields++
+	}
+	if raw, exists := body["transport"]; exists {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/transport", Message: "transport must be a string"}
+		}
+		t, err := normalizeTransport(s)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/transport", Message: err.Error()}
+		}
+		cfg.Transport = t
+		changedFields++
+	}
+	if raw, exists := body["command"]; exists {
+		if raw == nil {
+			cfg.Command = ""
+		} else {
+			s, ok := raw.(string)
+			if !ok {
+				return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/command", Message: "command must be a string"}
+			}
+			cfg.Command = strings.TrimSpace(s)
+		}
+		changedFields++
+	}
+	if raw, exists := body["args"]; exists {
+		if raw == nil {
+			cfg.Args = nil
+		} else {
+			args, err := parseStringSliceField("/args", raw)
+			if err != nil {
+				return registry.ServerConfig{}, meta, nil, "", false, err
+			}
+			cfg.Args = args
+		}
+		changedFields++
+	}
+	if raw, exists := body["url"]; exists {
+		if raw == nil {
+			cfg.URL = ""
+		} else {
+			s, ok := raw.(string)
+			if !ok {
+				return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/url", Message: "url must be a string"}
+			}
+			cfg.URL = strings.TrimSpace(s)
+		}
+		changedFields++
+	}
+	if raw, exists := body["runs_on"]; exists {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/runs_on", Message: "runs_on must be a string"}
+		}
+		ro, err := normalizeRunsOn(s)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/runs_on", Message: err.Error()}
+		}
+		cfg.RunsOn = ro
+		changedFields++
+	}
+	if raw, exists := body["scope"]; exists {
+		s, ok := raw.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/scope", Message: "scope must be a non-empty string"}
+		}
+		cfg.Scope = strings.TrimSpace(s)
+		changedFields++
+	}
+	if raw, exists := body["enabled"]; exists {
+		b, ok := raw.(bool)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/enabled", Message: "enabled must be a boolean"}
+		}
+		cfg.Enabled = b
+		enabledChanged = true
+		changedFields++
+	}
+	if raw, exists := body["sampling"]; exists {
+		b, ok := raw.(bool)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/sampling", Message: "sampling must be a boolean"}
+		}
+		cfg.Sampling = b
+		changedFields++
+	}
+	if _, exists := body["env"]; exists {
+		m, err := parseSecretRefMapField(body, "env", "", false)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		cfg.Env = m
+		meta.envKeys = sortedMapKeys(m)
+		changedFields++
+	}
+	if _, exists := body["env_refs"]; exists {
+		m, err := parseSecretRefMapField(body, "env_refs", "", false)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		cfg.Env = m
+		meta.envKeys = sortedMapKeys(m)
+		changedFields++
+	}
+	if _, exists := body["headers"]; exists {
+		m, err := parseSecretRefMapField(body, "headers", "", true)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		cfg.Headers = m
+		meta.headerKeys = sortedMapKeys(m)
+		changedFields++
+	}
+	if _, exists := body["header_refs"]; exists {
+		m, err := parseSecretRefMapField(body, "header_refs", "", true)
+		if err != nil {
+			return registry.ServerConfig{}, meta, nil, "", false, err
+		}
+		cfg.Headers = m
+		meta.headerKeys = sortedMapKeys(m)
+		changedFields++
+	}
+	if raw, exists := body["tools"]; exists {
+		if raw == nil {
+			cfg.Tools = nil
+		} else {
+			tools, err := parseToolPoliciesField(raw)
+			if err != nil {
+				return registry.ServerConfig{}, meta, nil, "", false, err
+			}
+			cfg.Tools = tools
+		}
+		changedFields++
+	}
+	if raw, exists := body["domain"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/domain", Message: "domain must be a string"}
+		}
+		cfg.Domain = normalizeDomain(s)
+		changedFields++
+	}
+	if raw, exists := body["connector_id"]; exists && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return registry.ServerConfig{}, meta, nil, "", false, &httpx.FieldError{Field: "/connector_id", Message: "connector_id must be a string"}
+		}
+		cfg.ConnectorID = strings.TrimSpace(s)
+		changedFields++
+	}
+
+	deviceID, _ := stringField(body, "device_id")
+
+	if err := validateServerConfigWithPointers(cfg); err != nil {
+		return registry.ServerConfig{}, meta, nil, "", false, err
+	}
+
+	meta.domain = cfg.EffectiveDomain()
+	meta.connectorID = cfg.ConnectorID
+	enabledOnly := enabledChanged && changedFields == 1
+	return cfg.Normalized(), meta, baseVersion, strings.TrimSpace(deviceID), enabledOnly, nil
+}
+
+func validateServerConfigWithPointers(cfg registry.ServerConfig) error {
+	if strings.TrimSpace(cfg.Name) == "" {
+		return &httpx.FieldError{Field: "/name", Message: "name is required"}
+	}
+	if len(cfg.Name) > registry.MaxServerNameLen {
+		return &httpx.FieldError{Field: "/name", Message: fmt.Sprintf("name exceeds %d characters", registry.MaxServerNameLen)}
+	}
+	if !cfg.Transport.Valid() {
+		return &httpx.FieldError{Field: "/transport", Message: fmt.Sprintf("unsupported transport %q", cfg.Transport)}
+	}
+	if !cfg.RunsOn.Valid() {
+		return &httpx.FieldError{Field: "/runs_on", Message: fmt.Sprintf("invalid runs_on %q", cfg.RunsOn)}
+	}
+	switch cfg.Transport {
+	case registry.TransportStdio:
+		if strings.TrimSpace(cfg.Command) == "" {
+			return &httpx.FieldError{Field: "/command", Message: "stdio server requires command"}
+		}
+		if strings.TrimSpace(cfg.URL) != "" {
+			return &httpx.FieldError{Field: "/url", Message: "stdio server must not set url"}
+		}
+		if cfg.RunsOn != registry.RunsOnHost && cfg.RunsOn != registry.RunsOnComputer {
+			return &httpx.FieldError{Field: "/runs_on", Message: "stdio transport runs_on must be host or computer"}
+		}
+	case registry.TransportStreamableHTTP, registry.TransportSSE:
+		if strings.TrimSpace(cfg.Command) != "" {
+			return &httpx.FieldError{Field: "/command", Message: "remote http/sse server must not set command"}
+		}
+		if strings.TrimSpace(cfg.URL) == "" {
+			return &httpx.FieldError{Field: "/url", Message: "remote server requires url"}
+		}
+		u, err := url.Parse(strings.TrimSpace(cfg.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return &httpx.FieldError{Field: "/url", Message: "url must be a valid http or https URL"}
+		}
+		if u.User != nil {
+			return &httpx.FieldError{Field: "/url", Message: "url must not embed credentials in userinfo"}
+		}
+	}
+	if err := cfg.Normalized().Validate(); err != nil {
+		return mapRegistryValidationError(err)
+	}
+	return nil
+}
+
+func mapRegistryValidationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var fe *httpx.FieldError
+	if errors.As(err, &fe) {
+		return fe
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	field := "/"
+	switch {
+	case strings.Contains(lower, "name"):
+		field = "/name"
+	case strings.Contains(lower, "transport"):
+		field = "/transport"
+	case strings.Contains(lower, "runs_on"):
+		field = "/runs_on"
+	case strings.Contains(lower, "scope"):
+		field = "/scope"
+	case strings.Contains(lower, "source"):
+		field = "/source"
+	case strings.Contains(lower, "command"):
+		field = "/command"
+	case strings.Contains(lower, "url"):
+		field = "/url"
+	case strings.Contains(lower, "env"):
+		field = "/env"
+	case strings.Contains(lower, "header"):
+		field = "/headers"
+	case strings.Contains(lower, "tool"):
+		field = "/tools"
+	}
+	return &httpx.FieldError{Field: field, Message: msg}
+}
+
+func parseSecretRefMapField(body map[string]any, primary, secondary string, allowBearerPrefix bool) (map[string]string, error) {
+	key := primary
+	raw, exists := body[primary]
+	if (!exists || raw == nil) && secondary != "" {
+		key = secondary
+		raw, exists = body[secondary]
+	}
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, &httpx.FieldError{Field: "/" + key, Message: key + " must be a JSON object mapping names to secret references"}
+	}
+	out := make(map[string]string, len(obj))
+	for k, v := range obj {
+		ptr := "/" + key + "/" + escapeJSONPointer(k)
+		s, ok := v.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return nil, &httpx.FieldError{Field: ptr, Message: "value must be a non-empty secret reference (keychain:, gsm:, or env:)"}
+		}
+		trimmed := strings.TrimSpace(s)
+		check := trimmed
+		if allowBearerPrefix && strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
+			check = strings.TrimSpace(trimmed[len("bearer "):])
+		}
+		if _, err := ports.ParseSecretRef(check); err != nil {
+			return nil, &httpx.FieldError{Field: ptr, Message: "plaintext secrets are forbidden; value must be a secret reference (keychain:, gsm:, or env:)"}
+		}
+		out[k] = trimmed
+	}
+	return out, nil
+}
+
+func parseToolPoliciesField(raw any) (map[string]registry.ToolPolicy, error) {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, &httpx.FieldError{Field: "/tools", Message: "tools must be an object mapping tool names to allow, ask, or block"}
+	}
+	out := make(map[string]registry.ToolPolicy, len(obj))
+	for k, v := range obj {
+		ptr := "/tools/" + escapeJSONPointer(k)
+		if strings.TrimSpace(k) == "" {
+			return nil, &httpx.FieldError{Field: "/tools", Message: "tool name must be non-empty"}
+		}
+		s, ok := v.(string)
+		if !ok {
+			return nil, &httpx.FieldError{Field: ptr, Message: "tool policy must be a string (allow, ask, or block)"}
+		}
+		pol := registry.ToolPolicy(strings.ToLower(strings.TrimSpace(s)))
+		if !pol.Valid() {
+			return nil, &httpx.FieldError{Field: ptr, Message: fmt.Sprintf("invalid tool policy %q; expected allow, ask, or block", s)}
+		}
+		out[k] = pol
+	}
+	return out, nil
+}
+
+func extractPasteInput(body map[string]any) (string, error) {
+	for _, key := range []string{"input", "text", "paste", "raw"} {
+		if raw, exists := body[key]; exists && raw != nil {
+			s, ok := raw.(string)
+			if !ok {
+				return "", &httpx.FieldError{Field: "/" + key, Message: key + " must be a string"}
+			}
+			if strings.TrimSpace(s) == "" {
+				return "", &httpx.FieldError{Field: "/" + key, Message: key + " must not be empty"}
+			}
+			return s, nil
+		}
+	}
+	return "", &httpx.FieldError{Field: "/input", Message: "input is required"}
+}
+
+func sanitizePasteError(err error) string {
+	switch {
+	case errors.Is(err, paste.ErrEmptyInput):
+		return "paste input must not be empty"
+	case errors.Is(err, paste.ErrInputTooLarge):
+		return fmt.Sprintf("paste input exceeds %d bytes", paste.MaxInputBytes)
+	case errors.Is(err, paste.ErrUnsafeInput):
+		return "paste input contains unsafe shell syntax"
+	case errors.Is(err, paste.ErrUnsupportedFormat):
+		return "unsupported MCP paste format"
+	default:
+		return "unable to parse MCP paste input"
+	}
+}
+
+func normalizeTransport(raw string) (registry.Transport, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stdio":
+		return registry.TransportStdio, nil
+	case "streamable-http", "streamable_http", "http":
+		return registry.TransportStreamableHTTP, nil
+	case "sse":
+		return registry.TransportSSE, nil
+	default:
+		return "", fmt.Errorf("unsupported transport %q; expected stdio, streamable-http, or sse", raw)
+	}
+}
+
+func normalizeRunsOn(raw string) (registry.Placement, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "host", "bot":
+		return registry.RunsOnHost, nil
+	case "computer":
+		return registry.RunsOnComputer, nil
+	case "cloud":
+		return registry.RunsOnCloud, nil
+	case "gateway":
+		return registry.RunsOnGateway, nil
+	default:
+		return "", fmt.Errorf("invalid runs_on %q; expected host, computer, cloud, or gateway", raw)
+	}
+}
+
+func storeRowToConfig(row mcpskills.MCPServer) registry.ServerConfig {
+	cfg := registry.ServerConfig{
+		ID:        row.ID,
+		AccountID: row.AccountID,
+		Name:      row.Name,
+		Transport: registry.Transport(row.Transport),
+		RunsOn:    registry.Placement(row.RunsOn),
+		Scope:     row.Scope,
+		Source:    row.Source,
+		Enabled:   row.Enabled,
+		Sampling:  row.Sampling,
+		Version:   row.Version,
+	}
+	if row.Command != nil {
+		cfg.Command = *row.Command
+	}
+	if len(row.Args) > 0 && string(row.Args) != "null" {
+		_ = json.Unmarshal(row.Args, &cfg.Args)
+	}
+	if row.URL != nil {
+		cfg.URL = *row.URL
+	}
+	if len(row.Tools) > 0 && string(row.Tools) != "null" {
+		_ = json.Unmarshal(row.Tools, &cfg.Tools)
+	}
+	if row.Health != nil && *row.Health != "" {
+		cfg.Health = registry.HealthState(*row.Health)
+	}
+	return cfg.Normalized()
+}
+
+func readBoundedBody(r *http.Request, limit int64) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusRequestEntityTooLarge),
+			Status: http.StatusRequestEntityTooLarge,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "request body exceeds maximum allowed size",
+		}
+	}
+	return raw, nil
+}
+
+func decodeJSONObject(r *http.Request) (map[string]any, error) {
+	raw, err := readBoundedBody(r, maxJSONBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "request body must be a JSON object",
+		}
+	}
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "malformed JSON request body",
+		}
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "malformed JSON request body",
+		}
+	}
+	if out == nil {
+		return nil, &httpx.FieldError{Field: "/", Message: "request body must be a JSON object"}
+	}
+	return out, nil
+}
+
+func decodeJSONObjectAllowEmpty(r *http.Request) (map[string]any, error) {
+	raw, err := readBoundedBody(r, maxJSONBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]any{}, nil
+	}
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "malformed JSON request body",
+		}
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "malformed JSON request body",
+		}
+	}
+	if out == nil {
+		return map[string]any{}, nil
+	}
+	return out, nil
+}
+
+func decodeStrictMapOrStruct(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(dst); err != nil {
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) && te.Field != "" {
+			return &httpx.FieldError{
+				Field:   "/" + strings.ReplaceAll(te.Field, ".", "/"),
+				Message: fmt.Sprintf("invalid type for %s", te.Field),
+			}
+		}
+		return httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   httpx.CodeInvalidRequest,
+			Detail: "malformed JSON request body",
+		}
+	}
+	return nil
+}
+
+func parseStringSliceField(pointer string, raw any) ([]string, error) {
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil, &httpx.FieldError{Field: pointer, Message: "must be an array of strings"}
+	}
+	out := make([]string, 0, len(arr))
+	for i, item := range arr {
+		s, ok := item.(string)
+		if !ok {
+			return nil, &httpx.FieldError{Field: fmt.Sprintf("%s/%d", pointer, i), Message: "array elements must be strings"}
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func parseInt64Field(pointer string, raw any) (int64, error) {
+	switch v := raw.(type) {
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil || n < 0 {
+			return 0, &httpx.FieldError{Field: pointer, Message: "must be a non-negative integer"}
+		}
+		return n, nil
+	case float64:
+		if v < 0 || v != float64(int64(v)) {
+			return 0, &httpx.FieldError{Field: pointer, Message: "must be a non-negative integer"}
+		}
+		return int64(v), nil
+	default:
+		return 0, &httpx.FieldError{Field: pointer, Message: "must be an integer"}
+	}
+}
+
+func stringField(body map[string]any, key string) (string, bool) {
+	raw, exists := body[key]
+	if !exists || raw == nil {
+		return "", false
+	}
+	s, ok := raw.(string)
+	return s, ok
+}
+
+func boolField(body map[string]any, key string) (bool, bool) {
+	raw, exists := body[key]
+	if !exists || raw == nil {
+		return false, false
+	}
+	b, ok := raw.(bool)
+	return b, ok
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func idemKeyString(p *gen.IdempotencyKey) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func sortedMapKeys(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func botIDFromScope(scope string) string {
+	if strings.HasPrefix(scope, registry.ScopeBotPrefix) {
+		return strings.TrimSpace(strings.TrimPrefix(scope, registry.ScopeBotPrefix))
+	}
+	return ""
+}
+
+func redactURLForDisplay(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return raw
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func escapeJSONPointer(token string) string {
+	token = strings.ReplaceAll(token, "~", "~0")
+	return strings.ReplaceAll(token, "/", "~1")
+}
+
+func isValidULID(s string) bool {
+	if len(s) != 26 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		valid := (c >= '0' && c <= '9') ||
+			(c >= 'A' && c <= 'H') ||
+			(c >= 'J' && c <= 'K') ||
+			(c >= 'M' && c <= 'N') ||
+			(c >= 'P' && c <= 'T') ||
+			(c >= 'V' && c <= 'Z')
+		if !valid {
+			return false
+		}
+	}
+	return true
+}
+
+func paginateByKey[T any](sorted []T, keyOf func(T) string, page httpx.PageParams) ([]T, string, error) {
+	start := 0
+	if page.Cursor != "" {
+		after, err := httpx.DecodeCursor(page.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		start = len(sorted)
+		for i, item := range sorted {
+			if keyOf(item) > after {
+				start = i
+				break
+			}
+		}
+	}
+	limit := httpx.NormalizeLimit(page.Limit)
+	rem := sorted[start:]
+	var next string
+	if len(rem) > limit {
+		rem = rem[:limit]
+		next = httpx.EncodeCursor(keyOf(rem[limit-1]))
+	}
+	if rem == nil {
+		rem = []T{}
+	}
+	return rem, next, nil
+}

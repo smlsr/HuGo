@@ -8,9 +8,17 @@ import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
+import 'package:hugo_api/src/model/discovered_integration.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/integration_decision_request.dart';
+import 'package:hugo_api/src/model/integration_decision_response.dart';
+import 'package:hugo_api/src/model/integration_discover_request.dart';
+import 'package:hugo_api/src/model/integration_discover_response.dart';
+import 'package:hugo_api/src/model/integration_domain_policy.dart';
+import 'package:hugo_api/src/model/integration_template.dart';
+import 'package:hugo_api/src/model/known_connector_directory_entry.dart';
 import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
@@ -20,9 +28,12 @@ import 'package:hugo_api/src/model/list_computer_files200_response.dart';
 import 'package:hugo_api/src/model/list_computers200_response.dart';
 import 'package:hugo_api/src/model/list_conversations200_response.dart';
 import 'package:hugo_api/src/model/list_devices200_response.dart';
+import 'package:hugo_api/src/model/list_domain_policies200_response.dart';
 import 'package:hugo_api/src/model/list_inference_models200_response.dart';
 import 'package:hugo_api/src/model/list_installed_plugins200_response.dart';
+import 'package:hugo_api/src/model/list_known_directory200_response.dart';
 import 'package:hugo_api/src/model/list_mcp_servers200_response.dart';
+import 'package:hugo_api/src/model/list_mcp_tools200_response.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
 import 'package:hugo_api/src/model/list_oidc_providers200_response.dart';
@@ -31,8 +42,15 @@ import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
+import 'package:hugo_api/src/model/list_top20_integrations200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
+import 'package:hugo_api/src/model/mcp_o_auth_callback_result.dart';
+import 'package:hugo_api/src/model/mcp_o_auth_start_response.dart';
+import 'package:hugo_api/src/model/mcp_parse_draft.dart';
+import 'package:hugo_api/src/model/mcp_parse_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
+import 'package:hugo_api/src/model/mcp_test_result.dart';
+import 'package:hugo_api/src/model/mcp_tool.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
@@ -43,6 +61,7 @@ import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_integration_domain_policy_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
@@ -102,12 +121,28 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DiscoveredIntegration':
+          return DiscoveredIntegration.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
           return FleetReport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetServiceRow':
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationDecisionRequest':
+          return IntegrationDecisionRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationDecisionResponse':
+          return IntegrationDecisionResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationDiscoverRequest':
+          return IntegrationDiscoverRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationDiscoverResponse':
+          return IntegrationDiscoverResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationDomainPolicy':
+          return IntegrationDomainPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'IntegrationTemplate':
+          return IntegrationTemplate.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnownConnectorDirectoryEntry':
+          return KnownConnectorDirectoryEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApiKeys200Response':
           return ListApiKeys200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
@@ -126,12 +161,18 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListConversations200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListDevices200Response':
           return ListDevices200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListDomainPolicies200Response':
+          return ListDomainPolicies200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListInferenceModels200Response':
           return ListInferenceModels200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListInstalledPlugins200Response':
           return ListInstalledPlugins200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListKnownDirectory200Response':
+          return ListKnownDirectory200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMcpServers200Response':
           return ListMcpServers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListMcpTools200Response':
+          return ListMcpTools200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMembers200Response':
           return ListMembers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMemoryFiles200Response':
@@ -148,10 +189,24 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListSignInRequests200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListSkills200Response':
           return ListSkills200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListTop20Integrations200Response':
+          return ListTop20Integrations200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListUsage200Response':
           return ListUsage200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpOAuthCallbackResult':
+          return McpOAuthCallbackResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpOAuthStartResponse':
+          return McpOAuthStartResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpParseDraft':
+          return McpParseDraft.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpParseResponse':
+          return McpParseResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'McpServer':
           return McpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpTestResult':
+          return McpTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpTool':
+          return McpTool.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Me':
           return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
@@ -172,6 +227,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutIntegrationDomainPolicyRequest':
+          return PutIntegrationDomainPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':

@@ -23,6 +23,258 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for DiscoveredIntegrationStatus.
+const (
+	Approved   DiscoveredIntegrationStatus = "approved"
+	Denied     DiscoveredIntegrationStatus = "denied"
+	Discovered DiscoveredIntegrationStatus = "discovered"
+	Installed  DiscoveredIntegrationStatus = "installed"
+)
+
+// Valid indicates whether the value is a known member of the DiscoveredIntegrationStatus enum.
+func (e DiscoveredIntegrationStatus) Valid() bool {
+	switch e {
+	case Approved:
+		return true
+	case Denied:
+		return true
+	case Discovered:
+		return true
+	case Installed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IntegrationDecisionRequestDecision.
+const (
+	Approve             IntegrationDecisionRequestDecision = "approve"
+	Deny                IntegrationDecisionRequestDecision = "deny"
+	DenyAndForceBrowser IntegrationDecisionRequestDecision = "deny_and_force_browser"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationDecisionRequestDecision enum.
+func (e IntegrationDecisionRequestDecision) Valid() bool {
+	switch e {
+	case Approve:
+		return true
+	case Deny:
+		return true
+	case DenyAndForceBrowser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IntegrationDiscoverResponseRoutingMode.
+const (
+	IntegrationDiscoverResponseRoutingModeAskOnDiscover    IntegrationDiscoverResponseRoutingMode = "ask_on_discover"
+	IntegrationDiscoverResponseRoutingModeDigitalOnly      IntegrationDiscoverResponseRoutingMode = "digital_only"
+	IntegrationDiscoverResponseRoutingModeDigitalPreferred IntegrationDiscoverResponseRoutingMode = "digital_preferred"
+	IntegrationDiscoverResponseRoutingModeForceBrowser     IntegrationDiscoverResponseRoutingMode = "force_browser"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationDiscoverResponseRoutingMode enum.
+func (e IntegrationDiscoverResponseRoutingMode) Valid() bool {
+	switch e {
+	case IntegrationDiscoverResponseRoutingModeAskOnDiscover:
+		return true
+	case IntegrationDiscoverResponseRoutingModeDigitalOnly:
+		return true
+	case IntegrationDiscoverResponseRoutingModeDigitalPreferred:
+		return true
+	case IntegrationDiscoverResponseRoutingModeForceBrowser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IntegrationDomainPolicyRoutingMode.
+const (
+	IntegrationDomainPolicyRoutingModeAskOnDiscover    IntegrationDomainPolicyRoutingMode = "ask_on_discover"
+	IntegrationDomainPolicyRoutingModeDigitalOnly      IntegrationDomainPolicyRoutingMode = "digital_only"
+	IntegrationDomainPolicyRoutingModeDigitalPreferred IntegrationDomainPolicyRoutingMode = "digital_preferred"
+	IntegrationDomainPolicyRoutingModeForceBrowser     IntegrationDomainPolicyRoutingMode = "force_browser"
+)
+
+// Valid indicates whether the value is a known member of the IntegrationDomainPolicyRoutingMode enum.
+func (e IntegrationDomainPolicyRoutingMode) Valid() bool {
+	switch e {
+	case IntegrationDomainPolicyRoutingModeAskOnDiscover:
+		return true
+	case IntegrationDomainPolicyRoutingModeDigitalOnly:
+		return true
+	case IntegrationDomainPolicyRoutingModeDigitalPreferred:
+		return true
+	case IntegrationDomainPolicyRoutingModeForceBrowser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for McpOAuthStartResponseCallbackMode.
+const (
+	McpOAuthStartResponseCallbackModeCloud         McpOAuthStartResponseCallbackMode = "cloud"
+	McpOAuthStartResponseCallbackModeLocalLoopback McpOAuthStartResponseCallbackMode = "local_loopback"
+)
+
+// Valid indicates whether the value is a known member of the McpOAuthStartResponseCallbackMode enum.
+func (e McpOAuthStartResponseCallbackMode) Valid() bool {
+	switch e {
+	case McpOAuthStartResponseCallbackModeCloud:
+		return true
+	case McpOAuthStartResponseCallbackModeLocalLoopback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for McpToolDefaultPolicy.
+const (
+	McpToolDefaultPolicyAllow McpToolDefaultPolicy = "allow"
+	McpToolDefaultPolicyAsk   McpToolDefaultPolicy = "ask"
+	McpToolDefaultPolicyBlock McpToolDefaultPolicy = "block"
+)
+
+// Valid indicates whether the value is a known member of the McpToolDefaultPolicy enum.
+func (e McpToolDefaultPolicy) Valid() bool {
+	switch e {
+	case McpToolDefaultPolicyAllow:
+		return true
+	case McpToolDefaultPolicyAsk:
+		return true
+	case McpToolDefaultPolicyBlock:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for McpToolPolicy.
+const (
+	McpToolPolicyAllow McpToolPolicy = "allow"
+	McpToolPolicyAsk   McpToolPolicy = "ask"
+	McpToolPolicyBlock McpToolPolicy = "block"
+)
+
+// Valid indicates whether the value is a known member of the McpToolPolicy enum.
+func (e McpToolPolicy) Valid() bool {
+	switch e {
+	case McpToolPolicyAllow:
+		return true
+	case McpToolPolicyAsk:
+		return true
+	case McpToolPolicyBlock:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PutIntegrationDomainPolicyRequestRoutingMode.
+const (
+	PutIntegrationDomainPolicyRequestRoutingModeAskOnDiscover    PutIntegrationDomainPolicyRequestRoutingMode = "ask_on_discover"
+	PutIntegrationDomainPolicyRequestRoutingModeDigitalOnly      PutIntegrationDomainPolicyRequestRoutingMode = "digital_only"
+	PutIntegrationDomainPolicyRequestRoutingModeDigitalPreferred PutIntegrationDomainPolicyRequestRoutingMode = "digital_preferred"
+	PutIntegrationDomainPolicyRequestRoutingModeForceBrowser     PutIntegrationDomainPolicyRequestRoutingMode = "force_browser"
+)
+
+// Valid indicates whether the value is a known member of the PutIntegrationDomainPolicyRequestRoutingMode enum.
+func (e PutIntegrationDomainPolicyRequestRoutingMode) Valid() bool {
+	switch e {
+	case PutIntegrationDomainPolicyRequestRoutingModeAskOnDiscover:
+		return true
+	case PutIntegrationDomainPolicyRequestRoutingModeDigitalOnly:
+		return true
+	case PutIntegrationDomainPolicyRequestRoutingModeDigitalPreferred:
+		return true
+	case PutIntegrationDomainPolicyRequestRoutingModeForceBrowser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListDomainPoliciesParamsRoutingMode.
+const (
+	ListDomainPoliciesParamsRoutingModeAskOnDiscover    ListDomainPoliciesParamsRoutingMode = "ask_on_discover"
+	ListDomainPoliciesParamsRoutingModeDigitalOnly      ListDomainPoliciesParamsRoutingMode = "digital_only"
+	ListDomainPoliciesParamsRoutingModeDigitalPreferred ListDomainPoliciesParamsRoutingMode = "digital_preferred"
+	ListDomainPoliciesParamsRoutingModeForceBrowser     ListDomainPoliciesParamsRoutingMode = "force_browser"
+)
+
+// Valid indicates whether the value is a known member of the ListDomainPoliciesParamsRoutingMode enum.
+func (e ListDomainPoliciesParamsRoutingMode) Valid() bool {
+	switch e {
+	case ListDomainPoliciesParamsRoutingModeAskOnDiscover:
+		return true
+	case ListDomainPoliciesParamsRoutingModeDigitalOnly:
+		return true
+	case ListDomainPoliciesParamsRoutingModeDigitalPreferred:
+		return true
+	case ListDomainPoliciesParamsRoutingModeForceBrowser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListMcpServersParamsTransport.
+const (
+	Http           ListMcpServersParamsTransport = "http"
+	Sse            ListMcpServersParamsTransport = "sse"
+	Stdio          ListMcpServersParamsTransport = "stdio"
+	StreamableHttp ListMcpServersParamsTransport = "streamable-http"
+)
+
+// Valid indicates whether the value is a known member of the ListMcpServersParamsTransport enum.
+func (e ListMcpServersParamsTransport) Valid() bool {
+	switch e {
+	case Http:
+		return true
+	case Sse:
+		return true
+	case Stdio:
+		return true
+	case StreamableHttp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListMcpServersParamsRunsOn.
+const (
+	ListMcpServersParamsRunsOnBot      ListMcpServersParamsRunsOn = "bot"
+	ListMcpServersParamsRunsOnCloud    ListMcpServersParamsRunsOn = "cloud"
+	ListMcpServersParamsRunsOnComputer ListMcpServersParamsRunsOn = "computer"
+	ListMcpServersParamsRunsOnGateway  ListMcpServersParamsRunsOn = "gateway"
+	ListMcpServersParamsRunsOnHost     ListMcpServersParamsRunsOn = "host"
+)
+
+// Valid indicates whether the value is a known member of the ListMcpServersParamsRunsOn enum.
+func (e ListMcpServersParamsRunsOn) Valid() bool {
+	switch e {
+	case ListMcpServersParamsRunsOnBot:
+		return true
+	case ListMcpServersParamsRunsOnCloud:
+		return true
+	case ListMcpServersParamsRunsOnComputer:
+		return true
+	case ListMcpServersParamsRunsOnGateway:
+		return true
+	case ListMcpServersParamsRunsOnHost:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -151,6 +403,24 @@ type Device struct {
 	Version    *string    `json:"version,omitempty"`
 }
 
+// DiscoveredIntegration Tenant-scoped discovered digital integration candidate (`discovered_integrations`).
+type DiscoveredIntegration struct {
+	BotId           *string                     `json:"bot_id,omitempty"`
+	ConnectorKind   string                      `json:"connector_kind"`
+	DiscoveredAt    *time.Time                  `json:"discovered_at,omitempty"`
+	DiscoverySource *string                     `json:"discovery_source,omitempty"`
+	Domain          string                      `json:"domain"`
+	EndpointUrl     *string                     `json:"endpoint_url,omitempty"`
+	ExpiresAt       *time.Time                  `json:"expires_at,omitempty"`
+	Id              string                      `json:"id"`
+	Metadata        *map[string]any             `json:"metadata,omitempty"`
+	Status          DiscoveredIntegrationStatus `json:"status"`
+	TrustTier       string                      `json:"trust_tier"`
+}
+
+// DiscoveredIntegrationStatus defines model for DiscoveredIntegration.Status.
+type DiscoveredIntegrationStatus string
+
 // Entitlements Entitlements: fields are completed by the owning ticket before code (rule 18).
 type Entitlements map[string]any
 
@@ -204,17 +474,167 @@ type FleetServiceRow struct {
 // InferenceModel InferenceModel: fields are completed by the owning ticket before code (rule 18).
 type InferenceModel map[string]any
 
+// IntegrationDecisionRequest Explicit admin decision on a discovered integration candidate.
+type IntegrationDecisionRequest struct {
+	BotId    *string                            `json:"bot_id,omitempty"`
+	Decision IntegrationDecisionRequestDecision `json:"decision"`
+	Reason   *string                            `json:"reason,omitempty"`
+}
+
+// IntegrationDecisionRequestDecision defines model for IntegrationDecisionRequest.Decision.
+type IntegrationDecisionRequestDecision string
+
+// IntegrationDecisionResponse Recorded decision outcome for a discovered integration and any updated domain routing policy.
+type IntegrationDecisionResponse struct {
+	// Integration Tenant-scoped discovered digital integration candidate (`discovered_integrations`).
+	Integration DiscoveredIntegration `json:"integration"`
+
+	// Policy Tenant-scoped per-domain integration routing policy (`integration_domain_policies`).
+	Policy *IntegrationDomainPolicy `json:"policy,omitempty"`
+}
+
+// IntegrationDiscoverRequest Request payload to discover digital integration candidates for a domain.
+type IntegrationDiscoverRequest struct {
+	BotId  *string `json:"bot_id,omitempty"`
+	Domain string  `json:"domain"`
+	Url    *string `json:"url,omitempty"`
+}
+
+// IntegrationDiscoverResponse Discovered integration candidates and effective domain routing mode (discovery never auto-installs).
+type IntegrationDiscoverResponse struct {
+	AutoInstall  bool                                   `json:"auto_install"`
+	Domain       string                                 `json:"domain"`
+	Items        []DiscoveredIntegration                `json:"items"`
+	PolicyReason *string                                `json:"policy_reason,omitempty"`
+	RoutingMode  IntegrationDiscoverResponseRoutingMode `json:"routing_mode"`
+}
+
+// IntegrationDiscoverResponseRoutingMode defines model for IntegrationDiscoverResponse.RoutingMode.
+type IntegrationDiscoverResponseRoutingMode string
+
+// IntegrationDomainPolicy Tenant-scoped per-domain integration routing policy (`integration_domain_policies`).
+type IntegrationDomainPolicy struct {
+	ApprovedConnectors *[]string                          `json:"approved_connectors,omitempty"`
+	BotId              *string                            `json:"bot_id,omitempty"`
+	DeniedConnectors   *[]string                          `json:"denied_connectors,omitempty"`
+	Domain             string                             `json:"domain"`
+	Id                 string                             `json:"id"`
+	Reason             *string                            `json:"reason,omitempty"`
+	RoutingMode        IntegrationDomainPolicyRoutingMode `json:"routing_mode"`
+	UpdatedAt          *time.Time                         `json:"updated_at,omitempty"`
+	UpdatedBy          *string                            `json:"updated_by,omitempty"`
+}
+
+// IntegrationDomainPolicyRoutingMode defines model for IntegrationDomainPolicy.RoutingMode.
+type IntegrationDomainPolicyRoutingMode string
+
+// IntegrationTemplate Canonical Top-20 connector template (secret values never included).
+type IntegrationTemplate struct {
+	AuthMethod         string    `json:"auth_method"`
+	Category           string    `json:"category"`
+	ConnectorKind      string    `json:"connector_kind"`
+	DefaultArgs        *[]string `json:"default_args,omitempty"`
+	DefaultCommand     *string   `json:"default_command,omitempty"`
+	DefaultRunsOn      *string   `json:"default_runs_on,omitempty"`
+	DefaultTransport   *string   `json:"default_transport,omitempty"`
+	DefaultUrl         *string   `json:"default_url,omitempty"`
+	DocsUrl            *string   `json:"docs_url,omitempty"`
+	Domains            []string  `json:"domains"`
+	Id                 string    `json:"id"`
+	OauthScopes        *[]string `json:"oauth_scopes,omitempty"`
+	RequiredEnvKeys    *[]string `json:"required_env_keys,omitempty"`
+	RequiredHeaderKeys *[]string `json:"required_header_keys,omitempty"`
+	Summary            *string   `json:"summary,omitempty"`
+	TrustTier          string    `json:"trust_tier"`
+	VendorName         string    `json:"vendor_name"`
+}
+
+// KnownConnectorDirectoryEntry Global signed known-connector directory record (`known_connector_directory`).
+type KnownConnectorDirectoryEntry struct {
+	AuthMethods   *[]string  `json:"auth_methods,omitempty"`
+	Capabilities  *[]string  `json:"capabilities,omitempty"`
+	ConnectorKind string     `json:"connector_kind"`
+	DocsUrl       *string    `json:"docs_url,omitempty"`
+	Domain        string     `json:"domain"`
+	EndpointUrl   *string    `json:"endpoint_url,omitempty"`
+	Id            string     `json:"id"`
+	TemplateId    *string    `json:"template_id,omitempty"`
+	TrustTier     string     `json:"trust_tier"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	VendorName    string     `json:"vendor_name"`
+	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+}
+
 // McpGateway McpGateway: fields are completed by the owning ticket before code (rule 18).
 type McpGateway map[string]any
 
+// McpOAuthCallbackResult Non-secret confirmation returned after completing an MCP OAuth 2.1 callback.
+type McpOAuthCallbackResult struct {
+	ClientId   *string    `json:"client_id,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	HasRefresh *bool      `json:"has_refresh,omitempty"`
+	Scopes     *[]string  `json:"scopes,omitempty"`
+	ServerId   string     `json:"server_id"`
+	Status     string     `json:"status"`
+}
+
+// McpOAuthStartResponse Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server.
+type McpOAuthStartResponse struct {
+	AuthorizationUrl string                            `json:"authorization_url"`
+	CallbackMode     McpOAuthStartResponseCallbackMode `json:"callback_mode"`
+	ClientId         *string                           `json:"client_id,omitempty"`
+	DynamicClient    *bool                             `json:"dynamic_client,omitempty"`
+	ExpiresAt        time.Time                         `json:"expires_at"`
+	RedirectUri      string                            `json:"redirect_uri"`
+	Scopes           *[]string                         `json:"scopes,omitempty"`
+	ServerId         string                            `json:"server_id"`
+	State            string                            `json:"state"`
+}
+
+// McpOAuthStartResponseCallbackMode defines model for McpOAuthStartResponse.CallbackMode.
+type McpOAuthStartResponseCallbackMode string
+
+// McpParseDraft Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields).
+type McpParseDraft struct {
+	Args          *[]string `json:"args,omitempty"`
+	Command       *string   `json:"command,omitempty"`
+	EnvKeys       *[]string `json:"env_keys,omitempty"`
+	HeaderKeys    *[]string `json:"header_keys,omitempty"`
+	MissingFields *[]string `json:"missing_fields,omitempty"`
+	Name          string    `json:"name"`
+	RunsOn        *string   `json:"runs_on,omitempty"`
+	Scope         *string   `json:"scope,omitempty"`
+	Transport     string    `json:"transport"`
+	Url           *string   `json:"url,omitempty"`
+	Warnings      *[]string `json:"warnings,omitempty"`
+}
+
+// McpParseResponse Parsed MCP server drafts produced from pasted configuration or CLI commands.
+type McpParseResponse struct {
+	Drafts []McpParseDraft `json:"drafts"`
+	Kind   string          `json:"kind"`
+}
+
 // McpServer Projection of table `mcp_servers` (secret and tenant columns never returned).
 type McpServer struct {
-	Args      any     `json:"args,omitempty"`
-	Command   *string `json:"command,omitempty"`
-	Enabled   *bool   `json:"enabled,omitempty"`
-	Health    *string `json:"health,omitempty"`
-	Id        *string `json:"id,omitempty"`
-	Name      *string `json:"name,omitempty"`
+	Args    any     `json:"args,omitempty"`
+	Command *string `json:"command,omitempty"`
+	Enabled *bool   `json:"enabled,omitempty"`
+
+	// EnvKeys Environment variable names referenced by the server (values are never returned).
+	EnvKeys *[]string `json:"env_keys,omitempty"`
+
+	// HeaderKeys Header names referenced by the server (values are never returned).
+	HeaderKeys *[]string `json:"header_keys,omitempty"`
+	Health     *string   `json:"health,omitempty"`
+	Id         *string   `json:"id,omitempty"`
+	Name       *string   `json:"name,omitempty"`
+
+	// OauthConnected True when an OAuth token bundle is linked for this server (tokens are never returned).
+	OauthConnected *bool `json:"oauth_connected,omitempty"`
+
+	// Queued True when a bot-side sync command was queued for this mutation.
+	Queued    *bool   `json:"queued,omitempty"`
 	RunsOn    *string `json:"runs_on,omitempty"`
 	Sampling  *bool   `json:"sampling,omitempty"`
 	Scope     *string `json:"scope,omitempty"`
@@ -224,6 +644,37 @@ type McpServer struct {
 	Url       *string `json:"url,omitempty"`
 	Version   *int64  `json:"version,omitempty"`
 }
+
+// McpTestResult Result of testing connectivity and tool discovery for an MCP server.
+type McpTestResult struct {
+	CheckedAt    *time.Time `json:"checked_at,omitempty"`
+	Detail       *string    `json:"detail,omitempty"`
+	Health       string     `json:"health"`
+	LatencyMs    *int64     `json:"latency_ms,omitempty"`
+	Ok           bool       `json:"ok"`
+	PolicyReason *string    `json:"policy_reason,omitempty"`
+	RoutingMode  *string    `json:"routing_mode,omitempty"`
+	ServerId     string     `json:"server_id"`
+	ToolCount    *int       `json:"tool_count,omitempty"`
+	Tools        *[]McpTool `json:"tools,omitempty"`
+}
+
+// McpTool Discovered or configured MCP tool and its effective execution policy.
+type McpTool struct {
+	DefaultPolicy *McpToolDefaultPolicy `json:"default_policy,omitempty"`
+	Description   *string               `json:"description,omitempty"`
+	Destructive   *bool                 `json:"destructive,omitempty"`
+	Name          string                `json:"name"`
+	OpenWorld     *bool                 `json:"open_world,omitempty"`
+	Policy        McpToolPolicy         `json:"policy"`
+	ReadOnly      *bool                 `json:"read_only,omitempty"`
+}
+
+// McpToolDefaultPolicy defines model for McpTool.DefaultPolicy.
+type McpToolDefaultPolicy string
+
+// McpToolPolicy defines model for McpTool.Policy.
+type McpToolPolicy string
 
 // Me Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`.
 type Me struct {
@@ -352,6 +803,20 @@ type PushToken struct {
 	Platform  *string    `json:"platform,omitempty"`
 	UserId    *string    `json:"user_id,omitempty"`
 }
+
+// PutIntegrationDomainPolicyRequest Upsert request for a per-org or per-bot domain integration routing policy.
+type PutIntegrationDomainPolicyRequest struct {
+	ApprovedConnectors *[]string                                    `json:"approved_connectors,omitempty"`
+	BotId              *string                                      `json:"bot_id,omitempty"`
+	DeniedConnectors   *[]string                                    `json:"denied_connectors,omitempty"`
+	Domain             string                                       `json:"domain"`
+	Id                 *string                                      `json:"id,omitempty"`
+	Reason             *string                                      `json:"reason,omitempty"`
+	RoutingMode        PutIntegrationDomainPolicyRequestRoutingMode `json:"routing_mode"`
+}
+
+// PutIntegrationDomainPolicyRequestRoutingMode defines model for PutIntegrationDomainPolicyRequest.RoutingMode.
+type PutIntegrationDomainPolicyRequestRoutingMode string
 
 // RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
 type RegistryPlugin struct {
@@ -990,12 +1455,63 @@ type CreateResponseParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// ListKnownDirectoryParams defines parameters for ListKnownDirectory.
+type ListKnownDirectoryParams struct {
+	Cursor        *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit         *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Domain        *string `form:"domain,omitempty" json:"domain,omitempty"`
+	ConnectorKind *string `form:"connector_kind,omitempty" json:"connector_kind,omitempty"`
+	TrustTier     *string `form:"trust_tier,omitempty" json:"trust_tier,omitempty"`
+	VendorName    *string `form:"vendor_name,omitempty" json:"vendor_name,omitempty"`
+}
+
+// DiscoverDomainIntegrationsParams defines parameters for DiscoverDomainIntegrations.
+type DiscoverDomainIntegrationsParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// DecideDiscoveredIntegrationParams defines parameters for DecideDiscoveredIntegration.
+type DecideDiscoveredIntegrationParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListDomainPoliciesParams defines parameters for ListDomainPolicies.
+type ListDomainPoliciesParams struct {
+	Cursor      *Cursor                              `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit       *Limit                               `form:"limit,omitempty" json:"limit,omitempty"`
+	Domain      *string                              `form:"domain,omitempty" json:"domain,omitempty"`
+	BotId       *string                              `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+	RoutingMode *ListDomainPoliciesParamsRoutingMode `form:"routing_mode,omitempty" json:"routing_mode,omitempty"`
+}
+
+// ListDomainPoliciesParamsRoutingMode defines parameters for ListDomainPolicies.
+type ListDomainPoliciesParamsRoutingMode string
+
+// PutDomainRoutingPolicyParams defines parameters for PutDomainRoutingPolicy.
+type PutDomainRoutingPolicyParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListTop20IntegrationsParams defines parameters for ListTop20Integrations.
+type ListTop20IntegrationsParams struct {
+	Category      *string `form:"category,omitempty" json:"category,omitempty"`
+	ConnectorKind *string `form:"connector_kind,omitempty" json:"connector_kind,omitempty"`
+}
+
 // McpGatewayJSONBody defines body for McpGateway for application/json ContentType.
 type McpGatewayJSONBody map[string]any
 
 // McpGatewayParams defines parameters for McpGateway.
 type McpGatewayParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// McpOAuthCallbackParams defines parameters for McpOAuthCallback.
+type McpOAuthCallbackParams struct {
+	State            *string `form:"state,omitempty" json:"state,omitempty"`
+	Code             *string `form:"code,omitempty" json:"code,omitempty"`
+	Error            *string `form:"error,omitempty" json:"error,omitempty"`
+	ErrorDescription *string `form:"error_description,omitempty" json:"error_description,omitempty"`
 }
 
 // ParseMcpPasteJSONBody defines body for ParseMcpPaste for application/json ContentType.
@@ -1008,9 +1524,22 @@ type ParseMcpPasteParams struct {
 
 // ListMcpServersParams defines parameters for ListMcpServers.
 type ListMcpServersParams struct {
-	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor    *Cursor                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit                         `form:"limit,omitempty" json:"limit,omitempty"`
+	Name      *string                        `form:"name,omitempty" json:"name,omitempty"`
+	Transport *ListMcpServersParamsTransport `form:"transport,omitempty" json:"transport,omitempty"`
+	RunsOn    *ListMcpServersParamsRunsOn    `form:"runs_on,omitempty" json:"runs_on,omitempty"`
+	Scope     *string                        `form:"scope,omitempty" json:"scope,omitempty"`
+	Source    *string                        `form:"source,omitempty" json:"source,omitempty"`
+	Health    *string                        `form:"health,omitempty" json:"health,omitempty"`
+	Enabled   *bool                          `form:"enabled,omitempty" json:"enabled,omitempty"`
 }
+
+// ListMcpServersParamsTransport defines parameters for ListMcpServers.
+type ListMcpServersParamsTransport string
+
+// ListMcpServersParamsRunsOn defines parameters for ListMcpServers.
+type ListMcpServersParamsRunsOn string
 
 // CreateMcpServerJSONBody defines body for CreateMcpServer for application/json ContentType.
 type CreateMcpServerJSONBody map[string]any
@@ -1541,6 +2070,15 @@ type CreateEmbeddingJSONRequestBody CreateEmbeddingJSONBody
 
 // CreateResponseJSONRequestBody defines body for CreateResponse for application/json ContentType.
 type CreateResponseJSONRequestBody CreateResponseJSONBody
+
+// DiscoverDomainIntegrationsJSONRequestBody defines body for DiscoverDomainIntegrations for application/json ContentType.
+type DiscoverDomainIntegrationsJSONRequestBody = IntegrationDiscoverRequest
+
+// DecideDiscoveredIntegrationJSONRequestBody defines body for DecideDiscoveredIntegration for application/json ContentType.
+type DecideDiscoveredIntegrationJSONRequestBody = IntegrationDecisionRequest
+
+// PutDomainRoutingPolicyJSONRequestBody defines body for PutDomainRoutingPolicy for application/json ContentType.
+type PutDomainRoutingPolicyJSONRequestBody = PutIntegrationDomainPolicyRequest
 
 // McpGatewayJSONRequestBody defines body for McpGateway for application/json ContentType.
 type McpGatewayJSONRequestBody McpGatewayJSONBody
@@ -2622,6 +3160,63 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/inference/responses (the `CreateResponse` operationId).
 	CreateResponse(ctx context.Context, params *CreateResponseParams, body CreateResponseJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListKnownDirectory List known connector directory entries
+	//
+	// Corresponds with GET /api/v1/integrations/directory (the `ListKnownDirectory` operationId).
+	ListKnownDirectory(ctx context.Context, params *ListKnownDirectoryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DiscoverDomainIntegrationsWithBody Discover integration candidates for a domain
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+	DiscoverDomainIntegrationsWithBody(ctx context.Context, params *DiscoverDomainIntegrationsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DiscoverDomainIntegrations Discover integration candidates for a domain
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+	DiscoverDomainIntegrations(ctx context.Context, params *DiscoverDomainIntegrationsParams, body DiscoverDomainIntegrationsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DecideDiscoveredIntegrationWithBody Record explicit decision for a discovered integration
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+	DecideDiscoveredIntegrationWithBody(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DecideDiscoveredIntegration Record explicit decision for a discovered integration
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+	DecideDiscoveredIntegration(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, body DecideDiscoveredIntegrationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListDomainPolicies List domain integration routing policies
+	//
+	// Corresponds with GET /api/v1/integrations/domain-policies (the `ListDomainPolicies` operationId).
+	ListDomainPolicies(ctx context.Context, params *ListDomainPoliciesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutDomainRoutingPolicyWithBody Put domain integration routing policy
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+	PutDomainRoutingPolicyWithBody(ctx context.Context, params *PutDomainRoutingPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutDomainRoutingPolicy Put domain integration routing policy
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+	PutDomainRoutingPolicy(ctx context.Context, params *PutDomainRoutingPolicyParams, body PutDomainRoutingPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListTop20Integrations List top-20 integration templates
+	//
+	// Corresponds with GET /api/v1/integrations/top20 (the `ListTop20Integrations` operationId).
+	ListTop20Integrations(ctx context.Context, params *ListTop20IntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// McpGatewayWithBody Mcp gateway
 	//
 	// Takes any type of body and a specified content type.
@@ -2639,7 +3234,7 @@ type ClientInterface interface {
 	// McpOAuthCallback Mcp oauth callback
 	//
 	// Corresponds with GET /api/v1/mcp/oauth/callback (the `McpOAuthCallback` operationId).
-	McpOAuthCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	McpOAuthCallback(ctx context.Context, params *McpOAuthCallbackParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ParseMcpPasteWithBody Parse mcp paste
 	//
@@ -5616,6 +6211,153 @@ func (c *Client) CreateResponse(ctx context.Context, params *CreateResponseParam
 	return c.Client.Do(req)
 }
 
+// ListKnownDirectory List known connector directory entries
+//
+// Corresponds with GET /api/v1/integrations/directory (the `ListKnownDirectory` operationId).
+func (c *Client) ListKnownDirectory(ctx context.Context, params *ListKnownDirectoryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListKnownDirectoryRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DiscoverDomainIntegrationsWithBody Discover integration candidates for a domain
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+func (c *Client) DiscoverDomainIntegrationsWithBody(ctx context.Context, params *DiscoverDomainIntegrationsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDiscoverDomainIntegrationsRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DiscoverDomainIntegrations Discover integration candidates for a domain
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+func (c *Client) DiscoverDomainIntegrations(ctx context.Context, params *DiscoverDomainIntegrationsParams, body DiscoverDomainIntegrationsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDiscoverDomainIntegrationsRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DecideDiscoveredIntegrationWithBody Record explicit decision for a discovered integration
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+func (c *Client) DecideDiscoveredIntegrationWithBody(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDecideDiscoveredIntegrationRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DecideDiscoveredIntegration Record explicit decision for a discovered integration
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+func (c *Client) DecideDiscoveredIntegration(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, body DecideDiscoveredIntegrationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDecideDiscoveredIntegrationRequest(c.Server, id, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListDomainPolicies List domain integration routing policies
+//
+// Corresponds with GET /api/v1/integrations/domain-policies (the `ListDomainPolicies` operationId).
+func (c *Client) ListDomainPolicies(ctx context.Context, params *ListDomainPoliciesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListDomainPoliciesRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutDomainRoutingPolicyWithBody Put domain integration routing policy
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+func (c *Client) PutDomainRoutingPolicyWithBody(ctx context.Context, params *PutDomainRoutingPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutDomainRoutingPolicyRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutDomainRoutingPolicy Put domain integration routing policy
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+func (c *Client) PutDomainRoutingPolicy(ctx context.Context, params *PutDomainRoutingPolicyParams, body PutDomainRoutingPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutDomainRoutingPolicyRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListTop20Integrations List top-20 integration templates
+//
+// Corresponds with GET /api/v1/integrations/top20 (the `ListTop20Integrations` operationId).
+func (c *Client) ListTop20Integrations(ctx context.Context, params *ListTop20IntegrationsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListTop20IntegrationsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // McpGatewayWithBody Mcp gateway
 //
 // Takes any type of body and a specified content type.
@@ -5653,8 +6395,8 @@ func (c *Client) McpGateway(ctx context.Context, params *McpGatewayParams, body 
 // McpOAuthCallback Mcp oauth callback
 //
 // Corresponds with GET /api/v1/mcp/oauth/callback (the `McpOAuthCallback` operationId).
-func (c *Client) McpOAuthCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewMcpOAuthCallbackRequest(c.Server)
+func (c *Client) McpOAuthCallback(ctx context.Context, params *McpOAuthCallbackParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMcpOAuthCallbackRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -12426,6 +13168,460 @@ func NewCreateResponseRequestWithBody(server string, params *CreateResponseParam
 	return req, nil
 }
 
+// NewListKnownDirectoryRequest constructs an http.Request for the ListKnownDirectory method
+func NewListKnownDirectoryRequest(server string, params *ListKnownDirectoryParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/directory"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Domain != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "domain", *params.Domain, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ConnectorKind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "connector_kind", *params.ConnectorKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.TrustTier != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "trust_tier", *params.TrustTier, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.VendorName != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "vendor_name", *params.VendorName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewDiscoverDomainIntegrationsRequest calls the generic DiscoverDomainIntegrations builder with application/json body
+func NewDiscoverDomainIntegrationsRequest(server string, params *DiscoverDomainIntegrationsParams, body DiscoverDomainIntegrationsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewDiscoverDomainIntegrationsRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewDiscoverDomainIntegrationsRequestWithBody constructs an http.Request for the DiscoverDomainIntegrations method, with any body, and a specified content type
+func NewDiscoverDomainIntegrationsRequestWithBody(server string, params *DiscoverDomainIntegrationsParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/discover"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDecideDiscoveredIntegrationRequest calls the generic DecideDiscoveredIntegration builder with application/json body
+func NewDecideDiscoveredIntegrationRequest(server string, id string, params *DecideDiscoveredIntegrationParams, body DecideDiscoveredIntegrationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewDecideDiscoveredIntegrationRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewDecideDiscoveredIntegrationRequestWithBody constructs an http.Request for the DecideDiscoveredIntegration method, with any body, and a specified content type
+func NewDecideDiscoveredIntegrationRequestWithBody(server string, id string, params *DecideDiscoveredIntegrationParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/discover/" + pathParam0 + ":decide"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListDomainPoliciesRequest constructs an http.Request for the ListDomainPolicies method
+func NewListDomainPoliciesRequest(server string, params *ListDomainPoliciesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/domain-policies"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Domain != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "domain", *params.Domain, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RoutingMode != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "routing_mode", *params.RoutingMode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutDomainRoutingPolicyRequest calls the generic PutDomainRoutingPolicy builder with application/json body
+func NewPutDomainRoutingPolicyRequest(server string, params *PutDomainRoutingPolicyParams, body PutDomainRoutingPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutDomainRoutingPolicyRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutDomainRoutingPolicyRequestWithBody constructs an http.Request for the PutDomainRoutingPolicy method, with any body, and a specified content type
+func NewPutDomainRoutingPolicyRequestWithBody(server string, params *PutDomainRoutingPolicyParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/domain-policies"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListTop20IntegrationsRequest constructs an http.Request for the ListTop20Integrations method
+func NewListTop20IntegrationsRequest(server string, params *ListTop20IntegrationsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/integrations/top20"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Category != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "category", *params.Category, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ConnectorKind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "connector_kind", *params.ConnectorKind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewMcpGatewayRequest calls the generic McpGateway builder with application/json body
 func NewMcpGatewayRequest(server string, params *McpGatewayParams, body McpGatewayJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -12482,7 +13678,7 @@ func NewMcpGatewayRequestWithBody(server string, params *McpGatewayParams, conte
 }
 
 // NewMcpOAuthCallbackRequest constructs an http.Request for the McpOAuthCallback method
-func NewMcpOAuthCallbackRequest(server string) (*http.Request, error) {
+func NewMcpOAuthCallbackRequest(server string, params *McpOAuthCallbackParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -12498,6 +13694,69 @@ func NewMcpOAuthCallbackRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.State != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "state", *params.State, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Code != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "code", *params.Code, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Error != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "error", *params.Error, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ErrorDescription != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "error_description", *params.ErrorDescription, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -12606,6 +13865,90 @@ func NewListMcpServersRequest(server string, params *ListMcpServersParams) (*htt
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Name != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "name", *params.Name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Transport != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "transport", *params.Transport, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RunsOn != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "runs_on", *params.RunsOn, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Scope != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "scope", *params.Scope, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Source != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source", *params.Source, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Health != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "health", *params.Health, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Enabled != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "enabled", *params.Enabled, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -17405,6 +18748,69 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/inference/responses (the `CreateResponse` operationId).
 	CreateResponseWithResponse(ctx context.Context, params *CreateResponseParams, body CreateResponseJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateResponseResponse, error)
 
+	// ListKnownDirectoryWithResponse List known connector directory entries
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/integrations/directory (the `ListKnownDirectory` operationId).
+	ListKnownDirectoryWithResponse(ctx context.Context, params *ListKnownDirectoryParams, reqEditors ...RequestEditorFn) (*ListKnownDirectoryResponse, error)
+
+	// DiscoverDomainIntegrationsWithBodyWithResponse Discover integration candidates for a domain
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+	DiscoverDomainIntegrationsWithBodyWithResponse(ctx context.Context, params *DiscoverDomainIntegrationsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DiscoverDomainIntegrationsResponse, error)
+
+	// DiscoverDomainIntegrationsWithResponse Discover integration candidates for a domain
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+	DiscoverDomainIntegrationsWithResponse(ctx context.Context, params *DiscoverDomainIntegrationsParams, body DiscoverDomainIntegrationsJSONRequestBody, reqEditors ...RequestEditorFn) (*DiscoverDomainIntegrationsResponse, error)
+
+	// DecideDiscoveredIntegrationWithBodyWithResponse Record explicit decision for a discovered integration
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+	DecideDiscoveredIntegrationWithBodyWithResponse(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DecideDiscoveredIntegrationResponse, error)
+
+	// DecideDiscoveredIntegrationWithResponse Record explicit decision for a discovered integration
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+	DecideDiscoveredIntegrationWithResponse(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, body DecideDiscoveredIntegrationJSONRequestBody, reqEditors ...RequestEditorFn) (*DecideDiscoveredIntegrationResponse, error)
+
+	// ListDomainPoliciesWithResponse List domain integration routing policies
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/integrations/domain-policies (the `ListDomainPolicies` operationId).
+	ListDomainPoliciesWithResponse(ctx context.Context, params *ListDomainPoliciesParams, reqEditors ...RequestEditorFn) (*ListDomainPoliciesResponse, error)
+
+	// PutDomainRoutingPolicyWithBodyWithResponse Put domain integration routing policy
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+	PutDomainRoutingPolicyWithBodyWithResponse(ctx context.Context, params *PutDomainRoutingPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutDomainRoutingPolicyResponse, error)
+
+	// PutDomainRoutingPolicyWithResponse Put domain integration routing policy
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+	PutDomainRoutingPolicyWithResponse(ctx context.Context, params *PutDomainRoutingPolicyParams, body PutDomainRoutingPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutDomainRoutingPolicyResponse, error)
+
+	// ListTop20IntegrationsWithResponse List top-20 integration templates
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/integrations/top20 (the `ListTop20Integrations` operationId).
+	ListTop20IntegrationsWithResponse(ctx context.Context, params *ListTop20IntegrationsParams, reqEditors ...RequestEditorFn) (*ListTop20IntegrationsResponse, error)
+
 	// McpGatewayWithBodyWithResponse Mcp gateway
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -17424,7 +18830,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/mcp/oauth/callback (the `McpOAuthCallback` operationId).
-	McpOAuthCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*McpOAuthCallbackResponse, error)
+	McpOAuthCallbackWithResponse(ctx context.Context, params *McpOAuthCallbackParams, reqEditors ...RequestEditorFn) (*McpOAuthCallbackResponse, error)
 
 	// ParseMcpPasteWithBodyWithResponse Parse mcp paste
 	//
@@ -28237,6 +29643,652 @@ func (r CreateResponseResponse) ContentType() string {
 	return ""
 }
 
+// ListKnownDirectoryResponse200Headers the declared response headers of an HTTP 200 response for ListKnownDirectory
+type ListKnownDirectoryResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnownDirectoryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items      []KnownConnectorDirectoryEntry `json:"items"`
+		NextCursor *string                        `json:"next_cursor,omitempty"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListKnownDirectoryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListKnownDirectoryResponse) GetJSON200() *struct {
+	Items      []KnownConnectorDirectoryEntry `json:"items"`
+	NextCursor *string                        `json:"next_cursor,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListKnownDirectoryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListKnownDirectoryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListKnownDirectoryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListKnownDirectoryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListKnownDirectoryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DiscoverDomainIntegrationsResponse200Headers the declared response headers of an HTTP 200 response for DiscoverDomainIntegrations
+type DiscoverDomainIntegrationsResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DiscoverDomainIntegrationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *IntegrationDiscoverResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *DiscoverDomainIntegrationsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DiscoverDomainIntegrationsResponse) GetJSON200() *IntegrationDiscoverResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DiscoverDomainIntegrationsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DiscoverDomainIntegrationsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DiscoverDomainIntegrationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DiscoverDomainIntegrationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DiscoverDomainIntegrationsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// DecideDiscoveredIntegrationResponse200Headers the declared response headers of an HTTP 200 response for DecideDiscoveredIntegration
+type DecideDiscoveredIntegrationResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DecideDiscoveredIntegrationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *IntegrationDecisionResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *DecideDiscoveredIntegrationResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DecideDiscoveredIntegrationResponse) GetJSON200() *IntegrationDecisionResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DecideDiscoveredIntegrationResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DecideDiscoveredIntegrationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DecideDiscoveredIntegrationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DecideDiscoveredIntegrationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DecideDiscoveredIntegrationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListDomainPoliciesResponse200Headers the declared response headers of an HTTP 200 response for ListDomainPolicies
+type ListDomainPoliciesResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListDomainPoliciesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items      []IntegrationDomainPolicy `json:"items"`
+		NextCursor *string                   `json:"next_cursor,omitempty"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListDomainPoliciesResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListDomainPoliciesResponse) GetJSON200() *struct {
+	Items      []IntegrationDomainPolicy `json:"items"`
+	NextCursor *string                   `json:"next_cursor,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListDomainPoliciesResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListDomainPoliciesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListDomainPoliciesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListDomainPoliciesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListDomainPoliciesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutDomainRoutingPolicyResponse200Headers the declared response headers of an HTTP 200 response for PutDomainRoutingPolicy
+type PutDomainRoutingPolicyResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutDomainRoutingPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *IntegrationDomainPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutDomainRoutingPolicyResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutDomainRoutingPolicyResponse) GetJSON200() *IntegrationDomainPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutDomainRoutingPolicyResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutDomainRoutingPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutDomainRoutingPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutDomainRoutingPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutDomainRoutingPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListTop20IntegrationsResponse200Headers the declared response headers of an HTTP 200 response for ListTop20Integrations
+type ListTop20IntegrationsResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListTop20IntegrationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items []IntegrationTemplate `json:"items"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListTop20IntegrationsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListTop20IntegrationsResponse) GetJSON200() *struct {
+	Items []IntegrationTemplate `json:"items"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListTop20IntegrationsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListTop20IntegrationsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListTop20IntegrationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListTop20IntegrationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListTop20IntegrationsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // McpGatewayResponse200Headers the declared response headers of an HTTP 200 response for McpGateway
 type McpGatewayResponse200Headers struct {
 	XHugoVersion        *string
@@ -28359,7 +30411,7 @@ type McpOAuthCallbackResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *McpServer
+	JSON200 *McpOAuthCallbackResult
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -28381,7 +30433,7 @@ type McpOAuthCallbackResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r McpOAuthCallbackResponse) GetJSON200() *McpServer {
+func (r McpOAuthCallbackResponse) GetJSON200() *McpOAuthCallbackResult {
 	return r.JSON200
 }
 
@@ -28464,7 +30516,7 @@ type ParseMcpPasteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *McpServer
+	JSON200 *McpParseResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -28488,7 +30540,7 @@ type ParseMcpPasteResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ParseMcpPasteResponse) GetJSON200() *McpServer {
+func (r ParseMcpPasteResponse) GetJSON200() *McpParseResponse {
 	return r.JSON200
 }
 
@@ -29127,7 +31179,7 @@ type StartMcpOAuthResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *McpServer
+	JSON200 *McpOAuthStartResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -29151,7 +31203,7 @@ type StartMcpOAuthResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r StartMcpOAuthResponse) GetJSON200() *McpServer {
+func (r StartMcpOAuthResponse) GetJSON200() *McpOAuthStartResponse {
 	return r.JSON200
 }
 
@@ -29239,7 +31291,7 @@ type TestMcpServerResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *McpServer
+	JSON200 *McpTestResult
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -29263,7 +31315,7 @@ type TestMcpServerResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r TestMcpServerResponse) GetJSON200() *McpServer {
+func (r TestMcpServerResponse) GetJSON200() *McpTestResult {
 	return r.JSON200
 }
 
@@ -29352,8 +31404,8 @@ type ListMcpToolsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *struct {
-		Items      []McpServer `json:"items"`
-		NextCursor *string     `json:"next_cursor,omitempty"`
+		Items      []McpTool `json:"items"`
+		NextCursor *string   `json:"next_cursor,omitempty"`
 	}
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
@@ -29379,8 +31431,8 @@ type ListMcpToolsResponse struct {
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListMcpToolsResponse) GetJSON200() *struct {
-	Items      []McpServer `json:"items"`
-	NextCursor *string     `json:"next_cursor,omitempty"`
+	Items      []McpTool `json:"items"`
+	NextCursor *string   `json:"next_cursor,omitempty"`
 } {
 	return r.JSON200
 }
@@ -38261,6 +40313,123 @@ func (c *ClientWithResponses) CreateResponseWithResponse(ctx context.Context, pa
 	return ParseCreateResponseResponse(rsp)
 }
 
+// ListKnownDirectoryWithResponse List known connector directory entries
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/integrations/directory (the `ListKnownDirectory` operationId).
+func (c *ClientWithResponses) ListKnownDirectoryWithResponse(ctx context.Context, params *ListKnownDirectoryParams, reqEditors ...RequestEditorFn) (*ListKnownDirectoryResponse, error) {
+	rsp, err := c.ListKnownDirectory(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListKnownDirectoryResponse(rsp)
+}
+
+// DiscoverDomainIntegrationsWithBodyWithResponse Discover integration candidates for a domain
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+func (c *ClientWithResponses) DiscoverDomainIntegrationsWithBodyWithResponse(ctx context.Context, params *DiscoverDomainIntegrationsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DiscoverDomainIntegrationsResponse, error) {
+	rsp, err := c.DiscoverDomainIntegrationsWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDiscoverDomainIntegrationsResponse(rsp)
+}
+
+// DiscoverDomainIntegrationsWithResponse Discover integration candidates for a domain
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/integrations/discover (the `DiscoverDomainIntegrations` operationId).
+func (c *ClientWithResponses) DiscoverDomainIntegrationsWithResponse(ctx context.Context, params *DiscoverDomainIntegrationsParams, body DiscoverDomainIntegrationsJSONRequestBody, reqEditors ...RequestEditorFn) (*DiscoverDomainIntegrationsResponse, error) {
+	rsp, err := c.DiscoverDomainIntegrations(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDiscoverDomainIntegrationsResponse(rsp)
+}
+
+// DecideDiscoveredIntegrationWithBodyWithResponse Record explicit decision for a discovered integration
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+func (c *ClientWithResponses) DecideDiscoveredIntegrationWithBodyWithResponse(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*DecideDiscoveredIntegrationResponse, error) {
+	rsp, err := c.DecideDiscoveredIntegrationWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDecideDiscoveredIntegrationResponse(rsp)
+}
+
+// DecideDiscoveredIntegrationWithResponse Record explicit decision for a discovered integration
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/integrations/discover/{id}:decide (the `DecideDiscoveredIntegration` operationId).
+func (c *ClientWithResponses) DecideDiscoveredIntegrationWithResponse(ctx context.Context, id string, params *DecideDiscoveredIntegrationParams, body DecideDiscoveredIntegrationJSONRequestBody, reqEditors ...RequestEditorFn) (*DecideDiscoveredIntegrationResponse, error) {
+	rsp, err := c.DecideDiscoveredIntegration(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDecideDiscoveredIntegrationResponse(rsp)
+}
+
+// ListDomainPoliciesWithResponse List domain integration routing policies
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/integrations/domain-policies (the `ListDomainPolicies` operationId).
+func (c *ClientWithResponses) ListDomainPoliciesWithResponse(ctx context.Context, params *ListDomainPoliciesParams, reqEditors ...RequestEditorFn) (*ListDomainPoliciesResponse, error) {
+	rsp, err := c.ListDomainPolicies(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListDomainPoliciesResponse(rsp)
+}
+
+// PutDomainRoutingPolicyWithBodyWithResponse Put domain integration routing policy
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+func (c *ClientWithResponses) PutDomainRoutingPolicyWithBodyWithResponse(ctx context.Context, params *PutDomainRoutingPolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutDomainRoutingPolicyResponse, error) {
+	rsp, err := c.PutDomainRoutingPolicyWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutDomainRoutingPolicyResponse(rsp)
+}
+
+// PutDomainRoutingPolicyWithResponse Put domain integration routing policy
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/integrations/domain-policies (the `PutDomainRoutingPolicy` operationId).
+func (c *ClientWithResponses) PutDomainRoutingPolicyWithResponse(ctx context.Context, params *PutDomainRoutingPolicyParams, body PutDomainRoutingPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutDomainRoutingPolicyResponse, error) {
+	rsp, err := c.PutDomainRoutingPolicy(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutDomainRoutingPolicyResponse(rsp)
+}
+
+// ListTop20IntegrationsWithResponse List top-20 integration templates
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/integrations/top20 (the `ListTop20Integrations` operationId).
+func (c *ClientWithResponses) ListTop20IntegrationsWithResponse(ctx context.Context, params *ListTop20IntegrationsParams, reqEditors ...RequestEditorFn) (*ListTop20IntegrationsResponse, error) {
+	rsp, err := c.ListTop20Integrations(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListTop20IntegrationsResponse(rsp)
+}
+
 // McpGatewayWithBodyWithResponse Mcp gateway
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -38292,8 +40461,8 @@ func (c *ClientWithResponses) McpGatewayWithResponse(ctx context.Context, params
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/mcp/oauth/callback (the `McpOAuthCallback` operationId).
-func (c *ClientWithResponses) McpOAuthCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*McpOAuthCallbackResponse, error) {
-	rsp, err := c.McpOAuthCallback(ctx, reqEditors...)
+func (c *ClientWithResponses) McpOAuthCallbackWithResponse(ctx context.Context, params *McpOAuthCallbackParams, reqEditors ...RequestEditorFn) (*McpOAuthCallbackResponse, error) {
+	rsp, err := c.McpOAuthCallback(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -49431,6 +51600,626 @@ func ParseCreateResponseResponse(rsp *http.Response) (*CreateResponseResponse, e
 	return response, nil
 }
 
+// ParseListKnownDirectoryResponse parses an HTTP response from a ListKnownDirectoryWithResponse call
+func ParseListKnownDirectoryResponse(rsp *http.Response) (*ListKnownDirectoryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListKnownDirectoryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items      []KnownConnectorDirectoryEntry `json:"items"`
+			NextCursor *string                        `json:"next_cursor,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListKnownDirectoryResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDiscoverDomainIntegrationsResponse parses an HTTP response from a DiscoverDomainIntegrationsWithResponse call
+func ParseDiscoverDomainIntegrationsResponse(rsp *http.Response) (*DiscoverDomainIntegrationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DiscoverDomainIntegrationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationDiscoverResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers DiscoverDomainIntegrationsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDecideDiscoveredIntegrationResponse parses an HTTP response from a DecideDiscoveredIntegrationWithResponse call
+func ParseDecideDiscoveredIntegrationResponse(rsp *http.Response) (*DecideDiscoveredIntegrationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DecideDiscoveredIntegrationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationDecisionResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers DecideDiscoveredIntegrationResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListDomainPoliciesResponse parses an HTTP response from a ListDomainPoliciesWithResponse call
+func ParseListDomainPoliciesResponse(rsp *http.Response) (*ListDomainPoliciesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListDomainPoliciesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items      []IntegrationDomainPolicy `json:"items"`
+			NextCursor *string                   `json:"next_cursor,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListDomainPoliciesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutDomainRoutingPolicyResponse parses an HTTP response from a PutDomainRoutingPolicyWithResponse call
+func ParsePutDomainRoutingPolicyResponse(rsp *http.Response) (*PutDomainRoutingPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutDomainRoutingPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest IntegrationDomainPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutDomainRoutingPolicyResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListTop20IntegrationsResponse parses an HTTP response from a ListTop20IntegrationsWithResponse call
+func ParseListTop20IntegrationsResponse(rsp *http.Response) (*ListTop20IntegrationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListTop20IntegrationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items []IntegrationTemplate `json:"items"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListTop20IntegrationsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseMcpGatewayResponse parses an HTTP response from a McpGatewayWithResponse call
 func ParseMcpGatewayResponse(rsp *http.Response) (*McpGatewayResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -49555,7 +52344,7 @@ func ParseMcpOAuthCallbackResponse(rsp *http.Response) (*McpOAuthCallbackRespons
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest McpServer
+		var dest McpOAuthCallbackResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -49657,7 +52446,7 @@ func ParseParseMcpPasteResponse(rsp *http.Response) (*ParseMcpPasteResponse, err
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest McpServer
+		var dest McpParseResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -50290,7 +53079,7 @@ func ParseStartMcpOAuthResponse(rsp *http.Response) (*StartMcpOAuthResponse, err
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest McpServer
+		var dest McpOAuthStartResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -50399,7 +53188,7 @@ func ParseTestMcpServerResponse(rsp *http.Response) (*TestMcpServerResponse, err
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest McpServer
+		var dest McpTestResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -50509,8 +53298,8 @@ func ParseListMcpToolsResponse(rsp *http.Response) (*ListMcpToolsResponse, error
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Items      []McpServer `json:"items"`
-			NextCursor *string     `json:"next_cursor,omitempty"`
+			Items      []McpTool `json:"items"`
+			NextCursor *string   `json:"next_cursor,omitempty"`
 		}
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
@@ -57624,12 +60413,30 @@ type ServerInterface interface {
 	// CreateResponse Create response
 	// (POST /api/v1/inference/responses)
 	CreateResponse(w http.ResponseWriter, r *http.Request, params CreateResponseParams)
+	// ListKnownDirectory List known connector directory entries
+	// (GET /api/v1/integrations/directory)
+	ListKnownDirectory(w http.ResponseWriter, r *http.Request, params ListKnownDirectoryParams)
+	// DiscoverDomainIntegrations Discover integration candidates for a domain
+	// (POST /api/v1/integrations/discover)
+	DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request, params DiscoverDomainIntegrationsParams)
+	// DecideDiscoveredIntegration Record explicit decision for a discovered integration
+	// (POST /api/v1/integrations/discover/{id}:decide)
+	DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, params DecideDiscoveredIntegrationParams)
+	// ListDomainPolicies List domain integration routing policies
+	// (GET /api/v1/integrations/domain-policies)
+	ListDomainPolicies(w http.ResponseWriter, r *http.Request, params ListDomainPoliciesParams)
+	// PutDomainRoutingPolicy Put domain integration routing policy
+	// (PUT /api/v1/integrations/domain-policies)
+	PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request, params PutDomainRoutingPolicyParams)
+	// ListTop20Integrations List top-20 integration templates
+	// (GET /api/v1/integrations/top20)
+	ListTop20Integrations(w http.ResponseWriter, r *http.Request, params ListTop20IntegrationsParams)
 	// McpGateway Mcp gateway
 	// (POST /api/v1/mcp/gateway)
 	McpGateway(w http.ResponseWriter, r *http.Request, params McpGatewayParams)
 	// McpOAuthCallback Mcp oauth callback
 	// (GET /api/v1/mcp/oauth/callback)
-	McpOAuthCallback(w http.ResponseWriter, r *http.Request)
+	McpOAuthCallback(w http.ResponseWriter, r *http.Request, params McpOAuthCallbackParams)
 	// ParseMcpPaste Parse mcp paste
 	// (POST /api/v1/mcp/parse)
 	ParseMcpPaste(w http.ResponseWriter, r *http.Request, params ParseMcpPasteParams)
@@ -58391,6 +61198,42 @@ func (_ Unimplemented) CreateResponse(w http.ResponseWriter, r *http.Request, pa
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListKnownDirectory List known connector directory entries
+// (GET /api/v1/integrations/directory)
+func (_ Unimplemented) ListKnownDirectory(w http.ResponseWriter, r *http.Request, params ListKnownDirectoryParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DiscoverDomainIntegrations Discover integration candidates for a domain
+// (POST /api/v1/integrations/discover)
+func (_ Unimplemented) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request, params DiscoverDomainIntegrationsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DecideDiscoveredIntegration Record explicit decision for a discovered integration
+// (POST /api/v1/integrations/discover/{id}:decide)
+func (_ Unimplemented) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, params DecideDiscoveredIntegrationParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListDomainPolicies List domain integration routing policies
+// (GET /api/v1/integrations/domain-policies)
+func (_ Unimplemented) ListDomainPolicies(w http.ResponseWriter, r *http.Request, params ListDomainPoliciesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutDomainRoutingPolicy Put domain integration routing policy
+// (PUT /api/v1/integrations/domain-policies)
+func (_ Unimplemented) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request, params PutDomainRoutingPolicyParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListTop20Integrations List top-20 integration templates
+// (GET /api/v1/integrations/top20)
+func (_ Unimplemented) ListTop20Integrations(w http.ResponseWriter, r *http.Request, params ListTop20IntegrationsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // McpGateway Mcp gateway
 // (POST /api/v1/mcp/gateway)
 func (_ Unimplemented) McpGateway(w http.ResponseWriter, r *http.Request, params McpGatewayParams) {
@@ -58399,7 +61242,7 @@ func (_ Unimplemented) McpGateway(w http.ResponseWriter, r *http.Request, params
 
 // McpOAuthCallback Mcp oauth callback
 // (GET /api/v1/mcp/oauth/callback)
-func (_ Unimplemented) McpOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) McpOAuthCallback(w http.ResponseWriter, r *http.Request, params McpOAuthCallbackParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -62642,6 +65485,367 @@ func (siw *ServerInterfaceWrapper) CreateResponse(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// ListKnownDirectory operation middleware
+func (siw *ServerInterfaceWrapper) ListKnownDirectory(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListKnownDirectoryParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "domain" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "domain", r.URL.Query(), &params.Domain, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "domain"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "domain", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "connector_kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "connector_kind", r.URL.Query(), &params.ConnectorKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "connector_kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "connector_kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "trust_tier" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "trust_tier", r.URL.Query(), &params.TrustTier, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "trust_tier"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "trust_tier", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "vendor_name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "vendor_name", r.URL.Query(), &params.VendorName, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "vendor_name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "vendor_name", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListKnownDirectory(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DiscoverDomainIntegrations operation middleware
+func (siw *ServerInterfaceWrapper) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DiscoverDomainIntegrationsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DiscoverDomainIntegrations(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DecideDiscoveredIntegration operation middleware
+func (siw *ServerInterfaceWrapper) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DecideDiscoveredIntegrationParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DecideDiscoveredIntegration(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListDomainPolicies operation middleware
+func (siw *ServerInterfaceWrapper) ListDomainPolicies(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDomainPoliciesParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "domain" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "domain", r.URL.Query(), &params.Domain, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "domain"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "domain", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "routing_mode" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "routing_mode", r.URL.Query(), &params.RoutingMode, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "routing_mode"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "routing_mode", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListDomainPolicies(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutDomainRoutingPolicy operation middleware
+func (siw *ServerInterfaceWrapper) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutDomainRoutingPolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutDomainRoutingPolicy(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListTop20Integrations operation middleware
+func (siw *ServerInterfaceWrapper) ListTop20Integrations(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListTop20IntegrationsParams
+
+	// ------------- Optional query parameter "category" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "category", r.URL.Query(), &params.Category, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "category"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "category", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "connector_kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "connector_kind", r.URL.Query(), &params.ConnectorKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "connector_kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "connector_kind", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListTop20Integrations(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // McpGateway operation middleware
 func (siw *ServerInterfaceWrapper) McpGateway(w http.ResponseWriter, r *http.Request) {
 
@@ -62686,8 +65890,66 @@ func (siw *ServerInterfaceWrapper) McpGateway(w http.ResponseWriter, r *http.Req
 // McpOAuthCallback operation middleware
 func (siw *ServerInterfaceWrapper) McpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params McpOAuthCallbackParams
+
+	// ------------- Optional query parameter "state" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "state", r.URL.Query(), &params.State, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "state"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "state", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "code" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "code", r.URL.Query(), &params.Code, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "code"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "code", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "error" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "error", r.URL.Query(), &params.Error, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "error"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "error", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "error_description" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "error_description", r.URL.Query(), &params.ErrorDescription, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "error_description"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "error_description", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.McpOAuthCallback(w, r)
+		siw.Handler.McpOAuthCallback(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -62769,6 +66031,97 @@ func (siw *ServerInterfaceWrapper) ListMcpServers(w http.ResponseWriter, r *http
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "transport" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "transport", r.URL.Query(), &params.Transport, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "transport"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "transport", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "runs_on" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "runs_on", r.URL.Query(), &params.RunsOn, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "runs_on"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runs_on", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "scope" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope", r.URL.Query(), &params.Scope, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "source" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "source", r.URL.Query(), &params.Source, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "source"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "source", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "health" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "health", r.URL.Query(), &params.Health, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "health"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "health", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "enabled" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "enabled", r.URL.Query(), &params.Enabled, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "enabled"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "enabled", Err: err})
 		}
 		return
 	}
@@ -66161,6 +69514,24 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/mcp/oauth/callback", wrapper.McpOAuthCallback)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/integrations/top20", wrapper.ListTop20Integrations)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/integrations/directory", wrapper.ListKnownDirectory)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/integrations/discover", wrapper.DiscoverDomainIntegrations)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/integrations/discover/{id}:decide", wrapper.DecideDiscoveredIntegration)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/integrations/domain-policies", wrapper.ListDomainPolicies)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/integrations/domain-policies", wrapper.PutDomainRoutingPolicy)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/mcp/gateway", wrapper.McpGateway)
@@ -83471,6 +86842,1074 @@ func (response CreateResponse503ApplicationProblemPlusJSONResponse) VisitCreateR
 	return err
 }
 
+type ListKnownDirectoryRequestObject struct {
+	Params ListKnownDirectoryParams
+}
+
+type ListKnownDirectoryResponseObject interface {
+	VisitListKnownDirectoryResponse(w http.ResponseWriter) error
+}
+
+type ListKnownDirectory200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListKnownDirectory200JSONResponse struct {
+	Body struct {
+		Items      []KnownConnectorDirectoryEntry `json:"items"`
+		NextCursor *string                        `json:"next_cursor,omitempty"`
+	}
+	Headers ListKnownDirectory200ResponseHeaders
+}
+
+func (response ListKnownDirectory200JSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory400ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory401ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory403ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory404ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory429ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory500ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListKnownDirectory503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListKnownDirectory503ApplicationProblemPlusJSONResponse) VisitListKnownDirectoryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrationsRequestObject struct {
+	Params DiscoverDomainIntegrationsParams
+	Body   *DiscoverDomainIntegrationsJSONRequestBody
+}
+
+type DiscoverDomainIntegrationsResponseObject interface {
+	VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error
+}
+
+type DiscoverDomainIntegrations200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DiscoverDomainIntegrations200JSONResponse struct {
+	Body    IntegrationDiscoverResponse
+	Headers DiscoverDomainIntegrations200ResponseHeaders
+}
+
+func (response DiscoverDomainIntegrations200JSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations400ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations401ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations403ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations404ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations409ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations422ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations429ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations500ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DiscoverDomainIntegrations503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DiscoverDomainIntegrations503ApplicationProblemPlusJSONResponse) VisitDiscoverDomainIntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegrationRequestObject struct {
+	Id     string `json:"id"`
+	Params DecideDiscoveredIntegrationParams
+	Body   *DecideDiscoveredIntegrationJSONRequestBody
+}
+
+type DecideDiscoveredIntegrationResponseObject interface {
+	VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error
+}
+
+type DecideDiscoveredIntegration200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type DecideDiscoveredIntegration200JSONResponse struct {
+	Body    IntegrationDecisionResponse
+	Headers DecideDiscoveredIntegration200ResponseHeaders
+}
+
+func (response DecideDiscoveredIntegration200JSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration400ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration401ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration403ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration404ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration409ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration422ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration429ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration500ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DecideDiscoveredIntegration503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DecideDiscoveredIntegration503ApplicationProblemPlusJSONResponse) VisitDecideDiscoveredIntegrationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPoliciesRequestObject struct {
+	Params ListDomainPoliciesParams
+}
+
+type ListDomainPoliciesResponseObject interface {
+	VisitListDomainPoliciesResponse(w http.ResponseWriter) error
+}
+
+type ListDomainPolicies200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListDomainPolicies200JSONResponse struct {
+	Body struct {
+		Items      []IntegrationDomainPolicy `json:"items"`
+		NextCursor *string                   `json:"next_cursor,omitempty"`
+	}
+	Headers ListDomainPolicies200ResponseHeaders
+}
+
+func (response ListDomainPolicies200JSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies400ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies401ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies403ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies404ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies429ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies500ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListDomainPolicies503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListDomainPolicies503ApplicationProblemPlusJSONResponse) VisitListDomainPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicyRequestObject struct {
+	Params PutDomainRoutingPolicyParams
+	Body   *PutDomainRoutingPolicyJSONRequestBody
+}
+
+type PutDomainRoutingPolicyResponseObject interface {
+	VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error
+}
+
+type PutDomainRoutingPolicy200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutDomainRoutingPolicy200JSONResponse struct {
+	Body    IntegrationDomainPolicy
+	Headers PutDomainRoutingPolicy200ResponseHeaders
+}
+
+func (response PutDomainRoutingPolicy200JSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy400ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy401ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy403ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy404ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy409ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy422ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy429ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy500ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutDomainRoutingPolicy503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutDomainRoutingPolicy503ApplicationProblemPlusJSONResponse) VisitPutDomainRoutingPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20IntegrationsRequestObject struct {
+	Params ListTop20IntegrationsParams
+}
+
+type ListTop20IntegrationsResponseObject interface {
+	VisitListTop20IntegrationsResponse(w http.ResponseWriter) error
+}
+
+type ListTop20Integrations200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListTop20Integrations200JSONResponse struct {
+	Body struct {
+		Items []IntegrationTemplate `json:"items"`
+	}
+	Headers ListTop20Integrations200ResponseHeaders
+}
+
+func (response ListTop20Integrations200JSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations400ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations401ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations403ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations404ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations429ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations500ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListTop20Integrations503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListTop20Integrations503ApplicationProblemPlusJSONResponse) VisitListTop20IntegrationsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type McpGatewayRequestObject struct {
 	Params McpGatewayParams
 	Body   *McpGatewayJSONRequestBody
@@ -83665,6 +88104,7 @@ func (response McpGateway503ApplicationProblemPlusJSONResponse) VisitMcpGatewayR
 }
 
 type McpOAuthCallbackRequestObject struct {
+	Params McpOAuthCallbackParams
 }
 
 type McpOAuthCallbackResponseObject interface {
@@ -83677,7 +88117,7 @@ type McpOAuthCallback200ResponseHeaders struct {
 }
 
 type McpOAuthCallback200JSONResponse struct {
-	Body    McpServer
+	Body    McpOAuthCallbackResult
 	Headers McpOAuthCallback200ResponseHeaders
 }
 
@@ -83854,7 +88294,7 @@ type ParseMcpPaste200ResponseHeaders struct {
 }
 
 type ParseMcpPaste200JSONResponse struct {
-	Body    McpServer
+	Body    McpParseResponse
 	Headers ParseMcpPaste200ResponseHeaders
 }
 
@@ -84983,7 +89423,7 @@ type StartMcpOAuth200ResponseHeaders struct {
 }
 
 type StartMcpOAuth200JSONResponse struct {
-	Body    McpServer
+	Body    McpOAuthStartResponse
 	Headers StartMcpOAuth200ResponseHeaders
 }
 
@@ -85177,7 +89617,7 @@ type TestMcpServer200ResponseHeaders struct {
 }
 
 type TestMcpServer200JSONResponse struct {
-	Body    McpServer
+	Body    McpTestResult
 	Headers TestMcpServer200ResponseHeaders
 }
 
@@ -85371,8 +89811,8 @@ type ListMcpTools200ResponseHeaders struct {
 
 type ListMcpTools200JSONResponse struct {
 	Body struct {
-		Items      []McpServer `json:"items"`
-		NextCursor *string     `json:"next_cursor,omitempty"`
+		Items      []McpTool `json:"items"`
+		NextCursor *string   `json:"next_cursor,omitempty"`
 	}
 	Headers ListMcpTools200ResponseHeaders
 }
@@ -97803,6 +102243,24 @@ type StrictServerInterface interface {
 	// CreateResponse Create response
 	// (POST /api/v1/inference/responses)
 	CreateResponse(ctx context.Context, request CreateResponseRequestObject) (CreateResponseResponseObject, error)
+	// ListKnownDirectory List known connector directory entries
+	// (GET /api/v1/integrations/directory)
+	ListKnownDirectory(ctx context.Context, request ListKnownDirectoryRequestObject) (ListKnownDirectoryResponseObject, error)
+	// DiscoverDomainIntegrations Discover integration candidates for a domain
+	// (POST /api/v1/integrations/discover)
+	DiscoverDomainIntegrations(ctx context.Context, request DiscoverDomainIntegrationsRequestObject) (DiscoverDomainIntegrationsResponseObject, error)
+	// DecideDiscoveredIntegration Record explicit decision for a discovered integration
+	// (POST /api/v1/integrations/discover/{id}:decide)
+	DecideDiscoveredIntegration(ctx context.Context, request DecideDiscoveredIntegrationRequestObject) (DecideDiscoveredIntegrationResponseObject, error)
+	// ListDomainPolicies List domain integration routing policies
+	// (GET /api/v1/integrations/domain-policies)
+	ListDomainPolicies(ctx context.Context, request ListDomainPoliciesRequestObject) (ListDomainPoliciesResponseObject, error)
+	// PutDomainRoutingPolicy Put domain integration routing policy
+	// (PUT /api/v1/integrations/domain-policies)
+	PutDomainRoutingPolicy(ctx context.Context, request PutDomainRoutingPolicyRequestObject) (PutDomainRoutingPolicyResponseObject, error)
+	// ListTop20Integrations List top-20 integration templates
+	// (GET /api/v1/integrations/top20)
+	ListTop20Integrations(ctx context.Context, request ListTop20IntegrationsRequestObject) (ListTop20IntegrationsResponseObject, error)
 	// McpGateway Mcp gateway
 	// (POST /api/v1/mcp/gateway)
 	McpGateway(ctx context.Context, request McpGatewayRequestObject) (McpGatewayResponseObject, error)
@@ -100768,6 +105226,184 @@ func (sh *strictHandler) CreateResponse(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+// ListKnownDirectory operation middleware
+func (sh *strictHandler) ListKnownDirectory(w http.ResponseWriter, r *http.Request, params ListKnownDirectoryParams) {
+	var request ListKnownDirectoryRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListKnownDirectory(ctx, request.(ListKnownDirectoryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListKnownDirectory")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListKnownDirectoryResponseObject); ok {
+		if err := validResponse.VisitListKnownDirectoryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DiscoverDomainIntegrations operation middleware
+func (sh *strictHandler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request, params DiscoverDomainIntegrationsParams) {
+	var request DiscoverDomainIntegrationsRequestObject
+
+	request.Params = params
+
+	var body DiscoverDomainIntegrationsJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DiscoverDomainIntegrations(ctx, request.(DiscoverDomainIntegrationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DiscoverDomainIntegrations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DiscoverDomainIntegrationsResponseObject); ok {
+		if err := validResponse.VisitDiscoverDomainIntegrationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DecideDiscoveredIntegration operation middleware
+func (sh *strictHandler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, params DecideDiscoveredIntegrationParams) {
+	var request DecideDiscoveredIntegrationRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body DecideDiscoveredIntegrationJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DecideDiscoveredIntegration(ctx, request.(DecideDiscoveredIntegrationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DecideDiscoveredIntegration")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DecideDiscoveredIntegrationResponseObject); ok {
+		if err := validResponse.VisitDecideDiscoveredIntegrationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListDomainPolicies operation middleware
+func (sh *strictHandler) ListDomainPolicies(w http.ResponseWriter, r *http.Request, params ListDomainPoliciesParams) {
+	var request ListDomainPoliciesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListDomainPolicies(ctx, request.(ListDomainPoliciesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListDomainPolicies")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListDomainPoliciesResponseObject); ok {
+		if err := validResponse.VisitListDomainPoliciesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutDomainRoutingPolicy operation middleware
+func (sh *strictHandler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request, params PutDomainRoutingPolicyParams) {
+	var request PutDomainRoutingPolicyRequestObject
+
+	request.Params = params
+
+	var body PutDomainRoutingPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutDomainRoutingPolicy(ctx, request.(PutDomainRoutingPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutDomainRoutingPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutDomainRoutingPolicyResponseObject); ok {
+		if err := validResponse.VisitPutDomainRoutingPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListTop20Integrations operation middleware
+func (sh *strictHandler) ListTop20Integrations(w http.ResponseWriter, r *http.Request, params ListTop20IntegrationsParams) {
+	var request ListTop20IntegrationsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListTop20Integrations(ctx, request.(ListTop20IntegrationsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListTop20Integrations")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListTop20IntegrationsResponseObject); ok {
+		if err := validResponse.VisitListTop20IntegrationsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // McpGateway operation middleware
 func (sh *strictHandler) McpGateway(w http.ResponseWriter, r *http.Request, params McpGatewayParams) {
 	var request McpGatewayRequestObject
@@ -100802,8 +105438,10 @@ func (sh *strictHandler) McpGateway(w http.ResponseWriter, r *http.Request, para
 }
 
 // McpOAuthCallback operation middleware
-func (sh *strictHandler) McpOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) McpOAuthCallback(w http.ResponseWriter, r *http.Request, params McpOAuthCallbackParams) {
 	var request McpOAuthCallbackRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.McpOAuthCallback(ctx, request.(McpOAuthCallbackRequestObject))
@@ -102984,220 +107622,279 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"7DOe60s29vHx2+P/DQAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

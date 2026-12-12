@@ -857,6 +857,72 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: listTop20Integrations
+  method: GET
+  path: /api/v1/integrations/top20
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: listKnownDirectory
+  method: GET
+  path: /api/v1/integrations/directory
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: discoverDomainIntegrations
+  method: POST
+  path: /api/v1/integrations/discover
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: decideDiscoveredIntegration
+  method: POST
+  path: /api/v1/integrations/discover/{id}:decide
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listDomainPolicies
+  method: GET
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: putDomainRoutingPolicy
+  method: PUT
+  path: /api/v1/integrations/domain-policies
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: mcpGateway
   method: POST
   path: /api/v1/mcp/gateway

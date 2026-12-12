@@ -1479,6 +1479,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/integrations/top20": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List top-20 integration templates */
+        get: operations["listTop20Integrations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List known connector directory entries */
+        get: operations["listKnownDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discover integration candidates for a domain */
+        post: operations["discoverDomainIntegrations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/discover/{id}:decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record explicit decision for a discovered integration */
+        post: operations["decideDiscoveredIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/domain-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List domain integration routing policies */
+        get: operations["listDomainPolicies"];
+        /** Put domain integration routing policy */
+        put: operations["putDomainRoutingPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mcp/gateway": {
         parameters: {
             query?: never;
@@ -2604,6 +2690,192 @@ export interface components {
             health?: string;
             /** Format: int64 */
             version?: number;
+            /** @description Environment variable names referenced by the server (values are never returned). */
+            env_keys?: string[];
+            /** @description Header names referenced by the server (values are never returned). */
+            header_keys?: string[];
+            /** @description True when an OAuth token bundle is linked for this server (tokens are never returned). */
+            oauth_connected?: boolean;
+            /** @description True when a bot-side sync command was queued for this mutation. */
+            queued?: boolean;
+        };
+        /** @description Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields). */
+        McpParseDraft: {
+            name: string;
+            transport: string;
+            command?: string;
+            args?: string[];
+            url?: string;
+            runs_on?: string;
+            scope?: string;
+            env_keys?: string[];
+            header_keys?: string[];
+            missing_fields?: string[];
+            warnings?: string[];
+        };
+        /** @description Parsed MCP server drafts produced from pasted configuration or CLI commands. */
+        McpParseResponse: {
+            kind: string;
+            drafts: components["schemas"]["McpParseDraft"][];
+        };
+        /** @description Discovered or configured MCP tool and its effective execution policy. */
+        McpTool: {
+            name: string;
+            description?: string;
+            /** @enum {string} */
+            policy: "allow" | "ask" | "block";
+            /** @enum {string} */
+            default_policy?: "allow" | "ask" | "block";
+            read_only?: boolean;
+            destructive?: boolean;
+            open_world?: boolean;
+        };
+        /** @description Result of testing connectivity and tool discovery for an MCP server. */
+        McpTestResult: {
+            server_id: string;
+            ok: boolean;
+            health: string;
+            /** Format: int64 */
+            latency_ms?: number;
+            tool_count?: number;
+            tools?: components["schemas"]["McpTool"][];
+            routing_mode?: string;
+            policy_reason?: string;
+            detail?: string;
+            /** Format: date-time */
+            checked_at?: string;
+        };
+        /** @description Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server. */
+        McpOAuthStartResponse: {
+            server_id: string;
+            authorization_url: string;
+            state: string;
+            redirect_uri: string;
+            /** @enum {string} */
+            callback_mode: "cloud" | "local_loopback";
+            client_id?: string;
+            dynamic_client?: boolean;
+            scopes?: string[];
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Non-secret confirmation returned after completing an MCP OAuth 2.1 callback. */
+        McpOAuthCallbackResult: {
+            status: string;
+            server_id: string;
+            client_id?: string;
+            scopes?: string[];
+            /** Format: date-time */
+            expires_at?: string;
+            has_refresh?: boolean;
+        };
+        /** @description Canonical Top-20 connector template (secret values never included). */
+        IntegrationTemplate: {
+            id: string;
+            vendor_name: string;
+            category: string;
+            connector_kind: string;
+            domains: string[];
+            default_transport?: string;
+            default_url?: string;
+            default_command?: string;
+            default_args?: string[];
+            default_runs_on?: string;
+            auth_method: string;
+            required_env_keys?: string[];
+            required_header_keys?: string[];
+            oauth_scopes?: string[];
+            trust_tier: string;
+            docs_url?: string;
+            summary?: string;
+        };
+        /** @description Global signed known-connector directory record (`known_connector_directory`). */
+        KnownConnectorDirectoryEntry: {
+            id: string;
+            domain: string;
+            vendor_name: string;
+            connector_kind: string;
+            endpoint_url?: string;
+            trust_tier: string;
+            auth_methods?: string[];
+            capabilities?: string[];
+            docs_url?: string;
+            template_id?: string;
+            /** Format: date-time */
+            verified_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Tenant-scoped discovered digital integration candidate (`discovered_integrations`). */
+        DiscoveredIntegration: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            connector_kind: string;
+            endpoint_url?: string;
+            trust_tier: string;
+            discovery_source?: string;
+            /** @enum {string} */
+            status: "discovered" | "approved" | "denied" | "installed";
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            discovered_at?: string;
+            /** Format: date-time */
+            expires_at?: string;
+        };
+        /** @description Request payload to discover digital integration candidates for a domain. */
+        IntegrationDiscoverRequest: {
+            domain: string;
+            bot_id?: string;
+            url?: string;
+        };
+        /** @description Discovered integration candidates and effective domain routing mode (discovery never auto-installs). */
+        IntegrationDiscoverResponse: {
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            auto_install: boolean;
+            policy_reason?: string;
+            items: components["schemas"]["DiscoveredIntegration"][];
+        };
+        /** @description Tenant-scoped per-domain integration routing policy (`integration_domain_policies`). */
+        IntegrationDomainPolicy: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            denied_connectors?: string[];
+            approved_connectors?: string[];
+            reason?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Explicit admin decision on a discovered integration candidate. */
+        IntegrationDecisionRequest: {
+            /** @enum {string} */
+            decision: "approve" | "deny" | "deny_and_force_browser";
+            reason?: string;
+            bot_id?: string;
+        };
+        /** @description Recorded decision outcome for a discovered integration and any updated domain routing policy. */
+        IntegrationDecisionResponse: {
+            integration: components["schemas"]["DiscoveredIntegration"];
+            policy?: components["schemas"]["IntegrationDomainPolicy"];
+        };
+        /** @description Upsert request for a per-org or per-bot domain integration routing policy. */
+        PutIntegrationDomainPolicyRequest: {
+            id?: string;
+            bot_id?: string;
+            domain: string;
+            /** @enum {string} */
+            routing_mode: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            denied_connectors?: string[];
+            approved_connectors?: string[];
+            reason?: string;
         };
         /** @description McpGateway: fields are completed by the owning ticket before code (rule 18). */
         McpGateway: {
@@ -6820,6 +7092,13 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                name?: string;
+                transport?: "stdio" | "streamable-http" | "http" | "sse";
+                runs_on?: "host" | "computer" | "cloud" | "gateway" | "bot";
+                scope?: string;
+                source?: string;
+                health?: string;
+                enabled?: boolean;
             };
             header?: never;
             path?: never;
@@ -6837,7 +7116,24 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "name": "fixture",
+                     *           "transport": "http",
+                     *           "url": "https://mcp.acme.test/v1",
+                     *           "runs_on": "cloud",
+                     *           "scope": "account",
+                     *           "source": "user",
+                     *           "enabled": true,
+                     *           "sampling": false,
+                     *           "tools": {
+                     *             "echo": "allow"
+                     *           },
+                     *           "health": "connected",
+                     *           "version": 1
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -6866,9 +7162,23 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description MCP server definition (`name`, `transport` (`stdio|http|sse`), `command`/`args` or `url`, optional `runs_on`, `scope`, `source`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, `device_id`). Plaintext secret values are rejected with 422. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "acme-crm",
+                 *       "transport": "http",
+                 *       "url": "https://mcp.acme.test/v1",
+                 *       "runs_on": "cloud",
+                 *       "scope": "account",
+                 *       "enabled": true,
+                 *       "sampling": false,
+                 *       "tools": {
+                 *         "echo": "allow"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6883,7 +7193,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "acme-crm",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "unknown",
+                     *       "version": 1
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -6907,9 +7234,14 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Pasted MCP server text (`input` or `text`: URL, `claude mcp add`, `claude mcp add-json`, CLI command, or `mcpServers` JSON). Any pasted secret values are stripped before returning drafts. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "input": "https://mcp.linear.app/sse"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6924,8 +7256,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "kind": "url",
+                     *       "drafts": [
+                     *         {
+                     *           "name": "linear",
+                     *           "transport": "sse",
+                     *           "url": "https://mcp.linear.app/sse",
+                     *           "runs_on": "cloud",
+                     *           "scope": "account",
+                     *           "missing_fields": [],
+                     *           "warnings": []
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpParseResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6958,7 +7305,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "connected",
+                     *       "version": 1
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -7015,9 +7379,15 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Partial update fields for an MCP server (`name`, `transport`, `command`, `args`, `url`, `runs_on`, `scope`, `enabled`, `sampling`, `env_refs`, `header_refs`, `tools`, optional optimistic `base_version` / `version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "enabled": false,
+                 *       "sampling": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7032,7 +7402,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": false,
+                     *       "sampling": true,
+                     *       "tools": {
+                     *         "echo": "allow"
+                     *       },
+                     *       "health": "disabled",
+                     *       "version": 2
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -7058,6 +7445,7 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Optional live-test parameters (`device_id`, `bot_id`, `timeout_ms`). Bot-hosted servers forward over the live tunnel and return 503 `bot_offline` when the target bot is disconnected. */
         requestBody: {
             content: {
                 /** @example {} */
@@ -7075,8 +7463,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "ok": true,
+                     *       "health": "connected",
+                     *       "latency_ms": 14,
+                     *       "tool_count": 1,
+                     *       "tools": [
+                     *         {
+                     *           "name": "echo",
+                     *           "policy": "allow",
+                     *           "default_policy": "allow",
+                     *           "read_only": true
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpTestResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -7114,11 +7518,18 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "name": "echo",
+                     *           "policy": "allow",
+                     *           "default_policy": "allow",
+                     *           "read_only": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
-                        items: components["schemas"]["McpServer"][];
+                        items: components["schemas"]["McpTool"][];
                         next_cursor?: string;
                     };
                 };
@@ -7146,9 +7557,14 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Per-tool execution policy override (`policy`: `allow | ask | block`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "policy": "ask"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7163,7 +7579,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "fixture",
+                     *       "transport": "http",
+                     *       "url": "https://mcp.acme.test/v1",
+                     *       "runs_on": "cloud",
+                     *       "scope": "account",
+                     *       "source": "user",
+                     *       "enabled": true,
+                     *       "sampling": false,
+                     *       "tools": {
+                     *         "echo": "ask"
+                     *       },
+                     *       "health": "connected",
+                     *       "version": 2
+                     *     }
+                     */
                     "application/json": components["schemas"]["McpServer"];
                 };
             };
@@ -7189,9 +7622,16 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Optional OAuth start overrides (`redirect_uri`, `scopes`, `client_id`, `callback_mode`, `resource_metadata_url`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "scopes": [
+                 *         "mcp:tools"
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7206,8 +7646,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "authorization_url": "https://auth.acme.test/authorize?client_id=hugo&state=st1",
+                     *       "state": "st1",
+                     *       "redirect_uri": "https://hugo.localtest.me/api/v1/mcp/oauth/callback",
+                     *       "callback_mode": "cloud",
+                     *       "client_id": "hugo",
+                     *       "dynamic_client": false,
+                     *       "scopes": [
+                     *         "mcp:tools"
+                     *       ],
+                     *       "expires_at": "2026-12-12T16:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpOAuthStartResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -7223,7 +7677,12 @@ export interface operations {
     };
     mcpOAuthCallback: {
         parameters: {
-            query?: never;
+            query?: {
+                state?: string;
+                code?: string;
+                error?: string;
+                error_description?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7238,12 +7697,352 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["McpServer"];
+                    /**
+                     * @example {
+                     *       "status": "connected",
+                     *       "server_id": "01J00000000000000000000001",
+                     *       "client_id": "hugo",
+                     *       "scopes": [
+                     *         "mcp:tools"
+                     *       ],
+                     *       "expires_at": "2026-12-12T17:00:00Z",
+                     *       "has_refresh": true
+                     *     }
+                     */
+                    "application/json": components["schemas"]["McpOAuthCallbackResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTop20Integrations: {
+        parameters: {
+            query?: {
+                category?: string;
+                connector_kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "github",
+                     *           "vendor_name": "GitHub",
+                     *           "category": "developer",
+                     *           "connector_kind": "mcp",
+                     *           "domains": [
+                     *             "github.com"
+                     *           ],
+                     *           "default_transport": "http",
+                     *           "default_url": "https://api.githubcopilot.com/mcp/",
+                     *           "default_runs_on": "cloud",
+                     *           "auth_method": "oauth2",
+                     *           "trust_tier": "official",
+                     *           "summary": "GitHub issues, pull requests, and repositories."
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["IntegrationTemplate"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listKnownDirectory: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                connector_kind?: string;
+                trust_tier?: string;
+                vendor_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "dir-github",
+                     *           "domain": "github.com",
+                     *           "vendor_name": "GitHub",
+                     *           "connector_kind": "mcp",
+                     *           "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *           "trust_tier": "official",
+                     *           "auth_methods": [
+                     *             "oauth2"
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["KnownConnectorDirectoryEntry"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    discoverDomainIntegrations: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "github.com"
+                 *     }
+                 */
+                "application/json": components["schemas"]["IntegrationDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "domain": "github.com",
+                     *       "routing_mode": "ask_on_discover",
+                     *       "auto_install": false,
+                     *       "items": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDiscoverResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decideDiscoveredIntegration: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "decision": "approve",
+                 *       "reason": "Approved for engineering workflows"
+                 *     }
+                 */
+                "application/json": components["schemas"]["IntegrationDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "integration": {
+                     *         "id": "01J00000000000000000000002",
+                     *         "domain": "github.com",
+                     *         "connector_kind": "mcp",
+                     *         "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *         "trust_tier": "official",
+                     *         "status": "approved"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDecisionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listDomainPolicies: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                bot_id?: string;
+                routing_mode?: "digital_preferred" | "ask_on_discover" | "force_browser" | "digital_only";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000003",
+                     *           "domain": "portal.acme.test",
+                     *           "routing_mode": "force_browser",
+                     *           "denied_connectors": [
+                     *             "mcp"
+                     *           ],
+                     *           "reason": "Always use authenticated browser session"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["IntegrationDomainPolicy"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putDomainRoutingPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "portal.acme.test",
+                 *       "routing_mode": "force_browser",
+                 *       "denied_connectors": [
+                 *         "mcp"
+                 *       ],
+                 *       "reason": "Use browser UI only"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutIntegrationDomainPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000003",
+                     *       "domain": "portal.acme.test",
+                     *       "routing_mode": "force_browser",
+                     *       "denied_connectors": [
+                     *         "mcp"
+                     *       ],
+                     *       "reason": "Use browser UI only"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntegrationDomainPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
