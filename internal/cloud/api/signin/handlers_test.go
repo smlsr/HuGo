@@ -29,6 +29,7 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	botapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -2308,6 +2309,194 @@ func TestBugbotR1_AllEightBlockingDefects(t *testing.T) {
 		r2, _ = repo.Get(acctCtx, acmeSignInID2)
 		if r2.Status != apisignin.StatusFinished {
 			t.Fatalf("applier retry want status=finished, got %q", r2.Status)
+		}
+	})
+}
+
+func TestBugbotR2_LocalInstallTokenAndIdempotencyKeyValidation(t *testing.T) {
+	t.Run("r2_1_local_hugod_install_token_and_identity_middleware", func(t *testing.T) {
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+		signInRepo := corefakes.NewMemoryRepo[computers.SignInRequest](func(r computers.SignInRequest) string { return r.ID })
+		if err := signInRepo.Put(ports.WithAccount(context.Background(), acmeAccountID), computers.SignInRequest{
+			ID: acmeSignInID1, AccountID: acmeAccountID, BotID: acmeBotID, ComputerID: acmeComputerID,
+			Site: "local-install.example.test", Status: apisignin.StatusPending, CreatedAt: clk.Now(),
+		}); err != nil {
+			t.Fatalf("seed local sign-in: %v", err)
+		}
+
+		const installTok = "test-install-token-secret-0123456789"
+		localH := apisignin.NewLocalHandler(apisignin.BotDeps{
+			SignInRequests: signInRepo,
+			Clock:          clk,
+		})
+
+		// Standard hugod local stack: InstallTokenMiddleware + IdentityMiddleware + TunnelHeaderMiddleware.
+		r := chi.NewRouter()
+		r.Use(botapp.InstallTokenMiddleware(installTok, nil))
+		r.Use(botapi.IdentityMiddleware(acmeAccountID, nil))
+		r.Use(apisignin.TunnelHeaderMiddleware)
+		if err := apisignin.MountLocal(r, localH); err != nil {
+			t.Fatalf("MountLocal: %v", err)
+		}
+
+		// 1. Unauthenticated loopback request (even with spoofed headers) -> 401.
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportLoopback))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated loopback request want 401, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 2. Authenticated loopback request via InstallTokenMiddleware + IdentityMiddleware -> 200 OK.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportLoopback))
+		req.Header.Set("Authorization", "Bearer "+installTok)
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), acmeSignInID1) {
+			t.Fatalf("authenticated loopback GET want 200 with seeded item, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 3. Authenticated Unix-socket request via InstallTokenMiddleware + IdentityMiddleware -> 200 OK + holder=user:local-owner.
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", strings.NewReader(`{}`))
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportSocket))
+		req.Header.Set("Authorization", "Bearer "+installTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"takeover_holder":"user:local-owner"`) {
+			t.Fatalf("authenticated socket take-over want 200 with takeover_holder=user:local-owner, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 4. TransportTunnel stream without enforcer.Principal (even if CallerIdentity is present) MUST fail closed with 401.
+		tunnelOnly := chi.NewRouter()
+		tunnelOnly.Use(botapi.IdentityMiddleware(acmeAccountID, nil))
+		if err := apisignin.MountLocal(tunnelOnly, localH); err != nil {
+			t.Fatalf("MountLocal tunnelOnly: %v", err)
+		}
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		rec = httptest.NewRecorder()
+		tunnelOnly.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel stream without enforcer.Principal want 401, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 5. TransportTunnel stream WITH TunnelHeaderMiddleware succeeds using enforcer.Principal.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), acmeSignInID1) {
+			t.Fatalf("authenticated tunnel GET want 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 6. Cloud handler (localMode=false) MUST NOT accept botapp.CallerIdentity without enforcer.Principal -> 401.
+		fx := setupTestFixture(t, fixtureOpts{})
+		rec = httptest.NewRecorder()
+		cloudReq := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		cloudCtx := ports.WithAccount(botapp.WithTransport(cloudReq.Context(), botapp.TransportLoopback), acmeAccountID)
+		cloudCtx = botapp.WithCaller(cloudCtx, botapp.CallerIdentity{
+			Transport: botapp.TransportLoopback,
+			IsOwner:   true,
+			Actor:     "local-owner",
+		})
+		fx.handler.ListSignInRequests(rec, cloudReq.WithContext(cloudCtx), gen.ListSignInRequestsParams{})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("cloud handler with local CallerIdentity but no enforcer.Principal want 401, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("r2_2_idempotency_key_whitespace_and_ascii_bounds", func(t *testing.T) {
+		var finishCalls int
+		fx := setupTestFixture(t, fixtureOpts{
+			wireIdempotency: true,
+			botActions: apisignin.BotActionsFunc{
+				Finish: func(context.Context, computers.SignInRequest, string, string) error {
+					finishCalls++
+					return nil
+				},
+			},
+		})
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "idem.example.test", apisignin.StatusPending, nil)
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+
+		// Reject interior-space, control-char, and >128/>255 keys over HTTP with 400 (must NOT hash into valid key).
+		badKeys := []struct {
+			name string
+			key  string
+		}{
+			{"interior_space", "foo bar"},
+			{"tab_char", "foo\tbar"},
+			{"over_128", strings.Repeat("k", 129)},
+			{"over_255", strings.Repeat("k", 256)},
+		}
+		for _, tc := range badKeys {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, suffix := range []string{"/take-over", "/finish"} {
+					_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+suffix, ownerTok, map[string]any{}, map[string]string{
+						httpx.HeaderIdempotencyKey: tc.key,
+					})
+					if resp.StatusCode != http.StatusBadRequest {
+						t.Fatalf("%s on %s with key=%q want 400, got %d body=%s", tc.name, suffix, tc.key, resp.StatusCode, string(body))
+					}
+					if !strings.Contains(string(body), "/header/Idempotency-Key") {
+						t.Fatalf("%s on %s want pointer /header/Idempotency-Key, got body=%s", tc.name, suffix, string(body))
+					}
+				}
+			})
+		}
+
+		// Whitespace-only header value ("   ") delivered in-process MUST NOT be hashed into a valid key (400).
+		t.Run("whitespace_only_direct", func(t *testing.T) {
+			ownerCtx := enforcer.WithPrincipal(ports.WithAccount(context.Background(), acmeAccountID), enforcer.Principal{
+				Subject:   enforcer.SubjectForUser(acmeOwnerID),
+				UserID:    acmeOwnerID,
+				AccountID: acmeAccountID,
+			})
+			for _, op := range []string{"take-over", "finish"} {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/"+op, strings.NewReader(`{}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set(httpx.HeaderIdempotencyKey, "   ")
+				req = req.WithContext(ownerCtx)
+				if op == "take-over" {
+					fx.handler.TakeOverSignIn(rec, req, acmeSignInID1, gen.TakeOverSignInParams{})
+				} else {
+					fx.handler.FinishSignIn(rec, req, acmeSignInID1, gen.FinishSignInParams{})
+				}
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "/header/Idempotency-Key") {
+					t.Fatalf("whitespace-only key on %s want 400 /header/Idempotency-Key, got %d body=%s", op, rec.Code, rec.Body.String())
+				}
+			}
+		})
+
+		// Surrounding whitespace trims canonically to match httpx.IdempotencyMiddleware (in-process & HTTP).
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(context.Background(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		})
+		rec := httptest.NewRecorder()
+		paddedReq := httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/finish", strings.NewReader(`{"note":"done"}`))
+		paddedReq.Header.Set("Content-Type", "application/json")
+		paddedReq.Header.Set(httpx.HeaderIdempotencyKey, "  trimmed-key-1  ")
+		fx.handler.FinishSignIn(rec, paddedReq.WithContext(ownerCtx), acmeSignInID1, gen.FinishSignInParams{})
+		if rec.Code != http.StatusOK || finishCalls != 1 {
+			t.Fatalf("first finish with padded key want 200 and 1 call, got %d calls=%d body=%s", rec.Code, finishCalls, rec.Body.String())
+		}
+		_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/finish", ownerTok, map[string]any{"note": "done"}, map[string]string{
+			httpx.HeaderIdempotencyKey: "trimmed-key-1",
+		})
+		if resp.StatusCode != http.StatusOK || finishCalls != 1 {
+			t.Fatalf("replay with canonical trimmed key must hit cache without re-running Finish: status=%d calls=%d body=%s", resp.StatusCode, finishCalls, string(body))
 		}
 	})
 }

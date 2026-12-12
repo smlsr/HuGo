@@ -26,6 +26,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/browser/live"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -1375,37 +1376,63 @@ func (h *Handler) withScopedIdempotency(w http.ResponseWriter, r *http.Request, 
 }
 
 func cloneWithScopedIdempotencyKey(r *http.Request, subject string) *http.Request {
-	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
-	if !isPrintableASCIIKey(rawKey) {
+	trimmed, ok := normalizeIdempotencyKey(r.Header.Get(httpx.HeaderIdempotencyKey))
+	if !ok {
 		// Pass malformed key through untouched so httpx.IdempotencyMiddleware emits its canonical 400 problem.
 		return r
 	}
-	sum := sha256.Sum256([]byte(strings.TrimSpace(subject) + "\x00" + rawKey))
+	sum := sha256.Sum256([]byte(strings.TrimSpace(subject) + "\x00" + trimmed))
 	cloned := r.Clone(r.Context())
 	cloned.Header = r.Header.Clone()
 	cloned.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
 	return cloned
 }
 
-func isPrintableASCIIKey(key string) bool {
-	if len(key) == 0 || len(key) > httpx.MaxIdempotencyKeyLength {
-		return false
+func normalizeIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
 	}
 	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
-			return false
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
 		}
 	}
-	return true
+	return key, true
 }
 
 // requireTenantAuth fails closed on missing principal or missing cloud Casbin
 // enforcer, binds caller principal.AccountID strictly to the resolved tenant
 // account (returning 404 + refusal audit on any cross-tenant mismatch), and
 // enforces Casbin in the matched tenant domain.
+//
+// In localMode (hugod) on non-tunnel transports (loopback/socket), when
+// enforcer.Principal is absent, an authenticated install-token local owner
+// (botapp.CallerFromContext with IsOwner=true and AccountFromContext) is
+// mapped to Subject "user:local-owner" while unauthenticated requests and
+// tunnel streams without enforcer.Principal still fail closed with 401.
 func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj, act string) (context.Context, string, enforcer.Principal, bool) {
 	ctx := r.Context()
 	principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+	if (!hasPrincipal || strings.TrimSpace(principal.Subject) == "") && h.localMode && botapp.TransportFromContext(ctx) != botapp.TransportTunnel {
+		if caller, ok := botapp.CallerFromContext(ctx); ok && caller.IsOwner && caller.Transport != botapp.TransportTunnel && strings.TrimSpace(caller.Actor) != "" {
+			if localAcct, okAcct := ports.AccountFromContext(ctx); okAcct && strings.TrimSpace(localAcct) != "" {
+				actor := strings.TrimSpace(caller.Actor)
+				subject := actor
+				if !strings.HasPrefix(subject, enforcer.UserSubjectPrefix) {
+					subject = enforcer.UserSubjectPrefix + subject
+				}
+				principal = enforcer.Principal{
+					Subject:    subject,
+					UserID:     strings.TrimPrefix(subject, enforcer.UserSubjectPrefix),
+					AccountID:  strings.TrimSpace(localAcct),
+					AuthMethod: "install_token",
+				}
+				hasPrincipal = true
+				ctx = enforcer.WithPrincipal(ctx, principal)
+			}
+		}
+	}
 	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" {
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
 		return ctx, "", enforcer.Principal{}, false
