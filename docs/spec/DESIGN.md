@@ -377,8 +377,9 @@ func (r *Runner) Execute(ctx context.Context, run *Run) error {
 Rules the loop must hold:
 
 - A run parked on an approval pins its model and credentials and resumes on exactly those, as Rakazo does (`docs/computer-runtime.md`, approval checkpoints).
-- Screenshots older than the last three are replaced with a text placeholder before the next model call.
-- Tool results over 64 KB are truncated with a pointer to a file in the bot's workspace (Rakazo `mcp-response-limit.ts`).
+- Screenshots older than the last three are replaced with a text placeholder before the next model call (unconditionally in `contextasm.TurnContext.CompactIfNeeded`).
+- Tool results over 64 KB are secret-redacted, saved in full to the bot's workspace (`tool-results/<call-id>-<sha256[:12]>.txt` via local `os.Root` or `ports.BoxFiles`), and replaced inline with a UTF-8-safe head, tail, and workspace file pointer (Rakazo `mcp-response-limit.ts`).
+- Context assembly (`internal/agent/contextasm`) canonicalizes system blocks, skills, granted tools, and JSON schemas so repeated assemblies are byte-identical; untrusted content is wrapped in delimiter-escaped `<untrusted_content>` blocks, and upkeep-model compaction never splits a `tool_call`/`tool_result` pair or clears sticky taint.
 - When `Models.Computer` is set, the main model gets `enter_computer_mode(goal)` instead of screen tools; the computer model works the screen and returns a summary via `leave_computer_mode`.
 
 ### Built-in tools
