@@ -241,6 +241,7 @@ var (
 		"channelId":      "ops",
 		"computerId":     "comp-seed-1",
 		"conversationId": "conv-seed-1",
+		"credentialId":   "01J00000000000000000000031",
 		"deviceId":       "dev-seed-1",
 		"endpointId":     "endpoint-seed-1",
 		"id":             "seed-1",

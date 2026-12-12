@@ -14,6 +14,7 @@ tags:
 - name: me
 - name: accounts
 - name: apikeys
+- name: credentials
 - name: devices
 - name: bots
 - name: conversations
@@ -76,6 +77,14 @@ paths:
     $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys
   /api/v1/api-keys/{keyId}:
     $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys~1{keyId}
+  /api/v1/credentials:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials
+  /api/v1/credentials/{credentialId}:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}
+  /api/v1/credentials/{credentialId}/rotate:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}~1rotate
+  /api/v1/credentials/{credentialId}/grants:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}~1grants
   /api/v1/devices:
     $ref: paths/devices.yaml#/~1api~1v1~1devices
   /api/v1/devices/link/start:
@@ -160,6 +169,16 @@ paths:
     $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1rollback
   /api/v1/skills/{skillId}/test:
     $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1test
+  /api/v1/skills/{skillId}/files:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1files
+  /api/v1/skills/{skillId}/files/content:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1files~1content
+  /api/v1/skills/{skillId}/scripts/approvals:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1scripts~1approvals
+  /api/v1/skills/{skillId}/scripts/approvals/{approvalId}:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1scripts~1approvals~1{approvalId}
+  /api/v1/bots/{botId}/skills/{skillId}:
+    $ref: paths/skills.yaml#/~1api~1v1~1bots~1{botId}~1skills~1{skillId}
   /api/v1/bots/{botId}/teach/sessions:
     $ref: paths/teach.yaml#/~1api~1v1~1bots~1{botId}~1teach~1sessions
   /api/v1/teach/sessions/{sessionId}/stop:
@@ -401,6 +420,17 @@ components:
             title: Conflict
             status: 0
             code: conflict
+    Gone:
+      description: Resource expired or permanently gone
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Gone
+            status: 410
+            code: link_expired
     Validation:
       description: Validation failed
       content:
@@ -731,7 +761,7 @@ components:
             $ref: '#/components/schemas/PermissionPair'
     Account:
       type: object
-      description: Projection of table `accounts` (secret and tenant columns never returned).
+      description: Projection of table `accounts` and account membership entries (secret and tenant columns never returned).
       properties:
         id:
           type: string
@@ -742,6 +772,47 @@ components:
           type: string
         plan_id:
           type: string
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        membership_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        role:
+          type: string
+          enum:
+          - owner
+          - admin
+          - member
+          - viewer
+          - approver
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+            - owner
+            - admin
+            - member
+            - viewer
+            - approver
+        status:
+          type: string
+          enum:
+          - active
+          - invited
+          - disabled
+        auth_type:
+          type: string
+          enum:
+          - local
+          - oidc
+          - scim
         created_at:
           type: string
           format: date-time
@@ -847,21 +918,146 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical device ULID.
         name:
           type: string
+          description: Human-readable device name.
         kind:
           type: string
+          description: Device class (`desktop`, `server`, or `companion`).
         version:
           type: string
+          description: Last reported 5-part device build version.
         last_seen_at:
           type: string
           format: date-time
+          description: Last tunnel or API heartbeat timestamp (UTC RFC 3339).
         revoked_at:
           type: string
           format: date-time
+          description: Revocation timestamp (UTC RFC 3339) when revoked; omitted for active devices.
         created_at:
           type: string
           format: date-time
+          description: Link completion timestamp (UTC RFC 3339).
+    DeviceLinkStartResponse:
+      type: object
+      description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
+      required:
+        - device_code
+        - user_code
+        - verification_url
+        - expires_at
+        - expires_in
+        - interval_seconds
+      properties:
+        device_code:
+          type: string
+          description: High-entropy secret device code held by the device for polling `/api/v1/devices/link/poll`.
+        user_code:
+          type: string
+          description: Short human-entered approval code (`XXXX-XXXX`) entered by a signed-in user at `/link`.
+        verification_url:
+          type: string
+          format: uri
+          description: Absolute verification URL (`<HUGO_BASE_URL>/link?code=<user_code>`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp (10 minutes from start).
+        expires_in:
+          type: integer
+          description: Link lifetime in seconds (`600`).
+        interval_seconds:
+          type: integer
+          description: Recommended polling interval in seconds (`5`).
+    DeviceLinkApproveRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload for `POST /api/v1/devices/link/approve` binding a pending user code to the caller's active account.
+      properties:
+        user_code:
+          type: string
+          description: User-entered approval code from `startDeviceLink` (case- and hyphen-insensitive; required at runtime).
+        name:
+          type: string
+          maxLength: 120
+          description: Optional friendly device name chosen by the approving user.
+        kind:
+          type: string
+          description: Optional device kind (`desktop`, `server`, or `companion`).
+        version:
+          type: string
+          maxLength: 64
+          description: Optional 5-part device build version.
+    DeviceLinkApproveResponse:
+      type: object
+      description: Confirmation returned by `POST /api/v1/devices/link/approve` when a pending link is bound to the caller's account.
+      required:
+        - status
+        - user_code
+        - account_id
+        - approved_by
+        - expires_at
+      properties:
+        status:
+          type: string
+          enum:
+            - approved
+          description: Approval status (`approved`).
+        user_code:
+          type: string
+          description: Canonical normalized user code (`XXXX-XXXX`).
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Account ULID bound to the device link.
+        approved_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: User ULID of the signed-in approver.
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp of the approved link.
+    DeviceLinkPollResponse:
+      type: object
+      description: Poll result returned by `POST /api/v1/devices/link/poll` (`pending` while awaiting approval; `linked` with one-time EdDSA device credential once approved and verified).
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - pending
+            - linked
+          description: Current link status (`pending` or `linked`).
+        interval_seconds:
+          type: integer
+          description: Recommended polling interval in seconds while `status` is `pending`.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Assigned device ULID (present when `status` is `linked`).
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Account ULID to which the device credential is bound (present when `status` is `linked`).
+        account_slug:
+          type: string
+          description: Account slug (e.g. `acme`) when resolvable (present when `status` is `linked`).
+        credential:
+          type: string
+          description: Signed EdDSA device credential bearer token bound to `device_id` and `account_id` (returned once when `status` is `linked`).
+        token_type:
+          type: string
+          description: Credential token scheme (`Bearer`, present when `status` is `linked`).
+        expires_at:
+          type: string
+          format: date-time
+          description: Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
+        device:
+          $ref: '#/components/schemas/Device'
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).
@@ -1281,6 +1477,450 @@ components:
           type: string
         enabled:
           type: boolean
+    SkillFileInput:
+      type: object
+      description: Input file entry in a multi-file skill bundle.
+      properties:
+        path:
+          type: string
+          description: Bundle-relative path (e.g. `SKILL.md`, `scripts/summarize.py`, `references/schema.md`).
+        content:
+          type: string
+          description: UTF-8 text or standard base64-encoded bytes depending on `encoding`.
+        encoding:
+          type: string
+          description: Content encoding (`utf8` default, or `base64` for binary assets).
+        content_type:
+          type: string
+          description: Optional MIME content type; auto-detected when omitted.
+        executable:
+          type: boolean
+          description: Optional POSIX executable flag for scripts under `scripts/`.
+    SkillScriptApprovalSummary:
+      type: object
+      description: Digest-pinned approval status for a bundled script file.
+      properties:
+        approved:
+          type: boolean
+        approval_id:
+          type: string
+        runtime:
+          type: string
+        approved_by:
+          type: string
+        approved_at:
+          type: string
+          format: date-time
+    SkillFile:
+      type: object
+      description: Metadata projection of table `skill_files` for one file in a skill bundle revision.
+      properties:
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        revision:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        executable:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        approval:
+          $ref: '#/components/schemas/SkillScriptApprovalSummary'
+    SkillFileContent:
+      type: object
+      description: File metadata and exact content returned by `getSkillFile`.
+      properties:
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        revision:
+          type: integer
+        path:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        executable:
+          type: boolean
+        encoding:
+          type: string
+          enum:
+          - utf8
+          - base64
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillFilePutRequest:
+      type: object
+      description: Request body to create or replace a file within a skill bundle and bump its revision.
+      properties:
+        path:
+          type: string
+          description: Bundle-relative path (e.g. `scripts/summarize.py`, `references/schema.md`).
+        content:
+          type: string
+          description: File content encoded according to `encoding` (`utf8` default or `base64`).
+        encoding:
+          type: string
+          enum:
+          - utf8
+          - base64
+        content_type:
+          type: string
+        executable:
+          type: boolean
+        base_revision:
+          type: integer
+          description: Optional optimistic concurrency guard; returns 409 on mismatch.
+        device_id:
+          type: string
+    SkillFilePutResponse:
+      type: object
+      description: Result of writing a file into a skill bundle.
+      properties:
+        skill:
+          $ref: '#/components/schemas/Skill'
+        file:
+          $ref: '#/components/schemas/SkillFile'
+        revision:
+          type: integer
+        bundle_digest:
+          type: string
+    SkillFileDeleteResponse:
+      type: object
+      description: Result of removing a file from a skill bundle.
+      properties:
+        skill:
+          $ref: '#/components/schemas/Skill'
+        deleted_path:
+          type: string
+        revision:
+          type: integer
+        bundle_digest:
+          type: string
+    SkillScriptApproval:
+      type: object
+      description: Digest-pinned operator approval for executing a bundled skill script.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+        runtime:
+          type: string
+          enum:
+          - python3
+          - bash
+        approved_by:
+          type: string
+        approved_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    SkillScriptApprovalRequest:
+      type: object
+      description: Request body to approve execution of a bundled skill script pinned to its SHA-256 digest.
+      required:
+      - script_path
+      - script_sha256
+      - runtime
+      properties:
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+          description: Required 64-character lowercase hex SHA-256 digest of the inspected script bytes.
+        runtime:
+          type: string
+          description: Target script runtime (`python3` or `bash`).
+        revision:
+          type: integer
+        device_id:
+          type: string
+    BotSkillAttachment:
+      type: object
+      description: Per-bot skill attachment grant stored in `bot_grants`.
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        attached:
+          type: boolean
+        grant_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillRevision:
+      type: object
+      description: Immutable skill revision record (superset of `Skill` projection).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        author:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    SkillImportResponse:
+      type: object
+      description: Result of importing one or more skills from a GitHub repository or URL.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        commit_sha:
+          type: string
+        owner:
+          type: string
+        repo:
+          type: string
+        folder_path:
+          type: string
+        preview:
+          type: boolean
+        scripts_unapproved:
+          type: boolean
+        imported:
+          type: array
+          items:
+            $ref: '#/components/schemas/Skill'
+        skipped:
+          type: array
+          items:
+            type: string
+    SkillTestScriptStatus:
+      type: object
+      description: Script verification and approval status returned by `testSkill`.
+      properties:
+        path:
+          type: string
+        sha256:
+          type: string
+        approved:
+          type: boolean
+        runtime:
+          type: string
+    SkillTestResponse:
+      type: object
+      description: Result of testing or validating a skill bundle.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+        ok:
+          type: boolean
+        valid:
+          type: boolean
+        mode:
+          type: string
+        output:
+          type: string
+        file_count:
+          type: integer
+        total_bytes:
+          type: integer
+          format: int64
+        errors:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        scripts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillTestScriptStatus'
+    SkillCreateRequest:
+      type: object
+      description: Request body to create a new single-file or multi-file skill.
+      additionalProperties: true
+      properties:
+        bot_id:
+          type: string
+        scope:
+          type: string
+        source:
+          type: string
+        enabled:
+          type: boolean
+        skill_md:
+          type: string
+        manifest:
+          type: object
+          additionalProperties: true
+        replay_yaml:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+        expected_digest:
+          type: string
+        device_id:
+          type: string
+    SkillImportRequest:
+      type: object
+      description: Request body to preview or import skills from a GitHub URL.
+      additionalProperties: true
+      properties:
+        url:
+          type: string
+        ref:
+          type: string
+        commit_sha:
+          type: string
+        subpath:
+          type: string
+        selected:
+          type: array
+          items:
+            type: string
+        preview:
+          type: boolean
+        bot_id:
+          type: string
+        scope:
+          type: string
+        device_id:
+          type: string
+    SkillPutRequest:
+      type: object
+      description: Request body to update an existing skill and create a new immutable revision.
+      additionalProperties: true
+      properties:
+        base_revision:
+          type: integer
+        source:
+          type: string
+        enabled:
+          type: boolean
+        skill_md:
+          type: string
+        manifest:
+          type: object
+          additionalProperties: true
+        replay_yaml:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillFileInput'
+        expected_digest:
+          type: string
+        device_id:
+          type: string
+    SkillRollbackRequest:
+      type: object
+      description: Request body to roll back a skill to a prior immutable revision.
+      additionalProperties: true
+      properties:
+        target_revision:
+          type: integer
+        base_revision:
+          type: integer
+        device_id:
+          type: string
+    SkillTestRequest:
+      type: object
+      description: Request body to validate or live-test a skill bundle.
+      additionalProperties: true
+      properties:
+        mode:
+          type: string
+        device_id:
+          type: string
+        bot_id:
+          type: string
+        script_path:
+          type: string
+        inputs:
+          type: object
+          additionalProperties: true
     TeachSession:
       type: object
       description: Projection of table `teach_recordings` (secret and tenant columns never returned).
@@ -1478,10 +2118,226 @@ components:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    EntitlementLimits:
+      type: object
+      description: Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
+      required:
+        - max_bots
+        - max_companions
+        - max_always_on
+        - allowed_sizes
+        - allowed_providers
+        - computer_hours_per_mo
+        - max_routines_per_bot
+        - inference_credit_usd
+      properties:
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Maximum active (non-deleted) bots permitted for the account.
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Maximum non-gone cloud companion computers (HUGO-managed and own-provider combined; local Docker computers are excluded).
+        max_always_on:
+          type: integer
+          minimum: 0
+          description: Maximum always-on cloud companion computers permitted concurrently.
+        allowed_sizes:
+          type: array
+          description: Permitted computer sizes (`small`, `standard`, `large`).
+          items:
+            type: string
+            enum:
+              - small
+              - standard
+              - large
+        allowed_providers:
+          type: array
+          description: Permitted computer providers (`docker`, `e2b`, `fly`).
+          items:
+            type: string
+            enum:
+              - docker
+              - e2b
+              - fly
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+          description: Monthly included cloud companion computer hours (own-provider and local Docker computers consume 0 included hours).
+        max_routines_per_bot:
+          type: integer
+          minimum: 0
+          description: Maximum routines permitted per bot (defaults to 50).
+        inference_credit_usd:
+          type: number
+          format: double
+          minimum: 0
+          description: Monthly included HUGO Inference credit allowance in USD.
+    EntitlementUsage:
+      type: object
+      description: Current account resource usage evaluated against resolved entitlements.
+      required:
+        - bots
+        - companions
+        - managed_companions
+        - own_provider_companions
+        - local_docker_computers
+        - always_on
+        - computer_hours_used
+        - routines_max_per_bot
+        - inference_credit_used_usd
+      properties:
+        bots:
+          type: integer
+          minimum: 0
+          description: Active (non-deleted) bots currently in the account.
+        companions:
+          type: integer
+          minimum: 0
+          description: Non-gone companion computers counted toward `max_companions` (managed + own-provider; local Docker computers are not counted).
+        managed_companions:
+          type: integer
+          minimum: 0
+          description: Non-gone HUGO-managed cloud companion computers (count toward both `max_companions` and included computer hours).
+        own_provider_companions:
+          type: integer
+          minimum: 0
+          description: Non-gone companions on the account's own provider connection (count toward `max_companions` but consume 0 included computer hours).
+        local_docker_computers:
+          type: integer
+          minimum: 0
+          description: Non-gone local Docker computers on the user's own machine (excluded from `max_companions` and included hours).
+        always_on:
+          type: integer
+          minimum: 0
+          description: Non-gone cloud companion computers currently configured with `always_on = true`.
+        computer_hours_used:
+          type: number
+          format: double
+          minimum: 0
+          description: Included HUGO cloud companion hours consumed in the current UTC billing month (excludes own-provider/BYOK and local Docker usage).
+        routines_max_per_bot:
+          type: integer
+          minimum: 0
+          description: Highest number of routines currently configured on any single bot in the account.
+        inference_credit_used_usd:
+          type: number
+          format: double
+          minimum: 0
+          description: HUGO-cloud-billed inference credit consumed in the current UTC billing month in USD.
+    EntitlementOverrideEntry:
+      type: object
+      description: One operator-applied override row persisted in `account_entitlement_overrides`.
+      required:
+        - key
+        - value
+        - set_by
+        - reason
+        - set_at
+      properties:
+        key:
+          type: string
+          description: Canonical entitlement override key (e.g. `max_companions`, `allowed_sizes`, `member_allocations`, or `member_allocation:<user_id>`).
+        value:
+          description: JSON value stored for this override key.
+        set_by:
+          type: string
+          description: Operator principal identifier that recorded the override.
+        reason:
+          type: string
+          description: Required audit reason recorded when setting the override.
+        set_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the override was written.
+    MemberAllocation:
+      type: object
+      description: Organization-level per-member sub-allocation cap within the account's pooled entitlement limits.
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: string
+          description: Member user ULID, or `*` for the organization-wide default per-member cap.
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Maximum companion computers allocated to this member out of the organization pool.
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Maximum active bots allocated to this member out of the organization pool.
+        max_always_on:
+          type: integer
+          minimum: 0
+          description: Maximum always-on companions allocated to this member out of the organization pool.
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+          description: Monthly included cloud companion hours allocated to this member out of the organization pool.
+    PutEntitlementOverridesRequest:
+      type: object
+      description: Operator request to set or clear per-account entitlement overrides and optional per-member sub-allocations. Runtime validation requires a non-empty `reason` and at least one entry in `overrides`, `clear`, or `member_allocations`.
+      additionalProperties: true
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Mandatory non-empty audit reason explaining why the operator is changing this account's overrides.
+        overrides:
+          type: object
+          description: Map of canonical entitlement key to override JSON value; setting a key to `null` clears that override.
+          additionalProperties: true
+        clear:
+          type: array
+          description: Optional list of entitlement override keys to remove and revert to plan defaults.
+          items:
+            type: string
+        member_allocations:
+          type: array
+          description: Optional organization per-member sub-allocations persisted under the `member_allocations` override key.
+          items:
+            $ref: '#/components/schemas/MemberAllocation'
     Entitlements:
       type: object
-      description: 'Entitlements: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Resolved plan entitlements, active operator overrides, organization per-member sub-allocations, and current resource usage for an account.
+      required:
+        - account_id
+        - plan_id
+        - plan_name
+        - limits
+        - plan_defaults
+        - usage
+        - overrides
+        - member_allocations
+      properties:
+        account_id:
+          type: string
+          description: Canonical tenant account ULID.
+        plan_id:
+          type: string
+          description: Account subscription plan identifier (e.g. `free`, `pro`, `team`).
+        plan_name:
+          type: string
+          description: Human-readable subscription plan name.
+        limits:
+          $ref: '#/components/schemas/EntitlementLimits'
+        plan_defaults:
+          $ref: '#/components/schemas/EntitlementLimits'
+        usage:
+          $ref: '#/components/schemas/EntitlementUsage'
+        overrides:
+          type: array
+          description: Active operator entitlement overrides ordered deterministically by `key`.
+          items:
+            $ref: '#/components/schemas/EntitlementOverrideEntry'
+        member_allocations:
+          type: array
+          description: Organization per-member sub-allocations ordered deterministically by `user_id`.
+          items:
+            $ref: '#/components/schemas/MemberAllocation'
     AuditEvent:
       type: object
       description: Projection of table `audit_events` (secret and tenant columns never returned).
@@ -1869,3 +2725,196 @@ components:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    CredentialScope:
+      type: string
+      enum:
+      - user
+      - bot
+      - account
+      description: Ownership scope of a vault credential (`user`, `bot`, or `account`). Account-scoped mutations require `credential:admin`.
+    CredentialKind:
+      type: string
+      enum:
+      - login
+      - password
+      - api_token
+      - totp_seed
+      - header_bundle
+      description: Kind of secret material sealed in the encrypted credential vault.
+    Credential:
+      type: object
+      description: Metadata-only projection of table `credentials` (secret payload, ciphertext, wrapped DEK, and tenant columns are never returned).
+      required:
+      - id
+      - scope
+      - name
+      - kind
+      - site_patterns
+      - key_version
+      - allowed_tools
+      - allowed_bot_ids
+      - created_by
+      - version
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/CredentialScope'
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/CredentialKind'
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+        key_version:
+          type: string
+        allowed_tools:
+          type: array
+          items:
+            type: string
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        rotated_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+    CredentialList:
+      type: object
+      description: Paginated list of metadata-only vault credentials.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Credential'
+        next_cursor:
+          type: string
+    CreateCredentialRequest:
+      type: object
+      description: Write-only request to seal a new credential into the encrypted vault. Secret payload fields are never returned.
+      required:
+      - name
+      - kind
+      - payload
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        scope:
+          $ref: '#/components/schemas/CredentialScope'
+        kind:
+          $ref: '#/components/schemas/CredentialKind'
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        payload:
+          type: object
+          description: Write-only secret key/value pairs sealed with a fresh AES-256-GCM DEK; never returned by any HTTP response, error, event, or log.
+          minProperties: 1
+          additionalProperties:
+            type: string
+    UpdateCredentialRequest:
+      type: object
+      description: Metadata-only update for an existing vault credential under optimistic concurrency (`expected_version`).
+      required:
+      - expected_version
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+    RotateCredentialRequest:
+      type: object
+      description: Rotate a credential's secret payload (fresh DEK + ciphertext) or re-wrap its existing DEK under the active KEK under optimistic concurrency.
+      required:
+      - expected_version
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        payload:
+          type: object
+          description: Optional write-only replacement secret key/value pairs; omit to perform a zero-downtime KEK re-wrap.
+          minProperties: 1
+          additionalProperties:
+            type: string
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+    PutCredentialGrantsRequest:
+      type: object
+      description: Atomically replaces the set of bot IDs authorized to resolve a vault credential during daemon-side dispatch.
+      required:
+      - allowed_bot_ids
+      properties:
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$

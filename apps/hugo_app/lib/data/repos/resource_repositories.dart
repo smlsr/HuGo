@@ -121,7 +121,9 @@ class SkillsRepository {
   }) =>
       _guardApiCall(
         () => _api.createSkill(
-          requestBody: body,
+          skillCreateRequest: SkillCreateRequest.fromJson(
+            Map<String, dynamic>.from(body),
+          ),
           idempotencyKey: resolveIdempotencyKey(idempotencyKey),
         ),
       );
@@ -134,7 +136,9 @@ class SkillsRepository {
       _guardApiCall(
         () => _api.putSkill(
           skillId: skillId,
-          requestBody: body,
+          skillPutRequest: SkillPutRequest.fromJson(
+            Map<String, dynamic>.from(body),
+          ),
           idempotencyKey: resolveIdempotencyKey(idempotencyKey),
         ),
       );

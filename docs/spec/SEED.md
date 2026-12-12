@@ -16,7 +16,7 @@
 
 | File | Creates | Owner ticket |
 | --- | --- | --- |
-| `010-plans` | plans free, pro, team with entitlements | SEED-CORE |
+| `010-plans` | plans `free` (1 bot, 1 companion, 0 always-on, `small`, `docker`/`e2b`, 10 h/mo, 50 routines/bot, $5 credit), `pro` (10 bots, 3 companions, 1 always-on, `small`/`standard`, `docker`/`e2b`/`fly`, 100 h/mo, 50 routines/bot, $50 credit), and `team` (100 bots, 40 companions, 10 always-on, `small`/`standard`/`large`, `docker`/`e2b`/`fly`, 1000 h/mo, 50 routines/bot, $500 credit) | API-ENTITLEMENTS / SEED-CORE |
 | `020-accounts`, `030-users`, `040-grants`, `050-oidc` | accounts, eleven personas, grants and group mappings, fake OIDC provider | SEED-CORE |
 | `110-bots` | atlas, scout, ledger, relay (acme); one bot (globex) | SEED-BOTS |
 | `120-conversations` | three conversations with tool activity; channel `ops` | SEED-BOTS |

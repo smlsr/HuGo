@@ -28,6 +28,22 @@ class Account {
 
      this.planId,
 
+     this.userId,
+
+     this.membershipId,
+
+     this.email,
+
+     this.displayName,
+
+     this.role,
+
+     this.roles,
+
+     this.status,
+
+     this.authType,
+
      this.createdAt,
   });
 
@@ -81,6 +97,102 @@ class Account {
 
   @JsonKey(
     
+    name: r'user_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? userId;
+
+
+
+  @JsonKey(
+    
+    name: r'membership_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? membershipId;
+
+
+
+  @JsonKey(
+    
+    name: r'email',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? email;
+
+
+
+  @JsonKey(
+    
+    name: r'display_name',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? displayName;
+
+
+
+  @JsonKey(
+    
+    name: r'role',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AccountRoleEnum? role;
+
+
+
+  @JsonKey(
+    
+    name: r'roles',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<AccountRolesEnum>? roles;
+
+
+
+  @JsonKey(
+    
+    name: r'status',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AccountStatusEnum? status;
+
+
+
+  @JsonKey(
+    
+    name: r'auth_type',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final AccountAuthTypeEnum? authType;
+
+
+
+  @JsonKey(
+    
     name: r'created_at',
     required: false,
     includeIfNull: false,
@@ -99,6 +211,14 @@ class Account {
       other.name == name &&
       other.slug == slug &&
       other.planId == planId &&
+      other.userId == userId &&
+      other.membershipId == membershipId &&
+      other.email == email &&
+      other.displayName == displayName &&
+      other.role == role &&
+      other.roles == roles &&
+      other.status == status &&
+      other.authType == authType &&
       other.createdAt == createdAt;
 
     @override
@@ -107,6 +227,14 @@ class Account {
         name.hashCode +
         slug.hashCode +
         planId.hashCode +
+        userId.hashCode +
+        membershipId.hashCode +
+        email.hashCode +
+        displayName.hashCode +
+        role.hashCode +
+        roles.hashCode +
+        status.hashCode +
+        authType.hashCode +
         createdAt.hashCode;
 
   factory Account.fromJson(Map<String, dynamic> json) => _$AccountFromJson(json);
@@ -119,4 +247,80 @@ class Account {
   }
 
 }
+
+enum AccountRoleEnum {
+@JsonValue(r'owner')
+owner(r'owner'),
+@JsonValue(r'admin')
+admin(r'admin'),
+@JsonValue(r'member')
+member(r'member'),
+@JsonValue(r'viewer')
+viewer(r'viewer'),
+@JsonValue(r'approver')
+approver(r'approver');
+
+const AccountRoleEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
+
+enum AccountRolesEnum {
+@JsonValue(r'owner')
+owner(r'owner'),
+@JsonValue(r'admin')
+admin(r'admin'),
+@JsonValue(r'member')
+member(r'member'),
+@JsonValue(r'viewer')
+viewer(r'viewer'),
+@JsonValue(r'approver')
+approver(r'approver');
+
+const AccountRolesEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
+
+enum AccountStatusEnum {
+@JsonValue(r'active')
+active(r'active'),
+@JsonValue(r'invited')
+invited(r'invited'),
+@JsonValue(r'disabled')
+disabled(r'disabled');
+
+const AccountStatusEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
+
+enum AccountAuthTypeEnum {
+@JsonValue(r'local')
+local(r'local'),
+@JsonValue(r'oidc')
+oidc(r'oidc'),
+@JsonValue(r'scim')
+scim(r'scim');
+
+const AccountAuthTypeEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
 
