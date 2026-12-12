@@ -45,6 +45,7 @@ var expectedCloudMigrations = []struct {
 	{9, "0009_capabilities.sql"},
 	{10, "0010_browser_backends.sql"},
 	{13, "0013_product_capabilities.sql"},
+	{17, "0017_usage_metering_tags.sql"},
 }
 
 var expectedBotMigrations = []struct {
@@ -55,6 +56,7 @@ var expectedBotMigrations = []struct {
 	{2, "0002_capabilities.sql"},
 	{3, "0003_browser_backends.sql"},
 	{5, "0005_product_capabilities.sql"},
+	{7, "0007_local_usage_tags.sql"},
 }
 
 var expectedBotTables = []string{
@@ -103,6 +105,7 @@ var expectedBotTables = []string{
 	"storage_object_tiers",
 	"integration_domain_policies",
 	"discovered_integrations",
+	"local_usage_events",
 }
 
 func repoRoot(t *testing.T) string {
@@ -366,7 +369,7 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 			t.Errorf("second migrate up output should report 0 applied and 0 pending:\n%s", out2)
 		}
 
-		// Verify all cloud tables across 0001..0013 (and any parallel migrations) exist in Postgres 17.
+		// Verify all cloud tables across 0001..0013 + 0017 (and any parallel migrations) exist in Postgres 17.
 		pgDB, err := sql.Open("pgx", dsn)
 		if err != nil {
 			t.Fatalf("open migrated postgres DB: %v", err)
@@ -379,8 +382,8 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		).Scan(&tableCount); err != nil {
 			t.Fatalf("count public tables: %v", err)
 		}
-		if tableCount < 79 {
-			t.Errorf("public table count = %d, want >= 79", tableCount)
+		if tableCount < 80 {
+			t.Errorf("public table count = %d, want >= 80", tableCount)
 		}
 
 		var hasThenCol bool
@@ -1621,4 +1624,97 @@ func (r *stubBoolRows) Next(dest []driver.Value) error {
 	r.done = true
 	dest[0] = r.val
 	return nil
+}
+
+// TestOutOfOrderMigrationsApplyCleanly verifies that Runner passes
+// goose.WithAllowOutofOrder(true) so higher-numbered parallel migrations
+// (e.g. 0017 / bot/0007) apply cleanly both before and after intermediate
+// migrations (0011..0016 / bot/0004..0006) are introduced.
+func TestOutOfOrderMigrationsApplyCleanly(t *testing.T) {
+	ctx := context.Background()
+
+	sqlDB, err := openSQLite(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("openSQLite: %v", err)
+	}
+	defer sqlDB.Close()
+
+	// Phase 1: apply versions 1, 3, and 7 (leaving 4..6 for parallel branches).
+	fsPhase1 := fstest.MapFS{
+		"0001_init.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE items (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE items;\n"),
+		},
+		"0003_browser.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE browser_state (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE browser_state;\n"),
+		},
+		"0007_local_usage.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE local_usage_events (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE local_usage_events;\n"),
+		},
+	}
+
+	r1, err := NewBot(sqlDB, WithFS(fsPhase1))
+	if err != nil {
+		t.Fatalf("NewBot phase 1: %v", err)
+	}
+	res1, err := r1.Up(ctx)
+	if err != nil {
+		t.Fatalf("phase 1 Up: %v", err)
+	}
+	if len(res1.Applied) != 3 || res1.CurrentVersion != 7 || res1.TargetVersion != 7 || res1.Pending != 0 {
+		t.Fatalf("phase 1 Up unexpected: %+v", res1)
+	}
+
+	// Phase 2: intermediate migrations 4, 5, 6 merge later; runner must apply them cleanly.
+	fsPhase2 := fstest.MapFS{
+		"0001_init.sql":    fsPhase1["0001_init.sql"],
+		"0003_browser.sql": fsPhase1["0003_browser.sql"],
+		"0004_mid_a.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE mid_a (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE mid_a;\n"),
+		},
+		"0005_mid_b.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE mid_b (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE mid_b;\n"),
+		},
+		"0006_mid_c.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE mid_c (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE mid_c;\n"),
+		},
+		"0007_local_usage.sql": fsPhase1["0007_local_usage.sql"],
+	}
+
+	r2, err := NewBot(sqlDB, WithFS(fsPhase2))
+	if err != nil {
+		t.Fatalf("NewBot phase 2: %v", err)
+	}
+	before2, err := r2.Status(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 Status before Up: %v", err)
+	}
+	if before2.AppliedCount != 3 || before2.PendingCount != 3 {
+		t.Fatalf("phase 2 Status before Up = applied:%d pending:%d, want applied:3 pending:3",
+			before2.AppliedCount, before2.PendingCount)
+	}
+
+	res2, err := r2.Up(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 out-of-order Up failed: %v", err)
+	}
+	if len(res2.Applied) != 3 || res2.Pending != 0 || res2.CurrentVersion != 7 || res2.TargetVersion != 7 {
+		t.Fatalf("phase 2 Up unexpected: %+v", res2)
+	}
+
+	// Idempotent re-run applies 0 migrations.
+	res3, err := r2.Up(ctx)
+	if err != nil {
+		t.Fatalf("phase 2 idempotent Up: %v", err)
+	}
+	if len(res3.Applied) != 0 || res3.Pending != 0 {
+		t.Fatalf("phase 2 idempotent Up unexpected: %+v", res3)
+	}
+
+	// Confirm every table from both phases exists.
+	for _, tbl := range []string{"items", "browser_state", "mid_a", "mid_b", "mid_c", "local_usage_events"} {
+		var name string
+		if err := sqlDB.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name = ?", tbl).Scan(&name); err != nil {
+			t.Errorf("expected table %q after out-of-order Up: %v", tbl, err)
+		}
+	}
 }
