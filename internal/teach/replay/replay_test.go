@@ -3093,6 +3093,7 @@ func TestToolBugbot1_RouterBackedTargetAcceptedAcrossSkillUseHandlerAndTestSkill
 		Approvals:           appr,
 		Audit:               memAudit,
 		ActionsUsesForceAsk: true,
+		HasBrowserRouter:    true,
 	})
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
@@ -3741,5 +3742,371 @@ steps:
 	}
 	if strings.Contains(out.Content, secretVal) || strings.Contains(hErr.Error(), secretVal) {
 		t.Fatalf("raw secret leaked from SkillUseHandler! content=%q err=%q", out.Content, hErr.Error())
+	}
+}
+
+// --- Round 2 Incremental Bugbot Regression Tests (tool.go 1-2) ---
+
+func TestToolRound2_1_MetadataOnlyTargetDegradesToGuidedWithoutBrowserRouter(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcctAcme)
+	crmSkill := loadCompiledCRMFixtureSkill(t)
+	idx := loader.NewIndex()
+	if err := idx.Add(crmSkill); err != nil {
+		t.Fatalf("idx.Add: %v", err)
+	}
+
+	memAudit := actions.NewMemoryAuditRecorder()
+	pol := replay.NewForceAskPolicy(polengine.New())
+	appr := &recordingApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	// No BrowserRouter configured on actions.Service, and HasBrowserRouter is false.
+	actSvc := actions.NewService(actions.Config{
+		Policy:       pol,
+		Approvals:    appr,
+		Audit:        memAudit,
+		TaintTracker: taint.New(),
+	})
+
+	guidedDrv := &countingDriver{
+		inner: enginefake.New(enginefake.WithCatalog(&enginefake.Catalog{
+			Models: []ports.ModelInfo{{ID: "fake-sonnet", ToolCalls: true}},
+			Scripts: []enginefake.Script{{
+				Name:  "guided-fallback-no-router",
+				Steps: []enginefake.ScriptStep{{Text: "Guided testSkill succeeded cleanly."}},
+			}},
+		}), enginefake.WithScript("guided-fallback-no-router")),
+	}
+	guidedLoop, err := loop.NewRunner(loop.RunnerConfig{
+		Events: noopEventSink{},
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, role registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return guidedDrv, registry.ResolvedRole{Role: role, Ref: roles.Main}, nil
+		},
+		Tools:     loop.NewToolRegistry(),
+		Policy:    pol,
+		Approvals: appr,
+		Audit:     loop.NewMemoryAuditRecorder(),
+		MaxSteps:  3,
+	})
+	if err != nil {
+		t.Fatalf("loop.NewRunner: %v", err)
+	}
+
+	runner, err := replay.NewRunner(replay.RunnerConfig{
+		Actions:             actSvc,
+		Policy:              pol,
+		Approvals:           appr,
+		Audit:               memAudit,
+		Guided:              guidedLoop,
+		ActionsUsesForceAsk: true,
+		GuidedUsesForceAsk:  true,
+		HasBrowserRouter:    false,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	hostOnline := true
+	metadataOnlyTargets := []struct {
+		name string
+		tgt  actions.Target
+	}{
+		{name: "account_and_bot_only", tgt: actions.Target{AccountID: testAcctAcme, BotID: testBotAtlas}},
+		{name: "browser_id_only", tgt: actions.Target{BrowserID: "browser_1"}},
+		{name: "routing_mode_only", tgt: actions.Target{RoutingMode: ports.BrowserRoutingModeAuto}},
+		{name: "placement_only", tgt: actions.Target{Placement: "cloud"}},
+		{name: "current_url_only", tgt: actions.Target{CurrentURL: "https://hugo.localtest.me/fake/sites/crm"}},
+		{name: "host_online_only", tgt: actions.Target{HostOnline: &hostOnline}},
+		{name: "preferred_backend_only", tgt: actions.Target{PreferredBackend: ports.BrowserBackendPlaywrightMCP}},
+	}
+
+	for _, tc := range metadataOnlyTargets {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, err := replay.NewToolset(replay.ToolConfig{
+				Index:  idx,
+				Runner: runner,
+				ResolveTarget: func(_ context.Context, _ loop.ToolContext) (actions.Target, error) {
+					return tc.tgt, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewToolset: %v", err)
+			}
+
+			// 1. SkillUseHandler in ModeAuto MUST degrade cleanly to ModeGuided (not attempt fast replay and fail).
+			handler := ts.SkillUseHandler()
+			out, hErr := handler(ctx, loop.ToolContext{
+				AccountID: testAcctAcme,
+				BotID:     testBotAtlas,
+				RunID:     testRunID,
+				Call:      ports.ToolCall{ID: "tc_auto_" + tc.name, Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export"}`)},
+			})
+			if hErr != nil {
+				t.Fatalf("SkillUseHandler(auto) with metadata-only target should degrade to guided, got err: %v", hErr)
+			}
+			if out.Metadata["mode"] != string(replay.ModeGuided) {
+				t.Fatalf("expected ModeGuided, got metadata=%+v", out.Metadata)
+			}
+
+			// 2. SkillUseHandler in ModeFast MUST fail with ErrNoBrowserTarget (never invoke Runner.Run).
+			if _, fastErr := handler(ctx, loop.ToolContext{
+				AccountID: testAcctAcme,
+				BotID:     testBotAtlas,
+				RunID:     testRunID,
+				Call:      ports.ToolCall{ID: "tc_fast_" + tc.name, Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":"fast"}`)},
+			}); !errors.Is(fastErr, actions.ErrNoBrowserTarget) {
+				t.Fatalf("expected ErrNoBrowserTarget for ModeFast without router/session, got %v", fastErr)
+			}
+
+			// 3. Direct SkillUse in ModeAuto degrades to ModeGuided; ModeFast returns ErrNoBrowserTarget.
+			tgtCopy := tc.tgt
+			resAuto, err := ts.SkillUse(ctx, replay.SkillUseRequest{
+				AccountID: testAcctAcme,
+				BotID:     testBotAtlas,
+				RunID:     testRunID,
+				Name:      "crm-leads-export",
+				Mode:      replay.ModeAuto,
+				Target:    &tgtCopy,
+			})
+			if err != nil || resAuto.Mode != replay.ModeGuided {
+				t.Fatalf("SkillUse(auto) expected ModeGuided, got res=%+v err=%v", resAuto, err)
+			}
+			if _, err := ts.SkillUse(ctx, replay.SkillUseRequest{
+				AccountID: testAcctAcme,
+				BotID:     testBotAtlas,
+				RunID:     testRunID,
+				Name:      "crm-leads-export",
+				Mode:      replay.ModeFast,
+				Target:    &tgtCopy,
+			}); !errors.Is(err, actions.ErrNoBrowserTarget) {
+				t.Fatalf("SkillUse(fast) expected ErrNoBrowserTarget, got %v", err)
+			}
+		})
+	}
+
+	// 4. TestSkill in ModeAuto with metadata-only target without router degrades cleanly to ModeGuided.
+	ts, err := replay.NewToolset(replay.ToolConfig{Index: idx, Runner: runner})
+	if err != nil {
+		t.Fatalf("NewToolset: %v", err)
+	}
+	resTest, err := ts.TestSkill(ctx, replay.TestSkillRequest{
+		AccountID:      testAcctAcme,
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		RunID:          testRunID,
+		Skill:          crmSkill,
+		Mode:           replay.ModeAuto,
+		Target:         actions.Target{AccountID: testAcctAcme, BotID: testBotAtlas, BrowserID: "browser_1"},
+		GuidedTemplate: defaultGuidedTemplate(),
+	})
+	if err != nil {
+		t.Fatalf("TestSkill(auto) with metadata-only target failed: %v", err)
+	}
+	if !resTest.Completed || resTest.Mode != replay.ModeGuided || !resTest.ForceAsk {
+		t.Fatalf("expected TestSkill to degrade cleanly to ModeGuided, got %+v", resTest)
+	}
+}
+
+func TestToolRound2_2_ResolveGuidedErrorDoesNotBreakGuidedSkillUseCalls(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcctAcme)
+	crmSkill := loadCompiledCRMFixtureSkill(t)
+	guidedOnlySkill, err := loader.LoadFiles("weekly-summary", []loader.InputFile{
+		{Path: "SKILL.md", Content: []byte("---\nname: weekly-summary\ndescription: Summarize weekly notes.\n---\n\n## Steps\nSummarize weekly notes.\n")},
+	}, loader.WithSource(loader.SourceAuthored), loader.WithScope(loader.ScopeBot), loader.WithRevision(1))
+	if err != nil {
+		t.Fatalf("LoadFiles: %v", err)
+	}
+
+	idx := loader.NewIndex()
+	if err := idx.Add(crmSkill); err != nil {
+		t.Fatalf("idx.Add crm: %v", err)
+	}
+	if err := idx.Add(guidedOnlySkill); err != nil {
+		t.Fatalf("idx.Add guided: %v", err)
+	}
+
+	sess := newFakeCRMSession("Download CSV")
+	snapSvc := snapshot.NewService(snapshot.Config{})
+	memAudit := actions.NewMemoryAuditRecorder()
+	pol := replay.NewForceAskPolicy(polengine.New())
+	appr := &recordingApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	actSvc := actions.NewService(actions.Config{
+		Snapshots:    snapSvc,
+		Policy:       pol,
+		Approvals:    appr,
+		Audit:        memAudit,
+		TaintTracker: taint.New(),
+	})
+
+	sentinelErr := errors.New("run metadata store unavailable")
+	var resolveGuidedCalls int
+
+	runner, err := replay.NewRunner(replay.RunnerConfig{
+		Actions:   actSvc,
+		Policy:    pol,
+		Approvals: appr,
+		Audit:     memAudit,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	tsWithBrowser, err := replay.NewToolset(replay.ToolConfig{
+		Index:  idx,
+		Runner: runner,
+		ResolveTarget: func(_ context.Context, tc loop.ToolContext) (actions.Target, error) {
+			return actions.Target{AccountID: tc.AccountID, BotID: tc.BotID, RunID: tc.RunID, Mode: ports.PolicyModeFull, BrowserSession: sess}, nil
+		},
+		ResolveGuided: func(_ context.Context, _ loop.ToolContext) (*loop.Run, error) {
+			resolveGuidedCalls++
+			return nil, sentinelErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolset(withBrowser): %v", err)
+	}
+	handlerWithBrowser := tsWithBrowser.SkillUseHandler()
+
+	// 1. SKILL.md-only skill in ModeAuto MUST succeed without calling resolveGuided.
+	outGuidedOnly, err := handlerWithBrowser(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_g1", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"weekly-summary"}`)},
+	})
+	if err != nil || outGuidedOnly.Metadata["mode"] != string(replay.ModeGuided) {
+		t.Fatalf("SKILL.md-only skill must succeed even when resolveGuided would fail; got out=%+v err=%v", outGuidedOnly, err)
+	}
+
+	// 2. Explicit mode="guided" on replay skill MUST succeed without calling resolveGuided.
+	outExplicitGuided, err := handlerWithBrowser(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_g2", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":"guided"}`)},
+	})
+	if err != nil || outExplicitGuided.Metadata["mode"] != string(replay.ModeGuided) {
+		t.Fatalf("explicit mode=guided must succeed even when resolveGuided would fail; got out=%+v err=%v", outExplicitGuided, err)
+	}
+
+	// 3. ModeAuto on replay skill WITHOUT a browser target MUST succeed in ModeGuided without calling resolveGuided.
+	tsNoBrowser, err := replay.NewToolset(replay.ToolConfig{
+		Index:  idx,
+		Runner: runner,
+		ResolveGuided: func(_ context.Context, _ loop.ToolContext) (*loop.Run, error) {
+			resolveGuidedCalls++
+			return nil, sentinelErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolset(noBrowser): %v", err)
+	}
+	outNoBrowser, err := tsNoBrowser.SkillUseHandler()(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_g3", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export"}`)},
+	})
+	if err != nil || outNoBrowser.Metadata["mode"] != string(replay.ModeGuided) {
+		t.Fatalf("ModeAuto without browser must succeed in ModeGuided even when resolveGuided would fail; got out=%+v err=%v", outNoBrowser, err)
+	}
+
+	if resolveGuidedCalls != 0 {
+		t.Fatalf("resolveGuided must NOT be called for guided-mode paths, got %d calls", resolveGuidedCalls)
+	}
+
+	// 4. Re-entrant skill_use inside guided fallback (withGuidedSkillContext) MUST succeed without calling resolveGuided.
+	reentrantDrv := &countingDriver{
+		inner: enginefake.New(enginefake.WithCatalog(&enginefake.Catalog{
+			Models: []ports.ModelInfo{{ID: "fake-sonnet", ToolCalls: true}},
+			Scripts: []enginefake.Script{{
+				Name: "reentrant-with-failing-resolve-guided",
+				Steps: []enginefake.ScriptStep{
+					{
+						ToolCalls: []enginefake.ScriptToolCall{
+							{ID: "tc_re1", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export"}`)},
+							{ID: "tc_re2", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":"fast"}`)},
+						},
+					},
+					{
+						ToolCalls: []enginefake.ScriptToolCall{
+							{ID: "tc_click_ok", Name: "browser_click", Arguments: json.RawMessage(`{"ref":"e4","button_label":"Download CSV"}`)},
+						},
+					},
+					{Text: "Done after re-entrant skill_use."},
+				},
+			}},
+		}), enginefake.WithScript("reentrant-with-failing-resolve-guided")),
+	}
+	reg := loop.NewToolRegistry()
+	if err := snapSvc.RegisterTools(reg, func(_ context.Context, _ loop.ToolContext) (snapshot.ToolTarget, error) {
+		return snapshot.ToolTarget{Backend: sess}, nil
+	}); err != nil {
+		t.Fatalf("snapshot RegisterTools: %v", err)
+	}
+	if err := actSvc.RegisterTools(reg, func(_ context.Context, tc loop.ToolContext) (actions.Target, error) {
+		return actions.Target{AccountID: tc.AccountID, BotID: tc.BotID, ConversationID: tc.ConversationID, RunID: tc.RunID, Origin: tc.Origin, Mode: ports.PolicyModeFull, BrowserSession: sess}, nil
+	}); err != nil {
+		t.Fatalf("actions RegisterTools: %v", err)
+	}
+	if err := tsWithBrowser.RegisterSkillUseTool(reg); err != nil {
+		t.Fatalf("RegisterSkillUseTool: %v", err)
+	}
+	guidedLoop, err := loop.NewRunner(loop.RunnerConfig{
+		Events: noopEventSink{},
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, role registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return reentrantDrv, registry.ResolvedRole{Role: role, Ref: roles.Main}, nil
+		},
+		Tools:     reg,
+		Policy:    pol,
+		Approvals: appr,
+		Audit:     loop.NewMemoryAuditRecorder(),
+		MaxSteps:  6,
+	})
+	if err != nil {
+		t.Fatalf("loop.NewRunner: %v", err)
+	}
+	fbRunner, err := replay.NewRunner(replay.RunnerConfig{
+		Actions:             actSvc,
+		Policy:              pol,
+		Approvals:           appr,
+		Audit:               memAudit,
+		Guided:              guidedLoop,
+		ActionsUsesForceAsk: true,
+		GuidedUsesForceAsk:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner(fb): %v", err)
+	}
+	fbRes, fbErr := fbRunner.Run(ctx, replay.RunRequest{
+		AccountID:      testAcctAcme,
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		RunID:          testRunID,
+		Skill:          crmSkill,
+		Target:         actions.Target{Mode: ports.PolicyModeFull, BrowserSession: sess},
+		GuidedTemplate: defaultGuidedTemplate(),
+	})
+	if fbErr != nil || !fbRes.Completed || !fbRes.FellBack {
+		t.Fatalf("re-entrant skill_use inside guided fallback must succeed when resolveGuided fails; got res=%+v err=%v", fbRes, fbErr)
+	}
+	if resolveGuidedCalls != 0 {
+		t.Fatalf("resolveGuided must NOT be called during re-entrant guided skill_use, got %d calls", resolveGuidedCalls)
+	}
+
+	// 5. ModeFast on replay skill with live browser MUST still invoke resolveGuided and fail closed!
+	clicksBefore := sess.ClickCount("nat_leads")
+	outFast, fastErr := handlerWithBrowser(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_fast_fail", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":"fast"}`)},
+	})
+	if !errors.Is(fastErr, sentinelErr) || !outFast.IsError {
+		t.Fatalf("expected ModeFast to fail closed on resolveGuided error, got out=%+v err=%v", outFast, fastErr)
+	}
+	if resolveGuidedCalls != 1 {
+		t.Fatalf("expected resolveGuided called once for ModeFast, got %d", resolveGuidedCalls)
+	}
+	if sess.ClickCount("nat_leads") != clicksBefore {
+		t.Fatalf("ModeFast must fail closed BEFORE dispatching any browser clicks")
 	}
 }

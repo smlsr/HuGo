@@ -65,6 +65,10 @@ type SkillUseRequest struct {
 	ForceAsk       bool
 	SkipNavigate   bool
 	IdempotencyKey string
+
+	// resolveGuided is populated internally by SkillUseHandler so the guided
+	// run template is resolved lazily only when ModeFast is selected.
+	resolveGuided func(ctx context.Context) (*loop.Run, error)
 }
 
 // SkillUseResult captures the outcome of `skill_use` in either fast or guided mode.
@@ -208,7 +212,7 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 			RunID:          req.RunID,
 			Origin:         req.Origin,
 		}
-		hasBrowser = true
+		hasBrowser = t.hasBrowserTarget(runTarget)
 	}
 
 	requested := Mode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
@@ -247,6 +251,22 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 	}
 	runTarget.AccountID = acct
 
+	scrub := t.scrubberForRequest(req.Params, req.SecretParams, req.KnownSecrets)
+
+	guidedTpl := req.GuidedTemplate
+	if guidedTpl == nil && req.resolveGuided != nil {
+		tpl, tplErr := req.resolveGuided(runCtx)
+		if tplErr != nil {
+			return nil, wrapScrubbedError(tplErr, scrub(tplErr.Error()))
+		}
+		if tpl != nil {
+			if tplAcct := strings.TrimSpace(tpl.AccountID); tplAcct != "" && tplAcct != acct {
+				return nil, ports.ErrNotFound
+			}
+		}
+		guidedTpl = tpl
+	}
+
 	runRes, err := t.runner.Run(runCtx, RunRequest{
 		AccountID:      acct,
 		BotID:          req.BotID,
@@ -260,10 +280,9 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 		KnownSecrets:   req.KnownSecrets,
 		ForceAsk:       forceAsk,
 		SkipNavigate:   req.SkipNavigate,
-		GuidedTemplate: req.GuidedTemplate,
+		GuidedTemplate: guidedTpl,
 		IdempotencyKey: req.IdempotencyKey,
 	})
-	scrub := t.scrubberForRequest(req.Params, req.SecretParams, req.KnownSecrets)
 	if err != nil {
 		scrubbedErr := scrub(err.Error())
 		steps := scrubStepRecords(runRes, scrub)
@@ -447,18 +466,11 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			}
 		}
 
-		var guidedTpl *loop.Run
+		var resolveGuidedFn func(context.Context) (*loop.Run, error)
 		if t.resolveGuided != nil {
-			tpl, err := t.resolveGuided(ctx, tc)
-			if err != nil {
-				scrubbedErr := scrub(err.Error())
-				return loop.ToolResult{
-					Content: scrubbedErr,
-					IsError: true,
-					Summary: "skill_use failed to resolve guided run template",
-				}, wrapScrubbedError(err, scrubbedErr)
+			resolveGuidedFn = func(rCtx context.Context) (*loop.Run, error) {
+				return t.resolveGuided(rCtx, tc)
 			}
-			guidedTpl = tpl
 		}
 
 		res, err := t.SkillUse(ctx, SkillUseRequest{
@@ -471,8 +483,8 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			Mode:           args.Mode,
 			Params:         args.Params,
 			Target:         targetPtr,
-			GuidedTemplate: guidedTpl,
 			ForceAsk:       IsForceAsk(ctx),
+			resolveGuided:  resolveGuidedFn,
 		})
 		if err != nil {
 			scrubbedErr := scrub(err.Error())
@@ -557,17 +569,18 @@ func (t *Toolset) resolveSkill(direct *loader.Skill, name string) (*loader.Skill
 }
 
 func (t *Toolset) hasBrowserTarget(tgt actions.Target) bool {
-	if hasBrowserHandle(tgt) {
-		return true
-	}
-	return t != nil && t.runner != nil && t.runner.hasBrowserRouter
+	hasRouter := t != nil && t.runner != nil && t.runner.hasBrowserRouter
+	return hasBrowserHandle(tgt, hasRouter)
 }
 
-func hasBrowserHandle(t actions.Target) bool {
-	return t.BrowserSession != nil ||
-		t.CDPSession != nil ||
-		t.RouteDecision != nil ||
-		t.PreferredBackend != "" ||
+func hasBrowserHandle(t actions.Target, hasBrowserRouter bool) bool {
+	if t.BrowserSession != nil || t.CDPSession != nil || t.RouteDecision != nil {
+		return true
+	}
+	if !hasBrowserRouter {
+		return false
+	}
+	return t.PreferredBackend != "" ||
 		strings.TrimSpace(t.BrowserID) != "" ||
 		t.RoutingMode != "" ||
 		strings.TrimSpace(t.Placement) != "" ||
