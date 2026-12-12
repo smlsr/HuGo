@@ -2727,7 +2727,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open tunnel */
+        /**
+         * Open tunnel
+         * @description Upgrades an authenticated paired `hugod` device connection to the
+         *     `hugo.tunnel.v1` WebSocket subprotocol and multiplexes bidirectional
+         *     yamux streams (cloud = yamux client, bot = yamux server; 20 s keepalive;
+         *     256 concurrent streams max; 16 MB request body limit).
+         *
+         *     - Plain HTTP requests without WebSocket upgrade headers receive `400 Bad
+         *       Request` (`application/problem+json`, `code: invalid_request`).
+         *     - Immediately after `101 Switching Protocols`, the hub sends a 32-byte
+         *       random nonce challenge and verifies the device's Ed25519 signature over
+         *       `nonce || device_id || server_name` via `internal/auth/devices`.
+         *     - Invalid signatures, unknown devices, handshake timeouts, missing
+         *       subprotocol, or revoked devices are closed with WebSocket close code
+         *       `4401` without registering a session.
+         *     - Live revocation (`device.revoked` bus event) immediately evicts the
+         *       active session with WebSocket close code `4401`.
+         *     - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
+         *       outdated or malformed client versions are rejected fail-closed with
+         *       HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+         *       upgrade or closed with WebSocket close code `4426` during handshake or
+         *       policy update eviction.
+         */
         get: operations["openTunnel"];
         put?: never;
         post?: never;
@@ -4075,8 +4097,37 @@ export interface components {
             name?: string;
             entitlements?: unknown;
         };
-        /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Active device tunnel session metadata negotiated over `GET /api/v1/tunnel` (secret and tenant columns never returned). */
         Tunnel: {
+            /** @description Unique hub-assigned identifier for the active tunnel session. */
+            session_id?: string;
+            /** @description Canonical ULID of the authenticated device holding the session. */
+            device_id?: string;
+            /** @description Negotiated WebSocket subprotocol (`hugo.tunnel.v1`). */
+            protocol?: string;
+            /** @description 5-part build version reported by the device during handshake. */
+            version?: string;
+            /** @description Optional client platform reported during handshake (`hugod`, `macos`, `windows`, `linux`, `ios`, `android`, `web`). */
+            platform?: string;
+            /** @description Bot ULIDs announced as online on this device session. */
+            bot_ids?: string[];
+            /** @description Hub replica identifier hosting the live yamux session. */
+            replica?: string;
+            /** @description Maximum concurrent yamux streams permitted per device (`256`). */
+            max_streams?: number;
+            /**
+             * Format: int64
+             * @description Maximum forwarded HTTP request body size in bytes (`16777216`).
+             */
+            max_body_bytes?: number;
+            /** @description Yamux keepalive ping interval in seconds (`20`). */
+            keepalive_seconds?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the tunnel session completed Ed25519 authentication.
+             */
+            connected_at?: string;
+        } & {
             [key: string]: unknown;
         };
         /**
@@ -11927,15 +11978,31 @@ export interface operations {
     openTunnel: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Requested WebSocket subprotocol (`hugo.tunnel.v1`). */
+                "Sec-WebSocket-Protocol"?: string;
+                /** @description Optional 5-part client build version evaluated by the CR-009 update gate before upgrade. */
+                "X-Hugo-Client-Version"?: string;
+                /** @description Optional client platform identifier (`hugod`, `macos`, `windows`, `linux`, `ios`, `android`, `web`). */
+                "X-Hugo-Platform"?: string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml */
+            /** @description Switching Protocols (WebSocket `hugo.tunnel.v1`); challenge-response handshake followed by yamux frames (events in `api/asyncapi/events.v1.yaml`). */
             101: {
                 headers: {
+                    /** @description Negotiated upgrade protocol (`websocket`). */
+                    Upgrade?: string;
+                    /** @description Connection upgrade indicator (`Upgrade`). */
+                    Connection?: string;
+                    /** @description Negotiated tunnel subprotocol (`hugo.tunnel.v1`). */
+                    "Sec-WebSocket-Protocol"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding hub instance. */
+                    "X-Hugo-Commit"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11945,6 +12012,37 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
+            /** @description Client build version is below the minimum supported version configured by the platform update gate (`CAP-UPDATE-GATE`). */
+            426: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding hub instance. */
+                    "X-Hugo-Commit"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Upgrade Required",
+                     *       "status": 426,
+                     *       "code": "HUGO_FORCE_UPDATE_REQUIRED",
+                     *       "detail": "Client build version is below minimum supported version",
+                     *       "min_supported_version": "0.2.0.0",
+                     *       "current_version": "0.1.0.0.dev",
+                     *       "update_url": "https://hugo.localtest.me/downloads",
+                     *       "message": "Please update HuGo to continue."
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"] & {
+                        min_supported_version?: string;
+                        current_version?: string;
+                        update_url?: string;
+                        release_notes_url?: string;
+                        message?: string;
+                    };
+                };
+            };
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

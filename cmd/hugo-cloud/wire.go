@@ -31,6 +31,8 @@ import (
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	syncingest "github.com/hugo-ai/hugo/internal/sync/ingest"
+	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
 
@@ -92,4 +94,6 @@ func init() {
 	register(entitlements.WireApp)
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
+	register(tunnelhub.WireApp)
+	register(syncingest.WireApp)
 }
