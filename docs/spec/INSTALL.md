@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Local | `make up && make seed` | Docker Compose: Postgres, Redis, fake-gcs, mailpit, Caddy ingress on `https://hugo.localtest.me`, hugo-cloud (4 roles), hugod, hugo-web, Bifrost + fake LLM, OTel collector, hugo-fakes, one Docker companion |
 | Cloud | `make cloud-up ENV=<env>` | Terraform (foundation, data, gke, edge, vertex, observability) → secrets → Vertex model enablement → Bifrost config → Helm deploy of latest release → seed (dev only) → ready |
-| Desktop | Flutter app bundle | App + `hugod` sidecar, signed, self-updating |
+| Desktop | Flutter app bundle (`apps/hugo_app/packaging/macos/build.sh`) | Universal macOS `.app` + `hugod` sidecar (`Contents/Helpers/hugod`), Hardened Runtime + Developer ID signed, notarized & stapled, Sparkle `appcast.xml`, verified via `apps/hugo_app/packaging/macos/verify.sh` |
 | Companion | Created from the app or API | Computer image on Docker, Fly or E2B |
 
 Every target is idempotent, fails fast with an actionable message, and runs from scratch in CI (`slow-install.yml`).
