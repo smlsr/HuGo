@@ -59,6 +59,15 @@ import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/run_usage_bucket.dart';
 import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:hugo_api/src/model/run_usage_receipt.dart';
+import 'package:hugo_api/src/model/scim_email.dart';
+import 'package:hugo_api/src/model/scim_error.dart';
+import 'package:hugo_api/src/model/scim_meta.dart';
+import 'package:hugo_api/src/model/scim_name.dart';
+import 'package:hugo_api/src/model/scim_patch_op.dart';
+import 'package:hugo_api/src/model/scim_patch_operation.dart';
+import 'package:hugo_api/src/model/scim_user.dart';
+import 'package:hugo_api/src/model/scim_user_create_request.dart';
+import 'package:hugo_api/src/model/scim_user_list_response.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
@@ -218,6 +227,24 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RunUsageItem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RunUsageReceipt':
           return RunUsageReceipt.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimEmail':
+          return ScimEmail.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimError':
+          return ScimError.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimMeta':
+          return ScimMeta.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimName':
+          return ScimName.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimPatchOp':
+          return ScimPatchOp.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimPatchOperation':
+          return ScimPatchOperation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimUser':
+          return ScimUser.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimUserCreateRequest':
+          return ScimUserCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ScimUserListResponse':
+          return ScimUserListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
           return SearchRegistry200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInRequest':
