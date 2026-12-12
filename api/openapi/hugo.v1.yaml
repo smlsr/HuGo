@@ -42,6 +42,8 @@ tags:
 - name: policies
 - name: hooks
 - name: push
+- name: notifications
+- name: tokens
 - name: health
 - name: platform
 - name: tunnel
@@ -58,10 +60,40 @@ paths:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1refresh
   /api/v1/auth/logout:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1logout
+  /api/v1/auth/providers:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1providers
+  /api/v1/auth/app/handoffs:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs
+  /api/v1/auth/app/handoffs/{handoffId}/complete:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs~1{handoffId}~1complete
+  /api/v1/auth/app/handoffs/exchange:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1app~1handoffs~1exchange
+  /api/v1/auth/reauth/requests:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests
+  /api/v1/auth/reauth/requests/{requestId}/approve:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests~1{requestId}~1approve
+  /api/v1/auth/reauth/requests/{requestId}/poll:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1reauth~1requests~1{requestId}~1poll
   /api/v1/me:
     $ref: paths/me.yaml#/~1api~1v1~1me
   /api/v1/me/permissions:
     $ref: paths/me.yaml#/~1api~1v1~1me~1permissions
+  /api/v1/me/profile:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1profile
+  /api/v1/me/auth-methods:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1auth-methods
+  /api/v1/me/tokens:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1tokens
+  /api/v1/me/tokens/{tokenId}:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1tokens~1{tokenId}
+  /api/v1/token-policies:
+    $ref: paths/tokens.yaml#/~1api~1v1~1token-policies
+  /api/v1/token-policies/{tokenClass}:
+    $ref: paths/tokens.yaml#/~1api~1v1~1token-policies~1{tokenClass}
+  /api/v1/platform/token-policies:
+    $ref: paths/tokens.yaml#/~1api~1v1~1platform~1token-policies
+  /api/v1/platform/token-policies/{tokenClass}:
+    $ref: paths/tokens.yaml#/~1api~1v1~1platform~1token-policies~1{tokenClass}
   /api/v1/oidc-providers:
     $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers
   /api/v1/oidc-providers/{providerId}:
@@ -316,6 +348,16 @@ paths:
     $ref: paths/push.yaml#/~1api~1v1~1push~1tokens
   /api/v1/push/tokens/{tokenId}:
     $ref: paths/push.yaml#/~1api~1v1~1push~1tokens~1{tokenId}
+  /api/v1/notifications/send:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1send
+  /api/v1/notifications:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications
+  /api/v1/notifications/endpoints:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1endpoints
+  /api/v1/notifications/{notificationId}:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1{notificationId}
+  /api/v1/notifications/{notificationId}/read:
+    $ref: paths/notifications.yaml#/~1api~1v1~1notifications~1{notificationId}~1read
   /api/v1/healthz:
     $ref: paths/health.yaml#/~1api~1v1~1healthz
   /api/v1/admin/fleet:
@@ -765,6 +807,25 @@ components:
         display_name:
           type: string
           description: Optional human-readable display name.
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        max_expires_at:
+          type: string
+          format: date-time
+          description: Absolute ceiling timestamp after which refresh rotation stops and re-authorization is required.
+        idle_expires_at:
+          type: string
+          format: date-time
+          description: Sliding inactivity expiration timestamp.
+        reauth_required:
+          type: boolean
+          description: True when the caller must trigger owner re-authorization (F31) before continuing privileged operations.
+        provisioned:
+          type: boolean
+          description: True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32).
+        device_id:
+          type: string
+          description: Optional bound device ULID for app, CLI, companion, or subagent sessions.
     ChooserAccount:
       type: object
       description: Candidate tenant account returned when an SSO identity matches multiple active accounts.
@@ -842,6 +903,19 @@ components:
         enabled:
           type: boolean
           description: Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: When true (explicitly opt-in, e.g. Google / Gmail), verified-email logins with no existing user JIT-provision a user and personal default workspace.
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned personal accounts (defaults to `free`).
+        allowed_email_domains:
+          type: array
+          description: Optional allowlist of verified email domains eligible for sign-in or JIT provisioning.
+          items:
+            type: string
     OidcProviderList:
       type: object
       description: Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned).
@@ -881,6 +955,19 @@ components:
         enabled:
           type: boolean
           description: Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account).
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Explicitly opt in to verified-email JIT account creation (default false).
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned accounts (defaults to `free`).
+        allowed_email_domains:
+          type: array
+          description: Optional allowlist of verified email domains.
+          items:
+            type: string
     OidcProviderUpdateRequest:
       type: object
       description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
@@ -907,6 +994,19 @@ components:
         enabled:
           type: boolean
           description: Whether the provider is enabled for sign-in.
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Explicitly opt in to verified-email JIT account creation.
+        jit_default_plan_id:
+          type: string
+          description: Default plan slug assigned to JIT-provisioned accounts.
+        allowed_email_domains:
+          type: array
+          description: Optional allowlist of verified email domains.
+          items:
+            type: string
     OidcProviderTestRequest:
       type: object
       description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
@@ -1216,6 +1316,17 @@ components:
           type: string
           format: date-time
           description: Link completion timestamp (UTC RFC 3339).
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        expires_at:
+          type: string
+          format: date-time
+          description: Current device credential expiry timestamp (UTC RFC 3339).
+        reauth_required:
+          type: boolean
+          description: True when the device credential requires owner re-authorization (F31).
     DeviceLinkStartResponse:
       type: object
       description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
@@ -3491,6 +3602,20 @@ components:
           type: string
           format: date-time
           description: UTC timestamp when the push token was registered.
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        device_id:
+          type: string
+          description: Optional bound device ULID.
+        device_name:
+          type: string
+          description: Optional human-readable device label.
+        notifications_enabled:
+          type: boolean
+          description: Whether this endpoint accepts universal notifications (`false` for `companion` endpoints).
+        app_version:
+          type: string
+          description: Last reported 5-part client build version.
     RegisterPushTokenRequest:
       type: object
       description: Request payload for `POST /api/v1/push/tokens` registering a device push notification token for the authenticated caller.
@@ -3504,6 +3629,14 @@ components:
         device_id:
           type: string
           description: Optional paired bot device ULID to notify via the durable command log (`push.token.register`).
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        device_name:
+          type: string
+          description: Optional human-readable endpoint label (e.g. `Shawn iPhone`, `Shawn MacBook Pro`).
+        app_version:
+          type: string
+          description: Optional 5-part client build version reported at registration time.
       additionalProperties: true
     Plan:
       type: object
@@ -4095,3 +4228,965 @@ components:
         rotated_at:
           type: string
           format: date-time
+    TokenClass:
+      type: string
+      description: Manageable credential class governing access TTL, max lifetime, idle expiry, and re-authorization behavior (CR-017, F31).
+      enum:
+        - web_session
+        - interactive_app
+        - companion_daemon
+        - subagent_worker
+        - api_key
+      x-enum-varnames:
+        - TokenClassWebSession
+        - TokenClassInteractiveApp
+        - TokenClassCompanionDaemon
+        - TokenClassSubagentWorker
+        - TokenClassApiKey
+    AppAuthClientKind:
+      type: string
+      description: Native or CLI client surface initiating a web-login app auth handoff (CR-017, F30).
+      enum:
+        - desktop
+        - mobile_ios
+        - mobile_android
+        - cli
+        - extension
+      x-enum-varnames:
+        - AppAuthClientKindDesktop
+        - AppAuthClientKindMobileIos
+        - AppAuthClientKindMobileAndroid
+        - AppAuthClientKindCli
+        - AppAuthClientKindExtension
+    AppAuthCallbackMode:
+      type: string
+      description: Mechanism used by the web completion page to deliver a single-use exchange code to the client (CR-017, F30).
+      enum:
+        - loopback_post
+        - deep_link
+        - manual_code
+      x-enum-varnames:
+        - AppAuthCallbackModeLoopbackPost
+        - AppAuthCallbackModeDeepLink
+        - AppAuthCallbackModeManualCode
+    OidcProviderPreset:
+      type: string
+      description: Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
+      enum:
+        - generic
+        - google
+        - okta
+        - entra
+        - fake
+      x-enum-varnames:
+        - OidcProviderPresetGeneric
+        - OidcProviderPresetGoogle
+        - OidcProviderPresetOkta
+        - OidcProviderPresetEntra
+        - OidcProviderPresetFake
+    ReauthStatus:
+      type: string
+      description: Lifecycle status of a headless companion or subagent re-authorization request (CR-017, F31).
+      enum:
+        - pending
+        - approved
+        - denied
+        - expired
+        - consumed
+      x-enum-varnames:
+        - ReauthStatusPending
+        - ReauthStatusApproved
+        - ReauthStatusDenied
+        - ReauthStatusExpired
+        - ReauthStatusConsumed
+    ReauthDecision:
+      type: string
+      description: Human owner decision on a pending companion or subagent re-authorization request.
+      enum:
+        - approve
+        - deny
+      x-enum-varnames:
+        - ReauthDecisionApprove
+        - ReauthDecisionDeny
+    NotificationScope:
+      type: string
+      description: Delivery scope for a universal notification (CR-017, F33).
+      enum:
+        - account
+        - device
+      x-enum-varnames:
+        - NotificationScopeAccount
+        - NotificationScopeDevice
+    NotificationEndpointKind:
+      type: string
+      description: Target endpoint OS or role classification. Human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web`) receive notifications; `companion` endpoints never do (CR-017, F33).
+      enum:
+        - ios
+        - macos
+        - windows
+        - android
+        - web
+        - companion
+      x-enum-varnames:
+        - NotificationEndpointKindIos
+        - NotificationEndpointKindMacos
+        - NotificationEndpointKindWindows
+        - NotificationEndpointKindAndroid
+        - NotificationEndpointKindWeb
+        - NotificationEndpointKindCompanion
+    NotificationPriority:
+      type: string
+      description: Universal notification urgency tier.
+      enum:
+        - low
+        - normal
+        - high
+        - urgent
+      x-enum-varnames:
+        - NotificationPriorityLow
+        - NotificationPriorityNormal
+        - NotificationPriorityHigh
+        - NotificationPriorityUrgent
+    NotificationDeliveryStatus:
+      type: string
+      description: Per-endpoint delivery outcome for a universal notification.
+      enum:
+        - queued
+        - delivered
+        - failed
+        - skipped_companion
+        - read
+      x-enum-varnames:
+        - NotificationDeliveryStatusQueued
+        - NotificationDeliveryStatusDelivered
+        - NotificationDeliveryStatusFailed
+        - NotificationDeliveryStatusSkippedCompanion
+        - NotificationDeliveryStatusRead
+    PublicAuthProvider:
+      type: object
+      description: Sanitized public login provider metadata returned before authentication (never includes secrets or secret_ref).
+      required:
+        - idp
+        - display_name
+        - provider_preset
+        - jit_provision
+        - start_url
+      properties:
+        idp:
+          type: string
+          description: Configured provider slug (e.g. `google`, `fake`, `okta`).
+        display_name:
+          type: string
+          description: Button label shown on the login screen.
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        jit_provision:
+          type: boolean
+          description: Whether verified-email sign-in creates a personal account when none exists.
+        start_url:
+          type: string
+          description: Relative browser start path (e.g. `/api/v1/auth/sso/start?idp=google`).
+    PublicAuthProviderList:
+      type: object
+      description: Enabled public authentication providers for the login page.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicAuthProvider'
+    AppAuthHandoffStartRequest:
+      type: object
+      description: Request payload from a desktop, CLI, mobile, or extension client starting a web-login PKCE handoff (F30).
+      required:
+        - client_kind
+        - callback_mode
+        - code_challenge
+        - code_challenge_method
+        - state_key
+      properties:
+        client_kind:
+          $ref: '#/components/schemas/AppAuthClientKind'
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        callback_url:
+          type: string
+          description: Strictly validated loopback callback URL (`http://127.0.0.1:<port>/auth/callback` or `http://[::1]:<port>/auth/callback`) or mobile deep link (`hugo://auth/callback`).
+        code_challenge:
+          type: string
+          minLength: 43
+          maxLength: 128
+          description: Base64url PKCE S256 code challenge generated by the client.
+        code_challenge_method:
+          type: string
+          enum:
+            - S256
+          description: PKCE challenge method (only `S256` is accepted).
+        state_key:
+          type: string
+          minLength: 16
+          maxLength: 128
+          description: One-time CSRF/handoff nonce verified on the loopback callback and exchange step.
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_name:
+          type: string
+          maxLength: 128
+          description: Human-readable client device name displayed in Profile sessions and endpoints.
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        app_version:
+          type: string
+          maxLength: 64
+          description: Stamped 5-part client build version.
+    AppAuthHandoffStartResponse:
+      type: object
+      description: Pending web-login app auth handoff returned to the calling client.
+      required:
+        - handoff_id
+        - login_url
+        - callback_mode
+        - expires_in
+        - expires_at
+      properties:
+        handoff_id:
+          type: string
+          description: Canonical handoff ULID.
+        login_url:
+          type: string
+          format: uri
+          description: Cloud web login URL the client opens in the system browser.
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        expires_in:
+          type: integer
+          format: int64
+          description: Handoff lifetime in seconds (`600`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp of the pending handoff.
+    AppAuthHandoffCompleteRequest:
+      type: object
+      description: Optional completion parameters sent by the signed-in browser completion page (`/auth/app-complete`).
+      properties:
+        account_id:
+          type: string
+          description: Optional explicit tenant account ULID when completing for a chosen workspace.
+    AppAuthHandoffCompleteResponse:
+      type: object
+      description: Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback or shown as a manual fallback code. Never contains raw bearer access or refresh tokens.
+      required:
+        - handoff_id
+        - callback_mode
+        - exchange_code
+        - manual_code
+        - state_key
+        - expires_at
+      properties:
+        handoff_id:
+          type: string
+        callback_mode:
+          $ref: '#/components/schemas/AppAuthCallbackMode'
+        callback_url:
+          type: string
+          description: Validated client loopback POST or deep-link callback URL.
+        exchange_code:
+          type: string
+          description: Single-use opaque exchange code (120s TTL) delivered to the client for PKCE exchange.
+        manual_code:
+          type: string
+          description: Human-copyable single-use fallback code when loopback POST is blocked.
+        state_key:
+          type: string
+          description: Client-supplied CSRF/handoff key echoed back for local validation.
+        expires_at:
+          type: string
+          format: date-time
+    AppAuthHandoffExchangeRequest:
+      type: object
+      description: Client payload exchanging a single-use handoff code plus PKCE S256 verifier for a class-scoped Session.
+      required:
+        - handoff_id
+        - exchange_code
+        - code_verifier
+        - state_key
+      properties:
+        handoff_id:
+          type: string
+        exchange_code:
+          type: string
+          description: Single-use `exchange_code` from loopback POST/deep-link or `manual_code` from fallback UI.
+        code_verifier:
+          type: string
+          minLength: 43
+          maxLength: 128
+          description: Original PKCE S256 verifier matching the handoff's stored `code_challenge`.
+        state_key:
+          type: string
+          description: Original client-generated `state_key` matching the handoff.
+    TokenPolicy:
+      type: object
+      description: Effective tenant token lifetime policy for one `TokenClass`, including platform min/max bounds (F31).
+      required:
+        - token_class
+        - access_ttl_seconds
+        - max_lifetime_seconds
+        - idle_expiry_seconds
+        - reauth_notify_before_seconds
+        - updated_at
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        reauth_notify_before_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        platform_min_access_ttl_seconds:
+          type: integer
+          format: int64
+        platform_max_lifetime_seconds:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    TokenPolicyList:
+      type: object
+      description: Effective token lifetime policies for all 5 token classes in a tenant account.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenPolicy'
+    TokenPolicyPutRequest:
+      type: object
+      description: Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time for one `TokenClass`.
+      required:
+        - access_ttl_seconds
+        - max_lifetime_seconds
+        - idle_expiry_seconds
+      properties:
+        access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        reauth_notify_before_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+    PlatformTokenPolicy:
+      type: object
+      description: Platform-wide default token lifetimes and hard min/max bounds for one `TokenClass`.
+      required:
+        - token_class
+        - default_access_ttl_seconds
+        - default_max_lifetime_seconds
+        - default_idle_expiry_seconds
+        - min_access_ttl_seconds
+        - max_access_ttl_seconds
+        - max_lifetime_ceiling_seconds
+        - updated_at
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        default_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        default_max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        default_idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_ceiling_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        updated_at:
+          type: string
+          format: date-time
+    PlatformTokenPolicyList:
+      type: object
+      description: Platform token policy defaults and hard bounds for all 5 token classes.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformTokenPolicy'
+    PlatformTokenPolicyPutRequest:
+      type: object
+      description: Platform admin payload updating default lifetimes and hard bounds for one `TokenClass`.
+      required:
+        - default_access_ttl_seconds
+        - default_max_lifetime_seconds
+        - default_idle_expiry_seconds
+        - min_access_ttl_seconds
+        - max_access_ttl_seconds
+        - max_lifetime_ceiling_seconds
+      properties:
+        default_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        default_max_lifetime_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+        default_idle_expiry_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        min_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_access_ttl_seconds:
+          type: integer
+          format: int64
+          minimum: 60
+        max_lifetime_ceiling_seconds:
+          type: integer
+          format: int64
+          minimum: 300
+    ReauthRequestCreateRequest:
+      type: object
+      description: Headless companion or subagent payload requesting owner re-authorization when a credential expires or is revoked (F31).
+      required:
+        - token_class
+        - reason
+      properties:
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_id:
+          type: string
+          description: Linked companion device ULID (required for `companion_daemon`).
+        session_id:
+          type: string
+          description: Prior expired or expiring session ULID (optional).
+        parked_run_id:
+          type: string
+          description: Optional parked run or subagent task ULID to resume automatically after approval.
+        reason:
+          type: string
+          maxLength: 256
+          description: Machine-readable re-auth trigger (e.g. `token_expired`, `max_lifetime_reached`, `revoked`).
+        proof:
+          type: string
+          writeOnly: true
+          description: Ed25519 signature or expired token handle proving companion/subagent continuity.
+    ReauthRequestCreateResponse:
+      type: object
+      description: Pending companion or subagent re-auth request handle returned with a single-use `poll_secret`.
+      required:
+        - request_id
+        - status
+        - token_class
+        - poll_secret
+        - approve_url
+        - interval_seconds
+        - expires_at
+      properties:
+        request_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        poll_secret:
+          type: string
+          description: Secret handle returned once for polling `/api/v1/auth/reauth/requests/{requestId}/poll`.
+        approve_url:
+          type: string
+          format: uri
+          description: Web Profile deep link where the owner can approve or deny the re-auth request.
+        interval_seconds:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+    ReauthRequest:
+      type: object
+      description: Projection of a companion or subagent re-auth request visible to the owner (`poll_secret_hash` never returned).
+      required:
+        - id
+        - token_class
+        - status
+        - reason
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        device_id:
+          type: string
+        device_name:
+          type: string
+        parked_run_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        approved_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ReauthRequestList:
+      type: object
+      description: Paginated list of re-auth requests for the caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReauthRequest'
+        next_cursor:
+          type: string
+    ReauthRequestApproveRequest:
+      type: object
+      description: Owner decision payload approving or denying a companion or subagent re-auth request.
+      required:
+        - decision
+      properties:
+        decision:
+          $ref: '#/components/schemas/ReauthDecision'
+        reason:
+          type: string
+          maxLength: 256
+    ReauthRequestApproveResponse:
+      type: object
+      description: Result of approving or denying a companion or subagent re-auth request.
+      required:
+        - id
+        - status
+        - token_class
+        - expires_at
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        approved_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    ReauthRequestPollRequest:
+      type: object
+      description: Companion or subagent poll payload carrying its single-use `poll_secret`.
+      required:
+        - poll_secret
+      properties:
+        poll_secret:
+          type: string
+          writeOnly: true
+    ReauthRequestPollResponse:
+      type: object
+      description: Poll result returning `pending`/`denied`/`expired` or an approved `session` issued once on consumption.
+      required:
+        - request_id
+        - status
+        - expires_at
+      properties:
+        request_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReauthStatus'
+        interval_seconds:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+        session:
+          $ref: '#/components/schemas/Session'
+    NotificationPreferences:
+      type: object
+      description: Per-user notification delivery preferences stored on the user profile (`S44`).
+      properties:
+        reauth_alerts:
+          type: boolean
+        approval_alerts:
+          type: boolean
+        system_alerts:
+          type: boolean
+        quiet_hours_start:
+          type: string
+          description: Optional HH:MM local quiet-hours start.
+        quiet_hours_end:
+          type: string
+          description: Optional HH:MM local quiet-hours end.
+    UserProfile:
+      type: object
+      description: Authenticated user profile projection (`S44`); `email` is the canonical verified login identifier and is read-only.
+      required:
+        - user_id
+        - email
+        - updated_at
+      properties:
+        user_id:
+          type: string
+        email:
+          type: string
+          format: email
+          readOnly: true
+          description: Canonical verified account login e-mail (immutable via profile PATCH).
+        display_name:
+          type: string
+        avatar_url:
+          type: string
+          format: uri
+        locale:
+          type: string
+        timezone:
+          type: string
+        bio:
+          type: string
+        job_title:
+          type: string
+        notification_preferences:
+          $ref: '#/components/schemas/NotificationPreferences'
+        updated_at:
+          type: string
+          format: date-time
+    UserProfileUpdateRequest:
+      type: object
+      description: Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified).
+      properties:
+        display_name:
+          type: string
+          maxLength: 120
+        avatar_url:
+          type: string
+          maxLength: 2048
+        locale:
+          type: string
+          maxLength: 32
+        timezone:
+          type: string
+          maxLength: 64
+        bio:
+          type: string
+          maxLength: 500
+        job_title:
+          type: string
+          maxLength: 120
+        notification_preferences:
+          $ref: '#/components/schemas/NotificationPreferences'
+    LinkedAuthMethod:
+      type: object
+      description: Sanitized linked OIDC/SSO identity bound to the user account (`S44`).
+      required:
+        - id
+        - idp
+        - provider_preset
+        - email
+        - verified
+        - linked_at
+      properties:
+        id:
+          type: string
+        idp:
+          type: string
+        provider_preset:
+          $ref: '#/components/schemas/OidcProviderPreset'
+        email:
+          type: string
+          format: email
+        verified:
+          type: boolean
+        linked_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    LinkedAuthMethodList:
+      type: object
+      description: List of OIDC/SSO auth methods linked to the authenticated user.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkedAuthMethod'
+    UserTokenSummary:
+      type: object
+      description: Projection of an active user session or class-scoped token (`S44`; raw secrets and hashes never returned).
+      required:
+        - id
+        - token_class
+        - label
+        - current
+        - reauth_required
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        token_class:
+          $ref: '#/components/schemas/TokenClass'
+        label:
+          type: string
+        device_id:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        current:
+          type: boolean
+        reauth_required:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+        max_expires_at:
+          type: string
+          format: date-time
+        idle_expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    UserTokenList:
+      type: object
+      description: Paginated list of active sessions and class-scoped tokens for the authenticated user.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserTokenSummary'
+        next_cursor:
+          type: string
+    SendNotificationRequest:
+      type: object
+      description: Universal notification send request supporting account-wide fanout (skipping companions) and device-specific targeting (rejecting companions with 422 companion_target_unsupported) (F33).
+      required:
+        - scope
+        - title
+        - body
+      properties:
+        scope:
+          $ref: '#/components/schemas/NotificationScope'
+        user_id:
+          type: string
+          description: 'Optional target user ULID within the caller active account (for `scope: account`; defaults to all account members or caller depending on role).'
+        device_id:
+          type: string
+          description: 'Required when `scope: device`; must identify a human-attended endpoint (`ios`, `macos`, `windows`, `android`, `web`), never `companion`.'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        body:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional HTTPS icon URL rendered with the notification.
+        image_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional HTTPS rich preview image URL rendered in mobile/desktop/web notifications.
+        action_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Optional deep-link or HTTPS URL opened when the user taps the notification.
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+        category:
+          type: string
+          maxLength: 64
+          description: Optional notification grouping tag (e.g. `reauth`, `approval`, `system`, `bot_alert`).
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Optional arbitrary non-secret key-value metadata passed through to recipient clients.
+    NotificationDelivery:
+      type: object
+      description: Per-endpoint delivery receipt for a universal notification.
+      required:
+        - id
+        - endpoint_kind
+        - status
+      properties:
+        id:
+          type: string
+        device_id:
+          type: string
+        push_token_id:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        status:
+          $ref: '#/components/schemas/NotificationDeliveryStatus'
+        error_code:
+          type: string
+        delivered_at:
+          type: string
+          format: date-time
+        read_at:
+          type: string
+          format: date-time
+    NotificationMessage:
+      type: object
+      description: Universal notification record persisted in `notifications` with fanout summary and optional per-endpoint receipts (F33).
+      required:
+        - id
+        - scope
+        - title
+        - body
+        - priority
+        - delivered_count
+        - skipped_companion_count
+        - created_at
+      properties:
+        id:
+          type: string
+        scope:
+          $ref: '#/components/schemas/NotificationScope'
+        user_id:
+          type: string
+        device_id:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        icon_url:
+          type: string
+        image_url:
+          type: string
+        action_url:
+          type: string
+        priority:
+          $ref: '#/components/schemas/NotificationPriority'
+        category:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        delivered_count:
+          type: integer
+          format: int64
+        skipped_companion_count:
+          type: integer
+          format: int64
+          description: Number of headless `companion` devices intentionally skipped during account-wide fanout.
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationDelivery'
+        read_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    NotificationMessageList:
+      type: object
+      description: Paginated list of universal notifications visible to the caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationMessage'
+        next_cursor:
+          type: string
+    NotificationEndpoint:
+      type: object
+      description: 'Registered device or push endpoint with human-endpoint notification eligibility (`companion` endpoints always report `eligible_for_notifications: false`).'
+      required:
+        - endpoint_kind
+        - eligible_for_notifications
+        - push_registered
+      properties:
+        device_id:
+          type: string
+        push_token_id:
+          type: string
+        device_name:
+          type: string
+        endpoint_kind:
+          $ref: '#/components/schemas/NotificationEndpointKind'
+        eligible_for_notifications:
+          type: boolean
+        push_registered:
+          type: boolean
+        app_version:
+          type: string
+        last_seen_at:
+          type: string
+          format: date-time
+    NotificationEndpointList:
+      type: object
+      description: Registered endpoints and notification eligibility for the authenticated caller.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationEndpoint'

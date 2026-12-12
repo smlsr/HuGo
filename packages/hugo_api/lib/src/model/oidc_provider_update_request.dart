@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/oidc_provider_preset.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -31,6 +32,14 @@ class OidcProviderUpdateRequest {
      this.secretRef,
 
      this.enabled,
+
+     this.providerPreset,
+
+     this.jitProvision,
+
+     this.jitDefaultPlanId,
+
+     this.allowedEmailDomains,
   });
 
       /// Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
@@ -111,6 +120,57 @@ class OidcProviderUpdateRequest {
 
 
 
+  @JsonKey(
+    
+    name: r'provider_preset',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final OidcProviderPreset? providerPreset;
+
+
+
+      /// Explicitly opt in to verified-email JIT account creation.
+  @JsonKey(
+    
+    name: r'jit_provision',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? jitProvision;
+
+
+
+      /// Default plan slug assigned to JIT-provisioned accounts.
+  @JsonKey(
+    
+    name: r'jit_default_plan_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? jitDefaultPlanId;
+
+
+
+      /// Optional allowlist of verified email domains.
+  @JsonKey(
+    
+    name: r'allowed_email_domains',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final List<String>? allowedEmailDomains;
+
+
+
 
 
     @override
@@ -120,7 +180,11 @@ class OidcProviderUpdateRequest {
       other.clientId == clientId &&
       other.redirectUris == redirectUris &&
       other.secretRef == secretRef &&
-      other.enabled == enabled;
+      other.enabled == enabled &&
+      other.providerPreset == providerPreset &&
+      other.jitProvision == jitProvision &&
+      other.jitDefaultPlanId == jitDefaultPlanId &&
+      other.allowedEmailDomains == allowedEmailDomains;
 
     @override
     int get hashCode =>
@@ -129,7 +193,11 @@ class OidcProviderUpdateRequest {
         clientId.hashCode +
         redirectUris.hashCode +
         secretRef.hashCode +
-        enabled.hashCode;
+        enabled.hashCode +
+        providerPreset.hashCode +
+        jitProvision.hashCode +
+        jitDefaultPlanId.hashCode +
+        allowedEmailDomains.hashCode;
 
   factory OidcProviderUpdateRequest.fromJson(Map<String, dynamic> json) => _$OidcProviderUpdateRequestFromJson(json);
 

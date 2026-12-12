@@ -155,3 +155,306 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/me/profile:
+  get:
+    operationId: getMyProfile
+    tags:
+    - me
+    summary: Get my profile
+    description: |
+      Returns the authenticated user's profile (`display_name`, read-only canonical
+      login `email`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, and
+      `notification_preferences`) for the Profile page (`S44`).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-USER-PROFILE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: read
+    responses:
+      '200':
+        description: Authenticated caller profile.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserProfile'
+            examples:
+              ownerProfile:
+                summary: Acme owner profile
+                value:
+                  user_id: 01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+                  avatar_url: https://hugo.localtest.me/assets/avatars/owner.png
+                  locale: en-US
+                  timezone: America/New_York
+                  bio: Platform owner at Acme Robotics
+                  job_title: Founder
+                  notification_preferences:
+                    reauth_alerts: true
+                    approval_alerts: true
+                    system_alerts: true
+                  updated_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  patch:
+    operationId: updateMyProfile
+    tags:
+    - me
+    summary: Update my profile
+    description: |
+      Partially updates mutable user profile fields (`display_name`, `avatar_url`,
+      `locale`, `timezone`, `bio`, `job_title`, `notification_preferences`).
+      The canonical login `email` is read-only and controlled by verified IdP claims;
+      attempting to modify `email` returns `422 validation_failed`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-USER-PROFILE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/UserProfileUpdateRequest'
+          examples:
+            updateProfile:
+              summary: Update display name, timezone, and notification preferences
+              value:
+                display_name: Owner Acme
+                timezone: America/New_York
+                locale: en-US
+                job_title: Head of Engineering
+                notification_preferences:
+                  reauth_alerts: true
+                  approval_alerts: true
+                  system_alerts: false
+    responses:
+      '200':
+        description: Updated user profile.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserProfile'
+            examples:
+              updatedProfile:
+                summary: Updated Acme owner profile
+                value:
+                  user_id: 01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+                  locale: en-US
+                  timezone: America/New_York
+                  job_title: Head of Engineering
+                  notification_preferences:
+                    reauth_alerts: true
+                    approval_alerts: true
+                    system_alerts: false
+                  updated_at: '2026-12-12T12:05:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/me/auth-methods:
+  get:
+    operationId: listMyAuthMethods
+    tags:
+    - me
+    summary: List my linked auth methods
+    description: |
+      Returns the authenticated caller's linked OIDC/SSO login identities (such
+      as Google / Gmail or corporate SSO) bound to their user record. Never
+      returns tokens, hashes, or secrets.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-USER-PROFILE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: read
+    responses:
+      '200':
+        description: Linked login identities for the authenticated user.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/LinkedAuthMethodList'
+            examples:
+              linkedMethods:
+                summary: Linked Google and corporate OIDC identities
+                value:
+                  items:
+                  - id: 01J00000000000000000000801
+                    idp: google
+                    provider_preset: google
+                    email: owner@acme.test
+                    verified: true
+                    linked_at: '2026-12-10T10:00:00Z'
+                    last_used_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/me/tokens:
+  get:
+    operationId: listMyTokens
+    tags:
+    - me
+    summary: List my active sessions and tokens
+    description: |
+      Returns the authenticated user's active sessions and class-scoped tokens
+      (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`,
+      `api_key`) with expiry timestamps, `reauth_required` flags, and device metadata.
+      Raw token secrets are never returned.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-USER-PROFILE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: Active sessions and tokens for the authenticated user.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/UserTokenList'
+            examples:
+              activeTokens:
+                summary: Active web and companion tokens
+                value:
+                  items:
+                  - id: 01J00000000000000000000099
+                    token_class: web_session
+                    label: Chrome on macOS
+                    current: true
+                    reauth_required: false
+                    expires_at: '2026-12-12T12:15:00Z'
+                    max_expires_at: '2026-12-19T12:00:00Z'
+                    created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/me/tokens/{tokenId}:
+  delete:
+    operationId: revokeMyToken
+    tags:
+    - me
+    summary: Revoke one of my sessions or tokens
+    description: |
+      Idempotently revokes a session or class-scoped token belonging to the
+      authenticated caller in their active tenant account. Attempting to revoke
+      another user's or another tenant's token returns `404 not_found`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-USER-PROFILE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - name: tokenId
+      in: path
+      required: true
+      description: Session or token record ULID to revoke.
+      schema:
+        type: string
+      example: 01J00000000000000000000099
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Token or session revoked.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

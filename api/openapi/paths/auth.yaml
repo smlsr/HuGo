@@ -525,3 +525,575 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/providers:
+  get:
+    operationId: listPublicAuthProviders
+    tags:
+    - auth
+    summary: List enabled public auth providers
+    description: |
+      Returns the sanitized list of enabled OIDC sign-in providers (including
+      configured Google / Gmail `ssokit` OIDC providers with `provider_preset: google`)
+      so login screens render provider buttons before a session exists.
+      Never returns client secrets, `secret_ref`, or tenant-private settings.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-GMAIL-JIT
+    security: []
+    x-public-reason: lists enabled login providers including Google/Gmail before sign-in
+    parameters:
+    - name: account_slug
+      in: query
+      required: false
+      description: Optional tenant account slug to scope workspace-configured SSO providers.
+      schema:
+        type: string
+      example: acme
+    responses:
+      '200':
+        description: Enabled sign-in providers for the login screen.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PublicAuthProviderList'
+            examples:
+              providersWithGoogle:
+                summary: Login screen providers with Google / Gmail OIDC enabled
+                value:
+                  items:
+                  - idp: google
+                    display_name: Continue with Google / Gmail
+                    provider_preset: google
+                    jit_provision: true
+                    start_url: /api/v1/auth/sso/start?idp=google
+                  - idp: fake
+                    display_name: Enterprise SSO
+                    provider_preset: fake
+                    jit_provision: false
+                    start_url: /api/v1/auth/sso/start?idp=fake
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/app/handoffs:
+  post:
+    operationId: startAppAuthHandoff
+    tags:
+    - auth
+    summary: Start web-login app auth handoff
+    description: |
+      Initiates a web-login-first PKCE S256 authentication handoff (`F30`) for a
+      desktop, CLI, mobile, or browser extension client. Returns a `login_url`
+      that the app opens in the system browser; upon completion, the web landing
+      page delivers a single-use `exchange_code` and `state_key` via
+      `POST http://127.0.0.1:<port>/auth/callback` (or mobile deep link / manual
+      one-time code fallback). Raw tokens never appear in URLs or browser history.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-WEB-LOOPBACK
+    security: []
+    x-public-reason: native app starts PKCE web-login loopback handoff before any session exists
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffStartRequest'
+          examples:
+            desktopLoopback:
+              summary: Desktop app starting a 127.0.0.1 loopback POST handoff
+              value:
+                client_kind: desktop
+                callback_mode: loopback_post
+                callback_url: http://127.0.0.1:49215/auth/callback
+                code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+                code_challenge_method: S256
+                state_key: st_01J00000000000000000000401
+                token_class: interactive_app
+                device_name: Shawn MacBook Pro
+                endpoint_kind: macos
+                app_version: 0.1.0.1.abcdef123
+    responses:
+      '201':
+        description: Web-login handoff created.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffStartResponse'
+            examples:
+              handoffCreated:
+                summary: Pending web-login handoff handle
+                value:
+                  handoff_id: 01J00000000000000000000401
+                  login_url: https://hugo.localtest.me/login?handoff=01J00000000000000000000401
+                  callback_mode: loopback_post
+                  expires_in: 600
+                  expires_at: '2026-12-12T12:10:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/app/handoffs/{handoffId}/complete:
+  post:
+    operationId: completeAppAuthHandoff
+    tags:
+    - auth
+    summary: Complete web-login app auth handoff
+    description: |
+      Called by the signed-in browser completion page (`/auth/app-complete`) to
+      bind a pending app handoff to the caller's active account and mint a
+      single-use, 120-second `exchange_code` and `manual_code`. The web page then
+      posts `{exchange_code, state_key, handoff_id}` to `callback_url`
+      (`http://127.0.0.1:<port>/auth/callback`) or displays the manual fallback code.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-WEB-LOOPBACK
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - name: handoffId
+      in: path
+      required: true
+      description: Pending app auth handoff ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000401
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffCompleteRequest'
+          examples:
+            completeForAcme:
+              summary: Complete handoff for active Acme account
+              value:
+                account_id: 01J00000000000000000000010
+    responses:
+      '200':
+        description: Single-use exchange payload minted for loopback POST or manual fallback.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffCompleteResponse'
+            examples:
+              completed:
+                summary: Loopback POST delivery payload
+                value:
+                  handoff_id: 01J00000000000000000000401
+                  callback_mode: loopback_post
+                  callback_url: http://127.0.0.1:49215/auth/callback
+                  exchange_code: hxc_01J00000000000000000000401_secret
+                  manual_code: HUGO-9K2M-4P7Q
+                  state_key: st_01J00000000000000000000401
+                  expires_at: '2026-12-12T12:02:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/app/handoffs/exchange:
+  post:
+    operationId: exchangeAppAuthHandoff
+    tags:
+    - auth
+    summary: Exchange app auth handoff code for session
+    description: |
+      Atomically consumes a completed single-use `exchange_code` (or manual
+      fallback code) after verifying the PKCE S256 `code_verifier` and
+      `state_key`, issuing a class-scoped `Session` respecting the active
+      tenant and platform `TokenPolicy`. Any refusal returns the single uniform
+      `401 invalid_credentials` response.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-WEB-LOOPBACK
+    security: []
+    x-public-reason: app exchanges single-use handoff code with PKCE code_verifier and state_key
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffExchangeRequest'
+          examples:
+            exchangeWithPkce:
+              summary: App exchanging loopback POST code with PKCE verifier
+              value:
+                handoff_id: 01J00000000000000000000401
+                exchange_code: hxc_01J00000000000000000000401_secret
+                code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+                state_key: st_01J00000000000000000000401
+    responses:
+      '200':
+        description: Handoff consumed; returns class-scoped Session.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Session'
+            examples:
+              interactiveAppSession:
+                summary: Issued interactive desktop app session
+                value:
+                  session_id: 01J00000000000000000000450
+                  access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIn0.sig
+                  refresh_token: rt_app_example_token
+                  token_type: Bearer
+                  token_class: interactive_app
+                  expires_in: 1800
+                  expires_at: '2026-12-12T12:30:00Z'
+                  max_expires_at: '2027-01-11T12:00:00Z'
+                  idle_expires_at: '2026-12-19T12:00:00Z'
+                  reauth_required: false
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  user_id: 01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/reauth/requests:
+  post:
+    operationId: createReauthRequest
+    tags:
+    - auth
+    summary: Request companion or subagent re-authorization
+    description: |
+      Initiates a deterministic re-auth handoff (`F31`) for a headless
+      `companion_daemon` or `subagent_worker` whose token expired or was revoked.
+      Parks in-flight work (`parked_run_id`), persists a pending `reauth_requests`
+      row, and dispatches an account-wide urgent notification via the universal
+      notification service (`F33`) to the owner's human-attended endpoints
+      (`ios`, `macos`, `windows`, `android`, `web`), never to companions.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security: []
+    x-public-reason: headless companion or subagent with expired token requests owner re-authorization using signed device proof or expired token handle
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestCreateRequest'
+          examples:
+            companionReauth:
+              summary: Companion daemon requesting owner re-authorization
+              value:
+                token_class: companion_daemon
+                device_id: 01J00000000000000000000105
+                parked_run_id: 01J00000000000000000000601
+                reason: token_expired
+                proof: ed25519_sig_example
+    responses:
+      '201':
+        description: Re-auth request created and human endpoints notified.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestCreateResponse'
+            examples:
+              createdReauth:
+                summary: Pending companion re-auth handle
+                value:
+                  request_id: 01J00000000000000000000701
+                  status: pending
+                  token_class: companion_daemon
+                  poll_secret: rps_01J00000000000000000000701_secret
+                  approve_url: https://hugo.localtest.me/settings/profile?reauth=01J00000000000000000000701
+                  interval_seconds: 5
+                  expires_at: '2026-12-12T12:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  get:
+    operationId: listReauthRequests
+    tags:
+    - auth
+    summary: List pending companion and subagent re-auth requests
+    description: |
+      Returns cursor-paginated companion and subagent re-auth requests belonging
+      to the authenticated caller in their active tenant account (`S44`).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: Re-auth requests for the caller.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestList'
+            examples:
+              pendingList:
+                summary: Pending companion re-auth request
+                value:
+                  items:
+                  - id: 01J00000000000000000000701
+                    token_class: companion_daemon
+                    device_id: 01J00000000000000000000105
+                    device_name: Atlas Companion Box
+                    parked_run_id: 01J00000000000000000000601
+                    status: pending
+                    reason: token_expired
+                    expires_at: '2026-12-12T12:15:00Z'
+                    created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/reauth/requests/{requestId}/approve:
+  post:
+    operationId: approveReauthRequest
+    tags:
+    - auth
+    summary: Approve or deny companion/subagent re-auth request
+    description: |
+      Approves or denies a pending companion or subagent re-auth request from a
+      signed-in human endpoint (`ios`, `macos`, `windows`, `android`, `web`).
+      Approval binds a fresh class-scoped credential respecting `TokenPolicy` for
+      single-use retrieval by the parked companion or subagent.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - name: requestId
+      in: path
+      required: true
+      description: Re-auth request ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000701
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestApproveRequest'
+          examples:
+            approveRequest:
+              summary: Approve companion re-authorization
+              value:
+                decision: approve
+    responses:
+      '200':
+        description: Re-auth request updated.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestApproveResponse'
+            examples:
+              approved:
+                summary: Companion re-auth approved
+                value:
+                  id: 01J00000000000000000000701
+                  status: approved
+                  token_class: companion_daemon
+                  approved_at: '2026-12-12T12:01:00Z'
+                  expires_at: '2026-12-12T12:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/reauth/requests/{requestId}/poll:
+  post:
+    operationId: pollReauthRequest
+    tags:
+    - auth
+    summary: Poll companion or subagent re-auth request
+    description: |
+      Polled by the headless companion or subagent worker using its single-use
+      `poll_secret`. Returns `status: pending` while awaiting owner action, or
+      atomically consumes an `approved` request and returns the fresh `Session`
+      so parked work resumes without data loss. Invalid secrets return uniform
+      `401 invalid_credentials`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AUTH-TOKEN-TTL
+    security: []
+    x-public-reason: headless companion or subagent polls approved re-auth request with its poll_secret
+    parameters:
+    - name: requestId
+      in: path
+      required: true
+      description: Re-auth request ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000701
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestPollRequest'
+          examples:
+            pollWithSecret:
+              summary: Polling a pending re-auth request
+              value:
+                poll_secret: rps_01J00000000000000000000701_secret
+    responses:
+      '200':
+        description: Re-auth poll state or fresh session credential.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ReauthRequestPollResponse'
+            examples:
+              pending:
+                summary: Awaiting owner approval
+                value:
+                  request_id: 01J00000000000000000000701
+                  status: pending
+                  interval_seconds: 5
+                  expires_at: '2026-12-12T12:15:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

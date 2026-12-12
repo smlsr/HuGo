@@ -9,8 +9,21 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/app_auth_handoff_complete_request.dart';
+import 'package:hugo_api/src/model/app_auth_handoff_complete_response.dart';
+import 'package:hugo_api/src/model/app_auth_handoff_exchange_request.dart';
+import 'package:hugo_api/src/model/app_auth_handoff_start_request.dart';
+import 'package:hugo_api/src/model/app_auth_handoff_start_response.dart';
 import 'package:hugo_api/src/model/chooser_challenge.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/public_auth_provider_list.dart';
+import 'package:hugo_api/src/model/reauth_request_approve_request.dart';
+import 'package:hugo_api/src/model/reauth_request_approve_response.dart';
+import 'package:hugo_api/src/model/reauth_request_create_request.dart';
+import 'package:hugo_api/src/model/reauth_request_create_response.dart';
+import 'package:hugo_api/src/model/reauth_request_list.dart';
+import 'package:hugo_api/src/model/reauth_request_poll_request.dart';
+import 'package:hugo_api/src/model/reauth_request_poll_response.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
 import 'package:hugo_api/src/model/session.dart';
 
@@ -19,6 +32,112 @@ class AuthApi {
   final Dio _dio;
 
   const AuthApi(this._dio);
+
+  /// Approve or deny companion/subagent re-auth request
+  /// Approves or denies a pending companion or subagent re-auth request from a signed-in human endpoint (&#x60;ios&#x60;, &#x60;macos&#x60;, &#x60;windows&#x60;, &#x60;android&#x60;, &#x60;web&#x60;). Approval binds a fresh class-scoped credential respecting &#x60;TokenPolicy&#x60; for single-use retrieval by the parked companion or subagent. 
+  ///
+  /// Parameters:
+  /// * [requestId] - Re-auth request ULID.
+  /// * [reauthRequestApproveRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ReauthRequestApproveResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ReauthRequestApproveResponse>> approveReauthRequest({ 
+    required String requestId,
+    required ReauthRequestApproveRequest reauthRequestApproveRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/reauth/requests/{requestId}/approve'.replaceAll('{' r'requestId' '}', Uri.encodeComponent(requestId.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(reauthRequestApproveRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ReauthRequestApproveResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ReauthRequestApproveResponse, ReauthRequestApproveResponse>(rawData, 'ReauthRequestApproveResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ReauthRequestApproveResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
 
   /// Choose account
   /// 
@@ -103,6 +222,467 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
     }
 
     return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Complete web-login app auth handoff
+  /// Called by the signed-in browser completion page (&#x60;/auth/app-complete&#x60;) to bind a pending app handoff to the caller&#39;s active account and mint a single-use, 120-second &#x60;exchange_code&#x60; and &#x60;manual_code&#x60;. The web page then posts &#x60;{exchange_code, state_key, handoff_id}&#x60; to &#x60;callback_url&#x60; (&#x60;http://127.0.0.1:&lt;port&gt;/auth/callback&#x60;) or displays the manual fallback code. 
+  ///
+  /// Parameters:
+  /// * [handoffId] - Pending app auth handoff ULID.
+  /// * [idempotencyKey] 
+  /// * [appAuthHandoffCompleteRequest] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [AppAuthHandoffCompleteResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<AppAuthHandoffCompleteResponse>> completeAppAuthHandoff({ 
+    required String handoffId,
+    String? idempotencyKey,
+    AppAuthHandoffCompleteRequest? appAuthHandoffCompleteRequest,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/app/handoffs/{handoffId}/complete'.replaceAll('{' r'handoffId' '}', Uri.encodeComponent(handoffId.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(appAuthHandoffCompleteRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    AppAuthHandoffCompleteResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<AppAuthHandoffCompleteResponse, AppAuthHandoffCompleteResponse>(rawData, 'AppAuthHandoffCompleteResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<AppAuthHandoffCompleteResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Request companion or subagent re-authorization
+  /// Initiates a deterministic re-auth handoff (&#x60;F31&#x60;) for a headless &#x60;companion_daemon&#x60; or &#x60;subagent_worker&#x60; whose token expired or was revoked. Parks in-flight work (&#x60;parked_run_id&#x60;), persists a pending &#x60;reauth_requests&#x60; row, and dispatches an account-wide urgent notification via the universal notification service (&#x60;F33&#x60;) to the owner&#39;s human-attended endpoints (&#x60;ios&#x60;, &#x60;macos&#x60;, &#x60;windows&#x60;, &#x60;android&#x60;, &#x60;web&#x60;), never to companions. 
+  ///
+  /// Parameters:
+  /// * [reauthRequestCreateRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ReauthRequestCreateResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ReauthRequestCreateResponse>> createReauthRequest({ 
+    required ReauthRequestCreateRequest reauthRequestCreateRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/reauth/requests';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(reauthRequestCreateRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ReauthRequestCreateResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ReauthRequestCreateResponse, ReauthRequestCreateResponse>(rawData, 'ReauthRequestCreateResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ReauthRequestCreateResponse>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Exchange app auth handoff code for session
+  /// Atomically consumes a completed single-use &#x60;exchange_code&#x60; (or manual fallback code) after verifying the PKCE S256 &#x60;code_verifier&#x60; and &#x60;state_key&#x60;, issuing a class-scoped &#x60;Session&#x60; respecting the active tenant and platform &#x60;TokenPolicy&#x60;. Any refusal returns the single uniform &#x60;401 invalid_credentials&#x60; response. 
+  ///
+  /// Parameters:
+  /// * [appAuthHandoffExchangeRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [Session] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<Session>> exchangeAppAuthHandoff({ 
+    required AppAuthHandoffExchangeRequest appAuthHandoffExchangeRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/app/handoffs/exchange';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(appAuthHandoffExchangeRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    Session? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 'Session', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List enabled public auth providers
+  /// Returns the sanitized list of enabled OIDC sign-in providers (including configured Google / Gmail &#x60;ssokit&#x60; OIDC providers with &#x60;provider_preset: google&#x60;) so login screens render provider buttons before a session exists. Never returns client secrets, &#x60;secret_ref&#x60;, or tenant-private settings. 
+  ///
+  /// Parameters:
+  /// * [accountSlug] - Optional tenant account slug to scope workspace-configured SSO providers.
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [PublicAuthProviderList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<PublicAuthProviderList>> listPublicAuthProviders({ 
+    String? accountSlug,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/providers';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (accountSlug != null) r'account_slug': accountSlug,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    PublicAuthProviderList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<PublicAuthProviderList, PublicAuthProviderList>(rawData, 'PublicAuthProviderList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<PublicAuthProviderList>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// List pending companion and subagent re-auth requests
+  /// Returns cursor-paginated companion and subagent re-auth requests belonging to the authenticated caller in their active tenant account (&#x60;S44&#x60;). 
+  ///
+  /// Parameters:
+  /// * [cursor] 
+  /// * [limit] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ReauthRequestList] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ReauthRequestList>> listReauthRequests({ 
+    String? cursor,
+    int? limit = 50,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/reauth/requests';
+    final _options = Options(
+      method: r'GET',
+      headers: <String, dynamic>{
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[
+          {
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
+          },
+        ],
+        ...?extra,
+      },
+      validateStatus: validateStatus,
+    );
+
+    final _queryParameters = <String, dynamic>{
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
+    };
+
+    final _response = await _dio.request<Object>(
+      _path,
+      options: _options,
+      queryParameters: _queryParameters,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ReauthRequestList? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ReauthRequestList, ReauthRequestList>(rawData, 'ReauthRequestList', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ReauthRequestList>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -301,6 +881,102 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
     }
 
     return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Poll companion or subagent re-auth request
+  /// Polled by the headless companion or subagent worker using its single-use &#x60;poll_secret&#x60;. Returns &#x60;status: pending&#x60; while awaiting owner action, or atomically consumes an &#x60;approved&#x60; request and returns the fresh &#x60;Session&#x60; so parked work resumes without data loss. Invalid secrets return uniform &#x60;401 invalid_credentials&#x60;. 
+  ///
+  /// Parameters:
+  /// * [requestId] - Re-auth request ULID.
+  /// * [reauthRequestPollRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [ReauthRequestPollResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<ReauthRequestPollResponse>> pollReauthRequest({ 
+    required String requestId,
+    required ReauthRequestPollRequest reauthRequestPollRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/reauth/requests/{requestId}/poll'.replaceAll('{' r'requestId' '}', Uri.encodeComponent(requestId.toString()),);
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(reauthRequestPollRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    ReauthRequestPollResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<ReauthRequestPollResponse, ReauthRequestPollResponse>(rawData, 'ReauthRequestPollResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<ReauthRequestPollResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -564,6 +1240,100 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
     }
 
     return Response<Session>(
+      data: _responseData,
+      headers: _response.headers,
+      isRedirect: _response.isRedirect,
+      requestOptions: _response.requestOptions,
+      redirects: _response.redirects,
+      statusCode: _response.statusCode,
+      statusMessage: _response.statusMessage,
+      extra: _response.extra,
+    );
+  }
+
+  /// Start web-login app auth handoff
+  /// Initiates a web-login-first PKCE S256 authentication handoff (&#x60;F30&#x60;) for a desktop, CLI, mobile, or browser extension client. Returns a &#x60;login_url&#x60; that the app opens in the system browser; upon completion, the web landing page delivers a single-use &#x60;exchange_code&#x60; and &#x60;state_key&#x60; via &#x60;POST http://127.0.0.1:&lt;port&gt;/auth/callback&#x60; (or mobile deep link / manual one-time code fallback). Raw tokens never appear in URLs or browser history. 
+  ///
+  /// Parameters:
+  /// * [appAuthHandoffStartRequest] 
+  /// * [idempotencyKey] 
+  /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
+  /// * [headers] - Can be used to add additional headers to the request
+  /// * [extras] - Can be used to add flags to the request
+  /// * [validateStatus] - A [ValidateStatus] callback that can be used to determine request success based on the HTTP status of the response
+  /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
+  /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
+  ///
+  /// Returns a [Future] containing a [Response] with a [AppAuthHandoffStartResponse] as data
+  /// Throws [DioException] if API call or serialization fails
+  Future<Response<AppAuthHandoffStartResponse>> startAppAuthHandoff({ 
+    required AppAuthHandoffStartRequest appAuthHandoffStartRequest,
+    String? idempotencyKey,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? headers,
+    Map<String, dynamic>? extra,
+    ValidateStatus? validateStatus,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
+  }) async {
+    final _path = r'/api/v1/auth/app/handoffs';
+    final _options = Options(
+      method: r'POST',
+      headers: <String, dynamic>{
+        if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        ...?headers,
+      },
+      extra: <String, dynamic>{
+        'secure': <Map<String, String>>[],
+        ...?extra,
+      },
+      contentType: 'application/json',
+      validateStatus: validateStatus,
+    );
+
+    dynamic _bodyData;
+
+    try {
+      _bodyData = jsonEncode(appAuthHandoffStartRequest);
+
+    } catch(error, stackTrace) {
+      throw DioException(
+         requestOptions: _options.compose(
+          _dio.options,
+          _path,
+        ),
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    final _response = await _dio.request<Object>(
+      _path,
+      data: _bodyData,
+      options: _options,
+      cancelToken: cancelToken,
+      onSendProgress: onSendProgress,
+      onReceiveProgress: onReceiveProgress,
+    );
+
+    AppAuthHandoffStartResponse? _responseData;
+
+    try {
+final rawData = _response.data;
+_responseData = rawData == null ? null : deserialize<AppAuthHandoffStartResponse, AppAuthHandoffStartResponse>(rawData, 'AppAuthHandoffStartResponse', growable: true);
+
+    } catch (error, stackTrace) {
+      throw DioException(
+        requestOptions: _response.requestOptions,
+        response: _response,
+        type: DioExceptionType.unknown,
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return Response<AppAuthHandoffStartResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

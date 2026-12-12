@@ -109,8 +109,8 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `model_profile` | `read` | allow | allow | allow | allow | deny | deny | listModelProfiles, getModelProfile, listSelectableModels, testModelProfile |
 | `model_profile` | `write` | allow | allow | allow | deny | deny | deny | createModelProfile, updateModelProfile, deleteModelProfile |
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
-| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan, putPriceListEntry (CR-012) |
-| `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
+| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan, putPriceListEntry (CR-012), putPlatformTokenPolicy (CR-017) |
+| `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans, listPlatformTokenPolicies (CR-017) |
 | `platform_admin` | `admin` | deny | deny | deny | deny | deny | allow | removePlatformAdmin |
 | `platform_admin` | `read` | deny | deny | deny | deny | deny | allow | listPlatformAdmins |
 | `platform_admin` | `write` | deny | deny | deny | deny | deny | allow | createPlatformAdmin, updatePlatformAdmin |
@@ -137,8 +137,8 @@ Device-link invariants (`AUTH-DEVICE-CRED`, `internal/auth/devices`):
 | `run` | `read` | allow | allow | allow | allow | deny | deny | getRun, streamRunEvents, getRunUsage (CR-012) |
 | `run` | `write` | allow | allow | allow | deny | deny | deny | cancelRun |
 | `scim` | `admin` | allow | deny | deny | deny | deny | deny | scimListUsers, scimCreateUser, scimGetUser, scimPatchUser, scimDeleteUser, scimListGroups, scimCreateGroup, scimPatchGroup, scimDeleteGroup |
-| `self` | `read` | allow | allow | allow | allow | allow | deny | getMe, getMyPermissions |
-| `self` | `write` | allow | allow | allow | allow | allow | deny | logout, registerPushToken, deletePushToken |
+| `self` | `read` | allow | allow | allow | allow | allow | deny | getMe, getMyPermissions, getMyProfile, listMyAuthMethods, listMyTokens, listReauthRequests, listNotificationEndpoints (CR-017) |
+| `self` | `write` | allow | allow | allow | allow | allow | deny | logout, registerPushToken, deletePushToken, updateMyProfile, completeAppAuthHandoff, revokeMyToken, approveReauthRequest, markNotificationRead (CR-017) |
 | `sign_in` | `read` | allow | allow | allow | allow | deny | deny | listSignInRequests |
 | `sign_in` | `write` | allow | allow | allow | deny | deny | deny | takeOverSignIn, finishSignIn, cancelSignIn |
 | `skill` | `read` | allow | allow | allow | allow | deny | deny | listSkills, getSkill, listSkillRevisions |
@@ -181,6 +181,11 @@ Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and verified with all
 | `mcpOAuthCallback` | OAuth redirect target; authenticated by single-use state |
 | `getFleetHealth` | status page must work logged out (VER-024) |
 | `openTunnel` | authenticated by the Ed25519 device challenge inside the WebSocket handshake |
+| `listPublicAuthProviders` | login screen discovers enabled SSO and Google providers before any session exists (CR-017) |
+| `startAppAuthHandoff` | app or CLI initiates PKCE web-login loopback handoff before any session exists; rate limited per IP (CR-017) |
+| `exchangeAppAuthHandoff` | app or CLI exchanges single-use handoff code with PKCE S256 verifier before any session exists (CR-017) |
+| `createReauthRequest` | headless companion or subagent requests re-authentication with Ed25519 device or expiring token proof; rate limited (CR-017) |
+| `pollReauthRequest` | headless companion or subagent polls approved reauth request with Ed25519 device or challenge proof in the body (CR-017) |
 
 ## 6. Test tokens and fixtures
 
@@ -239,3 +244,52 @@ Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and enforced on the c
 
 Planned public operation (`security: []`):
 - `getClientVersionPolicy` (`GET /api/v1/client/version-policy`) — `x-public-reason`: clients must inspect minimum supported version and force-update links before authentication or when an outdated client receives `426`.
+
+## 9. CR-017 Web-Login App Auth, Token TTL/Re-Auth, Google/Gmail `ssokit` JIT, Profile & Universal Notifications
+
+### 9.1 Web-login-first app authentication (`127.0.0.1` loopback POST + PKCE + fallback, `CAP-AUTH-WEB-LOOPBACK`)
+
+Desktop, CLI, browser extension, and mobile clients authenticate through the cloud web login flow rather than embedding credentials or third-party auth SDKs:
+- **Start (`POST /api/v1/auth/app/handoffs`, public, IP rate-limited):** Client generates a PKCE `S256` `(code_verifier, code_challenge)`, random `state`, and a 256-bit one-time CSRF/handoff key (`handoff_key`, transmitting only `sha256(handoff_key)` as `handoff_key_hash`), starts an ephemeral `http://127.0.0.1:<port>/auth/callback` listener (desktop/CLI, rejecting non-loopback binds and accepting `Origin` strictly equal to `HUGO_BASE_URL`, never `*`), and receives `{handoff_id, authorize_url, expires_at}` (10-minute TTL).
+- **Web sign-in & landing completion (`POST /api/v1/auth/app/handoffs/{handoffId}/complete`, `self:write`):** User authenticates in the system browser via standard web login (`ssoStart` → `ssoCallback`, supporting enterprise SSO and Google/Gmail `ssokit` OIDC) and lands on `/auth/app-complete`. That page mints a single-use short-lived `exchange_code` (120 s TTL) + manual `XXXX-XXXX` fallback code bound to `(handoff_id, account_id, user_id)` and delivers `{exchange_code, state, handoff_id}` to `POST http://127.0.0.1:<port>/auth/callback` with header `X-Hugo-Handoff-Key` (never placing raw bearer tokens or refresh tokens into URLs, query parameters, URL fragments, or browser history). Immediately displays `"Signed in — you can return to HuGo"` with a copyable one-time manual code fallback if loopback is blocked/unreachable; iOS and Android use registered native deep-link callbacks (`hugo://auth/callback?exchange_code=...&state=...`).
+- **Exchange (`POST /api/v1/auth/app/handoffs/exchange`, public):** Client submits `{handoff_id, exchange_code | manual_code, code_verifier, state}`; server atomically consumes the `auth_handoffs` row, verifies `S256(code_verifier) == code_challenge` and `state` in constant time, and issues an `interactive_app` session (`Session` with `token_class: "interactive_app"` and explicit `expires_at` / `max_expires_at` / `idle_expires_at`).
+
+### 9.2 Manageable token classes, expiry policies & companion/subagent re-auth (`CAP-AUTH-TOKEN-TTL`)
+
+Every issued credential belongs to one canonical `token_class`:
+
+| `token_class` | Default access TTL | Default max lifetime | Default idle expiry | Re-auth mode |
+| --- | --- | --- | --- | --- |
+| `web_session` | `15m` | `30d` | `7d` | interactive web login / rotating refresh |
+| `interactive_app` | `15m` | `30d` | `14d` | web-login loopback / deep-link re-auth |
+| `companion_daemon` | `1h` | `30d` | `7d` | headless `human_handoff` via universal notification |
+| `subagent_worker` | `15m` | `24h` | `1h` | `parent_or_human_handoff` preserving parked work |
+| `api_key` | `90d` | `365d` | `90d` | non-renewable; explicit key rotation |
+
+- **Two-plane bounds:** Platform operators define hard minimum/maximum bounds per `token_class` via `GET/PUT /api/v1/platform/token-policies` (`platform:read|admin`); tenant owners/admins manage account-specific TTL, max lifetime, idle expiry, and re-auth grace windows within those bounds via `GET/PUT /api/v1/token-policies` (`token_policy:read|admin`).
+- **Expiry metadata & self-service revocation:** Issued sessions and `GET /api/v1/me/tokens` (`self:read`) expose `token_class`, `expires_at`, `max_expires_at`, `idle_expires_at`, `reauth_required`, and `reauth_reason`; callers revoke individual active tokens via `DELETE /api/v1/me/tokens/{tokenId}` (`self:write`).
+- **Deterministic companion & subagent re-auth protocol:** When a `companion_daemon` or `subagent_worker` token expires or transitions to `reauth_required: true`, the worker parks active run/subagent state without losing work and calls `POST /api/v1/auth/reauth/requests` (`createReauthRequest`) with device Ed25519 signature or expiring token proof. `hugo-cloud` persists `reauth_requests` (`status: pending`) and notifies the owner's human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web` — never companions) via the universal notification service (`auth.reauth.requested`). The human signs in via web login and approves via `POST /api/v1/auth/reauth/requests/{requestId}/approve` (`self:write`); the headless worker retrieves a fresh scoped token via `POST /api/v1/auth/reauth/requests/{requestId}/poll` (`pollReauthRequest`, uniform `401 invalid_credentials` on any bad proof) and resumes parked work.
+
+### 9.3 Google / Gmail login via `ssokit` OIDC with verified-email JIT provisioning (`CAP-AUTH-GMAIL-JIT`)
+
+- **Strict `ssokit` invariant (Rule `30-sso-ssokit.mdc`):** Google / Gmail sign-in uses ONLY `github.com/ttec-digital-humanify/ssokit` OIDC (`https://accounts.google.com` in production, `hugo-fakes` `/fake/idp/google` preset in local/CI). Never introduce Firebase Auth, Google Sign-In SDK, NextAuth, Clerk, Supabase Auth, or hand-rolled OIDC verification.
+- **Canonical login ID & §4 invariant harmonization:** Verified Google email (canonical lowercased RFC 5322 email with `email_verified: true`) is the account login ID. Enterprise OIDC providers (`jit_provision: false`, default) keep §4 invariant #4 untouched (never provisioning unknown users at login). ONLY an enabled Google provider explicitly configured with `provider_preset: "google"` AND `jit_provision: true` may JIT-provision a brand-new user when no user exists for that verified email:
+  - **Existing verified email:** signs into the existing user/account cleanly (honoring §4 invariants #1, #2, #3, #5: `email_verified: false` never matches; a user bound to a different subject or a non-SSO/different-IdP account is never matched by email and refuses with the single canonical `401 invalid_credentials` body). Missing local profile fields (`display_name`, `avatar_url`, `locale`) may be backfilled from Google claims without overwriting user-edited values.
+  - **No existing account (`jit_provision: true`):** inside one serialized transaction, creates the `users` row (`email`, `display_name` from `name`, validated HTTPS `avatar_url` from `picture`, `locale`, `auth_type = 'sso'`, `idp = 'google'`, `idp_subject = sub`, `email_verified_at`), a personal default `accounts` workspace (`plan_id = 'free'`), `memberships`, `grants` (`role = 'owner'`, `granted_by = 'jit:google'`), synchronized Casbin `g` row via `internal/authz/grants`, and hash-chained `audit_events` row (`sso_jit_provisioned`), then issues a session.
+  - **Uniform refusal:** Unverified emails, disallowed `allowed_domains`, subject mismatches, bind races, or unknown users when `jit_provision: false` ALWAYS return the single uniform `401 invalid_credentials` problem+json body without logging tokens, secrets, or email addresses.
+
+### 9.4 User profile & universal notification authorization (`CAP-USER-PROFILE`, `CAP-NOTIFY-UNIVERSAL`)
+
+- User profile endpoints (`GET /api/v1/me/profile`, `PATCH /api/v1/me/profile`, `GET /api/v1/me/auth-methods`) enforce `self:read` / `self:write`; `email` (canonical login ID) and `idp_subject` are immutable via profile PATCH (`422 validation_failed` with JSON pointer).
+- Universal notification endpoints (`POST /api/v1/notifications/send`, `GET /api/v1/notifications`, `GET /api/v1/notifications/{notificationId}`) enforce `notification:write` / `notification:read` in domain `acct:<account_id>` (`404` on cross-tenant `device_id` or `notificationId`; deterministic `422 companion_target_unsupported` on direct `companion` device targets; automatic companion skipping on account-wide fanout).
+
+### 9.5 CR-017 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `notification` | `read` | allow | allow | allow | allow | allow | deny | listNotifications, getNotification |
+| `notification` | `write` | allow | allow | allow | deny | deny | deny | sendNotification |
+| `token_policy` | `admin` | allow | allow | deny | deny | deny | deny | putTokenPolicy |
+| `token_policy` | `read` | allow | allow | allow | allow | deny | deny | listTokenPolicies |

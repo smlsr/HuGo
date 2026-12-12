@@ -15,6 +15,7 @@ Every external dependency sits behind an interface in `pkg/ports` with an in-mem
 | `BrowserBackend`, `BrowserRouter` (`browser_backend.go`) | Kind, Capabilities, Open, Close, Health; Route, Preview | CAP-BRW-PORTS | `box-chromedp` (BRW-SESSION), `playwright-mcp` / `playwright-persistent-mcp` (CAP-BRW-PLAYWRIGHT), `chrome-devtools-mcp` (CAP-BRW-DEVTOOLS), `browserbase-mcp` / `kernel-mcp` / `custom-mcp-browser` (CAP-BRW-CLOUD-MCP), router (CAP-BRW-ROUTER) | scripted a11y tree, mock Live View, offline-host simulation |
 | `MCPSession` (`mcp.go`) | Tools, Call, Resources, ReadResource, Prompts, Close | CON-PORTS-MCP | stdio, HTTP (MCP-STDIO, MCP-HTTP), gateway | four fixture tools |
 | `Push` (`push.go`) | Send | CON-PORTS-MISC | APNs, FCM, web push (MOB-PUSH) | recorder |
+| `Notifier` (`notify.go`, `CR-017`) | Send, SendToAccount, SendToDevice | CAP-NOTIFY-UNIVERSAL | universal human-endpoint notification service `internal/notify` over `ports.Push`, `PushTokenRepo`, `DeviceRepo`, `ports.Bus` (skipping companions on account fanout, rejecting direct companions with `ErrCompanionTargetUnsupported`) | recorder with companion-exclusion assertions |
 | `Mail`, `InboundMailVerifier` (`mail.go`) | Send; Verify | CON-PORTS-MISC | provider adapter (RTN-WEBHOOK) | recorder |
 | `Billing` (`billing.go`) | CreateCheckout, VerifyWebhook | CON-PORTS-MISC | provider adapter (INFER-CREDITS) | recorder |
 | `InferenceUpstream` (`inference.go`) | Do, CreateVirtualKey, SetBudget | CON-PORTS-MISC | Bifrost (INFER-BIFROST) | fake LLM |

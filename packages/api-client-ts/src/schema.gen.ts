@@ -143,6 +143,179 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List enabled public auth providers
+         * @description Returns the sanitized list of enabled OIDC sign-in providers (including
+         *     configured Google / Gmail `ssokit` OIDC providers with `provider_preset: google`)
+         *     so login screens render provider buttons before a session exists.
+         *     Never returns client secrets, `secret_ref`, or tenant-private settings.
+         */
+        get: operations["listPublicAuthProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/app/handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start web-login app auth handoff
+         * @description Initiates a web-login-first PKCE S256 authentication handoff (`F30`) for a
+         *     desktop, CLI, mobile, or browser extension client. Returns a `login_url`
+         *     that the app opens in the system browser; upon completion, the web landing
+         *     page delivers a single-use `exchange_code` and `state_key` via
+         *     `POST http://127.0.0.1:<port>/auth/callback` (or mobile deep link / manual
+         *     one-time code fallback). Raw tokens never appear in URLs or browser history.
+         */
+        post: operations["startAppAuthHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/app/handoffs/{handoffId}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete web-login app auth handoff
+         * @description Called by the signed-in browser completion page (`/auth/app-complete`) to
+         *     bind a pending app handoff to the caller's active account and mint a
+         *     single-use, 120-second `exchange_code` and `manual_code`. The web page then
+         *     posts `{exchange_code, state_key, handoff_id}` to `callback_url`
+         *     (`http://127.0.0.1:<port>/auth/callback`) or displays the manual fallback code.
+         */
+        post: operations["completeAppAuthHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/app/handoffs/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange app auth handoff code for session
+         * @description Atomically consumes a completed single-use `exchange_code` (or manual
+         *     fallback code) after verifying the PKCE S256 `code_verifier` and
+         *     `state_key`, issuing a class-scoped `Session` respecting the active
+         *     tenant and platform `TokenPolicy`. Any refusal returns the single uniform
+         *     `401 invalid_credentials` response.
+         */
+        post: operations["exchangeAppAuthHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/reauth/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List pending companion and subagent re-auth requests
+         * @description Returns cursor-paginated companion and subagent re-auth requests belonging
+         *     to the authenticated caller in their active tenant account (`S44`).
+         */
+        get: operations["listReauthRequests"];
+        put?: never;
+        /**
+         * Request companion or subagent re-authorization
+         * @description Initiates a deterministic re-auth handoff (`F31`) for a headless
+         *     `companion_daemon` or `subagent_worker` whose token expired or was revoked.
+         *     Parks in-flight work (`parked_run_id`), persists a pending `reauth_requests`
+         *     row, and dispatches an account-wide urgent notification via the universal
+         *     notification service (`F33`) to the owner's human-attended endpoints
+         *     (`ios`, `macos`, `windows`, `android`, `web`), never to companions.
+         */
+        post: operations["createReauthRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/reauth/requests/{requestId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve or deny companion/subagent re-auth request
+         * @description Approves or denies a pending companion or subagent re-auth request from a
+         *     signed-in human endpoint (`ios`, `macos`, `windows`, `android`, `web`).
+         *     Approval binds a fresh class-scoped credential respecting `TokenPolicy` for
+         *     single-use retrieval by the parked companion or subagent.
+         */
+        post: operations["approveReauthRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/reauth/requests/{requestId}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Poll companion or subagent re-auth request
+         * @description Polled by the headless companion or subagent worker using its single-use
+         *     `poll_secret`. Returns `status: pending` while awaiting owner action, or
+         *     atomically consumes an `approved` request and returns the fresh `Session`
+         *     so parked work resumes without data loss. Invalid secrets return uniform
+         *     `401 invalid_credentials`.
+         */
+        post: operations["pollReauthRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -191,6 +364,190 @@ export interface paths {
          */
         get: operations["getMyPermissions"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get my profile
+         * @description Returns the authenticated user's profile (`display_name`, read-only canonical
+         *     login `email`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, and
+         *     `notification_preferences`) for the Profile page (`S44`).
+         */
+        get: operations["getMyProfile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update my profile
+         * @description Partially updates mutable user profile fields (`display_name`, `avatar_url`,
+         *     `locale`, `timezone`, `bio`, `job_title`, `notification_preferences`).
+         *     The canonical login `email` is read-only and controlled by verified IdP claims;
+         *     attempting to modify `email` returns `422 validation_failed`.
+         */
+        patch: operations["updateMyProfile"];
+        trace?: never;
+    };
+    "/api/v1/me/auth-methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List my linked auth methods
+         * @description Returns the authenticated caller's linked OIDC/SSO login identities (such
+         *     as Google / Gmail or corporate SSO) bound to their user record. Never
+         *     returns tokens, hashes, or secrets.
+         */
+        get: operations["listMyAuthMethods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List my active sessions and tokens
+         * @description Returns the authenticated user's active sessions and class-scoped tokens
+         *     (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`,
+         *     `api_key`) with expiry timestamps, `reauth_required` flags, and device metadata.
+         *     Raw token secrets are never returned.
+         */
+        get: operations["listMyTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of my sessions or tokens
+         * @description Idempotently revokes a session or class-scoped token belonging to the
+         *     authenticated caller in their active tenant account. Attempting to revoke
+         *     another user's or another tenant's token returns `404 not_found`.
+         */
+        delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/token-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tenant token TTL policies
+         * @description Returns the effective token lifetime policies for all 5 token classes
+         *     (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`,
+         *     `api_key`) in the caller's active tenant account, including inherited
+         *     platform min/max bounds (`F31`, `S45`).
+         */
+        get: operations["listTokenPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/token-policies/{tokenClass}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update tenant token TTL policy for a token class
+         * @description Upserts the tenant's manageable TTL, max-lifetime, idle-expiry, and
+         *     re-auth lead-time settings for one `TokenClass`. Values outside platform
+         *     min/max bounds are rejected with `422 validation_failed`.
+         */
+        put: operations["putTokenPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/token-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List platform token TTL defaults and hard bounds
+         * @description Returns platform-wide default lifetimes and hard min/max bounds for all 5
+         *     token classes. Enforced by `x-authz: {obj: platform, act: read}`.
+         */
+        get: operations["listPlatformTokenPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/token-policies/{tokenClass}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update platform token TTL defaults and hard bounds
+         * @description Updates platform-wide default lifetimes and hard min/max bounds for one
+         *     `TokenClass`. Enforced by `x-authz: {obj: platform, act: admin}` and writes
+         *     an immutable platform audit row.
+         */
+        put: operations["putPlatformTokenPolicy"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3014,6 +3371,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send universal notification (account-wide or device-specific)
+         * @description Dispatches a structured rich notification (`title`, `body`, optional
+         *     `icon_url`, `image_url`, `action_url`, `metadata`, `priority`, `category`)
+         *     through the universal notification service (`F33`, `ports.Notifier`) to
+         *     human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web`).
+         *
+         *     - When `scope: account`, fans out to all eligible human endpoints for the
+         *       target account/user and **explicitly skips headless `companion` devices**
+         *       (recording `skipped_companion_count`).
+         *     - When `scope: device`, verifies `device_id` belongs to the caller's active
+         *       tenant account (other tenant returns `404 not_found`). Targeting a
+         *       `companion` device directly is rejected with deterministic HTTP
+         *       `422 companion_target_unsupported` because no human is present on companions.
+         */
+        post: operations["sendNotification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notifications for caller in active account
+         * @description Returns cursor-paginated notifications visible to the authenticated caller
+         *     in their active tenant account, including delivery summaries per human
+         *     endpoint kind.
+         */
+        get: operations["listNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notification-eligible human endpoints
+         * @description Returns the authenticated caller's registered endpoints annotated with
+         *     `endpoint_kind` (`ios`, `macos`, `windows`, `android`, `web`, `companion`)
+         *     and `eligible_for_notifications` (`false` for `companion` endpoints).
+         */
+        get: operations["listNotificationEndpoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{notificationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get notification and per-endpoint delivery status
+         * @description Returns one notification record and its per-endpoint delivery statuses.
+         *     Addressing a notification belonging to another tenant account returns
+         *     `404 not_found`.
+         */
+        get: operations["getNotification"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{notificationId}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark notification read
+         * @description Idempotently marks a notification as read for the authenticated caller.
+         *     Addressing a notification belonging to another tenant returns `404 not_found`.
+         */
+        post: operations["markNotificationRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/healthz": {
         parameters: {
             query?: never;
@@ -3643,6 +4118,23 @@ export interface components {
             email?: string;
             /** @description Optional human-readable display name. */
             display_name?: string;
+            token_class?: components["schemas"]["TokenClass"];
+            /**
+             * Format: date-time
+             * @description Absolute ceiling timestamp after which refresh rotation stops and re-authorization is required.
+             */
+            max_expires_at?: string;
+            /**
+             * Format: date-time
+             * @description Sliding inactivity expiration timestamp.
+             */
+            idle_expires_at?: string;
+            /** @description True when the caller must trigger owner re-authorization (F31) before continuing privileged operations. */
+            reauth_required?: boolean;
+            /** @description True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32). */
+            provisioned?: boolean;
+            /** @description Optional bound device ULID for app, CLI, companion, or subagent sessions. */
+            device_id?: string;
         } & {
             [key: string]: unknown;
         };
@@ -3699,6 +4191,13 @@ export interface components {
             redirect_uris?: unknown;
             /** @description Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account). */
             enabled?: boolean;
+            provider_preset?: components["schemas"]["OidcProviderPreset"];
+            /** @description When true (explicitly opt-in, e.g. Google / Gmail), verified-email logins with no existing user JIT-provision a user and personal default workspace. */
+            jit_provision?: boolean;
+            /** @description Default plan slug assigned to JIT-provisioned personal accounts (defaults to `free`). */
+            jit_default_plan_id?: string;
+            /** @description Optional allowlist of verified email domains eligible for sign-in or JIT provisioning. */
+            allowed_email_domains?: string[];
         };
         /** @description Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned). */
         OidcProviderList: {
@@ -3720,6 +4219,13 @@ export interface components {
             secret_ref?: string;
             /** @description Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account). */
             enabled?: boolean;
+            provider_preset?: components["schemas"]["OidcProviderPreset"];
+            /** @description Explicitly opt in to verified-email JIT account creation (default false). */
+            jit_provision?: boolean;
+            /** @description Default plan slug assigned to JIT-provisioned accounts (defaults to `free`). */
+            jit_default_plan_id?: string;
+            /** @description Optional allowlist of verified email domains. */
+            allowed_email_domains?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -3737,6 +4243,13 @@ export interface components {
             secret_ref?: string;
             /** @description Whether the provider is enabled for sign-in. */
             enabled?: boolean;
+            provider_preset?: components["schemas"]["OidcProviderPreset"];
+            /** @description Explicitly opt in to verified-email JIT account creation. */
+            jit_provision?: boolean;
+            /** @description Default plan slug assigned to JIT-provisioned accounts. */
+            jit_default_plan_id?: string;
+            /** @description Optional allowlist of verified email domains. */
+            allowed_email_domains?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -3935,6 +4448,15 @@ export interface components {
              * @description Link completion timestamp (UTC RFC 3339).
              */
             created_at?: string;
+            endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
+            token_class?: components["schemas"]["TokenClass"];
+            /**
+             * Format: date-time
+             * @description Current device credential expiry timestamp (UTC RFC 3339).
+             */
+            expires_at?: string;
+            /** @description True when the device credential requires owner re-authorization (F31). */
+            reauth_required?: boolean;
         };
         /** @description Pending device link handle returned by `POST /api/v1/devices/link/start`. */
         DeviceLinkStartResponse: {
@@ -5267,6 +5789,15 @@ export interface components {
              * @description UTC timestamp when the push token was registered.
              */
             created_at: string;
+            endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
+            /** @description Optional bound device ULID. */
+            device_id?: string;
+            /** @description Optional human-readable device label. */
+            device_name?: string;
+            /** @description Whether this endpoint accepts universal notifications (`false` for `companion` endpoints). */
+            notifications_enabled?: boolean;
+            /** @description Last reported 5-part client build version. */
+            app_version?: string;
         };
         /** @description Request payload for `POST /api/v1/push/tokens` registering a device push notification token for the authenticated caller. */
         RegisterPushTokenRequest: {
@@ -5276,6 +5807,11 @@ export interface components {
             token?: string;
             /** @description Optional paired bot device ULID to notify via the durable command log (`push.token.register`). */
             device_id?: string;
+            endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
+            /** @description Optional human-readable endpoint label (e.g. `Shawn iPhone`, `Shawn MacBook Pro`). */
+            device_name?: string;
+            /** @description Optional 5-part client build version reported at registration time. */
+            app_version?: string;
         } & {
             [key: string]: unknown;
         };
@@ -5534,6 +6070,472 @@ export interface components {
             fingerprint?: string;
             /** Format: date-time */
             rotated_at?: string;
+        };
+        /**
+         * @description Manageable credential class governing access TTL, max lifetime, idle expiry, and re-authorization behavior (CR-017, F31).
+         * @enum {string}
+         */
+        TokenClass: "web_session" | "interactive_app" | "companion_daemon" | "subagent_worker" | "api_key";
+        /**
+         * @description Native or CLI client surface initiating a web-login app auth handoff (CR-017, F30).
+         * @enum {string}
+         */
+        AppAuthClientKind: "desktop" | "mobile_ios" | "mobile_android" | "cli" | "extension";
+        /**
+         * @description Mechanism used by the web completion page to deliver a single-use exchange code to the client (CR-017, F30).
+         * @enum {string}
+         */
+        AppAuthCallbackMode: "loopback_post" | "deep_link" | "manual_code";
+        /**
+         * @description Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
+         * @enum {string}
+         */
+        OidcProviderPreset: "generic" | "google" | "okta" | "entra" | "fake";
+        /**
+         * @description Lifecycle status of a headless companion or subagent re-authorization request (CR-017, F31).
+         * @enum {string}
+         */
+        ReauthStatus: "pending" | "approved" | "denied" | "expired" | "consumed";
+        /**
+         * @description Human owner decision on a pending companion or subagent re-authorization request.
+         * @enum {string}
+         */
+        ReauthDecision: "approve" | "deny";
+        /**
+         * @description Delivery scope for a universal notification (CR-017, F33).
+         * @enum {string}
+         */
+        NotificationScope: "account" | "device";
+        /**
+         * @description Target endpoint OS or role classification. Human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web`) receive notifications; `companion` endpoints never do (CR-017, F33).
+         * @enum {string}
+         */
+        NotificationEndpointKind: "ios" | "macos" | "windows" | "android" | "web" | "companion";
+        /**
+         * @description Universal notification urgency tier.
+         * @enum {string}
+         */
+        NotificationPriority: "low" | "normal" | "high" | "urgent";
+        /**
+         * @description Per-endpoint delivery outcome for a universal notification.
+         * @enum {string}
+         */
+        NotificationDeliveryStatus: "queued" | "delivered" | "failed" | "skipped_companion" | "read";
+        /** @description Sanitized public login provider metadata returned before authentication (never includes secrets or secret_ref). */
+        PublicAuthProvider: {
+            /** @description Configured provider slug (e.g. `google`, `fake`, `okta`). */
+            idp: string;
+            /** @description Button label shown on the login screen. */
+            display_name: string;
+            provider_preset: components["schemas"]["OidcProviderPreset"];
+            /** @description Whether verified-email sign-in creates a personal account when none exists. */
+            jit_provision: boolean;
+            /** @description Relative browser start path (e.g. `/api/v1/auth/sso/start?idp=google`). */
+            start_url: string;
+        };
+        /** @description Enabled public authentication providers for the login page. */
+        PublicAuthProviderList: {
+            items: components["schemas"]["PublicAuthProvider"][];
+        };
+        /** @description Request payload from a desktop, CLI, mobile, or extension client starting a web-login PKCE handoff (F30). */
+        AppAuthHandoffStartRequest: {
+            client_kind: components["schemas"]["AppAuthClientKind"];
+            callback_mode: components["schemas"]["AppAuthCallbackMode"];
+            /** @description Strictly validated loopback callback URL (`http://127.0.0.1:<port>/auth/callback` or `http://[::1]:<port>/auth/callback`) or mobile deep link (`hugo://auth/callback`). */
+            callback_url?: string;
+            /** @description Base64url PKCE S256 code challenge generated by the client. */
+            code_challenge: string;
+            /**
+             * @description PKCE challenge method (only `S256` is accepted).
+             * @enum {string}
+             */
+            code_challenge_method: "S256";
+            /** @description One-time CSRF/handoff nonce verified on the loopback callback and exchange step. */
+            state_key: string;
+            token_class?: components["schemas"]["TokenClass"];
+            /** @description Human-readable client device name displayed in Profile sessions and endpoints. */
+            device_name?: string;
+            endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
+            /** @description Stamped 5-part client build version. */
+            app_version?: string;
+        };
+        /** @description Pending web-login app auth handoff returned to the calling client. */
+        AppAuthHandoffStartResponse: {
+            /** @description Canonical handoff ULID. */
+            handoff_id: string;
+            /**
+             * Format: uri
+             * @description Cloud web login URL the client opens in the system browser.
+             */
+            login_url: string;
+            callback_mode: components["schemas"]["AppAuthCallbackMode"];
+            /**
+             * Format: int64
+             * @description Handoff lifetime in seconds (`600`).
+             */
+            expires_in: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 expiration timestamp of the pending handoff.
+             */
+            expires_at: string;
+        };
+        /** @description Optional completion parameters sent by the signed-in browser completion page (`/auth/app-complete`). */
+        AppAuthHandoffCompleteRequest: {
+            /** @description Optional explicit tenant account ULID when completing for a chosen workspace. */
+            account_id?: string;
+        };
+        /** @description Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback or shown as a manual fallback code. Never contains raw bearer access or refresh tokens. */
+        AppAuthHandoffCompleteResponse: {
+            handoff_id: string;
+            callback_mode: components["schemas"]["AppAuthCallbackMode"];
+            /** @description Validated client loopback POST or deep-link callback URL. */
+            callback_url?: string;
+            /** @description Single-use opaque exchange code (120s TTL) delivered to the client for PKCE exchange. */
+            exchange_code: string;
+            /** @description Human-copyable single-use fallback code when loopback POST is blocked. */
+            manual_code: string;
+            /** @description Client-supplied CSRF/handoff key echoed back for local validation. */
+            state_key: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Client payload exchanging a single-use handoff code plus PKCE S256 verifier for a class-scoped Session. */
+        AppAuthHandoffExchangeRequest: {
+            handoff_id: string;
+            /** @description Single-use `exchange_code` from loopback POST/deep-link or `manual_code` from fallback UI. */
+            exchange_code: string;
+            /** @description Original PKCE S256 verifier matching the handoff's stored `code_challenge`. */
+            code_verifier: string;
+            /** @description Original client-generated `state_key` matching the handoff. */
+            state_key: string;
+        };
+        /** @description Effective tenant token lifetime policy for one `TokenClass`, including platform min/max bounds (F31). */
+        TokenPolicy: {
+            token_class: components["schemas"]["TokenClass"];
+            /** Format: int64 */
+            access_ttl_seconds: number;
+            /** Format: int64 */
+            max_lifetime_seconds: number;
+            /** Format: int64 */
+            idle_expiry_seconds: number;
+            /** Format: int64 */
+            reauth_notify_before_seconds: number;
+            /** Format: int64 */
+            platform_min_access_ttl_seconds?: number;
+            /** Format: int64 */
+            platform_max_lifetime_seconds?: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Effective token lifetime policies for all 5 token classes in a tenant account. */
+        TokenPolicyList: {
+            items: components["schemas"]["TokenPolicy"][];
+        };
+        /** @description Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time for one `TokenClass`. */
+        TokenPolicyPutRequest: {
+            /** Format: int64 */
+            access_ttl_seconds: number;
+            /** Format: int64 */
+            max_lifetime_seconds: number;
+            /** Format: int64 */
+            idle_expiry_seconds: number;
+            /** Format: int64 */
+            reauth_notify_before_seconds?: number;
+        };
+        /** @description Platform-wide default token lifetimes and hard min/max bounds for one `TokenClass`. */
+        PlatformTokenPolicy: {
+            token_class: components["schemas"]["TokenClass"];
+            /** Format: int64 */
+            default_access_ttl_seconds: number;
+            /** Format: int64 */
+            default_max_lifetime_seconds: number;
+            /** Format: int64 */
+            default_idle_expiry_seconds: number;
+            /** Format: int64 */
+            min_access_ttl_seconds: number;
+            /** Format: int64 */
+            max_access_ttl_seconds: number;
+            /** Format: int64 */
+            max_lifetime_ceiling_seconds: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Platform token policy defaults and hard bounds for all 5 token classes. */
+        PlatformTokenPolicyList: {
+            items: components["schemas"]["PlatformTokenPolicy"][];
+        };
+        /** @description Platform admin payload updating default lifetimes and hard bounds for one `TokenClass`. */
+        PlatformTokenPolicyPutRequest: {
+            /** Format: int64 */
+            default_access_ttl_seconds: number;
+            /** Format: int64 */
+            default_max_lifetime_seconds: number;
+            /** Format: int64 */
+            default_idle_expiry_seconds: number;
+            /** Format: int64 */
+            min_access_ttl_seconds: number;
+            /** Format: int64 */
+            max_access_ttl_seconds: number;
+            /** Format: int64 */
+            max_lifetime_ceiling_seconds: number;
+        };
+        /** @description Headless companion or subagent payload requesting owner re-authorization when a credential expires or is revoked (F31). */
+        ReauthRequestCreateRequest: {
+            token_class: components["schemas"]["TokenClass"];
+            /** @description Linked companion device ULID (required for `companion_daemon`). */
+            device_id?: string;
+            /** @description Prior expired or expiring session ULID (optional). */
+            session_id?: string;
+            /** @description Optional parked run or subagent task ULID to resume automatically after approval. */
+            parked_run_id?: string;
+            /** @description Machine-readable re-auth trigger (e.g. `token_expired`, `max_lifetime_reached`, `revoked`). */
+            reason: string;
+            /** @description Ed25519 signature or expired token handle proving companion/subagent continuity. */
+            proof?: string;
+        };
+        /** @description Pending companion or subagent re-auth request handle returned with a single-use `poll_secret`. */
+        ReauthRequestCreateResponse: {
+            request_id: string;
+            status: components["schemas"]["ReauthStatus"];
+            token_class: components["schemas"]["TokenClass"];
+            /** @description Secret handle returned once for polling `/api/v1/auth/reauth/requests/{requestId}/poll`. */
+            poll_secret: string;
+            /**
+             * Format: uri
+             * @description Web Profile deep link where the owner can approve or deny the re-auth request.
+             */
+            approve_url: string;
+            /** Format: int64 */
+            interval_seconds: number;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Projection of a companion or subagent re-auth request visible to the owner (`poll_secret_hash` never returned). */
+        ReauthRequest: {
+            id: string;
+            token_class: components["schemas"]["TokenClass"];
+            device_id?: string;
+            device_name?: string;
+            parked_run_id?: string;
+            status: components["schemas"]["ReauthStatus"];
+            reason: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            approved_at?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Paginated list of re-auth requests for the caller. */
+        ReauthRequestList: {
+            items: components["schemas"]["ReauthRequest"][];
+            next_cursor?: string;
+        };
+        /** @description Owner decision payload approving or denying a companion or subagent re-auth request. */
+        ReauthRequestApproveRequest: {
+            decision: components["schemas"]["ReauthDecision"];
+            reason?: string;
+        };
+        /** @description Result of approving or denying a companion or subagent re-auth request. */
+        ReauthRequestApproveResponse: {
+            id: string;
+            status: components["schemas"]["ReauthStatus"];
+            token_class: components["schemas"]["TokenClass"];
+            /** Format: date-time */
+            approved_at?: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Companion or subagent poll payload carrying its single-use `poll_secret`. */
+        ReauthRequestPollRequest: {
+            poll_secret: string;
+        };
+        /** @description Poll result returning `pending`/`denied`/`expired` or an approved `session` issued once on consumption. */
+        ReauthRequestPollResponse: {
+            request_id: string;
+            status: components["schemas"]["ReauthStatus"];
+            /** Format: int64 */
+            interval_seconds?: number;
+            /** Format: date-time */
+            expires_at: string;
+            session?: components["schemas"]["Session"];
+        };
+        /** @description Per-user notification delivery preferences stored on the user profile (`S44`). */
+        NotificationPreferences: {
+            reauth_alerts?: boolean;
+            approval_alerts?: boolean;
+            system_alerts?: boolean;
+            /** @description Optional HH:MM local quiet-hours start. */
+            quiet_hours_start?: string;
+            /** @description Optional HH:MM local quiet-hours end. */
+            quiet_hours_end?: string;
+        };
+        /** @description Authenticated user profile projection (`S44`); `email` is the canonical verified login identifier and is read-only. */
+        UserProfile: {
+            user_id: string;
+            /**
+             * Format: email
+             * @description Canonical verified account login e-mail (immutable via profile PATCH).
+             */
+            readonly email: string;
+            display_name?: string;
+            /** Format: uri */
+            avatar_url?: string;
+            locale?: string;
+            timezone?: string;
+            bio?: string;
+            job_title?: string;
+            notification_preferences?: components["schemas"]["NotificationPreferences"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Partial update payload for `PATCH /api/v1/me/profile` (`email` cannot be modified). */
+        UserProfileUpdateRequest: {
+            display_name?: string;
+            avatar_url?: string;
+            locale?: string;
+            timezone?: string;
+            bio?: string;
+            job_title?: string;
+            notification_preferences?: components["schemas"]["NotificationPreferences"];
+        };
+        /** @description Sanitized linked OIDC/SSO identity bound to the user account (`S44`). */
+        LinkedAuthMethod: {
+            id: string;
+            idp: string;
+            provider_preset: components["schemas"]["OidcProviderPreset"];
+            /** Format: email */
+            email: string;
+            verified: boolean;
+            /** Format: date-time */
+            linked_at: string;
+            /** Format: date-time */
+            last_used_at?: string;
+        };
+        /** @description List of OIDC/SSO auth methods linked to the authenticated user. */
+        LinkedAuthMethodList: {
+            items: components["schemas"]["LinkedAuthMethod"][];
+        };
+        /** @description Projection of an active user session or class-scoped token (`S44`; raw secrets and hashes never returned). */
+        UserTokenSummary: {
+            id: string;
+            token_class: components["schemas"]["TokenClass"];
+            label: string;
+            device_id?: string;
+            endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
+            current: boolean;
+            reauth_required: boolean;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            max_expires_at?: string;
+            /** Format: date-time */
+            idle_expires_at?: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Paginated list of active sessions and class-scoped tokens for the authenticated user. */
+        UserTokenList: {
+            items: components["schemas"]["UserTokenSummary"][];
+            next_cursor?: string;
+        };
+        /** @description Universal notification send request supporting account-wide fanout (skipping companions) and device-specific targeting (rejecting companions with 422 companion_target_unsupported) (F33). */
+        SendNotificationRequest: {
+            scope: components["schemas"]["NotificationScope"];
+            /** @description Optional target user ULID within the caller active account (for `scope: account`; defaults to all account members or caller depending on role). */
+            user_id?: string;
+            /** @description Required when `scope: device`; must identify a human-attended endpoint (`ios`, `macos`, `windows`, `android`, `web`), never `companion`. */
+            device_id?: string;
+            title: string;
+            body: string;
+            /**
+             * Format: uri
+             * @description Optional HTTPS icon URL rendered with the notification.
+             */
+            icon_url?: string;
+            /**
+             * Format: uri
+             * @description Optional HTTPS rich preview image URL rendered in mobile/desktop/web notifications.
+             */
+            image_url?: string;
+            /**
+             * Format: uri
+             * @description Optional deep-link or HTTPS URL opened when the user taps the notification.
+             */
+            action_url?: string;
+            priority?: components["schemas"]["NotificationPriority"];
+            /** @description Optional notification grouping tag (e.g. `reauth`, `approval`, `system`, `bot_alert`). */
+            category?: string;
+            /** @description Optional arbitrary non-secret key-value metadata passed through to recipient clients. */
+            metadata?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Per-endpoint delivery receipt for a universal notification. */
+        NotificationDelivery: {
+            id: string;
+            device_id?: string;
+            push_token_id?: string;
+            endpoint_kind: components["schemas"]["NotificationEndpointKind"];
+            status: components["schemas"]["NotificationDeliveryStatus"];
+            error_code?: string;
+            /** Format: date-time */
+            delivered_at?: string;
+            /** Format: date-time */
+            read_at?: string;
+        };
+        /** @description Universal notification record persisted in `notifications` with fanout summary and optional per-endpoint receipts (F33). */
+        NotificationMessage: {
+            id: string;
+            scope: components["schemas"]["NotificationScope"];
+            user_id?: string;
+            device_id?: string;
+            title: string;
+            body: string;
+            icon_url?: string;
+            image_url?: string;
+            action_url?: string;
+            priority: components["schemas"]["NotificationPriority"];
+            category?: string;
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            delivered_count: number;
+            /**
+             * Format: int64
+             * @description Number of headless `companion` devices intentionally skipped during account-wide fanout.
+             */
+            skipped_companion_count: number;
+            deliveries?: components["schemas"]["NotificationDelivery"][];
+            /** Format: date-time */
+            read_at?: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Paginated list of universal notifications visible to the caller. */
+        NotificationMessageList: {
+            items: components["schemas"]["NotificationMessage"][];
+            next_cursor?: string;
+        };
+        /** @description Registered device or push endpoint with human-endpoint notification eligibility (`companion` endpoints always report `eligible_for_notifications: false`). */
+        NotificationEndpoint: {
+            device_id?: string;
+            push_token_id?: string;
+            device_name?: string;
+            endpoint_kind: components["schemas"]["NotificationEndpointKind"];
+            eligible_for_notifications: boolean;
+            push_registered: boolean;
+            app_version?: string;
+            /** Format: date-time */
+            last_seen_at?: string;
+        };
+        /** @description Registered endpoints and notification eligibility for the authenticated caller. */
+        NotificationEndpointList: {
+            items: components["schemas"]["NotificationEndpoint"][];
         };
     };
     responses: {
@@ -6042,6 +7044,300 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    listPublicAuthProviders: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Optional tenant account slug to scope workspace-configured SSO providers.
+                 * @example acme
+                 */
+                account_slug?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled sign-in providers for the login screen. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicAuthProviderList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    startAppAuthHandoff: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppAuthHandoffStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Web-login handoff created. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppAuthHandoffStartResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    completeAppAuthHandoff: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Pending app auth handoff ULID.
+                 * @example 01J00000000000000000000401
+                 */
+                handoffId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AppAuthHandoffCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Single-use exchange payload minted for loopback POST or manual fallback. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppAuthHandoffCompleteResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    exchangeAppAuthHandoff: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppAuthHandoffExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Handoff consumed; returns class-scoped Session. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listReauthRequests: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Re-auth requests for the caller. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReauthRequestList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createReauthRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReauthRequestCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Re-auth request created and human endpoints notified. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReauthRequestCreateResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    approveReauthRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Re-auth request ULID.
+                 * @example 01J00000000000000000000701
+                 */
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReauthRequestApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description Re-auth request updated. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReauthRequestApproveResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    pollReauthRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Re-auth request ULID.
+                 * @example 01J00000000000000000000701
+                 */
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReauthRequestPollRequest"];
+            };
+        };
+        responses: {
+            /** @description Re-auth poll state or fresh session credential. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReauthRequestPollResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            410: components["responses"]["Gone"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getMe: {
         parameters: {
             query?: never;
@@ -6106,6 +7402,300 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getMyProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authenticated caller profile. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateMyProfile: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserProfileUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated user profile. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProfile"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyAuthMethods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Linked login identities for the authenticated user. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkedAuthMethodList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMyTokens: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active sessions and tokens for the authenticated user. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserTokenList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokeMyToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Session or token record ULID to revoke.
+                 * @example 01J00000000000000000000099
+                 */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token or session revoked. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listTokenPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective tenant token TTL policies for all classes. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPolicyList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putTokenPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Token class to configure.
+                 * @example companion_daemon
+                 */
+                tokenClass: components["schemas"]["TokenClass"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenPolicyPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated tenant token TTL policy. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformTokenPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Platform token TTL policies and hard bounds. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformTokenPolicyList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformTokenPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Token class to configure at platform scope.
+                 * @example subagent_worker
+                 */
+                tokenClass: components["schemas"]["TokenClass"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformTokenPolicyPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated platform token TTL policy. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformTokenPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -13939,6 +15529,178 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    sendNotification: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendNotificationRequest"];
+            };
+        };
+        responses: {
+            /** @description Notification persisted and fanned out to eligible human endpoints. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listNotifications: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /**
+                 * @description When true, returns only unread notifications for the caller.
+                 * @example true
+                 */
+                unread_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated notification inbox. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationMessageList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listNotificationEndpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered endpoints and notification eligibility. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationEndpointList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getNotification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Notification ULID.
+                 * @example 01J00000000000000000000501
+                 */
+                notificationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification detail with per-endpoint delivery receipts. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    markNotificationRead: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Notification ULID.
+                 * @example 01J00000000000000000000501
+                 */
+                notificationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification marked as read. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];

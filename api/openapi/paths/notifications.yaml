@@ -1,0 +1,386 @@
+/api/v1/notifications/send:
+  post:
+    operationId: sendNotification
+    tags:
+    - notifications
+    summary: Send universal notification (account-wide or device-specific)
+    description: |
+      Dispatches a structured rich notification (`title`, `body`, optional
+      `icon_url`, `image_url`, `action_url`, `metadata`, `priority`, `category`)
+      through the universal notification service (`F33`, `ports.Notifier`) to
+      human-attended endpoints (`ios`, `macos`, `windows`, `android`, `web`).
+
+      - When `scope: account`, fans out to all eligible human endpoints for the
+        target account/user and **explicitly skips headless `companion` devices**
+        (recording `skipped_companion_count`).
+      - When `scope: device`, verifies `device_id` belongs to the caller's active
+        tenant account (other tenant returns `404 not_found`). Targeting a
+        `companion` device directly is rejected with deterministic HTTP
+        `422 companion_target_unsupported` because no human is present on companions.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-NOTIFY-UNIVERSAL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: notification
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SendNotificationRequest'
+          examples:
+            accountWideAlert:
+              summary: Account-wide rich notification to all human endpoints
+              value:
+                scope: account
+                user_id: 01J00000000000000000000001
+                title: Companion re-authorization required
+                body: Atlas Companion Box token expired while running a task. Tap to approve re-auth.
+                icon_url: https://hugo.localtest.me/assets/icons/reauth.png
+                image_url: https://hugo.localtest.me/assets/cards/atlas.png
+                action_url: https://hugo.localtest.me/settings/profile?reauth=01J00000000000000000000701
+                priority: urgent
+                category: reauth
+                metadata:
+                  reauth_request_id: 01J00000000000000000000701
+                  device_name: Atlas Companion Box
+            deviceSpecificAlert:
+              summary: Device-specific notification to an iOS or macOS endpoint
+              value:
+                scope: device
+                device_id: 01J00000000000000000000101
+                title: Approval needed on Mac Studio
+                body: Atlas wants to send an external e-mail.
+                priority: high
+                category: approval
+                metadata:
+                  approval_id: appr-seed-1
+    responses:
+      '201':
+        description: Notification persisted and fanned out to eligible human endpoints.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/NotificationMessage'
+            examples:
+              dispatchedAccountWide:
+                summary: Persisted account-wide notification skipping companion devices
+                value:
+                  id: 01J00000000000000000000501
+                  scope: account
+                  user_id: 01J00000000000000000000001
+                  title: Companion re-authorization required
+                  body: Atlas Companion Box token expired while running a task. Tap to approve re-auth.
+                  icon_url: https://hugo.localtest.me/assets/icons/reauth.png
+                  image_url: https://hugo.localtest.me/assets/cards/atlas.png
+                  action_url: https://hugo.localtest.me/settings/profile?reauth=01J00000000000000000000701
+                  priority: urgent
+                  category: reauth
+                  metadata:
+                    reauth_request_id: 01J00000000000000000000701
+                  delivered_count: 4
+                  skipped_companion_count: 1
+                  created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/notifications:
+  get:
+    operationId: listNotifications
+    tags:
+    - notifications
+    summary: List notifications for caller in active account
+    description: |
+      Returns cursor-paginated notifications visible to the authenticated caller
+      in their active tenant account, including delivery summaries per human
+      endpoint kind.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-NOTIFY-UNIVERSAL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: notification
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: unread_only
+      in: query
+      required: false
+      description: When true, returns only unread notifications for the caller.
+      schema:
+        type: boolean
+      example: true
+    responses:
+      '200':
+        description: Paginated notification inbox.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/NotificationMessageList'
+            examples:
+              inboxPage:
+                summary: Recent notifications for Acme owner
+                value:
+                  items:
+                  - id: 01J00000000000000000000501
+                    scope: account
+                    user_id: 01J00000000000000000000001
+                    title: Companion re-authorization required
+                    body: Atlas Companion Box token expired while running a task.
+                    priority: urgent
+                    category: reauth
+                    delivered_count: 4
+                    skipped_companion_count: 1
+                    created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/notifications/endpoints:
+  get:
+    operationId: listNotificationEndpoints
+    tags:
+    - notifications
+    summary: List notification-eligible human endpoints
+    description: |
+      Returns the authenticated caller's registered endpoints annotated with
+      `endpoint_kind` (`ios`, `macos`, `windows`, `android`, `web`, `companion`)
+      and `eligible_for_notifications` (`false` for `companion` endpoints).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-NOTIFY-UNIVERSAL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: notification
+      act: read
+    responses:
+      '200':
+        description: Registered endpoints and notification eligibility.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/NotificationEndpointList'
+            examples:
+              mixedEndpoints:
+                summary: Human endpoints eligible and companion endpoint excluded
+                value:
+                  items:
+                  - device_id: 01J00000000000000000000101
+                    device_name: Shawn MacBook Pro
+                    endpoint_kind: macos
+                    eligible_for_notifications: true
+                    push_registered: true
+                  - device_id: 01J00000000000000000000102
+                    device_name: Shawn iPhone
+                    endpoint_kind: ios
+                    eligible_for_notifications: true
+                    push_registered: true
+                  - device_id: 01J00000000000000000000105
+                    device_name: Atlas Companion Box
+                    endpoint_kind: companion
+                    eligible_for_notifications: false
+                    push_registered: false
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/notifications/{notificationId}:
+  get:
+    operationId: getNotification
+    tags:
+    - notifications
+    summary: Get notification and per-endpoint delivery status
+    description: |
+      Returns one notification record and its per-endpoint delivery statuses.
+      Addressing a notification belonging to another tenant account returns
+      `404 not_found`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-NOTIFY-UNIVERSAL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: notification
+      act: read
+    parameters:
+    - name: notificationId
+      in: path
+      required: true
+      description: Notification ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000501
+    responses:
+      '200':
+        description: Notification detail with per-endpoint delivery receipts.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/NotificationMessage'
+            examples:
+              notificationDetail:
+                summary: Notification with delivery receipts
+                value:
+                  id: 01J00000000000000000000501
+                  scope: account
+                  user_id: 01J00000000000000000000001
+                  title: Companion re-authorization required
+                  body: Atlas Companion Box token expired while running a task.
+                  priority: urgent
+                  category: reauth
+                  delivered_count: 4
+                  skipped_companion_count: 1
+                  deliveries:
+                  - id: 01J00000000000000000000511
+                    device_id: 01J00000000000000000000101
+                    endpoint_kind: macos
+                    status: delivered
+                    delivered_at: '2026-12-12T12:00:01Z'
+                  - id: 01J00000000000000000000512
+                    device_id: 01J00000000000000000000105
+                    endpoint_kind: companion
+                    status: skipped_companion
+                  created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/notifications/{notificationId}/read:
+  post:
+    operationId: markNotificationRead
+    tags:
+    - notifications
+    summary: Mark notification read
+    description: |
+      Idempotently marks a notification as read for the authenticated caller.
+      Addressing a notification belonging to another tenant returns `404 not_found`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-NOTIFY-UNIVERSAL
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: notification
+      act: read
+    parameters:
+    - name: notificationId
+      in: path
+      required: true
+      description: Notification ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000501
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '200':
+        description: Notification marked as read.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/NotificationMessage'
+            examples:
+              readNotification:
+                summary: Notification marked read
+                value:
+                  id: 01J00000000000000000000501
+                  scope: account
+                  user_id: 01J00000000000000000000001
+                  title: Companion re-authorization required
+                  body: Atlas Companion Box token expired while running a task.
+                  priority: urgent
+                  category: reauth
+                  delivered_count: 4
+                  skipped_companion_count: 1
+                  read_at: '2026-12-12T12:02:00Z'
+                  created_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

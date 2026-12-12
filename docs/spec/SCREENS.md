@@ -23,16 +23,19 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S01 Sign in
 
-- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN
-- Job: Pick an identity provider and sign in with SSO; test-token login in non-prod.
-- Binds to: `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN, CAP-AUTH-GMAIL-JIT, CAP-AUTH-WEB-LOOPBACK
+- Job: Pick an identity provider (enterprise SSO or Google/Gmail via `ssokit` OIDC) and sign in; complete web-login handoff for desktop/CLI/mobile apps on `/auth/app-complete`; test-token login in non-prod.
+- Binds to: `listPublicAuthProviders`, `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`, `completeAppAuthHandoff`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `login-sso` | redirects to the IdP |
+| `login-sso` | redirects to the configured enterprise OIDC IdP |
+| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`idp=google`), signing into an existing verified-email account or JIT-creating a personal account (`CR-017`) |
 | `login-account-pick` | selects an account and opens the roster |
 | `login-error-retry` | returns to the provider list |
+| `app-complete-manual-copy` | copies the one-time manual fallback code on `/auth/app-complete` when `127.0.0.1` loopback POST is unreachable (`CR-017`) |
+| `app-complete-retry-loopback` | retries the `POST http://127.0.0.1:<port>/auth/callback` handoff from `/auth/app-complete` (`CR-017`) |
 
 ## S02 Roster
 
@@ -337,16 +340,18 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S22 Account and settings
 
-- Route: `/settings` · Clients: FW · Tickets: FL-ACCOUNT-SETTINGS, WEB-ACCOUNT-SETTINGS
-- Job: Profile, notifications, theme, sign out, push registration.
-- Binds to: `getMe`, `getMyPermissions`, `logout`, `registerPushToken`, `deletePushToken`, `getAccount`
+- Route: `/settings` · Clients: FW · Tickets: FL-ACCOUNT-SETTINGS, WEB-ACCOUNT-SETTINGS, CAP-USER-PROFILE, CAP-UI-VERSION-FOOTER
+- Job: Entry point to User Profile (`/settings/profile`), human notification endpoint registration (`ios`/`macos`/`windows`/`android`/`web`), theme, About HuGo build version dialog, and sign out.
+- Binds to: `getMe`, `getMyPermissions`, `getMyProfile`, `logout`, `registerPushToken`, `deletePushToken`, `listNotificationEndpoints`, `getAccount`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `settings-open-profile` | opens `S44` User Profile & Linked Auth (`/settings/profile`) (`CR-017`) |
 | `settings-theme` | theme changes |
 | `settings-logout` | returns to sign in |
-| `settings-push-toggle` | push registered or removed |
+| `settings-push-toggle` | push registered or removed for this human endpoint |
+| `about-dialog-open` | opens the About HuGo dialog showing stamped 5-part `VERSION`, build number, commit hash, build date, and fleet parity (`CR-017`) |
 
 ## S23 Billing and usage
 
@@ -665,3 +670,48 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 - **S02 Chat (`D-054`):** `chat-mode-research-toggle` (switches prompt execution to `mode: "research"`).
 - **S07 Routines (`D-055`):** `routine-dag-mode-toggle`, `routine-dag-add-step-btn`, `routine-dag-step-node-<key>`, `routine-dag-run-timeline`.
 - **S08 Browser / S32 Vault / Attention Drawer (`D-056`):** `mfa-quick-entry-input`, `mfa-quick-entry-submit`, `mfa-takeover-browser-btn`, `mfa-policy-local-profile-toggle`, `mfa-policy-totp-select`, `mfa-policy-otp-optin-toggle`.
+
+## S44 User Profile, Linked Auth & Active Tokens (`CR-017`)
+
+- Route: `/settings/profile` · Clients: FW · Tickets: CAP-USER-PROFILE
+- Job: View canonical verified login email (read-only), edit profile information (`display_name`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, notification preferences), inspect linked OIDC/Google auth methods, review pending companion/subagent re-auth requests, and revoke active sessions, tokens, or devices.
+- Binds to: `getMyProfile`, `updateMyProfile`, `listMyAuthMethods`, `listMyTokens`, `revokeMyToken`, `listReauthRequests`, `approveReauthRequest`, `listNotificationEndpoints`, `revokeDevice`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `profile-display-name` | edits user display name |
+| `profile-avatar-url` | edits HTTPS avatar image URL with preview and validation |
+| `profile-locale` | selects BCP-47 locale |
+| `profile-timezone` | selects IANA timezone |
+| `profile-bio` | edits short user bio |
+| `profile-job-title` | edits job title / role description |
+| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp |
+| `profile-token-revoke` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list |
+| `profile-device-revoke` | revokes the selected linked device via `revokeDevice` after confirmation (hidden without `device:admin`) |
+| `profile-reauth-approve` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and shows status `Approved` |
+
+## S45 Token Lifetime Policies & Re-Auth Governance (`CR-017`)
+
+- Route: `/portal/token-policies` · Clients: W · Tickets: CAP-AUTH-TOKEN-TTL
+- Job: View and manage per-token-class expiry policies (`web_session`, `interactive_app`, `companion_daemon`, `subagent_worker`, `api_key`: access TTL, max lifetime, idle expiry, re-auth grace window) clamped within platform bounds.
+- Binds to: `listTokenPolicies`, `putTokenPolicy`, `listPlatformTokenPolicies`, `putPlatformTokenPolicy`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `token-policy-class-select` | selects one of the five canonical `token_class` rows |
+| `token-policy-access-ttl` | edits access token TTL within platform bounds |
+| `token-policy-max-lifetime` | edits absolute max lifetime before mandatory re-auth |
+| `token-policy-idle-expiry` | edits inactivity expiry duration |
+| `token-policy-save` | saves the class policy via `putTokenPolicy` (hidden/disabled without `token_policy:admin`) and shows confirmation |
+
+## Global Version Footer & About Surface (`CR-017`, `CAP-UI-VERSION-FOOTER`)
+
+Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension popup/options, and CLI:
+
+| Surface | Clickable / element (test id / Key) | Result |
+| --- | --- | --- |
+| Web persistent small footer (every route) | `app-version-footer`, `ui-version`, `about-dialog-open`, `ui-version-update` | displays stamped `v<Major.Minor.Rel.Build.Hash>`; clicking `about-dialog-open` opens `about-dialog`; clicking `ui-version` opens `/health`; `ui-version-update` reloads when drifted |
+| Web & Flutter About dialog (`S22` / shell menu / footer) | `about-dialog`, `about-version-copy`, `about-open-health` | shows 5-part stamped version, build number, commit hash, build date, OS/client platform, and fleet parity (`MATCH`/`DRIFT`); copies version string or navigates to `/health` |
+| Browser Extension popup & options (`apps/extension/`) | `ext-version-footer`, `ext-about-version`, `ext-version-copy` | renders build-stamped `tooling/buildinfo.mjs` 5-part version in popup footer and options About panel |

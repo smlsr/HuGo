@@ -304,3 +304,18 @@ p, role:operator, *, platform_otel, write, allow
 p, role:operator, *, platform_secret, admin, allow
 p, role:operator, *, platform_secret, read, allow
 p, role:operator, *, platform_secret, write, allow
+# CR-017 token policies and universal notifications
+p, role:owner, *, notification, read, allow
+p, role:admin, *, notification, read, allow
+p, role:member, *, notification, read, allow
+p, role:viewer, *, notification, read, allow
+p, role:approver, *, notification, read, allow
+p, role:owner, *, notification, write, allow
+p, role:admin, *, notification, write, allow
+p, role:member, *, notification, write, allow
+p, role:owner, *, token_policy, admin, allow
+p, role:admin, *, token_policy, admin, allow
+p, role:owner, *, token_policy, read, allow
+p, role:admin, *, token_policy, read, allow
+p, role:member, *, token_policy, read, allow
+p, role:viewer, *, token_policy, read, allow

@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/token_class.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -41,6 +42,18 @@ class Session {
      this.email,
 
      this.displayName,
+
+     this.tokenClass,
+
+     this.maxExpiresAt,
+
+     this.idleExpiresAt,
+
+     this.reauthRequired,
+
+     this.provisioned,
+
+     this.deviceId,
   });
 
       /// Canonical session ULID (`sid` claim in the access JWT).
@@ -186,6 +199,83 @@ class Session {
 
 
 
+  @JsonKey(
+    
+    name: r'token_class',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final TokenClass? tokenClass;
+
+
+
+      /// Absolute ceiling timestamp after which refresh rotation stops and re-authorization is required.
+  @JsonKey(
+    
+    name: r'max_expires_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? maxExpiresAt;
+
+
+
+      /// Sliding inactivity expiration timestamp.
+  @JsonKey(
+    
+    name: r'idle_expires_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? idleExpiresAt;
+
+
+
+      /// True when the caller must trigger owner re-authorization (F31) before continuing privileged operations.
+  @JsonKey(
+    
+    name: r'reauth_required',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? reauthRequired;
+
+
+
+      /// True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32).
+  @JsonKey(
+    
+    name: r'provisioned',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final bool? provisioned;
+
+
+
+      /// Optional bound device ULID for app, CLI, companion, or subagent sessions.
+  @JsonKey(
+    
+    name: r'device_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? deviceId;
+
+
+
 
 
     @override
@@ -200,7 +290,13 @@ class Session {
       other.accountSlug == accountSlug &&
       other.userId == userId &&
       other.email == email &&
-      other.displayName == displayName;
+      other.displayName == displayName &&
+      other.tokenClass == tokenClass &&
+      other.maxExpiresAt == maxExpiresAt &&
+      other.idleExpiresAt == idleExpiresAt &&
+      other.reauthRequired == reauthRequired &&
+      other.provisioned == provisioned &&
+      other.deviceId == deviceId;
 
     @override
     int get hashCode =>
@@ -214,7 +310,13 @@ class Session {
         accountSlug.hashCode +
         userId.hashCode +
         email.hashCode +
-        displayName.hashCode;
+        displayName.hashCode +
+        tokenClass.hashCode +
+        maxExpiresAt.hashCode +
+        idleExpiresAt.hashCode +
+        reauthRequired.hashCode +
+        provisioned.hashCode +
+        deviceId.hashCode;
 
   factory Session.fromJson(Map<String, dynamic> json) => _$SessionFromJson(json);
 

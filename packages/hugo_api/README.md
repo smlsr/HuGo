@@ -84,12 +84,20 @@ Class | Method | HTTP request | Description
 [*AssignmentsApi*](doc/AssignmentsApi.md) | [**listAssignments**](doc/AssignmentsApi.md#listassignments) | **GET** /api/v1/assignments | List assignments
 [*AuditApi*](doc/AuditApi.md) | [**exportAuditEvents**](doc/AuditApi.md#exportauditevents) | **GET** /api/v1/audit/export | Export audit events
 [*AuditApi*](doc/AuditApi.md) | [**listAuditEvents**](doc/AuditApi.md#listauditevents) | **GET** /api/v1/audit/events | List audit events
+[*AuthApi*](doc/AuthApi.md) | [**approveReauthRequest**](doc/AuthApi.md#approvereauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/approve | Approve or deny companion/subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**chooseAccount**](doc/AuthApi.md#chooseaccount) | **POST** /api/v1/auth/choose-account | Choose account
+[*AuthApi*](doc/AuthApi.md) | [**completeAppAuthHandoff**](doc/AuthApi.md#completeappauthhandoff) | **POST** /api/v1/auth/app/handoffs/{handoffId}/complete | Complete web-login app auth handoff
+[*AuthApi*](doc/AuthApi.md) | [**createReauthRequest**](doc/AuthApi.md#createreauthrequest) | **POST** /api/v1/auth/reauth/requests | Request companion or subagent re-authorization
+[*AuthApi*](doc/AuthApi.md) | [**exchangeAppAuthHandoff**](doc/AuthApi.md#exchangeappauthhandoff) | **POST** /api/v1/auth/app/handoffs/exchange | Exchange app auth handoff code for session
+[*AuthApi*](doc/AuthApi.md) | [**listPublicAuthProviders**](doc/AuthApi.md#listpublicauthproviders) | **GET** /api/v1/auth/providers | List enabled public auth providers
+[*AuthApi*](doc/AuthApi.md) | [**listReauthRequests**](doc/AuthApi.md#listreauthrequests) | **GET** /api/v1/auth/reauth/requests | List pending companion and subagent re-auth requests
 [*AuthApi*](doc/AuthApi.md) | [**login**](doc/AuthApi.md#login) | **POST** /api/v1/auth/login | Login
 [*AuthApi*](doc/AuthApi.md) | [**logout**](doc/AuthApi.md#logout) | **POST** /api/v1/auth/logout | Logout
+[*AuthApi*](doc/AuthApi.md) | [**pollReauthRequest**](doc/AuthApi.md#pollreauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/poll | Poll companion or subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**refreshSession**](doc/AuthApi.md#refreshsession) | **POST** /api/v1/auth/refresh | Refresh session
 [*AuthApi*](doc/AuthApi.md) | [**ssoCallback**](doc/AuthApi.md#ssocallback) | **GET** /api/v1/auth/sso/callback | Sso callback
 [*AuthApi*](doc/AuthApi.md) | [**ssoStart**](doc/AuthApi.md#ssostart) | **GET** /api/v1/auth/sso/start | Sso start
+[*AuthApi*](doc/AuthApi.md) | [**startAppAuthHandoff**](doc/AuthApi.md#startappauthhandoff) | **POST** /api/v1/auth/app/handoffs | Start web-login app auth handoff
 [*BillingApi*](doc/BillingApi.md) | [**createCheckout**](doc/BillingApi.md#createcheckout) | **POST** /api/v1/billing/checkout | Create checkout
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
@@ -173,12 +181,22 @@ Class | Method | HTTP request | Description
 [*McpgatewayApi*](doc/McpgatewayApi.md) | [**mcpGateway**](doc/McpgatewayApi.md#mcpgateway) | **POST** /api/v1/mcp/gateway | Mcp gateway
 [*MeApi*](doc/MeApi.md) | [**getMe**](doc/MeApi.md#getme) | **GET** /api/v1/me | Get me
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
+[*MeApi*](doc/MeApi.md) | [**getMyProfile**](doc/MeApi.md#getmyprofile) | **GET** /api/v1/me/profile | Get my profile
+[*MeApi*](doc/MeApi.md) | [**listMyAuthMethods**](doc/MeApi.md#listmyauthmethods) | **GET** /api/v1/me/auth-methods | List my linked auth methods
+[*MeApi*](doc/MeApi.md) | [**listMyTokens**](doc/MeApi.md#listmytokens) | **GET** /api/v1/me/tokens | List my active sessions and tokens
+[*MeApi*](doc/MeApi.md) | [**revokeMyToken**](doc/MeApi.md#revokemytoken) | **DELETE** /api/v1/me/tokens/{tokenId} | Revoke one of my sessions or tokens
+[*MeApi*](doc/MeApi.md) | [**updateMyProfile**](doc/MeApi.md#updatemyprofile) | **PATCH** /api/v1/me/profile | Update my profile
 [*MemoryApi*](doc/MemoryApi.md) | [**getSharedMemory**](doc/MemoryApi.md#getsharedmemory) | **GET** /api/v1/memory/shared | Get shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**listMemoryFiles**](doc/MemoryApi.md#listmemoryfiles) | **GET** /api/v1/bots/{botId}/memory | List memory files
 [*MemoryApi*](doc/MemoryApi.md) | [**putSharedMemory**](doc/MemoryApi.md#putsharedmemory) | **PUT** /api/v1/memory/shared | Put shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
 [*MemoryApi*](doc/MemoryApi.md) | [**writeMemoryFile**](doc/MemoryApi.md#writememoryfile) | **PUT** /api/v1/bots/{botId}/memory/file | Write memory file
+[*NotificationsApi*](doc/NotificationsApi.md) | [**getNotification**](doc/NotificationsApi.md#getnotification) | **GET** /api/v1/notifications/{notificationId} | Get notification and per-endpoint delivery status
+[*NotificationsApi*](doc/NotificationsApi.md) | [**listNotificationEndpoints**](doc/NotificationsApi.md#listnotificationendpoints) | **GET** /api/v1/notifications/endpoints | List notification-eligible human endpoints
+[*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
+[*NotificationsApi*](doc/NotificationsApi.md) | [**markNotificationRead**](doc/NotificationsApi.md#marknotificationread) | **POST** /api/v1/notifications/{notificationId}/read | Mark notification read
+[*NotificationsApi*](doc/NotificationsApi.md) | [**sendNotification**](doc/NotificationsApi.md#sendnotification) | **POST** /api/v1/notifications/send | Send universal notification (account-wide or device-specific)
 [*OidcApi*](doc/OidcApi.md) | [**createOidcProvider**](doc/OidcApi.md#createoidcprovider) | **POST** /api/v1/oidc-providers | Create oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
@@ -195,11 +213,13 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformTokenPolicy**](doc/PlatformApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformOtelConfig**](doc/PlatformApi.md#reloadplatformotelconfig) | **POST** /api/v1/platform/otel/reload | Reload Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
@@ -278,6 +298,10 @@ Class | Method | HTTP request | Description
 [*TeachApi*](doc/TeachApi.md) | [**saveTeachDraft**](doc/TeachApi.md#saveteachdraft) | **POST** /api/v1/teach/sessions/{sessionId}/save | Save teach draft
 [*TeachApi*](doc/TeachApi.md) | [**startTeachSession**](doc/TeachApi.md#startteachsession) | **POST** /api/v1/bots/{botId}/teach/sessions | Start teach session
 [*TeachApi*](doc/TeachApi.md) | [**stopTeachSession**](doc/TeachApi.md#stopteachsession) | **POST** /api/v1/teach/sessions/{sessionId}/stop | Stop teach session
+[*TokensApi*](doc/TokensApi.md) | [**listPlatformTokenPolicies**](doc/TokensApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
+[*TokensApi*](doc/TokensApi.md) | [**listTokenPolicies**](doc/TokensApi.md#listtokenpolicies) | **GET** /api/v1/token-policies | List tenant token TTL policies
+[*TokensApi*](doc/TokensApi.md) | [**putPlatformTokenPolicy**](doc/TokensApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
+[*TokensApi*](doc/TokensApi.md) | [**putTokenPolicy**](doc/TokensApi.md#puttokenpolicy) | **PUT** /api/v1/token-policies/{tokenClass} | Update tenant token TTL policy for a token class
 [*TunnelApi*](doc/TunnelApi.md) | [**openTunnel**](doc/TunnelApi.md#opentunnel) | **GET** /api/v1/tunnel | Open tunnel
 
 
@@ -287,6 +311,13 @@ Class | Method | HTTP request | Description
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
+ - [AppAuthCallbackMode](doc/AppAuthCallbackMode.md)
+ - [AppAuthClientKind](doc/AppAuthClientKind.md)
+ - [AppAuthHandoffCompleteRequest](doc/AppAuthHandoffCompleteRequest.md)
+ - [AppAuthHandoffCompleteResponse](doc/AppAuthHandoffCompleteResponse.md)
+ - [AppAuthHandoffExchangeRequest](doc/AppAuthHandoffExchangeRequest.md)
+ - [AppAuthHandoffStartRequest](doc/AppAuthHandoffStartRequest.md)
+ - [AppAuthHandoffStartResponse](doc/AppAuthHandoffStartResponse.md)
  - [Approval](doc/Approval.md)
  - [ArtifactRef](doc/ArtifactRef.md)
  - [Assignment](doc/Assignment.md)
@@ -332,6 +363,8 @@ Class | Method | HTTP request | Description
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
+ - [LinkedAuthMethod](doc/LinkedAuthMethod.md)
+ - [LinkedAuthMethodList](doc/LinkedAuthMethodList.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -365,9 +398,20 @@ Class | Method | HTTP request | Description
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MyPermissions](doc/MyPermissions.md)
+ - [NotificationDelivery](doc/NotificationDelivery.md)
+ - [NotificationDeliveryStatus](doc/NotificationDeliveryStatus.md)
+ - [NotificationEndpoint](doc/NotificationEndpoint.md)
+ - [NotificationEndpointKind](doc/NotificationEndpointKind.md)
+ - [NotificationEndpointList](doc/NotificationEndpointList.md)
+ - [NotificationMessage](doc/NotificationMessage.md)
+ - [NotificationMessageList](doc/NotificationMessageList.md)
+ - [NotificationPreferences](doc/NotificationPreferences.md)
+ - [NotificationPriority](doc/NotificationPriority.md)
+ - [NotificationScope](doc/NotificationScope.md)
  - [OidcProvider](doc/OidcProvider.md)
  - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
  - [OidcProviderList](doc/OidcProviderList.md)
+ - [OidcProviderPreset](doc/OidcProviderPreset.md)
  - [OidcProviderTestResult](doc/OidcProviderTestResult.md)
  - [OidcProviderUpdateRequest](doc/OidcProviderUpdateRequest.md)
  - [PermissionPair](doc/PermissionPair.md)
@@ -381,6 +425,9 @@ Class | Method | HTTP request | Description
  - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
+ - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)
+ - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
+ - [PlatformTokenPolicyPutRequest](doc/PlatformTokenPolicyPutRequest.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -390,9 +437,21 @@ Class | Method | HTTP request | Description
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
+ - [PublicAuthProvider](doc/PublicAuthProvider.md)
+ - [PublicAuthProviderList](doc/PublicAuthProviderList.md)
  - [PushToken](doc/PushToken.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [ReauthDecision](doc/ReauthDecision.md)
+ - [ReauthRequest](doc/ReauthRequest.md)
+ - [ReauthRequestApproveRequest](doc/ReauthRequestApproveRequest.md)
+ - [ReauthRequestApproveResponse](doc/ReauthRequestApproveResponse.md)
+ - [ReauthRequestCreateRequest](doc/ReauthRequestCreateRequest.md)
+ - [ReauthRequestCreateResponse](doc/ReauthRequestCreateResponse.md)
+ - [ReauthRequestList](doc/ReauthRequestList.md)
+ - [ReauthRequestPollRequest](doc/ReauthRequestPollRequest.md)
+ - [ReauthRequestPollResponse](doc/ReauthRequestPollResponse.md)
+ - [ReauthStatus](doc/ReauthStatus.md)
  - [RefreshSessionRequest](doc/RefreshSessionRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
@@ -404,6 +463,7 @@ Class | Method | HTTP request | Description
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
  - [SignInCancelInput](doc/SignInCancelInput.md)
  - [SignInFinishInput](doc/SignInFinishInput.md)
@@ -431,8 +491,16 @@ Class | Method | HTTP request | Description
  - [SkillTestResponse](doc/SkillTestResponse.md)
  - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
  - [TeachSession](doc/TeachSession.md)
+ - [TokenClass](doc/TokenClass.md)
+ - [TokenPolicy](doc/TokenPolicy.md)
+ - [TokenPolicyList](doc/TokenPolicyList.md)
+ - [TokenPolicyPutRequest](doc/TokenPolicyPutRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
+ - [UserProfile](doc/UserProfile.md)
+ - [UserProfileUpdateRequest](doc/UserProfileUpdateRequest.md)
+ - [UserTokenList](doc/UserTokenList.md)
+ - [UserTokenSummary](doc/UserTokenSummary.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
  - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)
 
