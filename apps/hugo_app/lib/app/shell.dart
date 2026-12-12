@@ -5,6 +5,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repos/repo_result.dart';
+import '../features/about/about.dart';
 import 'auth_state.dart';
 import 'logging.dart';
 import 'router.dart';
@@ -189,6 +190,7 @@ List<ShellNavItem> visibleShellNavItems(
 List<HugoCommandItem> buildShellCommandItems({
   required ShellPermissions permissions,
   required ValueChanged<String> onNavigate,
+  VoidCallback? onOpenAbout,
   List<ShellNavItem> navItems = kShellNavItems,
 }) {
   final commands = <HugoCommandItem>[];
@@ -239,6 +241,18 @@ List<HugoCommandItem> buildShellCommandItems({
     ),
   );
 
+  if (onOpenAbout != null) {
+    commands.add(
+      HugoCommandItem(
+        id: 'about-hugo',
+        title: 'About HuGo',
+        category: 'Diagnostics',
+        keywords: const <String>['about', 'version', 'build', 'commit'],
+        onSelect: onOpenAbout,
+      ),
+    );
+  }
+
   return commands;
 }
 
@@ -287,6 +301,16 @@ class HugoAppShell extends ConsumerWidget {
       onNavigate: (String route) {
         Navigator.of(context, rootNavigator: true).maybePop();
         _navigate(context, route);
+      },
+      onOpenAbout: () {
+        Navigator.of(context, rootNavigator: true).maybePop();
+        final fleet = ref.read(fleetVersionStateProvider);
+        showAboutHugoDialog(
+          context,
+          fleetVersion: fleet.fleetVersion,
+          isUnreachable: fleet.isUnreachable,
+          onOpenHealth: () => _navigate(context, HugoRoutes.health),
+        );
       },
     );
     showHugoCommandPalette<void>(

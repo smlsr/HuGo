@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/about/about.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -474,13 +475,7 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             path: HugoRoutes.settings,
             builder: (BuildContext context, GoRouterState state) =>
                 registry.settingsBuilder?.call(context, state) ??
-                const HugoShellPlaceholderScreen(
-                  screenKey: Key('settings-page'),
-                  screenId: 'S22',
-                  title: 'Account and settings',
-                  subtitle:
-                      'Profile, theme, notifications, push tokens, and sign out.',
-                ),
+                const _SettingsPlaceholderView(),
           ),
           GoRoute(
             path: HugoRoutes.link,
@@ -661,6 +656,33 @@ class _HealthPlaceholderView extends ConsumerWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SettingsPlaceholderView extends ConsumerWidget {
+  const _SettingsPlaceholderView();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final fleetState = ref.watch(fleetVersionStateProvider);
+    return HugoShellPlaceholderScreen(
+      screenKey: const Key('settings-page'),
+      screenId: 'S22',
+      title: 'Account and settings',
+      subtitle: 'Profile, theme, notifications, push tokens, and sign out.',
+      actions: <Widget>[
+        HugoButton(
+          key: const Key('settings-about-open'),
+          label: 'About HuGo',
+          variant: HugoButtonVariant.secondary,
+          onPressed: () => showAboutHugoDialog(
+            context,
+            fleetVersion: fleetState.fleetVersion,
+            isUnreachable: fleetState.isUnreachable,
+          ),
+        ),
+      ],
     );
   }
 }
