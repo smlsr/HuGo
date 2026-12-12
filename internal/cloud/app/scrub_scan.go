@@ -111,24 +111,7 @@ type textSpan struct{ start, end int }
 // scrubber replaces whole, pair with nothing.
 func enclosingString(s string, from, p int, skip textSpan) (int, bool) {
 	var open []int
-	pair := func(from, p int) {
-		for i := from; ; {
-			tok, ok := nextQuote(s, i, p, '"')
-			if !ok {
-				return
-			}
-			k := len(open) - 1
-			for k >= 0 && open[k] != tok.depth {
-				k--
-			}
-			if k >= 0 {
-				open = open[:k]
-			} else {
-				open = append(open, tok.depth)
-			}
-			i = tok.end
-		}
-	}
+	pair := func(from, p int) { open = quoteStack(s, from, p, open) }
 	if skip.start < skip.end && skip.start < p && skip.end > from {
 		pair(from, max(from, skip.start))
 		pair(min(p, skip.end), p)
@@ -139,6 +122,30 @@ func enclosingString(s string, from, p int, skip textSpan) (int, bool) {
 		return 0, false
 	}
 	return open[len(open)-1], true
+}
+
+// quoteStack pairs the double quotes of s[from:p] left to right on top of
+// the strings open, the escape depths of open strings innermost last, and
+// returns the strings still open at p. A quote closes the innermost open
+// string at its depth and every string inside that one; otherwise it opens
+// a string. The depths on the stack are distinct.
+func quoteStack(s string, from, p int, open []int) []int {
+	for i := from; ; {
+		tok, ok := nextQuote(s, i, p, '"')
+		if !ok {
+			return open
+		}
+		k := len(open) - 1
+		for k >= 0 && open[k] != tok.depth {
+			k--
+		}
+		if k >= 0 {
+			open = open[:k]
+		} else {
+			open = append(open, tok.depth)
+		}
+		i = tok.end
+	}
 }
 
 // enclosingClose returns the start (backslash run included) of the first
@@ -211,7 +218,7 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 		if closed {
 			stop = closeTok.end
 		}
-		if field := nextSecretField(s, tok.end, stop); field < stop {
+		if field := nextSecretField(s, tok.end, stop, skip); field < stop {
 			stop = cutBeforeField(s, tok.end, field)
 		}
 		if stop > tok.end {
@@ -221,7 +228,7 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	}
 	if tok, quoted := quoteTokenAt(s, v, closeAt); quoted {
 		if closeTok, _, closed := closeQuote(s, tok.end, closeAt, tok); closed {
-			if field := quotedField(s, tok.end, closeTok, lineEnd); field < closeTok.start {
+			if field := quotedField(s, tok.end, closeTok, skip); field < closeTok.start {
 				if cut := cutBeforeField(s, tok.end, field); cut > tok.end {
 					return cut, false
 				}
@@ -235,7 +242,7 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	if _, closed := balancedClose(s, v, closeAt); !closed {
 		if end, closed := balancedClose(s, v, lineEnd); closed {
 			closer := enclosingClose(s, end, depth, lineEnd)
-			if field := nextSecretField(s, end, closer); field < closer {
+			if field := nextSecretField(s, end, closer, skip); field < closer {
 				return cutBeforeField(s, end, field), true
 			}
 			return closer, true
@@ -262,16 +269,22 @@ func cutBeforeField(s string, floor, field int) int {
 	return cut
 }
 
+// shallowValue is the skip of a value that quotedField reads: the quotes
+// in it pair as usual, but the fields inside it are not looked for, so a
+// quote it closes on does not open one (quotedField). It bounds quotedField
+// to one nested value.
+var shallowValue = textSpan{-1, -1}
+
 // quotedField returns the start of a secret key, secret flag, fs.PathError
 // operation or gsm: prefix in s[from:q.start], at from, at its own dashes or
 // after an ASCII non-word byte, whose value opens with the quote q, or
-// q.start. q opens a value that its scrubber redacts only when the line goes
-// on after q (token="key="), not with q's own closer or a value an earlier
-// scrubber already redacted, and for an operation only when it opens an
-// operand that scrubFSOps redacts, closed and followed by ':'.
-func quotedField(s string, from int, q quoteToken, lineEnd int) int {
+// q.start. q opens the field's value only when the field's own scrubber
+// (assignmentValue, flagValue, fsOperand, gsmRef) redacts a value that
+// starts at q and holds text after it, and that an earlier scrubber has not
+// already redacted.
+func quotedField(s string, from int, q quoteToken, skip textSpan) int {
 	field := q.start
-	if q.end >= lineEnd || strings.HasPrefix(s[q.end:], s[q.start:q.end]) || strings.HasPrefix(s[q.end:], redacted) {
+	if skip == shallowValue || strings.HasPrefix(s[q.end:], redacted) {
 		return field
 	}
 	for _, re := range [...]*regexp.Regexp{scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe, scrubGSMPrefixRe} {
@@ -279,18 +292,30 @@ func quotedField(s string, from int, q quoteToken, lineEnd int) int {
 		if re == scrubGSMPrefixRe {
 			w = from + len(strings.TrimRight(s[from:w], " \t"))
 		}
-		ms := re.FindAllStringIndex(s[from:w], -1)
+		ms := re.FindAllStringSubmatchIndex(s[from:w], -1)
 		if len(ms) == 0 || from+ms[len(ms)-1][1] != w {
 			continue
 		}
-		if f := from + ms[len(ms)-1][0]; f == from || s[f] == '-' || s[f-1] < 0x80 && !isWordByte(s[f-1]) {
-			if re == scrubFSOpPrefixRe {
-				c, _, closed := closeQuote(s, q.end, lineEnd, q)
-				if q.q != '"' || !closed || c.end >= len(s) || s[c.end] != ':' || isSafePath(s[q.end:c.start]) {
-					continue
-				}
+		m := ms[len(ms)-1]
+		shiftIndexes(m, from)
+		if f := m[0]; f >= field || f > from && s[f] != '-' && (s[f-1] >= 0x80 || isWordByte(s[f-1])) {
+			continue
+		}
+		end, ok := 0, true
+		switch re {
+		case scrubAssignKeyRe:
+			_, end, _, _, ok = assignmentValue(s, m, shallowValue)
+		case scrubFlagNameRe:
+			end, _, ok = flagValue(s, m[0], m[1], shallowValue)
+		case scrubFSOpPrefixRe:
+			_, end, ok = fsOperandIn(s, m[0], m[1], shallowValue)
+		default:
+			end, _ = gsmRefIn(s, m[0], m[1], shallowValue)
+		}
+		if ok && end > q.end {
+			if c, _, closed := closeQuote(s, q.end, end, q); !closed || c.start > q.end {
+				field = m[0]
 			}
-			field = min(field, f)
 		}
 	}
 	return field
@@ -302,17 +327,21 @@ func quotedField(s string, from int, q quoteToken, lineEnd int) int {
 // assignmentValue, flagValue, fsOperand) and runs past limit, or limit.
 // scrubFreeText runs those scrubbers in that order, so a value that ends by
 // limit hides the fields inside it from its own scrubber and the later ones
-// only: each pass goes on after its own last match in s with the gsm:
-// references replaced (maskGSMRefs), skipping only their
-// matches until the value ends. A field the scrubbers leave alone (an
-// errorLabel, a safe path, a flag before a flagNonValues word) hides
-// nothing.
-func nextSecretField(s string, from, limit int) int {
-	s = maskGSMRefs(s, from, limit)
-	passes := [...]*regexp.Regexp{scrubGSMPrefixRe, scrubBearerPrefixRe, scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe}
-	// A gsm:, Bearer or operation prefix is at most this long, so its search
-	// stops that far past limit.
-	prefixLen := [...]int{len("gsm:"), len("bearer "), len(s), len(s), len("lstat ")}
+// only: the gsm: references are read as scrubGSM finds them, and the later
+// passes read s with them replaced (gsmShadow). Each pass goes on after its
+// own last match, skipping only the matches of values that hide them. A
+// field the scrubbers leave alone (an errorLabel, a safe path, a flag before
+// a flagNonValues word) hides nothing. In a value read with shallowValue,
+// the values are read with it too.
+func nextSecretField(s string, from, limit int, skip textSpan) int {
+	if skip != shallowValue {
+		skip = textSpan{}
+	}
+	t, gsmField := gsmShadow(s, from, limit, skip)
+	passes := [...]*regexp.Regexp{scrubBearerPrefixRe, scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe}
+	// A Bearer or operation prefix is at most this long, so its search stops
+	// that far past limit.
+	prefixLen := [...]int{len("bearer "), len(s), len(s), len("lstat ")}
 	// match[p] is pass p's next match, kept until the scan passes it; keys
 	// are searched for at every step, from where scrubAssignments resumes.
 	// hidden[p] is the end of the last value of pass p, pos[p] the end of
@@ -326,8 +355,8 @@ func nextSecretField(s string, from, limit int) int {
 			h = max(h, hidden[p])
 			start := max(h, pos[p])
 			if m := match[p]; m == nil || m[0] < start || re == scrubAssignKeyRe {
-				end := min(len(s), limit+prefixLen[p])
-				if m = re.FindStringSubmatchIndex(s[start:end]); m == nil {
+				end := max(start, min(len(s), gsmField+prefixLen[p]))
+				if m = re.FindStringSubmatchIndex(t[start:end]); m == nil {
 					m = []int{len(s), len(s)}
 				} else {
 					shiftIndexes(m, start)
@@ -339,21 +368,19 @@ func nextSecretField(s string, from, limit int) int {
 			}
 		}
 		m, valueEnd, ok := match[k], 0, true
-		if m[0] >= limit {
-			return limit
+		if m[0] >= gsmField {
+			return gsmField
 		}
 		switch k {
 		case 0:
-			return m[0]
-		case 1:
-			valueEnd = m[0] + len(scrubBearerAtRe.FindString(s[m[0]:]))
+			valueEnd = m[0] + len(scrubBearerAtRe.FindString(t[m[0]:]))
 			ok = valueEnd > m[0]
+		case 1:
+			_, valueEnd, _, _, ok = assignmentValue(t, m, skip)
 		case 2:
-			_, valueEnd, _, _, ok = assignmentValue(s, m, textSpan{})
-		case 3:
-			valueEnd, _, ok = flagValue(s, m[0], m[1], textSpan{})
+			valueEnd, _, ok = flagValue(t, m[0], m[1], skip)
 		default:
-			_, valueEnd, ok = fsOperand(s, m[0], m[1])
+			_, valueEnd, ok = fsOperandIn(t, m[0], m[1], skip)
 		}
 		if ok && valueEnd > limit {
 			return m[0]
@@ -365,29 +392,36 @@ func nextSecretField(s string, from, limit int) int {
 	}
 }
 
-// maskGSMRefs returns s with each gsm: reference from s[from:limit] on that
-// ends by limit overwritten with as many '0' bytes, as scrubGSM leaves it
-// for the scrubbers after it, up to the first one whose value runs past
-// limit (gsmRef), the only one left for nextSecretField to find.
-func maskGSMRefs(s string, from, limit int) string {
+// gsmShadow finds the gsm: references from s[from:limit] on as scrubGSM
+// does, in s, with their values read with skip (gsmRefIn). It returns the
+// start of the first one whose value runs past limit, or limit, and a copy
+// of s in which each one before it reads as scrubGSM writes it: the quote
+// tokens of its replacement in place and '0' bytes for the rest. The copy
+// keeps the length of s, so its offsets are those of s, and the quote
+// pairing of the replaced text.
+func gsmShadow(s string, from, limit int, skip textSpan) (string, int) {
 	var b []byte
 	for i := from; i < limit; {
 		loc := scrubGSMPrefixRe.FindStringIndex(s[i:min(len(s), limit+len("gsm:"))])
-		if loc == nil {
+		if loc == nil || i+loc[0] >= limit {
 			break
 		}
 		at := i + loc[0]
-		end, _ := gsmRef(s, at, i+loc[1])
+		end, repl := gsmRefIn(s, at, i+loc[1], skip)
 		if end > limit {
-			break
+			return string(b) + s[len(b):], at
 		}
+		head, tail, _ := strings.Cut(repl, redacted)
 		b = append(b, s[len(b):end]...)
-		for j := at; j < end; j++ {
-			b[j] = '0'
+		if len(head)+len(tail) <= end-at {
+			for j := at + copy(b[at:], head); j < end-len(tail); j++ {
+				b[j] = '0'
+			}
+			copy(b[end-len(tail):], tail)
 		}
 		i = end
 	}
-	return string(b) + s[len(b):]
+	return string(b) + s[len(b):], limit
 }
 
 // balancedEnd returns the index after the {...} or [...] value at v,
@@ -653,10 +687,15 @@ func scrubGSM(s string) string {
 // gsmRef returns the end of the gsm: reference whose prefix is s[at:me] and
 // what scrubGSM replaces s[at:end] with. A body after a quote that closes
 // the enclosing string runs to that quote's own closer, kept, or when it
-// has none, as far as a plain value. The more deeply escaped quotes that the
-// body leaves open are kept after the REDACTED, so the rest of the line
-// pairs as before.
+// has none, as far as a plain value. The quotes that take the line's open
+// strings from before the body to after it are kept after the REDACTED
+// (keptQuotes), so the rest of the line pairs as before.
 func gsmRef(s string, at, me int) (end int, repl string) {
+	return gsmRefIn(s, at, me, textSpan{})
+}
+
+// gsmRefIn is gsmRef with the skip of its value (valueBound).
+func gsmRefIn(s string, at, me int, skip textSpan) (end int, repl string) {
 	w := me
 	for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
 		w++
@@ -668,23 +707,13 @@ func gsmRef(s string, at, me int) (end int, repl string) {
 		if closeTok, _, closed := closeQuote(s, tok.end, lineEnd, tok); closed && stop > tok.end {
 			stop = closeTok.start
 		}
-		if field := nextSecretField(s, tok.end, stop); field < stop {
+		if field := nextSecretField(s, tok.end, stop, skip); field < stop {
 			stop = cutBeforeField(s, tok.end, field)
 		}
 		if stop > tok.end {
-			end, repl = stop, "gsm:"+s[me:tok.end]+redacted
-			kept := ""
-			for body := s[tok.end:stop]; ; {
-				depth, deeper := enclosingString(body, 0, len(body), textSpan{})
-				if !deeper {
-					break
-				}
-				q := strings.Repeat(`\`, 1<<depth-1) + `"`
-				body, kept = body+" "+q, q+kept
-			}
-			repl += kept
+			end, repl = stop, "gsm:"+s[me:tok.end]+redacted+keptQuotes(s, at, tok.end, stop)
 		}
-	} else if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
+	} else if bound, _ := valueBound(s, at, w, skip); w < bound {
 		_, quoted := quoteTokenAt(s, w, bound)
 		switch {
 		case quoted:
@@ -705,6 +734,34 @@ func gsmRef(s string, at, me int) (end int, repl string) {
 		}
 	}
 	return end, repl
+}
+
+// keptQuotes returns the double quotes that take the strings open on the
+// line of at after s[:from] to those open after s[:to], so a replacement of
+// s[from:to] that ends with them leaves the rest of the line paired as
+// before: one at the depth of the outermost string the text closes, then one
+// for each string it opens and leaves open, outermost first. Each stands for
+// a quote of the text at its depth, so they are never longer than the text.
+func keptQuotes(s string, at, from, to int) string {
+	before := quoteStack(s, strings.LastIndexByte(s[:at], '\n')+1, from, nil)
+	open, low := append([]int(nil), before...), len(before)
+	for i := from; ; {
+		tok, ok := nextQuote(s, i, to, '"')
+		if !ok {
+			break
+		}
+		open = quoteStack(s, tok.start, tok.end, open)
+		low, i = min(low, len(open)), tok.end
+	}
+	depths := open[low:]
+	if low < len(before) {
+		depths = append([]int{before[low]}, depths...)
+	}
+	kept := ""
+	for _, d := range depths {
+		kept += strings.Repeat(`\`, 1<<d-1) + `"`
+	}
+	return kept
 }
 
 // scrubFSOps redacts the operand of "open|stat|lstat <operand>:" (the
@@ -740,7 +797,12 @@ func scrubFSOps(s string) string {
 // the value's bound, which ends at that operand's closing quote when the
 // quote at v closes the enclosing string (valueBound).
 func fsOperand(s string, at, v int) (opStart, opEnd int, ok bool) {
-	bound, _ := valueBound(s, at, v, textSpan{})
+	return fsOperandIn(s, at, v, textSpan{})
+}
+
+// fsOperandIn is fsOperand with the skip of its value (valueBound).
+func fsOperandIn(s string, at, v int, skip textSpan) (opStart, opEnd int, ok bool) {
+	bound, _ := valueBound(s, at, v, skip)
 	if v >= bound {
 		return 0, 0, false
 	}

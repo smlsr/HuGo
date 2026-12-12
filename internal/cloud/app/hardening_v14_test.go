@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -446,6 +447,20 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"SecTok"}, []string{`"err gsm:"REDACTED\"\\\"" token=\"REDACTED\" c\\\" d" end`}},
 		{"v14_21_AC3_cut_keeps_escaped_quote_whole", `"err gsm:"token=\"\"token=" end`,
 			nil, []string{`"err gsm:"REDACTED\"\"token="REDACTED`}},
+		{"v14_22_AC1_value_cut_to_empty_opens_no_field", `err password="SecPwtoken="token=" end`,
+			[]string{"SecPw"}, []string{`err password="REDACTED"token="REDACTED`}},
+		{"v14_22_AC1_flag_value_cut_to_empty_opens_no_field", `err password="SecPw--token "token=" end`,
+			[]string{"SecPw"}, []string{`err password="REDACTED"token="REDACTED`}},
+		{"v14_22_AC1_value_closed_by_shallower_quote_opens_no_field", `msg="password=\"SecPwtoken=\"" end`,
+			[]string{"SecPw"}, []string{`msg="password=\"REDACTED\"" end`}},
+		{"v14_22_AC1_empty_gsm_value_opens_no_field", `gsm:"SecG gsm:"token=" end`,
+			[]string{"SecG"}, []string{`gsm:REDACTEDtoken="REDACTED`}},
+		{"v14_22_AC2_operand_before_url_colon_opens_no_fs_op", `err password="SecPw open "a":/b end`,
+			[]string{"SecPw", "open"}, []string{`err password="REDACTED"a":/b end`}},
+		{"v14_22_AC4_gsm_ref_after_contained_ref_is_found", `"err gsm:"gsm:(a)gsm:"SecGsm b end`,
+			[]string{"SecGsm"}, []string{`"err gsm:"REDACTED)gsm:REDACTED`}},
+		{"v14_22_AC5_gsm_ref_keeps_quote_closing_outer_string", `msg=\"gsm:",\"SecG\"" end`,
+			[]string{"SecG"}, []string{`msg=\"gsm:"REDACTED\"\"" end`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -720,6 +735,71 @@ func TestGSMRefQuotePairing(t *testing.T) {
 	gen("", 3)
 	if fails > 20 {
 		t.Errorf("%d of %d combinations changed the pairing", fails, n)
+	}
+}
+
+// TestGSMRefQuoteStack checks AC3 to AC5 on every combination of open
+// strings before a gsm: reference whose quote closes the enclosing string
+// and quotes in its value, at escape depths 0 to 4: the replacement adds only
+// quotes after REDACTED and leaves the line's stack of open strings as the
+// original text does, and the copy that nextSecretField reads (gsmShadow)
+// holds the quotes that scrubGSM writes.
+func TestGSMRefQuoteStack(t *testing.T) {
+	quote := func(d int) string { return strings.Repeat(`\`, 1<<d-1) + `"` }
+	seqs := []string{""}
+	for n := 0; n < 3; n++ {
+		for _, seq := range seqs {
+			if strings.Count(seq, `"`) == n {
+				for d := 0; d <= 4; d++ {
+					seqs = append(seqs, seq+quote(d)+"a")
+				}
+			}
+		}
+	}
+	quotes := func(s string) []int {
+		var depths []int
+		for i := 0; ; {
+			tok, ok := nextQuote(s, i, len(s), '"')
+			if !ok {
+				return depths
+			}
+			depths, i = append(depths, tok.depth), tok.end
+		}
+	}
+	n, fails := 0, 0
+	fail := func(format string, args ...any) {
+		if fails++; fails <= 20 {
+			t.Errorf(format, args...)
+		}
+	}
+	for _, pre := range seqs {
+		for d := 0; d <= 4; d++ {
+			for _, body := range seqs {
+				for _, closer := range []string{"", quote(d)} {
+					in := "x" + pre + " gsm:" + quote(d) + "b" + body + closer + " end"
+					at := strings.Index(in, "gsm:")
+					tok, _ := quoteTokenAt(in, at+len("gsm:"), len(in))
+					if !closesEnclosing(in, at, tok) {
+						continue
+					}
+					n++
+					end, repl := gsmRef(in, at, at+len("gsm:"))
+					if _, kept, _ := strings.Cut(repl, redacted); strings.Trim(kept, `\"`) != "" {
+						fail("kept text after REDACTED: %q\n in: %q", repl, in)
+					}
+					if got, want := quoteStack(in[:at]+repl, 0, at+len(repl), nil), quoteStack(in, 0, end, nil); !slices.Equal(got, want) {
+						fail("open strings %v, want %v\n in: %q\nrepl: %q", got, want, in, repl)
+					}
+					out := scrubGSM(in)
+					if shadow, field := gsmShadow(in, 0, len(in), textSpan{}); field == len(in) && !slices.Equal(quotes(shadow), quotes(out)) {
+						fail("shadow quotes %v, scrubGSM %v\n in: %q\nshadow: %q\nout: %q", quotes(shadow), quotes(out), in, shadow, out)
+					}
+				}
+			}
+		}
+	}
+	if n < 10000 || fails > 20 {
+		t.Errorf("%d of %d combinations failed", fails, n)
 	}
 }
 
