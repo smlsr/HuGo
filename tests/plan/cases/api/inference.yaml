@@ -1,7 +1,7 @@
 # Contract test cases for INFER-PROXY (listInferenceModels, createChatCompletion,
 # createResponse, createEmbedding). Covers Casbin inference:use allow/deny,
-# cross-tenant 404 isolation, strict platform_managed vs tenant_byok rejection,
-# RFC 9457 422 validation pointers, 402 credit/budget guards, and streaming SSE.
+# explicit cross-tenant 404 isolation, strict platform_managed vs tenant_byok
+# rejection, and RFC 9457 422 validation pointers.
 cases:
 - id: inference:listInferenceModels
   name: GET /api/v1/inference/models
@@ -19,7 +19,25 @@ cases:
   deny:
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
+
+- id: inference:listInferenceModels:cross-tenant-404
+  name: GET /api/v1/inference/models rejects cross-tenant X-Hugo-Account with 404
+  operationId: listInferenceModels
+  area: inference
+  tags:
+  - inference
+  - infer-proxy
+  - security
+  method: GET
+  path: /api/v1/inference/models
+  persona: owner@globex.test
+  account: globex
+  headers:
+    X-Hugo-Account: acme
+  expected_status: 404
+  expected_json:
+    code: not_found
 
 - id: inference:createChatCompletion
   name: POST /api/v1/inference/chat/completions
@@ -43,7 +61,30 @@ cases:
   deny:
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
+
+- id: inference:createChatCompletion:cross-tenant-404
+  name: POST /api/v1/inference/chat/completions rejects cross-tenant body account_id with 404
+  operationId: createChatCompletion
+  area: inference
+  tags:
+  - inference
+  - infer-proxy
+  - security
+  method: POST
+  path: /api/v1/inference/chat/completions
+  persona: owner@globex.test
+  account: globex
+  body:
+    account_id: acme
+    model: hugo/fast
+    stream: false
+    messages:
+    - role: user
+      content: hello
+  expected_status: 404
+  expected_json:
+    code: not_found
 
 - id: inference:createChatCompletion:validation-missing-model
   name: POST /api/v1/inference/chat/completions rejects missing model with 422 pointer
@@ -107,7 +148,27 @@ cases:
   deny:
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
+
+- id: inference:createResponse:cross-tenant-404
+  name: POST /api/v1/inference/responses rejects cross-tenant body account_id with 404
+  operationId: createResponse
+  area: inference
+  tags:
+  - inference
+  - infer-proxy
+  - security
+  method: POST
+  path: /api/v1/inference/responses
+  persona: owner@globex.test
+  account: globex
+  body:
+    account_id: acme
+    model: hugo/fast
+    input: status check
+  expected_status: 404
+  expected_json:
+    code: not_found
 
 - id: inference:createEmbedding
   name: POST /api/v1/inference/embeddings
@@ -128,7 +189,27 @@ cases:
   deny:
   - viewer
   - approver
-  cross_tenant: '404'
+  cross_tenant: n/a
+
+- id: inference:createEmbedding:cross-tenant-404
+  name: POST /api/v1/inference/embeddings rejects cross-tenant body account_id with 404
+  operationId: createEmbedding
+  area: inference
+  tags:
+  - inference
+  - infer-proxy
+  - security
+  method: POST
+  path: /api/v1/inference/embeddings
+  persona: owner@globex.test
+  account: globex
+  body:
+    account_id: acme
+    model: hugo/embed
+    input: embed text
+  expected_status: 404
+  expected_json:
+    code: not_found
 
 - id: inference:createEmbedding:validation-stream-rejected
   name: POST /api/v1/inference/embeddings rejects stream=true with 422 pointer

@@ -175,6 +175,9 @@ func (c *Catalog) List(ctx context.Context, cursorRaw string, limitRaw int, now 
 
 	filtered := make([]catalogRow, 0, len(rows))
 	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) {
+			continue
+		}
 		if afterID != "" && r.Model <= afterID {
 			continue
 		}
@@ -228,12 +231,18 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 
 	// Pass 1: exact logical model ID match.
 	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) {
+			continue
+		}
 		if strings.EqualFold(r.Model, lookup) {
 			return buildResolved(r), nil
 		}
 	}
 	// Pass 2: match declared CR-010 alias (exact or stripped of cloud:).
 	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) {
+			continue
+		}
 		for _, alias := range parseAliases(r.AliasesRaw) {
 			a := strings.TrimSpace(alias)
 			if strings.EqualFold(a, lookup) || strings.EqualFold(a, raw) {
@@ -243,6 +252,9 @@ func (c *Catalog) Resolve(ctx context.Context, requestedModel string, now time.T
 	}
 	// Pass 3: match canonical upstream_model directly when enabled.
 	for _, r := range rows {
+		if !isInferenceSKUKind(r.SKUKind) {
+			continue
+		}
 		if strings.EqualFold(r.UpstreamModel, lookup) {
 			return buildResolved(r), nil
 		}
@@ -271,11 +283,27 @@ func (c *Catalog) loadEnabledRows(ctx context.Context, now time.Time) ([]catalog
 			if !e.ActiveAt(now) {
 				continue
 			}
-			out = append(out, priceEntryToCatalogRow(e))
+			row, ok := priceEntryToCatalogRow(e)
+			if !ok {
+				continue
+			}
+			out = append(out, row)
 		}
 		return out, nil
 	}
 	return nil, nil
+}
+
+var allowedInferenceSKUKinds = []string{
+	string(gen.InferenceModelSkuKindLlm),
+	string(gen.InferenceModelSkuKindRouter),
+	string(gen.InferenceModelSkuKindEmbedding),
+	string(gen.InferenceModelSkuKindMultimodal),
+}
+
+func isInferenceSKUKind(raw string) bool {
+	k := gen.InferenceModelSkuKind(strings.ToLower(strings.TrimSpace(raw)))
+	return k.Valid()
 }
 
 func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, error) {
@@ -328,7 +356,7 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 				unit_price_micros, unit_kind, markup_bps, sku_kind, provider,
 				rate_card_version, effective_from, effective_to,
 				aliases, cost_tier, supports_reasoning_effort, router_eligible`).
-			Where("enabled = ?", true).
+			Where("enabled = ? AND LOWER(sku_kind) IN ?", true, allowedInferenceSKUKinds).
 			Order("model ASC").
 			Find(&dbRows).Error
 		if err != nil {
@@ -337,6 +365,10 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 		out := make([]catalogRow, 0, len(dbRows))
 		for _, r := range dbRows {
 			if !isActiveAt(r.EffectiveFrom, r.EffectiveTo, now) {
+				continue
+			}
+			skuKind := strings.ToLower(strings.TrimSpace(r.SKUKind))
+			if !isInferenceSKUKind(skuKind) {
 				continue
 			}
 			out = append(out, catalogRow{
@@ -352,7 +384,7 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 				UnitPriceMicros:         r.UnitPriceMicros,
 				UnitKind:                strings.TrimSpace(r.UnitKind),
 				MarkupBPS:               r.MarkupBPS,
-				SKUKind:                 strings.TrimSpace(r.SKUKind),
+				SKUKind:                 skuKind,
 				Provider:                strings.TrimSpace(r.Provider),
 				RateCardVersion:         strings.TrimSpace(r.RateCardVersion),
 				EffectiveFrom:           r.EffectiveFrom,
@@ -395,7 +427,7 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 				reasoning_per_mtok_micros, embedding_per_mtok_micros,
 				unit_price_micros, unit_kind, markup_bps, sku_kind, provider,
 				rate_card_version, effective_from, effective_to`).
-			Where("enabled = ?", true).
+			Where("enabled = ? AND LOWER(sku_kind) IN ?", true, allowedInferenceSKUKinds).
 			Order("model ASC").
 			Find(&dbRows).Error
 		if err != nil {
@@ -404,6 +436,10 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 		out := make([]catalogRow, 0, len(dbRows))
 		for _, r := range dbRows {
 			if !isActiveAt(r.EffectiveFrom, r.EffectiveTo, now) {
+				continue
+			}
+			skuKind := strings.ToLower(strings.TrimSpace(r.SKUKind))
+			if !isInferenceSKUKind(skuKind) {
 				continue
 			}
 			out = append(out, catalogRow{
@@ -419,7 +455,7 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 				UnitPriceMicros:         r.UnitPriceMicros,
 				UnitKind:                strings.TrimSpace(r.UnitKind),
 				MarkupBPS:               r.MarkupBPS,
-				SKUKind:                 strings.TrimSpace(r.SKUKind),
+				SKUKind:                 skuKind,
 				Provider:                strings.TrimSpace(r.Provider),
 				RateCardVersion:         strings.TrimSpace(r.RateCardVersion),
 				EffectiveFrom:           r.EffectiveFrom,
@@ -430,7 +466,7 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 		return out, nil
 	}
 
-	// Minimal 0008 billing schema fallback.
+	// Minimal 0008 billing schema fallback (predates sku_kind column; contains only inference rows).
 	type baseRow struct {
 		Model               string `gorm:"column:model"`
 		UpstreamModel       string `gorm:"column:upstream_model"`
@@ -450,19 +486,41 @@ func (c *Catalog) queryDB(ctx context.Context, now time.Time) ([]catalogRow, err
 	}
 	out := make([]catalogRow, 0, len(dbRows))
 	for _, r := range dbRows {
+		model := strings.TrimSpace(r.Model)
+		skuKind := string(gen.InferenceModelSkuKindLlm)
+		if strings.Contains(strings.ToLower(model), "embed") {
+			skuKind = string(gen.InferenceModelSkuKindEmbedding)
+		}
 		out = append(out, catalogRow{
-			Model:               strings.TrimSpace(r.Model),
+			Model:               model,
 			UpstreamModel:       strings.TrimSpace(r.UpstreamModel),
 			Enabled:             r.Enabled,
 			InputPerMtokMicros:  r.InputPerMtokMicros,
 			OutputPerMtokMicros: r.OutputPerMtokMicros,
+			SKUKind:             skuKind,
 			RouterEligible:      true,
 		})
 	}
 	return out, nil
 }
 
-func priceEntryToCatalogRow(e ports.PriceEntry) catalogRow {
+func priceEntryToCatalogRow(e ports.PriceEntry) (catalogRow, bool) {
+	skuKind := strings.ToLower(strings.TrimSpace(string(e.SKUKind)))
+	if skuKind == "" {
+		// Unspecified SKU kind on legacy/in-memory PriceEntry: allow only
+		// token-billed entries and reject non-inference unit kinds fail-closed.
+		if e.UnitKind != "" && e.UnitKind != ports.UsageUnitToken {
+			return catalogRow{}, false
+		}
+		if strings.Contains(strings.ToLower(e.Model), "embed") {
+			skuKind = string(gen.InferenceModelSkuKindEmbedding)
+		} else {
+			skuKind = string(gen.InferenceModelSkuKindLlm)
+		}
+	}
+	if !isInferenceSKUKind(skuKind) {
+		return catalogRow{}, false
+	}
 	var effFrom *time.Time
 	if !e.EffectiveFrom.IsZero() {
 		t := e.EffectiveFrom
@@ -481,13 +539,13 @@ func priceEntryToCatalogRow(e ports.PriceEntry) catalogRow {
 		UnitPriceMicros:         e.UnitPriceMicros,
 		UnitKind:                string(e.UnitKind),
 		MarkupBPS:               e.MarkupBPS,
-		SKUKind:                 string(e.SKUKind),
+		SKUKind:                 skuKind,
 		Provider:                strings.TrimSpace(e.Provider),
 		RateCardVersion:         strings.TrimSpace(e.RateCardVersion),
 		EffectiveFrom:           effFrom,
 		EffectiveTo:             e.EffectiveTo,
 		RouterEligible:          true,
-	}
+	}, true
 }
 
 func isActiveAt(from, to *time.Time, at time.Time) bool {
@@ -695,7 +753,7 @@ func rowToGenModel(r catalogRow) gen.InferenceModel {
 	routerEligible := r.RouterEligible
 	enabled := r.Enabled
 
-	skuKind := parseSKUKind(r.SKUKind, r.Model)
+	skuKind, _ := parseSKUKind(r.SKUKind)
 	rateVer := strings.TrimSpace(r.RateCardVersion)
 	if rateVer == "" {
 		rateVer = "v1"
@@ -868,15 +926,12 @@ func parseCostTier(raw string, fallback gen.InferenceModelCostTier) gen.Inferenc
 	return gen.Standard
 }
 
-func parseSKUKind(raw, model string) gen.InferenceModelSkuKind {
+func parseSKUKind(raw string) (gen.InferenceModelSkuKind, bool) {
 	k := gen.InferenceModelSkuKind(strings.ToLower(strings.TrimSpace(raw)))
 	if k.Valid() {
-		return k
+		return k, true
 	}
-	if strings.Contains(strings.ToLower(model), "embed") {
-		return gen.InferenceModelSkuKindEmbedding
-	}
-	return gen.InferenceModelSkuKindLlm
+	return "", false
 }
 
 func parseAliases(raw string) []string {

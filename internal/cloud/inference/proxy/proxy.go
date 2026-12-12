@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,9 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +33,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -55,6 +61,7 @@ const (
 	headerBillingMode      = "X-Hugo-Billing-Mode"
 	headerUpstreamReqID    = "X-Upstream-Request-Id"
 	headerRateRemaining    = "X-RateLimit-Remaining"
+	headerIdempotencyMode  = "X-Hugo-Idempotency-Mode"
 )
 
 // forbiddenBYOKHeaders are client headers that attempt to inject tenant BYOK
@@ -121,6 +128,8 @@ type Config struct {
 	Forwarder              AccountForwarder
 	Upstream               ports.InferenceUpstream
 	StageStore             modelselect.StagedPromptStore
+	IdempotencyRepo        ports.Repo[httpx.IdempotencyRecord]
+	IdempotencyTTL         time.Duration
 	Enforcer               *enforcer.Enforcer
 	AuditRecorder          enforcer.AuditRecorder
 	Limiter                *Limiter
@@ -142,6 +151,10 @@ type Handler struct {
 	meter                  ports.UsageMeter
 	forwarder              AccountForwarder
 	stageStore             modelselect.StagedPromptStore
+	idempRepo              ports.Repo[httpx.IdempotencyRecord]
+	idempTTL               time.Duration
+	idempMu                sync.Mutex
+	idempInflight          map[string]struct{}
 	enforcer               *enforcer.Enforcer
 	auditRecorder          enforcer.AuditRecorder
 	limiter                *Limiter
@@ -194,6 +207,15 @@ func New(cfg Config) (*Handler, error) {
 		lim = NewLimiter(lcfg)
 	}
 
+	idempRepo := cfg.IdempotencyRepo
+	if idempRepo == nil {
+		idempRepo = newMemoryIdempotencyRepo()
+	}
+	idempTTL := cfg.IdempotencyTTL
+	if idempTTL <= 0 {
+		idempTTL = httpx.DefaultIdempotencyTTL
+	}
+
 	settleTimeout := cfg.SettlementTimeout
 	if settleTimeout <= 0 {
 		settleTimeout = defaultSettlementTimeout
@@ -209,6 +231,9 @@ func New(cfg Config) (*Handler, error) {
 		meter:                  cfg.Meter,
 		forwarder:              fwd,
 		stageStore:             cfg.StageStore,
+		idempRepo:              idempRepo,
+		idempTTL:               idempTTL,
+		idempInflight:          make(map[string]struct{}),
 		enforcer:               cfg.Enforcer,
 		auditRecorder:          cfg.AuditRecorder,
 		limiter:                lim,
@@ -276,6 +301,14 @@ func WireApp(a *app.App) {
 
 	var billStore *storebilling.Store
 	if a.Repos != nil {
+		cfg.IdempotencyRepo = a.Repos.Idempotency
+		if cfg.Enforcer == nil {
+			if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
+				if enf, ok := rawEnf.(*enforcer.Enforcer); ok && enf != nil {
+					cfg.Enforcer = enf
+				}
+			}
+		}
 		if raw, ok := a.Repos.Lookup("billing.store"); ok {
 			if st, ok := raw.(*storebilling.Store); ok && st != nil {
 				billStore = st
@@ -289,9 +322,16 @@ func WireApp(a *app.App) {
 		if st, ok := stage.Lookup(a.Repos); ok {
 			cfg.StageStore = st
 		}
-		if raw, ok := a.Repos.Lookup("authz.refusal_auditor"); ok {
-			if aud, ok := raw.(enforcer.AuditRecorder); ok {
-				cfg.AuditRecorder = aud
+		if raw, ok := a.Repos.Lookup("audit.chain"); ok {
+			if chain, ok := raw.(*approvals.AuditChain); ok && chain != nil {
+				cfg.AuditRecorder = enforcer.NewAuditChainAdapter(chain)
+			}
+		}
+		if cfg.AuditRecorder == nil {
+			if raw, ok := a.Repos.Lookup("authz.refusal_auditor"); ok {
+				if aud, ok := raw.(enforcer.AuditRecorder); ok {
+					cfg.AuditRecorder = aud
+				}
 			}
 		}
 		if raw, ok := a.Repos.Lookup("inference.forwarder"); ok {
@@ -312,6 +352,12 @@ func WireApp(a *app.App) {
 					cfg.Dialect = storebilling.DialectSQLite
 				} else {
 					cfg.Dialect = storebilling.DialectPostgres
+				}
+				if cfg.AuditRecorder == nil {
+					if appStore, err := approvals.OpenGORM(cfg.DB, approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
+						cfg.AuditRecorder = enforcer.NewAuditChainAdapter(appStore.AuditChain())
+						a.Repos.Register("audit.chain", appStore.AuditChain())
+					}
 				}
 				if billStore == nil {
 					if st, err := storebilling.New(cfg.Dialect, cfg.DB, storebilling.WithClock(a.Clock), storebilling.WithLogger(a.Logger)); err == nil {
@@ -541,35 +587,63 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		return
 	}
 
-	// Merge optional attribution fields from payload when headers omit them.
-	attr := mergeBodyAttribution(spec.headers, payload)
-
-	// Step 3: Optional F22 {selection_id} staged prompt resolution (CR-010).
-	if spec.kind == ports.UsageKindLLM && attr.selectionID != "" && !hasInlinePrompt(spec.op, payload) {
-		if !h.consumeStagedPrompt(w, r, acctCtx, principal, &attr, payload) {
+	// Step 3: Validate optional Idempotency-Key and enforce request-level
+	// deduplication/replay/conflict BEFORE staged consume, rate-limit, reserve,
+	// or upstream Bifrost forwarding so a reused key can never trigger free
+	// upstream inference.
+	var (
+		idempKey      string
+		idempRecordID string
+		idempPath     string
+		idempHash     string
+	)
+	rawIdempHeader := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawIdempHeader == "" {
+		rawIdempHeader = spec.headers.idempotencyKey
+	}
+	if rawIdempHeader != "" {
+		validKey, okKey := validateIdempotencyKeyHeader(rawIdempHeader)
+		if !okKey {
+			httpx.ErrorContext(
+				w,
+				acctCtx,
+				http.StatusBadRequest,
+				httpx.CodeInvalidRequest,
+				httpx.Problem{
+					Status:  http.StatusBadRequest,
+					Code:    httpx.CodeInvalidRequest,
+					Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+					Pointer: "/header/Idempotency-Key",
+				},
+			)
 			return
 		}
+		idempKey = validKey
+		idempPath = canonicalRequestPath(r.URL)
+		idempHash = httpx.HashRequest(r.Method, idempPath, rawBody)
+		idempRecordID = idempotencyRecordKey(acctID, principal, idempKey)
+
+		releaseInflight, proceed := h.beginIdempotency(w, r, acctCtx, acctID, idempRecordID, r.Method, idempPath, idempHash)
+		if !proceed {
+			return
+		}
+		defer releaseInflight()
 	}
 
-	// Step 4: Validate required OpenAI-compatible payload fields.
-	requestedModel := stringField(payload, "model")
-	if requestedModel == "" {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/model", Message: "model is required"})
-		return
-	}
-	if strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
-		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
-		httpx.FromError(w, r, &httpx.FieldError{
-			Field:   "/model",
-			Message: ErrBYOKNotAllowed.Error(),
-		})
-		return
-	}
-	if errField := validateEndpointPayload(spec, payload); errField != nil {
-		httpx.FromError(w, r, errField)
+	// Step 4: Pre-validate all attribution ULID headers and JSON body fields
+	// BEFORE rate-limiting, staged consume, credit reserve, or Bifrost call so
+	// malformed/overlong IDs never fail Postgres char(26) settlement post-call.
+	if fieldErr := validateAttributionULIDs(r, spec.headers, payload); fieldErr != nil {
+		httpx.FromError(w, r, fieldErr)
 		return
 	}
 
+	// Merge optional attribution fields from payload when headers omit them.
+	attr := mergeBodyAttribution(spec.headers, payload)
+	attr.idempotencyKey = idempKey
+
+	// Step 5: Pre-validate all non-staged request parameters BEFORE rate
+	// limiting or destructively consuming a single-use staged selection_id.
 	isStream := false
 	if rawStream, ok := payload["stream"]; ok {
 		b, isBool := rawStream.(bool)
@@ -584,13 +658,77 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		isStream = b
 	}
 
-	// Step 5: Per-account and per-key rate limiting.
+	requestedModel := stringField(payload, "model")
+	if requestedModel != "" && strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
+		h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+		httpx.FromError(w, r, &httpx.FieldError{
+			Field:   "/model",
+			Message: ErrBYOKNotAllowed.Error(),
+		})
+		return
+	}
+
+	needsStagedConsume := spec.kind == ports.UsageKindLLM && attr.selectionID != "" && !hasInlinePrompt(spec.op, payload)
+	if needsStagedConsume {
+		if h.stageStore == nil {
+			httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("staged prompt store is not configured"))
+			return
+		}
+		if strings.TrimSpace(attr.conversationID) == "" {
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/conversation_id",
+				Message: "conversation_id or X-Hugo-Conversation header is required when consuming a staged selection_id",
+			})
+			return
+		}
+	} else {
+		if requestedModel == "" {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/model", Message: "model is required"})
+			return
+		}
+		if errField := validateEndpointPayload(spec, payload); errField != nil {
+			httpx.FromError(w, r, errField)
+			return
+		}
+	}
+
+	// Step 6: Per-account and per-key rate limiting BEFORE destructive staged
+	// prompt consumption so 429 responses never burn single-use selection_ids.
 	limRes := h.checkRateLimit(w, r, acctCtx, principal, spec.op)
 	if !limRes.Allowed {
 		return
 	}
 
-	// Step 6: Resolve requested logical/pinned model from active price_list catalog.
+	// Step 7: Optional F22 {selection_id} staged prompt resolution (CR-010).
+	if needsStagedConsume {
+		if !h.consumeStagedPrompt(w, r, acctCtx, principal, spec.op, &attr, payload) {
+			return
+		}
+		if field, msg, rejected := checkBYOKBody(payload); rejected {
+			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, "", "", "byok_rejected", 0)
+			httpx.FromError(w, r, &httpx.FieldError{Field: field, Message: msg})
+			return
+		}
+		requestedModel = stringField(payload, "model")
+		if requestedModel == "" {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/model", Message: "model is required"})
+			return
+		}
+		if strings.HasPrefix(strings.ToLower(requestedModel), "local:") {
+			h.logEvent(acctCtx, slog.LevelWarn, acctID, attr.botID, attr.runID, attr.selectionID, requestedModel, "", "byok_rejected", 0)
+			httpx.FromError(w, r, &httpx.FieldError{
+				Field:   "/model",
+				Message: ErrBYOKNotAllowed.Error(),
+			})
+			return
+		}
+		if errField := validateEndpointPayload(spec, payload); errField != nil {
+			httpx.FromError(w, r, errField)
+			return
+		}
+	}
+
+	// Step 8: Resolve requested logical/pinned model from active price_list catalog.
 	resolved, err := h.catalog.Resolve(acctCtx, requestedModel, h.clock.Now().UTC())
 	if err != nil {
 		if errors.Is(err, ErrBYOKNotAllowed) {
@@ -723,9 +861,39 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 	)
 
 	if isSSE {
+		if idempRecordID != "" {
+			h.storeIdempotencyRecord(acctCtx, httpx.IdempotencyRecord{
+				ID:          idempRecordID,
+				AccountID:   acctID,
+				Key:         idempKey,
+				Method:      r.Method,
+				Path:        idempPath,
+				RequestHash: idempHash,
+				StatusCode:  http.StatusOK,
+				Headers:     map[string][]string{headerIdempotencyMode: {"stream"}},
+			})
+		}
 		captured, clientDisconnected = h.streamSSE(w, r, cancelUp, upResp, limRes.Remaining)
 	} else {
-		captured = h.forwardJSON(w, upResp, limRes.Remaining)
+		var (
+			statusCode  int
+			respHeaders map[string][]string
+			respBody    []byte
+		)
+		captured, statusCode, respHeaders, respBody = h.forwardJSON(w, upResp, limRes.Remaining)
+		if idempRecordID != "" && isCacheableIdempotencyStatus(statusCode) {
+			h.storeIdempotencyRecord(acctCtx, httpx.IdempotencyRecord{
+				ID:          idempRecordID,
+				AccountID:   acctID,
+				Key:         idempKey,
+				Method:      r.Method,
+				Path:        idempPath,
+				RequestHash: idempHash,
+				StatusCode:  statusCode,
+				Headers:     respHeaders,
+				Body:        respBody,
+			})
+		}
 	}
 
 	if captured.upstreamID == "" {
@@ -848,6 +1016,7 @@ func (h *Handler) consumeStagedPrompt(
 	r *http.Request,
 	acctCtx context.Context,
 	principal enforcer.Principal,
+	op string,
 	attr *attributionHeaders,
 	payload map[string]any,
 ) bool {
@@ -904,17 +1073,21 @@ func (h *Handler) consumeStagedPrompt(
 		payload["reasoning_effort"] = string(staged.ReasoningEffort)
 	}
 	if attr.botID == "" {
-		attr.botID = strings.TrimSpace(staged.BotID)
+		if bid := strings.TrimSpace(staged.BotID); corestore.IsValidULID(bid) {
+			attr.botID = bid
+		}
 	}
 	if attr.conversationID == "" {
-		attr.conversationID = strings.TrimSpace(staged.ConversationID)
+		if cid := strings.TrimSpace(staged.ConversationID); corestore.IsValidULID(cid) {
+			attr.conversationID = cid
+		}
 	}
 
-	mergeStagedPromptPayload(payload, staged.PromptPayload)
+	mergeStagedPromptPayload(op, payload, staged.PromptPayload)
 	return true
 }
 
-func mergeStagedPromptPayload(payload map[string]any, raw []byte) {
+func mergeStagedPromptPayload(op string, payload map[string]any, raw []byte) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return
@@ -926,15 +1099,44 @@ func mergeStagedPromptPayload(payload map[string]any, raw []byte) {
 				payload[k] = v
 			}
 		}
+		if text, ok := obj["text"].(string); ok && strings.TrimSpace(text) != "" {
+			switch op {
+			case "createChatCompletion":
+				if _, hasMsgs := payload["messages"]; !hasMsgs {
+					payload["messages"] = []any{
+						map[string]any{"role": "user", "content": text},
+					}
+				}
+				delete(payload, "text")
+			default:
+				if _, hasInput := payload["input"]; !hasInput {
+					payload["input"] = text
+				}
+				delete(payload, "text")
+			}
+		}
 		return
 	}
 	var arr []any
 	if err := json.Unmarshal(trimmed, &arr); err == nil && len(arr) > 0 {
-		payload["messages"] = arr
+		if op == "createChatCompletion" {
+			payload["messages"] = arr
+		} else {
+			payload["input"] = arr
+		}
 		return
 	}
-	payload["messages"] = []map[string]any{
-		{"role": "user", "content": string(trimmed)},
+	text := string(trimmed)
+	var str string
+	if err := json.Unmarshal(trimmed, &str); err == nil && strings.TrimSpace(str) != "" {
+		text = str
+	}
+	if op == "createChatCompletion" {
+		payload["messages"] = []any{
+			map[string]any{"role": "user", "content": text},
+		}
+	} else {
+		payload["input"] = text
 	}
 }
 
@@ -1058,9 +1260,9 @@ func prepareOutboundPayload(
 		for k, v := range opts {
 			cloned[k] = v
 		}
-		if _, set := cloned["include_usage"]; !set {
-			cloned["include_usage"] = true
-		}
+		// Always force include_usage=true so callers cannot suppress the final
+		// usage SSE chunk and settle a streaming completion at zero cost.
+		cloned["include_usage"] = true
 		out["stream_options"] = cloned
 	}
 	return out
@@ -1128,7 +1330,7 @@ type capturedUsage struct {
 	hasUsage   bool
 }
 
-func (h *Handler) forwardJSON(w http.ResponseWriter, upResp ports.InferenceResponse, rateRemaining int) capturedUsage {
+func (h *Handler) forwardJSON(w http.ResponseWriter, upResp ports.InferenceResponse, rateRemaining int) (capturedUsage, int, map[string][]string, []byte) {
 	var body []byte
 	if upResp.Body != nil {
 		body, _ = io.ReadAll(io.LimitReader(upResp.Body, maxJSONResponseBytes))
@@ -1146,6 +1348,10 @@ func (h *Handler) forwardJSON(w http.ResponseWriter, upResp ports.InferenceRespo
 	if ct == "" {
 		ct = "application/json"
 	}
+	status := upResp.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set(buildinfo.HeaderVersion, buildinfo.FullVersion())
 	w.Header().Set(buildinfo.HeaderCommit, buildinfo.ShortHash())
@@ -1153,9 +1359,15 @@ func (h *Handler) forwardJSON(w http.ResponseWriter, upResp ports.InferenceRespo
 	if captured.upstreamID != "" {
 		w.Header().Set(headerUpstreamReqID, captured.upstreamID)
 	}
-	w.WriteHeader(upResp.StatusCode)
+	cachedHeaders := map[string][]string{
+		"Content-Type": {ct},
+	}
+	if captured.upstreamID != "" {
+		cachedHeaders[headerUpstreamReqID] = []string{captured.upstreamID}
+	}
+	w.WriteHeader(status)
 	_, _ = w.Write(body)
-	return captured
+	return captured, status, cachedHeaders, slices.Clone(body)
 }
 
 // streamSSE forwards Server-Sent Events from upResp.Body to w line-by-line
@@ -1282,10 +1494,10 @@ func (h *Handler) settleAndRecordTelemetry(
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(acctCtx), h.settlementTimeout)
 	defer cancel()
 
+	// Always key usage_ledger by the upstream completion ID so every executed
+	// upstream Bifrost call is settled accurately (HTTP-level Idempotency-Key
+	// deduplication runs before upstream dispatch).
 	idempKey := meter.InferenceIdempotencyKey(captured.upstreamID)
-	if attr.idempotencyKey != "" {
-		idempKey = meter.InferenceIdempotencyKey(attr.idempotencyKey)
-	}
 
 	modelLabel := resolved.LogicalModel
 	recordedModel := strings.TrimSpace(captured.model)
@@ -1336,7 +1548,7 @@ func (h *Handler) settleAndRecordTelemetry(
 		settledTokens = ledgerRec.Tokens
 	} else {
 		h.releaseReservation(acctCtx, reserveMicros)
-		settledTokens = captured.tokens
+		settledTokens = meter.NormalizeTokens(captured.tokens, resolved.Provider)
 	}
 
 	// Emit INFER-PROXY catalog OTel counters (OBSERVABILITY.md):
@@ -1669,22 +1881,360 @@ func parseUsageFromJSON(data []byte) capturedUsage {
 	}
 
 	total := usage.TotalTokens
-	if total == 0 {
-		total = inTok + outTok
+	cached := cacheRead + cacheWrite
+	isInclusiveOpenAI := usage.PromptTokens > 0 || usage.PromptTokensDetails != nil || usage.InputTokensDetails != nil
+
+	var (
+		normInput    int64
+		normUncached int64
+	)
+	if cached > 0 {
+		if isInclusiveOpenAI {
+			// OpenAI-compatible responses (including Bifrost's /v1/chat/completions
+			// and /v1/responses for Anthropic models) report prompt_tokens/input_tokens
+			// INCLUSIVE of cached tokens. Populate UncachedInputTokens explicitly so
+			// meter.NormalizeTokens never treats Anthropic responses as disjoint and
+			// double-bills cached tokens. On 100% cache hits (uncached == 0), set
+			// InputTokens = 0 so NormalizeTokens computes InputTokens = 0 + cached.
+			uncached := inTok - cached
+			if uncached > 0 {
+				normUncached = uncached
+				normInput = inTok
+			} else {
+				normUncached = 0
+				normInput = 0
+			}
+			if total == 0 {
+				total = inTok + outTok
+			}
+		} else {
+			// Native Anthropic disjoint payload (input_tokens + cache_*_input_tokens
+			// without prompt_tokens or *_tokens_details).
+			if inTok > 0 {
+				normUncached = inTok
+				normInput = inTok + cached
+			} else {
+				normUncached = 0
+				normInput = 0
+			}
+			if total == 0 {
+				total = inTok + cached + outTok
+			}
+		}
+	} else {
+		normInput = inTok
+		normUncached = inTok
+		if total == 0 {
+			total = inTok + outTok
+		}
 	}
 
 	if inTok > 0 || outTok > 0 || total > 0 || cacheRead > 0 || cacheWrite > 0 || reasoning > 0 {
 		out.hasUsage = true
 		out.tokens = ports.TokenCounts{
-			InputTokens:      inTok,
-			CacheReadTokens:  cacheRead,
-			CacheWriteTokens: cacheWrite,
-			OutputTokens:     outTok,
-			ReasoningTokens:  reasoning,
-			TotalTokens:      total,
+			InputTokens:         normInput,
+			UncachedInputTokens: normUncached,
+			CacheReadTokens:     cacheRead,
+			CacheWriteTokens:    cacheWrite,
+			OutputTokens:        outTok,
+			ReasoningTokens:     reasoning,
+			TotalTokens:         total,
 		}
 	}
 	return out
+}
+
+func validateAttributionULIDs(r *http.Request, hdr attributionHeaders, payload map[string]any) *httpx.FieldError {
+	headerChecks := []struct {
+		name string
+		val  string
+	}{
+		{ports.HeaderUsageRun, firstNonEmpty(hdr.runID, r.Header.Get(ports.HeaderUsageRun))},
+		{ports.HeaderUsageRootRun, firstNonEmpty(hdr.rootRunID, r.Header.Get(ports.HeaderUsageRootRun))},
+		{ports.HeaderUsageBot, firstNonEmpty(hdr.botID, r.Header.Get(ports.HeaderUsageBot))},
+		{headerConversation, firstNonEmpty(hdr.conversationID, r.Header.Get(headerConversation))},
+		{headerSelectionID, strings.TrimSpace(r.Header.Get(headerSelectionID))},
+		{ports.HeaderUsageSelection, strings.TrimSpace(r.Header.Get(ports.HeaderUsageSelection))},
+	}
+	for _, hc := range headerChecks {
+		if hc.val != "" && !corestore.IsValidULID(hc.val) {
+			return &httpx.FieldError{
+				Field:   "/header/" + hc.name,
+				Message: hc.name + " must be a valid 26-character ULID",
+			}
+		}
+	}
+	if hdr.selectionID != "" && !corestore.IsValidULID(hdr.selectionID) {
+		return &httpx.FieldError{
+			Field:   "/header/" + headerSelectionID,
+			Message: headerSelectionID + " must be a valid 26-character ULID",
+		}
+	}
+
+	for _, key := range []string{"run_id", "root_run_id", "bot_id", "conversation_id", "selection_id"} {
+		raw, exists := payload[key]
+		if !exists || raw == nil {
+			continue
+		}
+		s, ok := raw.(string)
+		if !ok {
+			return &httpx.FieldError{
+				Field:   "/" + key,
+				Message: key + " must be a valid 26-character ULID",
+			}
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" && !corestore.IsValidULID(trimmed) {
+			return &httpx.FieldError{
+				Field:   "/" + key,
+				Message: key + " must be a valid 26-character ULID",
+			}
+		}
+	}
+	return nil
+}
+
+func validateIdempotencyKeyHeader(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
+}
+
+func idempotencyRecordKey(accountID string, principal enforcer.Principal, key string) string {
+	principalID := firstNonEmpty(principal.Subject, principal.UserID, accountID)
+	sum := sha256.Sum256([]byte(accountID + "\x00" + principalID + "\x00" + key))
+	return "infer:" + hex.EncodeToString(sum[:])
+}
+
+func canonicalRequestPath(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		return u.Path
+	}
+	return u.Path + "?" + u.Query().Encode()
+}
+
+func (h *Handler) beginIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	acctCtx context.Context,
+	acctID, recordID, method, reqPath, reqHash string,
+) (func(), bool) {
+	h.idempMu.Lock()
+	if _, active := h.idempInflight[recordID]; active {
+		h.idempMu.Unlock()
+		writeIdempotencyConflict(w, acctCtx, "a request with this Idempotency-Key is already in progress")
+		return nil, false
+	}
+	h.idempInflight[recordID] = struct{}{}
+	h.idempMu.Unlock()
+
+	release := func() {
+		h.idempMu.Lock()
+		delete(h.idempInflight, recordID)
+		h.idempMu.Unlock()
+	}
+
+	existing, err := h.idempRepo.Get(acctCtx, recordID)
+	if err == nil {
+		now := h.clock.Now().UTC()
+		if existing.AccountID == acctID && !isIdempotencyRecordExpired(existing, now, h.idempTTL) {
+			release()
+			if existing.RequestHash != reqHash || existing.Method != method || existing.Path != reqPath {
+				writeIdempotencyConflict(w, acctCtx, "Idempotency-Key was previously used with a different request payload")
+				return nil, false
+			}
+			if isStreamingIdempotencyRecord(existing) {
+				writeIdempotencyConflict(w, acctCtx, "Idempotency-Key was already used for a streaming inference request")
+				return nil, false
+			}
+			replayIdempotencyRecord(w, existing)
+			return nil, false
+		}
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		release()
+		httpx.FromError(w, r, err)
+		return nil, false
+	}
+
+	return release, true
+}
+
+func (h *Handler) storeIdempotencyRecord(acctCtx context.Context, rec httpx.IdempotencyRecord) {
+	if h.idempRepo == nil || rec.ID == "" {
+		return
+	}
+	now := h.clock.Now().UTC()
+	rec.CreatedAt = now
+	rec.ExpiresAt = now.Add(h.idempTTL)
+	putCtx, cancel := context.WithTimeout(context.WithoutCancel(acctCtx), h.settlementTimeout)
+	defer cancel()
+	_ = h.idempRepo.Put(putCtx, httpx.CloneIdempotencyRecord(rec))
+}
+
+func isIdempotencyRecordExpired(rec httpx.IdempotencyRecord, now time.Time, ttl time.Duration) bool {
+	if !rec.ExpiresAt.IsZero() {
+		return !now.Before(rec.ExpiresAt)
+	}
+	if !rec.CreatedAt.IsZero() {
+		return !now.Before(rec.CreatedAt.Add(ttl))
+	}
+	return false
+}
+
+func isCacheableIdempotencyStatus(status int) bool {
+	if status >= http.StatusInternalServerError {
+		return false
+	}
+	if status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
+		return false
+	}
+	return true
+}
+
+func isStreamingIdempotencyRecord(rec httpx.IdempotencyRecord) bool {
+	if rec.Headers == nil {
+		return false
+	}
+	for _, v := range rec.Headers[headerIdempotencyMode] {
+		if strings.EqualFold(strings.TrimSpace(v), "stream") {
+			return true
+		}
+	}
+	return false
+}
+
+func writeIdempotencyConflict(w http.ResponseWriter, ctx context.Context, detail string) {
+	httpx.ErrorContext(
+		w,
+		ctx,
+		http.StatusConflict,
+		httpx.CodeIdempotencyKeyReuse,
+		httpx.Problem{
+			Status: http.StatusConflict,
+			Code:   httpx.CodeIdempotencyKeyReuse,
+			Detail: detail,
+		},
+	)
+}
+
+func replayIdempotencyRecord(w http.ResponseWriter, rec httpx.IdempotencyRecord) {
+	dst := w.Header()
+	for k, vals := range rec.Headers {
+		if strings.EqualFold(k, headerIdempotencyMode) {
+			continue
+		}
+		dst[k] = slices.Clone(vals)
+	}
+	buildinfo.WriteHealthHeader(w)
+	status := rec.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if len(rec.Body) > 0 {
+		_, _ = w.Write(rec.Body)
+	}
+}
+
+// memoryIdempotencyRepo is a lightweight tenant-scoped in-process fallback for
+// ports.Repo[httpx.IdempotencyRecord] when no external repository is supplied.
+type memoryIdempotencyRepo struct {
+	mu      sync.RWMutex
+	records map[string]map[string]httpx.IdempotencyRecord
+}
+
+func newMemoryIdempotencyRepo() *memoryIdempotencyRepo {
+	return &memoryIdempotencyRepo{
+		records: make(map[string]map[string]httpx.IdempotencyRecord),
+	}
+}
+
+func (m *memoryIdempotencyRepo) Get(ctx context.Context, id string) (httpx.IdempotencyRecord, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return httpx.IdempotencyRecord{}, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rec, ok := m.records[acct][id]
+	if !ok {
+		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+	}
+	return httpx.CloneIdempotencyRecord(rec), nil
+}
+
+func (m *memoryIdempotencyRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[httpx.IdempotencyRecord], error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Page[httpx.IdempotencyRecord]{}, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	bucket := m.records[acct]
+	ids := make([]string, 0, len(bucket))
+	for id := range bucket {
+		if opts.Cursor != "" && id <= opts.Cursor {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	var next string
+	if len(ids) > limit {
+		ids = ids[:limit]
+		next = ids[len(ids)-1]
+	}
+	items := make([]httpx.IdempotencyRecord, 0, len(ids))
+	for _, id := range ids {
+		items = append(items, httpx.CloneIdempotencyRecord(bucket[id]))
+	}
+	return ports.Page[httpx.IdempotencyRecord]{Items: items, NextCursor: next}, nil
+}
+
+func (m *memoryIdempotencyRepo) Put(ctx context.Context, item httpx.IdempotencyRecord) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bucket := m.records[acct]
+	if bucket == nil {
+		bucket = make(map[string]httpx.IdempotencyRecord)
+		m.records[acct] = bucket
+	}
+	bucket[item.ID] = httpx.CloneIdempotencyRecord(item)
+	return nil
+}
+
+func (m *memoryIdempotencyRepo) Delete(ctx context.Context, id string) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bucket := m.records[acct]
+	if _, ok := bucket[id]; !ok {
+		return ports.ErrNotFound
+	}
+	delete(bucket, id)
+	return nil
 }
 
 func stringField(m map[string]any, key string) string {

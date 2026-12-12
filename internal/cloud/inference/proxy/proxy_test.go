@@ -35,6 +35,7 @@ import (
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -45,12 +46,13 @@ import (
 )
 
 const (
-	testAcctAcme  = "01JACCTACME000000000000001"
-	testAcctOther = "01JACCTOTHR000000000000002"
-	testUserOwner = "01JUSEROWNR000000000000001"
-	testBotAtlas  = "01JBOTATLAS000000000000001"
-	testConvID    = "01JCONV0000000000000000001"
-	testRunID     = "01JRUN00000000000000000001"
+	testAcctAcme  = "01J000000000000000000ACME1"
+	testAcctOther = "01J000000000000000000G1BX2"
+	testUserOwner = "01J000000000000000000WNER1"
+	testBotAtlas  = "01J000000000000000000AT1S1"
+	testConvID    = "01J000000000000000000C0NV1"
+	testRunID     = "01J000000000000000000R1N01"
+	testRootRunID = "01J000000000000000000R00T1"
 )
 
 type testClock struct {
@@ -1361,7 +1363,7 @@ func TestAC9_BYOKSeparationAndF22StagedSelectionAndWireApp(t *testing.T) {
 		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000})
 		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
 
-		selCloud := "01JSELCLOUD000000000000001"
+		selCloud := "01J000000000000000000SE1C1"
 		_, err := fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
 			SelectionID:     selCloud,
 			AccountID:       testAcctAcme,
@@ -1403,7 +1405,7 @@ func TestAC9_BYOKSeparationAndF22StagedSelectionAndWireApp(t *testing.T) {
 			t.Fatalf("replay problem.code = %q, want stage_already_consumed", prob2.Code)
 		}
 
-		selLocal := "01JSELLOCAL000000000000002"
+		selLocal := "01J000000000000000000SE1C2"
 		_, err = fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
 			SelectionID:    selLocal,
 			AccountID:      testAcctAcme,
@@ -1429,7 +1431,7 @@ func TestAC9_BYOKSeparationAndF22StagedSelectionAndWireApp(t *testing.T) {
 			t.Fatalf("bifrost called for staged local target")
 		}
 
-		selExp := "01JSELEXP00000000000000003"
+		selExp := "01J000000000000000000SE1C3"
 		_, err = fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
 			SelectionID:    selExp,
 			AccountID:      testAcctAcme,
@@ -1512,4 +1514,763 @@ func TestAC9_BYOKSeparationAndF22StagedSelectionAndWireApp(t *testing.T) {
 			t.Fatalf("wired models response missing hugo/fast: %s", rec.Body.String())
 		}
 	})
+}
+
+// TestBugbot1_IdempotencyKeyPreventsFreeInference verifies that:
+// (a) malformed/overlong Idempotency-Key returns 400 before calling Bifrost;
+// (b) repeated Idempotency-Key with identical non-streaming payload replays the
+//     cached JSON response without calling Bifrost again or double-debiting;
+// (c) repeated Idempotency-Key with a DIFFERENT payload returns 409 Conflict
+//     without calling Bifrost (preventing free unlimited inference);
+// (d) repeated Idempotency-Key on a streaming request (in-flight or completed)
+//     returns 409 Conflict without calling Bifrost;
+// (e) keys are isolated by (accountID, principalID, Idempotency-Key).
+func TestBugbot1_IdempotencyKeyPreventsFreeInference(t *testing.T) {
+	t.Run("invalid_key_rejected_400_without_bifrost", func(t *testing.T) {
+		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000})
+		for _, badKey := range []string{"   ", "bad key with spaces", strings.Repeat("k", 129)} {
+			req := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"model":"hugo/fast","stream":false,"messages":[{"role":"user","content":"hello ac1"}]}`)), ownerPrincipal())
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(httpx.HeaderIdempotencyKey, badKey)
+			rec := httptest.NewRecorder()
+			fx.router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("bad key %q status = %d, want 400; body=%s", badKey, rec.Code, rec.Body.String())
+			}
+		}
+		if fx.bifrostHits.Load() != 0 {
+			t.Fatalf("bifrost called %d times on invalid Idempotency-Key, want 0", fx.bifrostHits.Load())
+		}
+	})
+
+	t.Run("non_stream_replay_and_payload_mismatch_conflict", func(t *testing.T) {
+		const initialBalance int64 = 10_000_000
+		fx := newTestFixture(t, fixtureOpts{initialBalance: initialBalance})
+		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+
+		bodyA := `{"model":"hugo/fast","stream":false,"messages":[{"role":"user","content":"hello ac1"}]}`
+		req1 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(bodyA)), ownerPrincipal())
+		req1.Header.Set("Content-Type", "application/json")
+		req1.Header.Set(httpx.HeaderIdempotencyKey, "idem-chat-001")
+		rec1 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("req1 status = %d, want 200; body=%s", rec1.Code, rec1.Body.String())
+		}
+		if fx.bifrostHits.Load() != 1 {
+			t.Fatalf("bifrost hits after req1 = %d, want 1", fx.bifrostHits.Load())
+		}
+		balAfter1, _ := fx.billStore.CreditBalances().Get(acctCtx, testAcctAcme)
+		if balAfter1.BalanceMicros >= initialBalance || balAfter1.ReservedMicros != 0 {
+			t.Fatalf("unexpected balance after req1: %+v", balAfter1)
+		}
+
+		// Repeat with semantically identical JSON (different whitespace/key order):
+		// must replay cached response with 0 extra Bifrost calls and 0 extra debit.
+		bodyASame := `{"messages": [{"content": "hello ac1", "role": "user"}], "stream": false, "model": "hugo/fast"}`
+		req2 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(bodyASame)), ownerPrincipal())
+		req2.Header.Set("Content-Type", "application/json")
+		req2.Header.Set(httpx.HeaderIdempotencyKey, "idem-chat-001")
+		rec2 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("req2 replay status = %d, want 200; body=%s", rec2.Code, rec2.Body.String())
+		}
+		if rec2.Body.String() != rec1.Body.String() {
+			t.Fatalf("replayed body mismatch:\ngot:  %s\nwant: %s", rec2.Body.String(), rec1.Body.String())
+		}
+		if fx.bifrostHits.Load() != 1 {
+			t.Fatalf("bifrost called on replay: hits = %d, want 1", fx.bifrostHits.Load())
+		}
+		balAfter2, _ := fx.billStore.CreditBalances().Get(acctCtx, testAcctAcme)
+		if balAfter2.BalanceMicros != balAfter1.BalanceMicros || balAfter2.ReservedMicros != 0 {
+			t.Fatalf("balance changed on idempotent replay: before=%+v after=%+v", balAfter1, balAfter2)
+		}
+
+		// Repeat SAME key with DIFFERENT prompt: MUST return 409 Conflict and NEVER call Bifrost!
+		bodyB := `{"model":"hugo/fast","stream":false,"messages":[{"role":"user","content":"free inference exploit"}]}`
+		req3 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(bodyB)), ownerPrincipal())
+		req3.Header.Set("Content-Type", "application/json")
+		req3.Header.Set(httpx.HeaderIdempotencyKey, "idem-chat-001")
+		rec3 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec3, req3)
+		if rec3.Code != http.StatusConflict {
+			t.Fatalf("req3 conflict status = %d, want 409; body=%s", rec3.Code, rec3.Body.String())
+		}
+		var prob httpx.Problem
+		_ = json.Unmarshal(rec3.Body.Bytes(), &prob)
+		if prob.Code != httpx.CodeIdempotencyKeyReuse {
+			t.Fatalf("req3 problem.code = %q, want %q", prob.Code, httpx.CodeIdempotencyKeyReuse)
+		}
+		if fx.bifrostHits.Load() != 1 {
+			t.Fatalf("bifrost called on conflicting Idempotency-Key! hits = %d, want 1", fx.bifrostHits.Load())
+		}
+
+		// Different principal in same account with same Idempotency-Key is isolated and succeeds.
+		otherUser := enforcer.Principal{
+			Subject:     "user:01J000000000000000000WNER2",
+			UserID:      "01J000000000000000000WNER2",
+			AccountID:   testAcctAcme,
+			AccountSlug: "acme",
+			AuthMethod:  "jwt",
+		}
+		reqOtherPrincipal := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(bodyB)), otherUser)
+		reqOtherPrincipal.Header.Set("Content-Type", "application/json")
+		reqOtherPrincipal.Header.Set(httpx.HeaderIdempotencyKey, "idem-chat-001")
+		recOther := httptest.NewRecorder()
+		fx.router.ServeHTTP(recOther, reqOtherPrincipal)
+		if recOther.Code != http.StatusOK {
+			t.Fatalf("different principal same key status = %d, want 200; body=%s", recOther.Code, recOther.Body.String())
+		}
+		if fx.bifrostHits.Load() != 2 {
+			t.Fatalf("bifrost hits after isolated principal = %d, want 2", fx.bifrostHits.Load())
+		}
+	})
+
+	t.Run("streaming_inflight_and_completed_reuse_rejected_409", func(t *testing.T) {
+		streamStarted := make(chan struct{})
+		releaseStream := make(chan struct{})
+		var upHits atomic.Int64
+
+		upstreamH := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upHits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Request-Id", "up_stream_idem_1")
+			w.WriteHeader(http.StatusOK)
+			fl, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"id\":\"up_stream_idem_1\",\"model\":\"openai/fake-fast\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+			select {
+			case <-streamStarted:
+			default:
+				close(streamStarted)
+			}
+			<-releaseStream
+			_, _ = w.Write([]byte("data: {\"id\":\"up_stream_idem_1\",\"model\":\"openai/fake-fast\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+		})
+
+		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000, upstreamHandler: upstreamH})
+		streamBody := `{"model":"hugo/fast","stream":true,"messages":[{"role":"user","content":"stream once"}]}`
+
+		done1 := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			req1 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(streamBody)), ownerPrincipal())
+			req1.Header.Set("Content-Type", "application/json")
+			req1.Header.Set(httpx.HeaderIdempotencyKey, "idem-stream-001")
+			rec1 := httptest.NewRecorder()
+			fx.router.ServeHTTP(rec1, req1)
+			done1 <- rec1
+		}()
+
+		<-streamStarted
+
+		// Concurrent in-flight request with same key -> 409 Conflict immediately, 0 extra Bifrost calls.
+		reqInflight := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(streamBody)), ownerPrincipal())
+		reqInflight.Header.Set("Content-Type", "application/json")
+		reqInflight.Header.Set(httpx.HeaderIdempotencyKey, "idem-stream-001")
+		recInflight := httptest.NewRecorder()
+		fx.router.ServeHTTP(recInflight, reqInflight)
+		if recInflight.Code != http.StatusConflict {
+			t.Fatalf("in-flight duplicate status = %d, want 409; body=%s", recInflight.Code, recInflight.Body.String())
+		}
+
+		close(releaseStream)
+		rec1 := <-done1
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("first stream status = %d, want 200", rec1.Code)
+		}
+
+		// Subsequent retry after streaming finished -> 409 Conflict, 0 extra Bifrost calls.
+		reqAfter := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(streamBody)), ownerPrincipal())
+		reqAfter.Header.Set("Content-Type", "application/json")
+		reqAfter.Header.Set(httpx.HeaderIdempotencyKey, "idem-stream-001")
+		recAfter := httptest.NewRecorder()
+		fx.router.ServeHTTP(recAfter, reqAfter)
+		if recAfter.Code != http.StatusConflict {
+			t.Fatalf("post-stream duplicate status = %d, want 409; body=%s", recAfter.Code, recAfter.Body.String())
+		}
+		if upHits.Load() != 1 {
+			t.Fatalf("upstream streaming hits = %d, want 1", upHits.Load())
+		}
+	})
+}
+
+// TestBugbot2_ForcesIncludeUsageTrueOnStreamingChatCompletion verifies that
+// client-supplied stream_options.include_usage=false is overwritten to true
+// before forwarding to Bifrost so callers cannot suppress billing usage chunks.
+func TestBugbot2_ForcesIncludeUsageTrueOnStreamingChatCompletion(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		capturedBodies [][]byte
+	)
+	upstreamH := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		capturedBodies = append(capturedBodies, b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Request-Id", "up_inc_usage_1")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"id\":\"up_inc_usage_1\",\"model\":\"openai/fake-fast\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	})
+
+	fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000, upstreamHandler: upstreamH})
+	body := `{"model":"hugo/fast","stream":true,"stream_options":{"include_usage":false},"messages":[{"role":"user","content":"try to hide usage"}]}`
+	req := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(body)), ownerPrincipal())
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	fx.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(capturedBodies) != 1 {
+		t.Fatalf("capturedBodies len = %d, want 1", len(capturedBodies))
+	}
+	var forwarded map[string]any
+	if err := json.Unmarshal(capturedBodies[0], &forwarded); err != nil {
+		t.Fatalf("unmarshal forwarded payload: %v", err)
+	}
+	opts, ok := forwarded["stream_options"].(map[string]any)
+	if !ok {
+		t.Fatalf("forwarded stream_options missing or wrong type: %#v", forwarded["stream_options"])
+	}
+	inc, ok := opts["include_usage"].(bool)
+	if !ok || !inc {
+		t.Fatalf("forwarded stream_options.include_usage = %#v, want true", opts["include_usage"])
+	}
+}
+
+// TestBugbot3_PreValidatesAttributionULIDsBeforeBifrost verifies that malformed
+// or overlong (>26 char) attribution ULID headers and JSON body fields are
+// rejected with 422 before reserving credit or forwarding to Bifrost.
+func TestBugbot3_PreValidatesAttributionULIDsBeforeBifrost(t *testing.T) {
+	const initialBalance int64 = 10_000_000
+	fx := newTestFixture(t, fixtureOpts{initialBalance: initialBalance})
+	overlong := strings.Repeat("0", 27)
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+		body    string
+	}{
+		{
+			name:    "header_run_overlong",
+			headers: map[string]string{ports.HeaderUsageRun: overlong},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:    "header_root_run_invalid",
+			headers: map[string]string{ports.HeaderUsageRootRun: "not-a-ulid"},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:    "header_bot_invalid",
+			headers: map[string]string{ports.HeaderUsageBot: "bot_short"},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:    "header_conversation_overlong",
+			headers: map[string]string{"X-Hugo-Conversation": overlong},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:    "header_selection_invalid",
+			headers: map[string]string{ports.HeaderUsageSelection: "sel-123"},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:    "header_selection_id_invalid",
+			headers: map[string]string{"X-Hugo-Selection-Id": "bad-sel-id"},
+			body:    `{"model":"hugo/fast","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name: "body_run_id_overlong",
+			body: `{"model":"hugo/fast","run_id":"` + overlong + `","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name: "body_root_run_id_invalid",
+			body: `{"model":"hugo/fast","root_run_id":"invalid","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name: "body_bot_id_non_string",
+			body: `{"model":"hugo/fast","bot_id":12345,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name: "body_conversation_id_invalid",
+			body: `{"model":"hugo/fast","conversation_id":"conv_123","messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name: "body_selection_id_overlong",
+			body: `{"model":"hugo/fast","selection_id":"` + overlong + `","messages":[{"role":"user","content":"hi"}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(tc.body)), ownerPrincipal())
+			req.Header.Set("Content-Type", "application/json")
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			fx.router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	if fx.bifrostHits.Load() != 0 {
+		t.Fatalf("bifrost called %d times on invalid attribution ULIDs, want 0", fx.bifrostHits.Load())
+	}
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	bal, _ := fx.billStore.CreditBalances().Get(acctCtx, testAcctAcme)
+	if bal.BalanceMicros != initialBalance || bal.ReservedMicros != 0 {
+		t.Fatalf("credit balance touched on invalid attribution ULIDs: %+v", bal)
+	}
+}
+
+// TestBugbot4_AnthropicCachedTokensNotDoubleBilled verifies that OpenAI-compatible
+// Bifrost responses for Anthropic models (inclusive prompt_tokens + cached_tokens,
+// including both partial and 100% cache hits) settle exact uncached + cache_read
+// token counts through meter.NormalizeTokens without double-billing cached input.
+func TestBugbot4_AnthropicCachedTokensNotDoubleBilled(t *testing.T) {
+	// Rates: $10/Mtok input (10_000_000 micros), $1/Mtok cache_read (1_000_000 micros), $20/Mtok output (20_000_000 micros).
+	// Case 1 (partial cache hit): prompt_tokens=1000, cached_tokens=800, completion_tokens=100
+	//   -> uncached=200 ($0.002 = 2000 micros), cache_read=800 ($0.0008 = 800 micros), output=100 ($0.002 = 2000 micros)
+	//   -> total billed = 4800 micros (NOT 1000 uncached + 800 cache_read = 12800 micros!).
+	// Case 2 (100% cache hit): prompt_tokens=1000, cached_tokens=1000, completion_tokens=50
+	//   -> uncached=0, cache_read=1000 (1000 micros), output=50 (1000 micros)
+	//   -> total billed = 2000 micros (NOT 1000 uncached + 1000 cache_read = 12000 micros!).
+	var reqNum atomic.Int64
+	upstreamH := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqNum.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch n {
+		case 1:
+			w.Header().Set("X-Request-Id", "up_anth_partial")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"up_anth_partial","model":"anthropic/claude-3-7-sonnet","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100,"prompt_tokens_details":{"cached_tokens":800}}}`))
+		case 2:
+			w.Header().Set("X-Request-Id", "up_anth_resp_partial")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"up_anth_resp_partial","model":"anthropic/claude-3-7-sonnet","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1000,"output_tokens":100,"total_tokens":1100,"input_tokens_details":{"cached_tokens":800}}}`))
+		default:
+			w.Header().Set("X-Request-Id", "up_anth_full")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"up_anth_full","model":"anthropic/claude-3-7-sonnet","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":1000}}}`))
+		}
+	})
+
+	const initialBalance int64 = 10_000_000
+	fx := newTestFixture(t, fixtureOpts{initialBalance: initialBalance, upstreamHandler: upstreamH})
+
+	if err := fx.db.Exec(
+		`INSERT INTO price_list (
+			model, upstream_model, enabled,
+			input_per_mtok_micros, output_per_mtok_micros,
+			cache_read_per_mtok_micros, cache_write_per_mtok_micros,
+			reasoning_per_mtok_micros, embedding_per_mtok_micros,
+			unit_price_micros, unit_kind, markup_bps, sku_kind, provider,
+			rate_card_version, aliases, cost_tier, supports_reasoning_effort, router_eligible
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"anthropic/claude-3-7-sonnet", "anthropic/claude-3-7-sonnet", true,
+		int64(10_000_000), int64(20_000_000),
+		int64(1_000_000), int64(0),
+		int64(0), int64(0),
+		int64(0), "token", 0, "llm", "anthropic",
+		"v1", `[]`, "flagship", true, true,
+	).Error; err != nil {
+		t.Fatalf("insert anthropic price row: %v", err)
+	}
+
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+
+	// Call 1: partial cache hit (1000 prompt, 800 cached -> 200 uncached + 800 cache_read).
+	run1 := "01J000000000000000000ANTH1"
+	req1 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"model":"anthropic/claude-3-7-sonnet","stream":false,"messages":[{"role":"user","content":"cached prompt"}]}`)), ownerPrincipal())
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set(ports.HeaderUsageRun, run1)
+	rec1 := httptest.NewRecorder()
+	fx.router.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("call 1 status = %d, want 200; body=%s", rec1.Code, rec1.Body.String())
+	}
+	rcpt1, err := fx.meter.RunReceipt(acctCtx, run1)
+	if err != nil || len(rcpt1.Items) != 1 {
+		t.Fatalf("run1 receipt err=%v items=%d", err, len(rcpt1.Items))
+	}
+	tok1 := rcpt1.Items[0].Tokens
+	if tok1.UncachedInputTokens != 200 || tok1.CacheReadTokens != 800 || tok1.InputTokens != 1000 {
+		t.Fatalf("partial cache hit tokens = %+v, want uncached=200 cache_read=800 input=1000", tok1)
+	}
+	if rcpt1.Items[0].BilledCostMicros != 4800 {
+		t.Fatalf("partial cache hit billed = %d, want 4800 (not double-billed 12800)", rcpt1.Items[0].BilledCostMicros)
+	}
+
+	// Call 2: Responses API inclusive format (input_tokens=1000, cached_tokens=800 -> 200 uncached + 800 cache_read).
+	run2 := "01J000000000000000000ANTH2"
+	req2 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/responses", strings.NewReader(`{"model":"anthropic/claude-3-7-sonnet","input":"cached prompt"}`)), ownerPrincipal())
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set(ports.HeaderUsageRun, run2)
+	rec2 := httptest.NewRecorder()
+	fx.router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("call 2 status = %d, want 200; body=%s", rec2.Code, rec2.Body.String())
+	}
+	rcpt2, err := fx.meter.RunReceipt(acctCtx, run2)
+	if err != nil || len(rcpt2.Items) != 1 {
+		t.Fatalf("run2 receipt err=%v items=%d", err, len(rcpt2.Items))
+	}
+	tok2 := rcpt2.Items[0].Tokens
+	if tok2.UncachedInputTokens != 200 || tok2.CacheReadTokens != 800 || tok2.InputTokens != 1000 {
+		t.Fatalf("responses partial cache hit tokens = %+v, want uncached=200 cache_read=800 input=1000", tok2)
+	}
+	if rcpt2.Items[0].BilledCostMicros != 4800 {
+		t.Fatalf("responses partial cache hit billed = %d, want 4800 (not double-billed 12800)", rcpt2.Items[0].BilledCostMicros)
+	}
+
+	// Call 3: 100% cache hit (prompt_tokens=1000, cached_tokens=1000 -> usage_ledger tokens record 0 uncached + 1000 cache_read).
+	run3 := "01J000000000000000000ANTH3"
+	req3 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"model":"anthropic/claude-3-7-sonnet","stream":false,"messages":[{"role":"user","content":"100% cached"}]}`)), ownerPrincipal())
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set(ports.HeaderUsageRun, run3)
+	rec3 := httptest.NewRecorder()
+	fx.router.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("call 3 status = %d, want 200; body=%s", rec3.Code, rec3.Body.String())
+	}
+	rcpt3, err := fx.meter.RunReceipt(acctCtx, run3)
+	if err != nil || len(rcpt3.Items) != 1 {
+		t.Fatalf("run3 receipt err=%v items=%d", err, len(rcpt3.Items))
+	}
+	tok3 := rcpt3.Items[0].Tokens
+	if tok3.UncachedInputTokens != 0 || tok3.CacheReadTokens != 1000 || tok3.InputTokens != 1000 {
+		t.Fatalf("100%% cache hit tokens = %+v, want uncached=0 cache_read=1000 input=1000", tok3)
+	}
+}
+
+// TestBugbot5_CatalogFiltersOutNonInferenceSKUKinds verifies that non-inference
+// billing SKUs (computer, browser, mcp, routine, storage, unknown) are excluded
+// fail-closed from both GET /api/v1/inference/models and model resolution.
+func TestBugbot5_CatalogFiltersOutNonInferenceSKUKinds(t *testing.T) {
+	fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000})
+
+	nonInference := []struct {
+		model   string
+		skuKind string
+	}{
+		{"hugo/computer-box-s", "computer"},
+		{"hugo/browser-session", "browser"},
+		{"hugo/mcp-call", "mcp"},
+		{"hugo/routine-step", "routine"},
+		{"hugo/blob-storage", "storage"},
+		{"hugo/mystery-sku", "unknown_future_kind"},
+	}
+	for _, row := range nonInference {
+		if err := fx.db.Exec(
+			`INSERT INTO price_list (
+				model, upstream_model, enabled,
+				input_per_mtok_micros, output_per_mtok_micros,
+				cache_read_per_mtok_micros, cache_write_per_mtok_micros,
+				reasoning_per_mtok_micros, embedding_per_mtok_micros,
+				unit_price_micros, unit_kind, markup_bps, sku_kind, provider,
+				rate_card_version, aliases, cost_tier, supports_reasoning_effort, router_eligible
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			row.model, row.model, true,
+			int64(0), int64(0),
+			int64(0), int64(0),
+			int64(0), int64(0),
+			int64(1000), "second", 0, row.skuKind, "hugo",
+			"v1", `[]`, "standard", false, false,
+		).Error; err != nil {
+			t.Fatalf("insert non-inference row %s: %v", row.model, err)
+		}
+	}
+
+	reqList := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/inference/models?limit=100", nil), ownerPrincipal())
+	recList := httptest.NewRecorder()
+	fx.router.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("list models status = %d, want 200; body=%s", recList.Code, recList.Body.String())
+	}
+	var page struct {
+		Items []gen.InferenceModel `json:"items"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &page); err != nil {
+		t.Fatalf("unmarshal models: %v", err)
+	}
+	listed := make(map[string]bool, len(page.Items))
+	for _, item := range page.Items {
+		listed[item.Id] = true
+		if item.SkuKind == nil || !item.SkuKind.Valid() {
+			t.Fatalf("model %q has invalid sku_kind: %v", item.Id, item.SkuKind)
+		}
+	}
+	for _, row := range nonInference {
+		if listed[row.model] {
+			t.Fatalf("non-inference SKU %q (sku_kind=%q) leaked into /api/v1/inference/models", row.model, row.skuKind)
+		}
+		// Must also return 404 when targeted on POST /api/v1/inference/chat/completions.
+		reqPost := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"model":"`+row.model+`","messages":[{"role":"user","content":"hi"}]}`)), ownerPrincipal())
+		reqPost.Header.Set("Content-Type", "application/json")
+		recPost := httptest.NewRecorder()
+		fx.router.ServeHTTP(recPost, reqPost)
+		if recPost.Code != http.StatusNotFound {
+			t.Fatalf("POST with non-inference SKU %q status = %d, want 404; body=%s", row.model, recPost.Code, recPost.Body.String())
+		}
+	}
+}
+
+// TestBugbot6_StagedPromptValidationOrderAndPayloadTyping verifies that:
+// (a) invalid non-staged params (e.g. stream="yes") and 429 rate limits do NOT
+//     destructively consume a single-use staged selection_id;
+// (b) plain-text staged payloads merge as []any (not []map[string]any) and pass
+//     validateEndpointPayload cleanly on /chat/completions;
+// (c) {"text":"..."} staged payloads map cleanly into messages (chat) and input
+//     (responses) without failing validation with 422.
+func TestBugbot6_StagedPromptValidationOrderAndPayloadTyping(t *testing.T) {
+	t.Run("validation_and_rate_limit_do_not_consume_staged_prompt", func(t *testing.T) {
+		fx := newTestFixture(t, fixtureOpts{
+			initialBalance: 10_000_000,
+			limits: inferproxy.LimitsConfig{
+				AccountRequests: 1,
+				AccountWindow:   time.Second,
+				AccountBurst:    1,
+				KeyRequests:     10,
+				KeyWindow:       time.Second,
+				KeyBurst:        10,
+			},
+		})
+		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+		selID := "01J000000000000000000STG01"
+		_, err := fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selID,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte(`{"messages":[{"role":"user","content":"hello ac1"}]}`),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put: %v", err)
+		}
+
+		// 1. Invalid stream type -> 422 BEFORE consuming staged prompt (and before rate limit!).
+		reqBadStream := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"selection_id":"`+selID+`","conversation_id":"`+testConvID+`","stream":"not-a-bool"}`)), ownerPrincipal())
+		reqBadStream.Header.Set("Content-Type", "application/json")
+		recBadStream := httptest.NewRecorder()
+		fx.router.ServeHTTP(recBadStream, reqBadStream)
+		if recBadStream.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("bad stream status = %d, want 422; body=%s", recBadStream.Code, recBadStream.Body.String())
+		}
+
+		// 2. Exhaust the 1-burst account token bucket with GET /models.
+		reqDrain := withPrincipal(httptest.NewRequest(http.MethodGet, "/api/v1/inference/models", nil), ownerPrincipal())
+		recDrain := httptest.NewRecorder()
+		fx.router.ServeHTTP(recDrain, reqDrain)
+		if recDrain.Code != http.StatusOK {
+			t.Fatalf("drain models status = %d, want 200", recDrain.Code)
+		}
+
+		// 3. Call with staged selection_id while rate-limited -> 429 WITHOUT burning selection_id!
+		req429 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"selection_id":"`+selID+`","conversation_id":"`+testConvID+`"}`)), ownerPrincipal())
+		req429.Header.Set("Content-Type", "application/json")
+		rec429 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec429, req429)
+		if rec429.Code != http.StatusTooManyRequests {
+			t.Fatalf("rate-limited staged status = %d, want 429; body=%s", rec429.Code, rec429.Body.String())
+		}
+
+		// 4. Advance clock so rate limit refills; staged prompt MUST still be unconsumed and succeed!
+		fx.clock.Advance(2 * time.Second)
+		reqOK := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"selection_id":"`+selID+`","conversation_id":"`+testConvID+`"}`)), ownerPrincipal())
+		reqOK.Header.Set("Content-Type", "application/json")
+		recOK := httptest.NewRecorder()
+		fx.router.ServeHTTP(recOK, reqOK)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("retry after 422/429 status = %d, want 200; body=%s", recOK.Code, recOK.Body.String())
+		}
+	})
+
+	t.Run("plain_text_and_text_object_staged_payloads_pass_validation", func(t *testing.T) {
+		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000})
+		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+
+		// Plain text staged prompt on /chat/completions.
+		selPlain := "01J000000000000000000STG02"
+		_, err := fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selPlain,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte("hello ac1"),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put plain: %v", err)
+		}
+		reqPlain := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"selection_id":"`+selPlain+`","conversation_id":"`+testConvID+`"}`)), ownerPrincipal())
+		reqPlain.Header.Set("Content-Type", "application/json")
+		recPlain := httptest.NewRecorder()
+		fx.router.ServeHTTP(recPlain, reqPlain)
+		if recPlain.Code != http.StatusOK {
+			t.Fatalf("plain text staged chat status = %d, want 200; body=%s", recPlain.Code, recPlain.Body.String())
+		}
+
+		// {"text": "..."} staged prompt on /chat/completions.
+		selTextChat := "01J000000000000000000STG03"
+		_, err = fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selTextChat,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte(`{"text":"hello ac1"}`),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put text chat: %v", err)
+		}
+		reqTextChat := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"selection_id":"`+selTextChat+`","conversation_id":"`+testConvID+`"}`)), ownerPrincipal())
+		reqTextChat.Header.Set("Content-Type", "application/json")
+		recTextChat := httptest.NewRecorder()
+		fx.router.ServeHTTP(recTextChat, reqTextChat)
+		if recTextChat.Code != http.StatusOK {
+			t.Fatalf("text object staged chat status = %d, want 200; body=%s", recTextChat.Code, recTextChat.Body.String())
+		}
+
+		// {"text": "..."} staged prompt on /responses.
+		var respForwarded []byte
+		respFX := newTestFixture(t, fixtureOpts{
+			initialBalance: 10_000_000,
+			upstreamHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				respForwarded, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Request-Id", "up_staged_resp_1")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"up_staged_resp_1","model":"openai/fake-fast","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}`))
+			}),
+		})
+		selTextResp := "01J000000000000000000STG04"
+		_, err = respFX.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selTextResp,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte(`{"text":"hello ac1"}`),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put text responses: %v", err)
+		}
+		reqTextResp := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/responses", strings.NewReader(`{"selection_id":"`+selTextResp+`","conversation_id":"`+testConvID+`"}`)), ownerPrincipal())
+		reqTextResp.Header.Set("Content-Type", "application/json")
+		recTextResp := httptest.NewRecorder()
+		respFX.router.ServeHTTP(recTextResp, reqTextResp)
+		if recTextResp.Code != http.StatusOK {
+			t.Fatalf("text object staged responses status = %d, want 200; body=%s", recTextResp.Code, recTextResp.Body.String())
+		}
+		var fwdMap map[string]any
+		if err := json.Unmarshal(respForwarded, &fwdMap); err != nil {
+			t.Fatalf("unmarshal forwarded responses body: %v", err)
+		}
+		if fwdMap["input"] != "hello ac1" {
+			t.Fatalf("forwarded responses input = %#v, want %q", fwdMap["input"], "hello ac1")
+		}
+		if _, hasRawText := fwdMap["text"]; hasRawText {
+			t.Fatalf("forwarded responses payload should not retain raw string text field: %#v", fwdMap)
+		}
+	})
+}
+
+// TestBugbot7_WireAppWiresRealAuditRecorderAndEmitsCrossTenantAuditRow verifies
+// that WireApp constructs a real AuditRecorder from audit.chain / approvals.OpenGORM
+// so cross-tenant body account_id refusals persist real audit_events rows.
+func TestBugbot7_WireAppWiresRealAuditRecorderAndEmitsCrossTenantAuditRow(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "wire_audit_test.db")
+	coreSt, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+	})
+	if err != nil {
+		t.Fatalf("open corestore sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = coreSt.Close() })
+	if err := coreSt.Migrate(ctx); err != nil {
+		t.Fatalf("migrate corestore: %v", err)
+	}
+	if err := inferproxy.ApplyCatalogSQLiteSchema(ctx, coreSt.DB()); err != nil {
+		t.Fatalf("apply billing schema: %v", err)
+	}
+	if err := coreSt.DB().AutoMigrate(&approvals.AuditEvent{}); err != nil {
+		t.Fatalf("automigrate audit_events: %v", err)
+	}
+	seedPriceRows(t, coreSt.DB())
+
+	kek := make([]byte, 32)
+	_, _ = io.ReadFull(rand.Reader, kek)
+	t.Setenv("KMS_KEY_DATA", base64.StdEncoding.EncodeToString(kek))
+
+	a := &app.App{
+		Config: app.Config{
+			Role:            app.RoleAPI,
+			ServiceName:     "hugo-cloud-api",
+			BifrostURL:      "http://127.0.0.1:18080",
+			BifrostVKHeader: upstream.DefaultVKHeader,
+		},
+		Clock:  ports.RealClock{},
+		Logger: slog.New(slog.DiscardHandler),
+		Repos:  app.NewRepos(),
+	}
+	a.Repos.Register("core.store", coreSt)
+
+	inferproxy.WireApp(a)
+	if a.Server == nil {
+		t.Fatal("WireApp did not register a.Server")
+	}
+	if _, ok := a.Repos.Lookup("audit.chain"); !ok {
+		t.Fatal("WireApp did not wire or register audit.chain")
+	}
+
+	r := chi.NewRouter()
+	gen.HandlerFromMux(a.Server, r)
+
+	// Send cross-tenant body account_id -> must return 404 AND write an audit_events row!
+	req := withPrincipal(
+		httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(`{"account_id":"`+testAcctOther+`","model":"hugo/fast","messages":[{"role":"user","content":"cross tenant"}]}`)),
+		ownerPrincipal(),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant body account_id status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+
+	var count int64
+	if err := coreSt.DB().Table("audit_events").Where("account_id = ?", testAcctAcme).Count(&count).Error; err != nil {
+		t.Fatalf("count audit_events: %v", err)
+	}
+	if count < 1 {
+		t.Fatalf("audit_events count for cross-tenant refusal = %d, want >= 1", count)
+	}
 }
