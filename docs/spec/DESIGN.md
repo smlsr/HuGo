@@ -425,6 +425,7 @@ Design rules:
 4. **Public catalog.** `GET /v1/inference/models` returns the models we sell with our prices. Model ids are ours (`hugo/fast`, `hugo/smart`, plus pinned provider ids) so routing can change without client changes.
 5. **Usable outside HUGO.** The endpoint is plain OpenAI-compatible, so any SDK can point at it with a HUGO API key. That makes inference a product of its own.
 6. **Bifrost is replaceable.** The proxy talks to an internal `Upstream` interface; Bifrost is one implementation.
+7. **In-process tagging and costing across all existing services (`CR-012`, `D-070`..`D-073`).** Usage metering is NOT a separate service, VM, or daemon: a shared Go helper (`internal/billing/meter`) runs in-process inside `hugo-cloud` and `hugod`, tagging every LLM, router, embedding, multimodal, cloud computer, cloud browser, routine, and storage event with `kind`, `provider`, `sku`, attribution IDs, and `hosted_by` (`hugo_cloud` auto-costed via versioned `price_list` against `credit_balances`; `byok`/`local` tracked at `billed_cost_micros = 0` plus optional `estimated_provider_cost_micros`), writing idempotently to `usage_ledger`, structured `slog` logs, and bounded-cardinality OTel counters.
 
 ```go
 // internal/cloud/inference/proxy.go
@@ -748,7 +749,7 @@ Every request carries `X-Request-Id`; every error is `application/problem+json` 
 | Memory | `/bots/{id}/memory`, `/bots/{id}/memory/{path}`, `/memory/shared` | Cloud copy; writes become commands |
 | Files | `/blobs/uploads` (signed URL), `/blobs/{sha}` | Cloud |
 | Inference | `/inference/models`, `/inference/chat/completions`, `/inference/responses`, `/inference/embeddings` | Cloud proxy to Bifrost |
-| Billing | `/billing/balance`, `/billing/usage`, `/billing/checkout`, `/billing/invoices` | Cloud |
+| Billing | `/billing/balance`, `/billing/usage`, `/billing/usage/summary`, `/billing/usage/export`, `/billing/budget`, `/billing/price-list`, `/billing/checkout`, `/billing/invoices`, `/runs/{runId}/usage`, `/operator/price-list` | Cloud |
 | Events | `/events` (WebSocket) | Cloud |
 | Hooks | `/hooks/{id}`, `/inbound-email` | Cloud |
 | Health | `/healthz`, `/readyz`, `/version`, `/fleet/health` | Every service |
