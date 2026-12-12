@@ -303,6 +303,27 @@ const (
 	walkExampleObject
 )
 
+func isNamedEntryMapKey(k string) bool {
+	switch k {
+	case "properties",
+		"patternProperties",
+		"dependentSchemas",
+		"$defs",
+		"definitions",
+		"responses",
+		"headers",
+		"encoding",
+		"links",
+		"callbacks",
+		"variables",
+		"webhooks",
+		"content":
+		return true
+	default:
+		return false
+	}
+}
+
 func rewriteInternalRefs(v any) any {
 	return rewriteInternalRefsInContext(v, walkNormal)
 }
@@ -339,28 +360,28 @@ func rewriteInternalRefsInContext(v any, ctx walkContext) any {
 			return res
 		default: // walkNormal
 			for k, val := range x {
-				switch k {
-				case "$ref":
+				switch {
+				case k == "$ref":
 					if s, ok := val.(string); ok {
 						res[k] = rewritePrimaryRefString(s)
 						continue
 					}
 					res[k] = rewriteInternalRefsInContext(val, walkNormal)
-				case "example", "default", "const", "enum":
+				case k == "example" || k == "default" || k == "const" || k == "enum":
 					res[k] = normalizeAny(val)
-				case "examples":
+				case k == "examples":
 					if em, ok := val.(map[string]any); ok {
 						res[k] = rewriteInternalRefsInContext(em, walkExamplesMap)
 					} else {
 						res[k] = normalizeAny(val)
 					}
-				case "properties", "patternProperties", "dependentSchemas":
+				case isNamedEntryMapKey(k):
 					if pm, ok := val.(map[string]any); ok {
 						res[k] = rewriteInternalRefsInContext(pm, walkSchemaMap)
 					} else {
 						res[k] = rewriteInternalRefsInContext(val, walkNormal)
 					}
-				case "components":
+				case k == "components":
 					if cm, ok := val.(map[string]any); ok {
 						cRes := make(map[string]any, len(cm))
 						for sec, secVal := range cm {
@@ -398,7 +419,7 @@ func rewriteInternalRefsInContext(v any, ctx walkContext) any {
 func rewritePrimaryRefString(s string) string {
 	if idx := strings.Index(s, "#/"); idx > 0 {
 		prefix := s[:idx]
-		if strings.HasSuffix(prefix, "hugo.v1.yaml") {
+		if !strings.Contains(prefix, "://") && (strings.HasSuffix(prefix, ".yaml") || strings.HasSuffix(prefix, ".yml")) {
 			return s[idx:]
 		}
 	}
@@ -657,20 +678,20 @@ func collectLocalRefsInContext(node any, startCtx walkContext) []string {
 					refs = append(refs, raw)
 				}
 				for _, k := range sortedKeys(x) {
-					switch k {
-					case "$ref", "example", "default", "const", "enum":
+					switch {
+					case k == "$ref" || k == "example" || k == "default" || k == "const" || k == "enum":
 						continue
-					case "examples":
+					case k == "examples":
 						if em, ok := x[k].(map[string]any); ok {
 							walk(em, walkExamplesMap)
 						}
-					case "properties", "patternProperties", "dependentSchemas":
+					case isNamedEntryMapKey(k):
 						if pm, ok := x[k].(map[string]any); ok {
 							walk(pm, walkSchemaMap)
 						} else {
 							walk(x[k], walkNormal)
 						}
-					case "components":
+					case k == "components":
 						if cm, ok := x[k].(map[string]any); ok {
 							for _, sec := range sortedKeys(cm) {
 								if secMap, ok := cm[sec].(map[string]any); ok {

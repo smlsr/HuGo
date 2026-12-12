@@ -571,3 +571,166 @@ func TestBundle_IgnoresLiteralRefPayloadsAndScimPropertyRef(t *testing.T) {
 		t.Fatalf("examples.literal.value $ref was mutated: got %v, want %v", got, primaryRefLiteral)
 	}
 }
+
+func TestBundle_NamedEntryMapsIncludingResponsesDefault(t *testing.T) {
+	primary := map[string]any{
+		"openapi": "3.1.0",
+		"info":    map[string]any{"title": "HUGO API", "version": "v1"},
+		"paths": map[string]any{
+			"/api/v1/items": map[string]any{
+				"get": map[string]any{
+					"operationId": "listItems",
+					"x-audience":  "external",
+					"responses": map[string]any{
+						"200": map[string]any{
+							"description": "OK",
+							"headers": map[string]any{
+								"default": map[string]any{"$ref": "#/components/headers/DefaultHeader"},
+							},
+							"links": map[string]any{
+								"default": map[string]any{"$ref": "#/components/links/DefaultLink"},
+							},
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{"$ref": "#/components/schemas/ItemEnvelope"},
+								},
+							},
+						},
+						// Referenced ONLY from responses.default — must be retained by pruneComponents!
+						"default": map[string]any{
+							"$ref": "#/components/responses/Problem",
+						},
+					},
+					"callbacks": map[string]any{
+						"default": map[string]any{"$ref": "#/components/callbacks/DefaultCallback"},
+					},
+				},
+			},
+		},
+		"components": map[string]any{
+			"responses": map[string]any{
+				"Problem": map[string]any{
+					"description": "RFC 9457 Problem Details",
+					"content": map[string]any{
+						"application/problem+json": map[string]any{
+							"schema": map[string]any{"$ref": "#/components/schemas/ProblemBody"},
+						},
+					},
+				},
+				"UnusedResponse": map[string]any{
+					"description": "Should be pruned",
+				},
+			},
+			"headers": map[string]any{
+				"DefaultHeader": map[string]any{
+					"description": "Header referenced under headers.default",
+					"schema":      map[string]any{"type": "string"},
+				},
+			},
+			"links": map[string]any{
+				"DefaultLink": map[string]any{
+					"operationId": "listItems",
+				},
+			},
+			"callbacks": map[string]any{
+				"DefaultCallback": map[string]any{
+					"{$request.body#/url}": map[string]any{
+						"post": map[string]any{
+							"responses": map[string]any{
+								"200": map[string]any{"description": "ack"},
+							},
+						},
+					},
+				},
+			},
+			"schemas": map[string]any{
+				"ProblemBody": map[string]any{
+					"type": "object",
+				},
+				"DefTarget": map[string]any{
+					"type": "string",
+				},
+				"ItemEnvelope": map[string]any{
+					"type": "object",
+					"$defs": map[string]any{
+						"default": map[string]any{"$ref": "#/components/schemas/DefTarget"},
+					},
+				},
+			},
+		},
+	}
+
+	internal := map[string]any{
+		"openapi": "3.1.0",
+		"paths": map[string]any{
+			"/internal/check": map[string]any{
+				"get": map[string]any{
+					"operationId": "getInternalCheck",
+					"x-audience":  "internal",
+					"responses": map[string]any{
+						"200": map[string]any{"description": "OK"},
+						// Cross-file ref inside responses.default MUST be rewritten and validated!
+						"default": map[string]any{
+							"$ref": "./common.yaml#/components/responses/Problem",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ext, err := buildExternalDoc(primary)
+	if err != nil {
+		t.Fatalf("buildExternalDoc: %v", err)
+	}
+	if err := validateBundledDoc("external", ext); err != nil {
+		t.Fatalf("validateBundledDoc(external) failed: %v", err)
+	}
+
+	extComps := ext["components"].(map[string]any)
+	for _, check := range [][2]string{
+		{"responses", "Problem"},
+		{"schemas", "ProblemBody"},
+		{"headers", "DefaultHeader"},
+		{"links", "DefaultLink"},
+		{"callbacks", "DefaultCallback"},
+		{"schemas", "DefTarget"},
+	} {
+		sec, ok := extComps[check[0]].(map[string]any)
+		if !ok {
+			t.Fatalf("external doc missing components.%s", check[0])
+		}
+		if _, exists := sec[check[1]]; !exists {
+			t.Fatalf("external doc pruned reachable components.%s.%s", check[0], check[1])
+		}
+	}
+	if _, leaked := extComps["responses"].(map[string]any)["UnusedResponse"]; leaked {
+		t.Fatal("external doc failed to prune UnusedResponse")
+	}
+
+	priv, err := buildPrivateDoc(primary, internal)
+	if err != nil {
+		t.Fatalf("buildPrivateDoc: %v", err)
+	}
+	if err := validateBundledDoc("private", priv); err != nil {
+		t.Fatalf("validateBundledDoc(private) failed: %v", err)
+	}
+
+	internalDefault := priv["paths"].(map[string]any)["/internal/check"].(map[string]any)["get"].(map[string]any)["responses"].(map[string]any)["default"].(map[string]any)
+	if got := internalDefault["$ref"]; got != "#/components/responses/Problem" {
+		t.Fatalf("expected responses.default.$ref rewritten to #/components/responses/Problem, got %v", got)
+	}
+
+	// Verify an unresolvable cross-file ref in responses.default still fails closed!
+	brokenInternal := deepCloneMap(internal)
+	brokenInternal["paths"].(map[string]any)["/internal/check"].(map[string]any)["get"].(map[string]any)["responses"].(map[string]any)["default"] = map[string]any{
+		"$ref": "./common.yaml#/components/responses/DoesNotExist",
+	}
+	brokenPriv, err := buildPrivateDoc(primary, brokenInternal)
+	if err != nil {
+		t.Fatalf("buildPrivateDoc(broken): %v", err)
+	}
+	if err := validateBundledDoc("private", brokenPriv); err == nil {
+		t.Fatal("expected validateBundledDoc to fail closed on dangling responses.default.$ref")
+	}
+}
