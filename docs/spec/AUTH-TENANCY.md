@@ -30,7 +30,7 @@ Identity is the owner's `ssokit` (rule 22). Authorization is one Casbin enforcer
 | SAML | Out of scope (deferred, GAP G-031) |
 | SCIM | In scope: Users and Groups (AUTH-SCIM-USERS, AUTH-SCIM-GROUPS) |
 
-Other credentials: **device credential** (Ed25519 key per `hugod`, link by user code, signed challenge on every tunnel connect; AUTH-DEVICE-CRED), **API keys** (`hugo_sk_…`, hashed, scopes capped by the creator; AUTH-APIKEYS), **test tokens** (`hugo dev token`, local/ci/dev only; INF-TOKENS).
+Other credentials: **device credential** (Ed25519 key per `hugod`, link by user code, signed challenge on every tunnel connect; AUTH-DEVICE-CRED), **API keys** (`hugo_sk_…`, 256-bit random secret returned once on creation and persisted solely as a lowercase hex SHA-256 hash in `api_keys`, scopes validated against `config/casbin/policy.csv` and capped by the creator's Casbin permissions with `422 validation_failed` naming any out-of-scope permission, authenticated via `Authorization: Bearer hugo_sk_…` to Casbin subject `key:<id>` with per-scope `p, key:<id>, acct:<account_id>, <obj>, <act>, allow` rows, idempotent `Idempotency-Key` support without persisting plaintext secrets, cross-tenant `404` on foreign keys, and multi-replica revocation propagated via Casbin's watcher within 2 s; implemented in `internal/auth/apikeys` and wired via `apikeys.WireApp` in `cmd/hugo-cloud/wire.go` serving `listApiKeys`, `createApiKey`, `revokeApiKey` with `x-status: implemented` and `auth.auth_apikeys` structured logs; AUTH-APIKEYS), **test tokens** (`hugo dev token`, local/ci/dev only; INF-TOKENS).
 
 ## 4. Security invariants (each is an AC in its owning ticket)
 

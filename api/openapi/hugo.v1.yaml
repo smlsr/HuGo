@@ -745,23 +745,99 @@ components:
           format: date-time
     ApiKey:
       type: object
-      description: Projection of table `api_keys` (secret and tenant columns never returned).
+      description: Projection of table `api_keys` (secret hash and tenant columns never returned).
+      required:
+        - id
+        - name
+        - scopes
+        - created_at
       properties:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the API key.
         name:
           type: string
-        scopes: {}
+          description: Human-readable label for the API key.
+        scopes:
+          type: array
+          description: Canonical `obj:act` Casbin scopes granted to this key.
+          items:
+            type: string
         last_used_at:
           type: string
           format: date-time
+          description: Timestamp of the most recent authenticated request using this key.
         revoked_at:
           type: string
           format: date-time
+          description: Timestamp when this key was revoked, if revoked.
         created_at:
           type: string
           format: date-time
+          description: Creation timestamp.
+    ApiKeyList:
+      type: object
+      description: Paginated list of account API keys (plaintext secrets and hashes never returned).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        next_cursor:
+          type: string
+          description: Opaque cursor to fetch the next page when more results exist.
+    CreateApiKeyRequest:
+      type: object
+      description: Request payload for minting a scoped account API key.
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+          description: Human-readable label for the API key (1 to 120 characters).
+        scopes:
+          type: array
+          description: Requested Casbin scopes (`obj:act` or `obj act`), validated against the Casbin matrix and capped by the creator's permissions.
+          items:
+            type: string
+    ApiKeyCreated:
+      type: object
+      description: API key creation response returning the `hugo_sk_…` secret once upon initial creation.
+      required:
+        - id
+        - name
+        - scopes
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the API key.
+        name:
+          type: string
+          description: Human-readable label for the API key.
+        scopes:
+          type: array
+          description: Canonical `obj:act` Casbin scopes granted to this key.
+          items:
+            type: string
+        key:
+          type: string
+          description: Plaintext `hugo_sk_…` secret returned once upon creation; only its SHA-256 hash is stored at rest.
+        last_used_at:
+          type: string
+          format: date-time
+          description: Timestamp of the most recent authenticated request using this key.
+        revoked_at:
+          type: string
+          format: date-time
+          description: Timestamp when this key was revoked, if revoked.
+        created_at:
+          type: string
+          format: date-time
+          description: Creation timestamp.
     Device:
       type: object
       description: Projection of table `devices` (secret and tenant columns never returned).

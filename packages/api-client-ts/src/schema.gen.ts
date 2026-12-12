@@ -2417,17 +2417,70 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description Projection of table `api_keys` (secret and tenant columns never returned). */
+        /** @description Projection of table `api_keys` (secret hash and tenant columns never returned). */
         ApiKey: {
-            id?: string;
-            name?: string;
-            scopes?: unknown;
-            /** Format: date-time */
+            /** @description Canonical ULID of the API key. */
+            id: string;
+            /** @description Human-readable label for the API key. */
+            name: string;
+            /** @description Canonical `obj:act` Casbin scopes granted to this key. */
+            scopes: string[];
+            /**
+             * Format: date-time
+             * @description Timestamp of the most recent authenticated request using this key.
+             */
             last_used_at?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Timestamp when this key was revoked, if revoked.
+             */
             revoked_at?: string;
-            /** Format: date-time */
-            created_at?: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp.
+             */
+            created_at: string;
+        };
+        /** @description Paginated list of account API keys (plaintext secrets and hashes never returned). */
+        ApiKeyList: {
+            items: components["schemas"]["ApiKey"][];
+            /** @description Opaque cursor to fetch the next page when more results exist. */
+            next_cursor?: string;
+        };
+        /** @description Request payload for minting a scoped account API key. */
+        CreateApiKeyRequest: {
+            /** @description Human-readable label for the API key (1 to 120 characters). */
+            name?: string;
+            /** @description Requested Casbin scopes (`obj:act` or `obj act`), validated against the Casbin matrix and capped by the creator's permissions. */
+            scopes?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description API key creation response returning the `hugo_sk_…` secret once upon initial creation. */
+        ApiKeyCreated: {
+            /** @description Canonical ULID of the API key. */
+            id: string;
+            /** @description Human-readable label for the API key. */
+            name: string;
+            /** @description Canonical `obj:act` Casbin scopes granted to this key. */
+            scopes: string[];
+            /** @description Plaintext `hugo_sk_…` secret returned once upon creation; only its SHA-256 hash is stored at rest. */
+            key?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp of the most recent authenticated request using this key.
+             */
+            last_used_at?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when this key was revoked, if revoked.
+             */
+            revoked_at?: string;
+            /**
+             * Format: date-time
+             * @description Creation timestamp.
+             */
+            created_at: string;
         };
         /** @description Projection of table `devices` (secret and tenant columns never returned). */
         Device: {
@@ -3607,13 +3660,19 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000001",
+                     *           "name": "ci-inference",
+                     *           "scopes": [
+                     *             "inference:use"
+                     *           ],
+                     *           "created_at": "2026-12-10T00:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
-                    "application/json": {
-                        items: components["schemas"]["ApiKey"][];
-                        next_cursor?: string;
-                    };
+                    "application/json": components["schemas"]["ApiKeyList"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -3638,10 +3697,15 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "name": "ci-inference",
+                 *       "scopes": [
+                 *         "inference:use"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
             };
         };
         responses: {
@@ -3653,8 +3717,18 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ApiKey"];
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "ci-inference",
+                     *       "scopes": [
+                     *         "inference:use"
+                     *       ],
+                     *       "key": "hugo_sk_example_secret_returned_once",
+                     *       "created_at": "2026-12-10T00:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiKeyCreated"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -9,8 +9,9 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
-import 'package:hugo_api/src/model/api_key.dart';
-import 'package:hugo_api/src/model/list_api_keys200_response.dart';
+import 'package:hugo_api/src/model/api_key_created.dart';
+import 'package:hugo_api/src/model/api_key_list.dart';
+import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/problem.dart';
 
 class ApikeysApi {
@@ -23,7 +24,7 @@ class ApikeysApi {
   /// 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [createApiKeyRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -32,10 +33,10 @@ class ApikeysApi {
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ApiKey] as data
+  /// Returns a [Future] containing a [Response] with a [ApiKeyCreated] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ApiKey>> createApiKey({ 
-    required Map<String, Object?> requestBody,
+  Future<Response<ApiKeyCreated>> createApiKey({ 
+    required CreateApiKeyRequest createApiKeyRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -72,7 +73,7 @@ class ApikeysApi {
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(createApiKeyRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -95,11 +96,11 @@ class ApikeysApi {
       onReceiveProgress: onReceiveProgress,
     );
 
-    ApiKey? _responseData;
+    ApiKeyCreated? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ApiKey, ApiKey>(rawData, 'ApiKey', growable: true);
+_responseData = rawData == null ? null : deserialize<ApiKeyCreated, ApiKeyCreated>(rawData, 'ApiKeyCreated', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -111,7 +112,7 @@ _responseData = rawData == null ? null : deserialize<ApiKey, ApiKey>(rawData, 'A
       );
     }
 
-    return Response<ApiKey>(
+    return Response<ApiKeyCreated>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -136,9 +137,9 @@ _responseData = rawData == null ? null : deserialize<ApiKey, ApiKey>(rawData, 'A
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [ListApiKeys200Response] as data
+  /// Returns a [Future] containing a [Response] with a [ApiKeyList] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<ListApiKeys200Response>> listApiKeys({ 
+  Future<Response<ApiKeyList>> listApiKeys({ 
     String? cursor,
     int? limit = 50,
     CancelToken? cancelToken,
@@ -185,11 +186,11 @@ _responseData = rawData == null ? null : deserialize<ApiKey, ApiKey>(rawData, 'A
       onReceiveProgress: onReceiveProgress,
     );
 
-    ListApiKeys200Response? _responseData;
+    ApiKeyList? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<ListApiKeys200Response, ListApiKeys200Response>(rawData, 'ListApiKeys200Response', growable: true);
+_responseData = rawData == null ? null : deserialize<ApiKeyList, ApiKeyList>(rawData, 'ApiKeyList', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -201,7 +202,7 @@ _responseData = rawData == null ? null : deserialize<ListApiKeys200Response, Lis
       );
     }
 
-    return Response<ListApiKeys200Response>(
+    return Response<ApiKeyList>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
