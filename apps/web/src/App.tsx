@@ -34,8 +34,16 @@ function HomePage({
 }) {
   return (
     <main className="mx-auto max-w-4xl px-6 py-12 text-slate-100">
-      <h1 className="text-2xl font-semibold tracking-tight text-white">HUGO</h1>
-      <p className="mt-2 text-sm text-slate-400">
+      <div className="flex items-center gap-3">
+        <img
+          src="/hugo-lockup-dark.svg"
+          alt="HuGo — HUMANIFYOS"
+          data-testid="brand-lockup"
+          className="h-12 w-auto"
+        />
+        <h1 className="sr-only">HUGO</h1>
+      </div>
+      <p className="mt-4 text-sm text-slate-400">
         Web workspace initialized with build-time version stamping.
       </p>
       <div className="mt-6">

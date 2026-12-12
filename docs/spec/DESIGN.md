@@ -2188,6 +2188,8 @@ What "amazing" means here, as testable requirements:
 
 One token source, `packages/tokens/` (JSON), generates Dart constants for `hugo_ui` and CSS variables for the web app, so both clients move together. Rakazo's `DESIGN.md` is a good model for the document itself: normative token names and roles (surfaces, fills, ink, status, identity, type scale, control sizes) with values living only in code. Components to build first: roster row, message bubble, activity row, approval card, question card, draft-skill card, install card, computer preview, composer.
 
+Canonical HuGo (`HUMANIFYOS`) brand artwork lives under `assets/brand/` (`CR-006`; see `assets/brand/README.md` and `SCREENS.md` §Brand assets): vector SVGs (`hugo-mark.svg`, `hugo-icon.svg`, `hugo-lockup-dark.svg`, `hugo-lockup-light.svg`), edge-decontaminated transparent PNGs (`hugo-mark-transparent.png`, `hugo-lockup-dark.png`, `hugo-lockup-light.png`), optimized source masters (`hugo-icon-dark-gradient.jpg`, `hugo-lockup-dark-gradient.jpg`, `hugo-mark.png`), and the multi-platform icon kit under `assets/brand/icons/` (`favicon.ico`, `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `icon-1024.png`). Official brand gradient stops (`UIF-TOKENS` input): cyan-to-royal head (`#00DFC4` → `#09B8C8` → `#2366EE`), cyan-to-cobalt left ribbon (`#00DFCE` → `#04C4BA` → `#245BB6`), emerald-to-teal sweeping arm (`#00C85E` → `#04BA70` → `#166DA3`), electric royal right leg (`#145E9B` → `#2357F6`), dark icon gradient (`#11143F` → `#0E2942` → `#083A2E`), dark surface (`#0A1628`), light-surface wordmark navy (`#1A1E3E`), and dark-surface wordmark white/ice-slate (`#FFFFFF` / `#C9E0F4`).
+
 ### Flutter app structure
 
 ```text
