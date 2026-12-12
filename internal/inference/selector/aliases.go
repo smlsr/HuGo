@@ -559,6 +559,11 @@ func parseFlexibleSQLTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func hasNonCloudScopePrefix(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, string(modelselect.ProviderScopeLocal)+":")
+}
+
 // resolvePriceRowCloudRef derives the canonical cloud:<provider>/<model> ref
 // for a price_list row. It resolves row.Model first (qualifying bare model IDs
 // with row.Provider when present) so logical SKUs such as "hugo/fast" or
@@ -573,13 +578,13 @@ func resolvePriceRowCloudRef(row priceListRow) (modelselect.NamespacedModelRef, 
 	upstream := strings.TrimSpace(row.UpstreamModel)
 
 	if model != "" {
-		if scopePrefix, _, hasColon := strings.Cut(model, ":"); hasColon && !strings.EqualFold(scopePrefix, string(modelselect.ProviderScopeCloud)) {
+		if hasNonCloudScopePrefix(model) {
 			return modelselect.NamespacedModelRef{}, false
 		}
 		if ref, ok := qualifyCloudModelRef(model, provider); ok {
 			return ref, true
 		}
-		if strings.Contains(model, "/") || strings.Contains(model, ":") {
+		if strings.Contains(model, "/") || strings.HasPrefix(strings.ToLower(model), string(modelselect.ProviderScopeCloud)+":") {
 			return modelselect.NamespacedModelRef{}, false
 		}
 	}
@@ -600,10 +605,10 @@ func qualifyCloudModelRef(raw, provider string) (modelselect.NamespacedModelRef,
 	lower := strings.ToLower(trimmed)
 	var candidate string
 	switch {
-	case strings.HasPrefix(lower, "cloud:"):
-		candidate = "cloud:" + trimmed[len("cloud:"):]
-	case strings.Contains(trimmed, ":"):
+	case hasNonCloudScopePrefix(trimmed):
 		return modelselect.NamespacedModelRef{}, false
+	case strings.HasPrefix(lower, string(modelselect.ProviderScopeCloud)+":"):
+		candidate = "cloud:" + trimmed[len("cloud:"):]
 	case strings.Contains(trimmed, "/"):
 		candidate = "cloud:" + trimmed
 	case provider != "":
