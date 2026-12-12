@@ -43,7 +43,7 @@ const (
 	maxChannelNameLen         = 120
 	maxChannelInstructionsLen = 16384
 	maxChannelMessageBytes    = 65536
-	maxSenderIDLen            = 64
+	maxHeaderTokenLen         = 256
 	ulidLen                   = 26
 )
 
@@ -102,6 +102,11 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+type channelLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Handler implements the strict-server methods for all 6 OpenAPI channel operations.
 type Handler struct {
 	tx            ports.Tx
@@ -115,6 +120,9 @@ type Handler struct {
 	forwarder      ports.Forwarder
 	deviceResolver DeviceResolver
 	idempotency    *httpx.IdempotencyMiddleware
+
+	chLockMu sync.Mutex
+	chLocks  map[string]*channelLockEntry
 
 	clock  ports.Clock
 	logger *slog.Logger
@@ -302,6 +310,9 @@ func (h *Handler) CreateChannel(ctx context.Context, request gen.CreateChannelRe
 	var enqueuedCmd *ports.Command
 	targetBotID := parsed.primaryBotID()
 
+	unlock := h.lockChannel(accountID, channelID)
+	defer unlock()
+
 	err = h.inTx(ctx, func(txCtx context.Context) error {
 		if versioned, ok := h.channels.(ports.VersionedRepo[bots.Channel]); ok {
 			if err := versioned.PutIfVersion(txCtx, ch, 0); err != nil {
@@ -415,6 +426,9 @@ func (h *Handler) UpdateChannel(ctx context.Context, request gen.UpdateChannelRe
 	}
 
 	channelID := strings.TrimSpace(request.ChannelId)
+	unlock := h.lockChannel(accountID, channelID)
+	defer unlock()
+
 	existing, err := h.channels.Get(ctx, channelID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
@@ -458,14 +472,12 @@ func (h *Handler) UpdateChannel(ctx context.Context, request gen.UpdateChannelRe
 		updated.LeadBotID = &lead
 	}
 
-	if updated.Routing == string(rosterchannels.RoutingLead) {
-		leadID := derefStr(updated.LeadBotID)
-		if leadID == "" {
-			return updateChannelValidationResp(ctx, "/lead_bot_id", "lead_bot_id is required when routing is lead"), nil
-		}
-		if len(currentMembers) > 0 && !containsBotMember(currentMembers, leadID) {
-			return updateChannelValidationResp(ctx, "/lead_bot_id", "lead_bot_id must be a bot member of the channel"), nil
-		}
+	leadID := derefStr(updated.LeadBotID)
+	if updated.Routing == string(rosterchannels.RoutingLead) && leadID == "" {
+		return updateChannelValidationResp(ctx, "/lead_bot_id", "lead_bot_id is required when routing is lead"), nil
+	}
+	if leadID != "" && len(currentMembers) > 0 && !containsBotMember(currentMembers, leadID) {
+		return updateChannelValidationResp(ctx, "/lead_bot_id", "lead_bot_id must be a bot member of the channel"), nil
 	}
 
 	if parsed.LeadBotID != nil && *parsed.LeadBotID != "" {
@@ -544,6 +556,9 @@ func (h *Handler) PutChannelMembers(ctx context.Context, request gen.PutChannelM
 	}
 
 	channelID := strings.TrimSpace(request.ChannelId)
+	unlock := h.lockChannel(accountID, channelID)
+	defer unlock()
+
 	existing, err := h.channels.Get(ctx, channelID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
@@ -562,16 +577,24 @@ func (h *Handler) PutChannelMembers(ctx context.Context, request gen.PutChannelM
 	}
 
 	updated := existing
-	if parsed.LeadBotID != nil {
+	if parsed.ClearLeadBot {
+		updated.LeadBotID = nil
+	} else if parsed.LeadBotID != nil {
 		lead := *parsed.LeadBotID
 		updated.LeadBotID = &lead
 	}
 
+	leadID := derefStr(updated.LeadBotID)
 	if updated.Routing == string(rosterchannels.RoutingLead) {
-		leadID := derefStr(updated.LeadBotID)
 		if leadID == "" || !specContainsBot(parsed.Members, leadID) {
 			return putChannelMembersValidationResp(ctx, "/lead_bot_id", "lead_bot_id must remain a bot member when routing is lead"), nil
 		}
+	} else if leadID != "" && !specContainsBot(parsed.Members, leadID) {
+		if parsed.LeadBotID != nil {
+			return putChannelMembersValidationResp(ctx, "/lead_bot_id", "lead_bot_id must be a bot member of the channel"), nil
+		}
+		// Auto-routing channel whose previous lead bot was removed: clear dangling lead_bot_id.
+		updated.LeadBotID = nil
 	}
 
 	if err := h.verifyBotsOwnedByTenant(ctx, parsed.botIDs()); err != nil {
@@ -667,6 +690,16 @@ func (h *Handler) SendChannelMessage(ctx context.Context, request gen.SendChanne
 		}, nil
 	}
 
+	principal, hasPrincipal := authzenforcer.PrincipalFromContext(ctx)
+	senderID := strings.TrimSpace(principal.UserID)
+	if !hasPrincipal || senderID == "" {
+		return gen.SendChannelMessage401ApplicationProblemPlusJSONResponse{
+			UnauthorizedApplicationProblemPlusJSONResponse: gen.UnauthorizedApplicationProblemPlusJSONResponse(
+				problemFor(ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required", ""),
+			),
+		}, nil
+	}
+
 	channelID := strings.TrimSpace(request.ChannelId)
 	ch, err := h.channels.Get(ctx, channelID)
 	if err != nil {
@@ -706,15 +739,6 @@ func (h *Handler) SendChannelMessage(ctx context.Context, request gen.SendChanne
 				problemFor(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "channel bot device is offline", ""),
 			),
 		}, nil
-	}
-
-	senderID := parsed.SenderID
-	if senderID == "" {
-		if principal, ok := authzenforcer.PrincipalFromContext(ctx); ok && principal.UserID != "" {
-			senderID = principal.UserID
-		} else {
-			senderID = "user"
-		}
 	}
 
 	msgID := bots.NewULID(h.clock)
@@ -951,7 +975,7 @@ func (s *channelServer) PutChannelMembers(w http.ResponseWriter, r *http.Request
 func (s *channelServer) SendChannelMessage(w http.ResponseWriter, r *http.Request, channelId string, params gen.SendChannelMessageParams) {
 	w.Header().Set("X-Hugo-Version", buildinfo.Version)
 	s.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		rawBytes, body, ok := decodeJSONMapBodyBytes(w, r)
+		body, ok := decodeJSONMapBody(w, r)
 		if !ok {
 			return
 		}
@@ -959,7 +983,7 @@ func (s *channelServer) SendChannelMessage(w http.ResponseWriter, r *http.Reques
 		// Try live tunnel forwarding first when a Forwarder and online device exist
 		// (docs/spec/DOMAIN-FLOWS.md F4: Send message -> Forward, else command 202 queued).
 		if s.handler.forwarder != nil {
-			if forwarded, handled := s.tryForwardChannelMessage(w, r, channelId, body, rawBytes); handled || forwarded {
+			if forwarded, handled := s.tryForwardChannelMessage(w, r, channelId, body); handled || forwarded {
 				return
 			}
 		}
@@ -985,11 +1009,17 @@ func (s *channelServer) tryForwardChannelMessage(
 	r *http.Request,
 	channelId string,
 	body map[string]any,
-	rawBytes []byte,
 ) (forwarded bool, handled bool) {
 	ctx := r.Context()
 	accountID, err := ports.RequireAccount(ctx)
 	if err != nil {
+		return false, false
+	}
+
+	// Require an authenticated caller principal before attempting tunnel forwarding.
+	principal, ok := authzenforcer.PrincipalFromContext(ctx)
+	userID := strings.TrimSpace(principal.UserID)
+	if !ok || userID == "" {
 		return false, false
 	}
 
@@ -999,7 +1029,8 @@ func (s *channelServer) tryForwardChannelMessage(
 	if err != nil {
 		return false, false
 	}
-	if _, fieldErr := parseSendChannelMessageInput(body); fieldErr != nil {
+	parsed, fieldErr := parseSendChannelMessageInput(body)
+	if fieldErr != nil {
 		return false, false
 	}
 
@@ -1016,17 +1047,32 @@ func (s *channelServer) tryForwardChannelMessage(
 		return false, false
 	}
 
-	forwardReq := r.Clone(ctx)
-	forwardReq.Body = io.NopCloser(bytes.NewReader(rawBytes))
-	forwardReq.ContentLength = int64(len(rawBytes))
-	forwardReq.Header = r.Header.Clone()
-	forwardReq.Header.Set("X-Hugo-Account", accountID)
-	if principal, ok := authzenforcer.PrincipalFromContext(ctx); ok {
-		if principal.Subject != "" {
-			forwardReq.Header.Set("X-Hugo-Actor", principal.Subject)
-		}
-		forwardReq.Header.Set("X-Hugo-Scopes", "channel:write")
+	// Rebuild a clean, sanitized request body so client-supplied sender_id or
+	// privileged block keys are never forwarded across the tunnel.
+	forwardBody := make(map[string]any, 2)
+	if parsed.Text != "" {
+		forwardBody["text"] = parsed.Text
 	}
+	if len(parsed.Blocks) > 0 {
+		forwardBody["blocks"] = parsed.Blocks
+	}
+	sanitizedBytes, err := json.Marshal(forwardBody)
+	if err != nil {
+		return false, false
+	}
+
+	forwardReq := r.Clone(ctx)
+	forwardReq.Body = io.NopCloser(bytes.NewReader(sanitizedBytes))
+	forwardReq.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(sanitizedBytes)), nil
+	}
+	forwardReq.ContentLength = int64(len(sanitizedBytes))
+	forwardReq.Header = r.Header.Clone()
+	stripForwardHeaders(forwardReq.Header)
+	forwardReq.Header.Set("Content-Type", "application/json")
+	forwardReq.Header.Set("X-Hugo-Account", accountID)
+	forwardReq.Header.Set("X-Hugo-Actor", userID)
+	forwardReq.Header.Set("X-Hugo-Scopes", "channel:write")
 
 	if err := s.handler.forwarder.Forward(w, forwardReq, deviceID); err != nil {
 		if errors.Is(err, ports.ErrBotOffline) {
@@ -1105,7 +1151,7 @@ func WireApp(a *app.App) {
 				commands = &deviceCommandAdapter{repo: devStore.Commands}
 			}
 			if resolver == nil {
-				resolver = &deviceStoreResolver{store: devStore}
+				resolver = NewDeviceStoreResolver(devStore, a.Clock)
 			}
 		}
 	}
@@ -1173,27 +1219,66 @@ func (a *deviceCommandAdapter) Enqueue(ctx context.Context, deviceID, cmdType st
 
 type deviceStoreResolver struct {
 	store *devices.Store
+	clock ports.Clock
+}
+
+// NewDeviceStoreResolver constructs a DeviceResolver backed by devices.Store that
+// skips expired bot leases and revoked devices, paging through active devices.
+func NewDeviceStoreResolver(store *devices.Store, clock ports.Clock) DeviceResolver {
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	return &deviceStoreResolver{store: store, clock: clock}
 }
 
 func (r *deviceStoreResolver) ResolveDevice(ctx context.Context, accountID, botID string) (string, error) {
-	if r == nil || r.store == nil || accountID == "" {
+	if r == nil || r.store == nil || r.store.Devices == nil || accountID == "" {
 		return "", nil
 	}
-	acctCtx := ports.WithAccount(ctx, accountID)
-	if botID != "" && r.store.BotLeases != nil {
-		if lease, err := r.store.BotLeases.Get(acctCtx, botID); err == nil && strings.TrimSpace(lease.DeviceID) != "" {
-			return strings.TrimSpace(lease.DeviceID), nil
-		}
+	clk := r.clock
+	if clk == nil {
+		clk = ports.RealClock{}
 	}
-	if r.store.Devices != nil {
-		page, err := r.store.Devices.List(acctCtx, ports.ListOpts{Limit: 25})
+	now := clk.Now().UTC()
+	acctCtx := ports.WithAccount(ctx, accountID)
+
+	if botID != "" && r.store.BotLeases != nil {
+		lease, err := r.store.BotLeases.Get(acctCtx, botID)
 		if err == nil {
-			for _, d := range page.Items {
-				if d.RevokedAt == nil && strings.TrimSpace(d.ID) != "" {
-					return strings.TrimSpace(d.ID), nil
+			devID := strings.TrimSpace(lease.DeviceID)
+			if devID != "" && lease.ExpiresAt.After(now) {
+				dev, dErr := r.store.Devices.Get(acctCtx, devID)
+				if dErr == nil && dev.RevokedAt == nil {
+					return devID, nil
+				}
+				if dErr != nil && !errors.Is(dErr, ports.ErrNotFound) {
+					return "", dErr
 				}
 			}
+		} else if !errors.Is(err, ports.ErrNotFound) {
+			return "", err
 		}
+	}
+
+	cursor := ""
+	for {
+		page, err := r.store.Devices.List(acctCtx, ports.ListOpts{
+			Cursor: cursor,
+			Limit:  25,
+			Filter: map[string]string{"revoked": "false"},
+		})
+		if err != nil {
+			return "", err
+		}
+		for _, d := range page.Items {
+			if d.RevokedAt == nil && strings.TrimSpace(d.ID) != "" {
+				return strings.TrimSpace(d.ID), nil
+			}
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
 	}
 	return "", nil
 }
@@ -1266,9 +1351,10 @@ type updateChannelParsed struct {
 }
 
 type putChannelMembersParsed struct {
-	Members   []rosterchannels.MemberSpec
-	LeadBotID *string
-	Version   *int64
+	Members      []rosterchannels.MemberSpec
+	LeadBotID    *string
+	ClearLeadBot bool
+	Version      *int64
 }
 
 func (p putChannelMembersParsed) botIDs() []string {
@@ -1292,9 +1378,34 @@ func (p putChannelMembersParsed) botIDs() []string {
 }
 
 type sendChannelMessageParsed struct {
-	Text     string
-	Blocks   []any
-	SenderID string
+	Text   string
+	Blocks []any
+}
+
+func (h *Handler) lockChannel(accountID, channelID string) func() {
+	key := accountID + ":" + channelID
+	h.chLockMu.Lock()
+	if h.chLocks == nil {
+		h.chLocks = make(map[string]*channelLockEntry)
+	}
+	entry, ok := h.chLocks[key]
+	if !ok {
+		entry = &channelLockEntry{}
+		h.chLocks[key] = entry
+	}
+	entry.refs++
+	h.chLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		h.chLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(h.chLocks, key)
+		}
+		h.chLockMu.Unlock()
+	}
 }
 
 func (h *Handler) inTx(ctx context.Context, fn func(context.Context) error) error {
@@ -1522,13 +1633,11 @@ func parseCreateChannelInput(raw map[string]any) (createChannelParsed, *httpx.Fi
 		out.Members = members
 	}
 
-	if out.Routing == rosterchannels.RoutingLead {
-		if out.LeadBotID == "" {
-			return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id is required when routing is lead"}
-		}
-		if len(out.Members) > 0 && !specContainsBot(out.Members, out.LeadBotID) {
-			return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be listed in members with member_kind 'bot'"}
-		}
+	if out.Routing == rosterchannels.RoutingLead && out.LeadBotID == "" {
+		return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id is required when routing is lead"}
+	}
+	if out.LeadBotID != "" && len(out.Members) > 0 && !specContainsBot(out.Members, out.LeadBotID) {
+		return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be listed in members with member_kind 'bot'"}
 	}
 
 	return out, nil
@@ -1642,16 +1751,24 @@ func parsePutChannelMembersInput(raw map[string]any) (putChannelMembersParsed, *
 	}
 	out.Members = members
 
-	if rawLead, exists := raw["lead_bot_id"]; exists && rawLead != nil {
-		leadStr, ok := rawLead.(string)
-		if !ok {
-			return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be a string ULID"}
+	if rawLead, exists := raw["lead_bot_id"]; exists {
+		if rawLead == nil {
+			out.ClearLeadBot = true
+		} else {
+			leadStr, ok := rawLead.(string)
+			if !ok {
+				return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be a string ULID"}
+			}
+			leadStr = strings.TrimSpace(leadStr)
+			if leadStr == "" {
+				out.ClearLeadBot = true
+			} else {
+				if !isValidULID(leadStr) {
+					return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be a 26-character Crockford Base32 ULID"}
+				}
+				out.LeadBotID = &leadStr
+			}
 		}
-		leadStr = strings.TrimSpace(leadStr)
-		if !isValidULID(leadStr) {
-			return out, &httpx.FieldError{Field: "/lead_bot_id", Message: "lead_bot_id must be a 26-character Crockford Base32 ULID"}
-		}
-		out.LeadBotID = &leadStr
 	}
 
 	if rawVersion, exists := raw["version"]; exists && rawVersion != nil {
@@ -1788,24 +1905,12 @@ func parseSendChannelMessageInput(raw map[string]any) (sendChannelMessageParsed,
 		if len(blocks) == 0 {
 			return out, &httpx.FieldError{Field: "/blocks", Message: "blocks must not be empty"}
 		}
-		out.Blocks = blocks
+		out.Blocks = sanitizeClientBlocks(blocks)
 		hasBlocks = true
 	}
 
 	if !hasText && !hasBlocks {
 		return out, &httpx.FieldError{Field: "/text", Message: "text or non-empty blocks is required"}
-	}
-
-	if rawSender, exists := raw["sender_id"]; exists && rawSender != nil {
-		s, ok := rawSender.(string)
-		if !ok {
-			return out, &httpx.FieldError{Field: "/sender_id", Message: "sender_id must be a string"}
-		}
-		s = strings.TrimSpace(s)
-		if s == "" || len(s) > maxSenderIDLen {
-			return out, &httpx.FieldError{Field: "/sender_id", Message: fmt.Sprintf("sender_id must be 1..%d characters", maxSenderIDLen)}
-		}
-		out.SenderID = s
 	}
 
 	return out, nil
@@ -1917,22 +2022,118 @@ func parsePositiveInt64(v any) (int64, bool) {
 	}
 }
 
-func buildStoredMessageBlocks(parsed sendChannelMessageParsed, senderID string) (bots.JSON, error) {
-	if len(parsed.Blocks) > 0 {
-		raw, err := json.Marshal(parsed.Blocks)
-		if err != nil {
-			return nil, err
-		}
-		return bots.JSON(raw), nil
+func isPrivilegedBlockKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "sender_kind", "sender_id", "sender_name", "notice", "role":
+		return true
+	default:
+		return false
 	}
-	blocks := []map[string]any{
-		{
+}
+
+func sanitizeClientBlockValue(v any) any {
+	switch node := v.(type) {
+	case map[string]any:
+		clean := make(map[string]any, len(node))
+		for k, val := range node {
+			if isPrivilegedBlockKey(k) {
+				continue
+			}
+			clean[k] = sanitizeClientBlockValue(val)
+		}
+		return clean
+	case []any:
+		clean := make([]any, len(node))
+		for i, elem := range node {
+			clean[i] = sanitizeClientBlockValue(elem)
+		}
+		return clean
+	default:
+		return v
+	}
+}
+
+func sanitizeClientBlocks(blocks []any) []any {
+	if len(blocks) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, sanitizeClientBlockValue(b))
+	}
+	return out
+}
+
+func stripHugoHeaders(h http.Header) {
+	for k := range h {
+		if strings.HasPrefix(strings.ToLower(k), "x-hugo-") {
+			h.Del(k)
+		}
+	}
+}
+
+func stripForwardHeaders(h http.Header) {
+	h.Del("Authorization")
+	h.Del("Proxy-Authorization")
+	h.Del("Cookie")
+	h.Del("Set-Cookie")
+	h.Del("Content-Length")
+	stripHugoHeaders(h)
+}
+
+func isSafeHeaderToken(s string) bool {
+	if s == "" || len(s) > maxHeaderTokenLen {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x21 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func buildStoredMessageBlocks(parsed sendChannelMessageParsed, senderID string) (bots.JSON, error) {
+	sanitized := sanitizeClientBlocks(parsed.Blocks)
+	blocks := make([]any, 0, len(sanitized)+1)
+	stampedIdentity := false
+
+	if parsed.Text != "" {
+		blocks = append(blocks, map[string]any{
 			"kind":        "text",
 			"text":        parsed.Text,
 			"sender_kind": string(rosterchannels.MemberKindUser),
 			"sender_id":   senderID,
-		},
+		})
+		stampedIdentity = true
 	}
+
+	for _, b := range sanitized {
+		if m, ok := b.(map[string]any); ok {
+			cp := make(map[string]any, len(m)+2)
+			for k, v := range m {
+				cp[k] = v
+			}
+			cp["sender_kind"] = string(rosterchannels.MemberKindUser)
+			cp["sender_id"] = senderID
+			blocks = append(blocks, cp)
+			stampedIdentity = true
+			continue
+		}
+		blocks = append(blocks, b)
+	}
+
+	if !stampedIdentity {
+		blocks = append([]any{
+			map[string]any{
+				"kind":        "text",
+				"text":        "",
+				"sender_kind": string(rosterchannels.MemberKindUser),
+				"sender_id":   senderID,
+			},
+		}, blocks...)
+	}
+
 	raw, err := json.Marshal(blocks)
 	if err != nil {
 		return nil, err

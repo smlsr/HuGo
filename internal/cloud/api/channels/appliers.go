@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	rosterchannels "github.com/hugo-ai/hugo/internal/roster/channels"
@@ -187,8 +188,11 @@ func (a *ApplierSet) ApplyCreateChannel(ctx context.Context, cmd ports.Command) 
 			return rejectCmd("invalid_members"), nil
 		}
 	}
-	if mode == rosterchannels.RoutingLead {
-		lead := derefStr(ch.LeadBotID)
+	lead := derefStr(ch.LeadBotID)
+	if mode == rosterchannels.RoutingLead && !isValidULID(lead) {
+		return rejectCmd("invalid_lead_bot_id"), nil
+	}
+	if lead != "" {
 		if !isValidULID(lead) {
 			return rejectCmd("invalid_lead_bot_id"), nil
 		}
@@ -265,7 +269,7 @@ func (a *ApplierSet) ApplyUpdateChannel(ctx context.Context, cmd ports.Command) 
 	ch.ID = strings.TrimSpace(ch.ID)
 	ch.Name = strings.TrimSpace(ch.Name)
 	ch.AccountID = accountID
-	if !isValidULID(ch.ID) || ch.Name == "" || len(ch.Name) > maxChannelNameLen {
+	if !isValidULID(ch.ID) || ch.Name == "" || len(ch.Name) > maxChannelNameLen || ch.Version <= 0 {
 		return rejectCmd("invalid_channel"), nil
 	}
 	mode := rosterchannels.RoutingMode(strings.TrimSpace(ch.Routing))
@@ -273,6 +277,13 @@ func (a *ApplierSet) ApplyUpdateChannel(ctx context.Context, cmd ports.Command) 
 		return rejectCmd("invalid_routing"), nil
 	}
 	ch.Routing = string(mode)
+	lead := derefStr(ch.LeadBotID)
+	if mode == rosterchannels.RoutingLead && !isValidULID(lead) {
+		return rejectCmd("invalid_lead_bot_id"), nil
+	}
+	if lead != "" && !isValidULID(lead) {
+		return rejectCmd("invalid_lead_bot_id"), nil
+	}
 
 	var conflict bool
 	var notFound bool
@@ -286,12 +297,27 @@ func (a *ApplierSet) ApplyUpdateChannel(ctx context.Context, cmd ports.Command) 
 			return getErr
 		}
 		// Idempotent replay: already at target version.
-		if existing.Version == ch.Version && ch.Version > 0 {
+		if existing.Version == ch.Version {
+			return nil
+		}
+		// Stale out-of-order update must never overwrite newer local state.
+		if existing.Version > ch.Version {
+			conflict = true
 			return nil
 		}
 		if payload.BaseVersion > 0 && existing.Version != payload.BaseVersion {
 			conflict = true
 			return nil
+		}
+		if lead != "" && a.members != nil {
+			currentMembers, mErr := a.members.ListByChannel(txCtx, ch.ID)
+			if mErr != nil {
+				return mErr
+			}
+			if len(currentMembers) > 0 && !containsBotMember(currentMembers, lead) {
+				conflict = true
+				return nil
+			}
 		}
 		if versioned, ok := a.channels.(ports.VersionedRepo[bots.Channel]); ok && payload.BaseVersion > 0 {
 			if err := versioned.PutIfVersion(txCtx, ch, payload.BaseVersion); err != nil {
@@ -338,7 +364,7 @@ func (a *ApplierSet) ApplyPutChannelMembers(ctx context.Context, cmd ports.Comma
 	ch := payload.Channel
 	ch.ID = strings.TrimSpace(ch.ID)
 	ch.AccountID = accountID
-	if !isValidULID(ch.ID) {
+	if !isValidULID(ch.ID) || ch.Version <= 0 {
 		return rejectCmd("invalid_channel"), nil
 	}
 	if err := validateMemberRows(payload.Members); err != nil {
@@ -356,30 +382,50 @@ func (a *ApplierSet) ApplyPutChannelMembers(ctx context.Context, cmd ports.Comma
 		if getErr != nil {
 			return getErr
 		}
+
+		// Idempotent replay at exact target version: leave channel & members untouched.
+		if ch.Version == existing.Version {
+			return nil
+		}
+		// Stale out-of-order command: reject without overwriting newer members.
+		if ch.Version < existing.Version {
+			conflict = true
+			return nil
+		}
+		if payload.BaseVersion > 0 && existing.Version != payload.BaseVersion {
+			conflict = true
+			return nil
+		}
+
+		lead := derefStr(ch.LeadBotID)
 		if existing.Routing == string(rosterchannels.RoutingLead) {
-			lead := derefStr(ch.LeadBotID)
-			if lead == "" {
-				lead = derefStr(existing.LeadBotID)
-			}
 			if lead == "" || !containsBotMember(payload.Members, lead) {
 				conflict = true
 				return nil
 			}
+		} else if lead != "" && !containsBotMember(payload.Members, lead) {
+			conflict = true
+			return nil
 		}
 
-		if existing.Version < ch.Version {
-			if payload.BaseVersion > 0 && existing.Version != payload.BaseVersion {
-				conflict = true
-				return nil
-			}
-			updated := existing
-			updated.Version = ch.Version
-			if ch.LeadBotID != nil {
-				updated.LeadBotID = ch.LeadBotID
-			}
-			if err := a.channels.Put(txCtx, updated); err != nil {
+		updated := existing
+		updated.Version = ch.Version
+		if lead != "" {
+			l := lead
+			updated.LeadBotID = &l
+		} else {
+			updated.LeadBotID = nil
+		}
+		if versioned, ok := a.channels.(ports.VersionedRepo[bots.Channel]); ok && payload.BaseVersion > 0 {
+			if err := versioned.PutIfVersion(txCtx, updated, payload.BaseVersion); err != nil {
+				if errors.Is(err, ports.ErrConflict) {
+					conflict = true
+					return nil
+				}
 				return err
 			}
+		} else if err := a.channels.Put(txCtx, updated); err != nil {
+			return err
 		}
 
 		if a.members != nil {
@@ -438,15 +484,35 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 
 	msgID := strings.TrimSpace(payload.MessageID)
 	if msgID == "" {
-		msgID = bots.NewULID(a.clock)
+		return rejectCmd("invalid_message_id"), nil
 	}
 	senderID := strings.TrimSpace(payload.SenderID)
 	if senderID == "" {
-		senderID = "user"
+		return rejectCmd("missing_sender_id"), nil
 	}
+	sanitizedBlocks := sanitizeClientBlocks(payload.Blocks)
 
 	convID := strings.TrimSpace(payload.ConversationID)
+	alreadyApplied := false
+	existingRunID := ""
 	err = a.inTx(acctCtx, func(txCtx context.Context) error {
+		if a.messages != nil {
+			existingMsg, mErr := a.messages.Get(txCtx, msgID)
+			if mErr == nil {
+				alreadyApplied = true
+				if convID == "" {
+					convID = existingMsg.ConversationID
+				}
+				if existingMsg.RunID != nil {
+					existingRunID = *existingMsg.RunID
+				}
+				return nil
+			}
+			if !errors.Is(mErr, ports.ErrNotFound) {
+				return mErr
+			}
+		}
+
 		if a.conversations != nil {
 			if convID != "" {
 				if _, cErr := a.conversations.Get(txCtx, convID); errors.Is(cErr, ports.ErrNotFound) {
@@ -491,27 +557,22 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 		}
 
 		if a.messages != nil && convID != "" {
-			if _, mErr := a.messages.Get(txCtx, msgID); errors.Is(mErr, ports.ErrNotFound) {
-				blocksJSON, bErr := buildStoredMessageBlocks(sendChannelMessageParsed{
-					Text:     payload.Text,
-					Blocks:   payload.Blocks,
-					SenderID: senderID,
-				}, senderID)
-				if bErr != nil {
-					return bErr
-				}
-				if putErr := a.messages.Put(txCtx, bots.Message{
-					ID:             msgID,
-					AccountID:      accountID,
-					ConversationID: convID,
-					Role:           "user",
-					Blocks:         blocksJSON,
-					CreatedAt:      a.clock.Now().UTC(),
-				}); putErr != nil {
-					return putErr
-				}
-			} else if mErr != nil {
-				return mErr
+			blocksJSON, bErr := buildStoredMessageBlocks(sendChannelMessageParsed{
+				Text:   payload.Text,
+				Blocks: sanitizedBlocks,
+			}, senderID)
+			if bErr != nil {
+				return bErr
+			}
+			if putErr := a.messages.Put(txCtx, bots.Message{
+				ID:             msgID,
+				AccountID:      accountID,
+				ConversationID: convID,
+				Role:           "user",
+				Blocks:         blocksJSON,
+				CreatedAt:      a.clock.Now().UTC(),
+			}); putErr != nil {
+				return putErr
 			}
 		}
 		return nil
@@ -521,7 +582,9 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 	}
 
 	var runID string
-	if a.runner != nil {
+	if alreadyApplied {
+		runID = existingRunID
+	} else if a.runner != nil {
 		runID, err = a.runner.RunChannelMessage(acctCtx, MessageRunInput{
 			AccountID:      accountID,
 			Channel:        ch,
@@ -529,7 +592,7 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 			MessageID:      msgID,
 			SenderID:       senderID,
 			Text:           payload.Text,
-			Blocks:         payload.Blocks,
+			Blocks:         sanitizedBlocks,
 		})
 		if err != nil {
 			return ports.CommandResult{}, err
@@ -690,51 +753,132 @@ func (s *localChannelServer) SendChannelMessage(w http.ResponseWriter, r *http.R
 	s.handler.SendChannelMessage(w, r, channelId, params)
 }
 
-func (h *LocalHandler) withLocalAccount(r *http.Request) *http.Request {
+// authenticateLocalRequest binds caller identity and tenant account safely per transport:
+//   - On botapp.TransportTunnel streams, X-Hugo-Actor (required) and optional
+//     X-Hugo-Account are honored after safe-token validation.
+//   - On local transports (loopback, socket, or untagged), all X-Hugo-* headers
+//     are stripped/ignored and an authenticated local CallerIdentity must already
+//     be attached to the context (fail closed with 401 otherwise).
+func (h *LocalHandler) authenticateLocalRequest(w http.ResponseWriter, r *http.Request) (*http.Request, string, bool) {
+	w.Header().Set("X-Hugo-Version", buildinfo.Version)
 	ctx := r.Context()
-	if _, ok := ports.AccountFromContext(ctx); ok {
-		return r
+	transport := botapp.TransportFromContext(ctx)
+
+	if transport == botapp.TransportTunnel {
+		actor := ""
+		if caller, ok := botapp.CallerFromContext(ctx); ok && caller.Transport == botapp.TransportTunnel {
+			actor = strings.TrimSpace(caller.Actor)
+		}
+		if actor == "" {
+			actor = strings.TrimSpace(r.Header.Get("X-Hugo-Actor"))
+		}
+		if !isSafeHeaderToken(actor) {
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+			return nil, "", false
+		}
+
+		accountID := ""
+		if existing, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(existing) != "" {
+			accountID = strings.TrimSpace(existing)
+		} else if hdr := strings.TrimSpace(r.Header.Get("X-Hugo-Account")); hdr != "" {
+			if !isSafeHeaderToken(hdr) {
+				httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+				return nil, "", false
+			}
+			accountID = hdr
+		} else if h.defaultAccount != "" {
+			accountID = h.defaultAccount
+		}
+		if accountID == "" {
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+			return nil, "", false
+		}
+
+		ctx = ports.WithAccount(ctx, accountID)
+		if _, ok := botapp.CallerFromContext(ctx); !ok {
+			ctx = botapp.WithCaller(ctx, botapp.CallerIdentity{
+				Transport: botapp.TransportTunnel,
+				IsOwner:   false,
+				Actor:     actor,
+			})
+		}
+		return r.WithContext(ctx), actor, true
 	}
-	if hdr := strings.TrimSpace(r.Header.Get("X-Hugo-Account")); hdr != "" {
-		return r.WithContext(ports.WithAccount(ctx, hdr))
+
+	// Non-tunnel (loopback/socket): strip spoofable X-Hugo-* headers and fail
+	// closed unless local authentication middleware bound a local caller.
+	reqCopy := r.Clone(ctx)
+	reqCopy.Header = r.Header.Clone()
+	stripHugoHeaders(reqCopy.Header)
+
+	caller, ok := botapp.CallerFromContext(ctx)
+	actor := strings.TrimSpace(caller.Actor)
+	if !ok || actor == "" || caller.Transport == botapp.TransportTunnel {
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+		return nil, "", false
 	}
-	if h.defaultAccount != "" {
-		return r.WithContext(ports.WithAccount(ctx, h.defaultAccount))
+
+	accountID := ""
+	if existing, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(existing) != "" {
+		accountID = strings.TrimSpace(existing)
+	} else if h.defaultAccount != "" {
+		accountID = h.defaultAccount
 	}
-	return r
+	if accountID == "" {
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+		return nil, "", false
+	}
+
+	ctx = ports.WithAccount(ctx, accountID)
+	return reqCopy.WithContext(ctx), actor, true
 }
 
 // ListChannels serves GET /api/v1/channels locally on hugod.
 func (h *LocalHandler) ListChannels(w http.ResponseWriter, r *http.Request, params gen.ListChannelsParams) {
-	r = h.withLocalAccount(r)
+	r, _, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	srv := WrapServer(nil, h.cloud)
 	srv.ListChannels(w, r, params)
 }
 
 // CreateChannel serves POST /api/v1/channels locally on hugod.
 func (h *LocalHandler) CreateChannel(w http.ResponseWriter, r *http.Request, params gen.CreateChannelParams) {
-	r = h.withLocalAccount(r)
+	r, _, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	srv := WrapServer(nil, h.cloud)
 	srv.CreateChannel(w, r, params)
 }
 
 // GetChannel serves GET /api/v1/channels/{channelId} locally on hugod.
 func (h *LocalHandler) GetChannel(w http.ResponseWriter, r *http.Request, channelId string) {
-	r = h.withLocalAccount(r)
+	r, _, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	srv := WrapServer(nil, h.cloud)
 	srv.GetChannel(w, r, channelId)
 }
 
 // UpdateChannel serves PATCH /api/v1/channels/{channelId} locally on hugod.
 func (h *LocalHandler) UpdateChannel(w http.ResponseWriter, r *http.Request, channelId string, params gen.UpdateChannelParams) {
-	r = h.withLocalAccount(r)
+	r, _, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	srv := WrapServer(nil, h.cloud)
 	srv.UpdateChannel(w, r, channelId, params)
 }
 
 // PutChannelMembers serves PUT /api/v1/channels/{channelId}/members locally on hugod.
 func (h *LocalHandler) PutChannelMembers(w http.ResponseWriter, r *http.Request, channelId string, params gen.PutChannelMembersParams) {
-	r = h.withLocalAccount(r)
+	r, _, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	srv := WrapServer(nil, h.cloud)
 	srv.PutChannelMembers(w, r, channelId, params)
 }
@@ -743,7 +887,10 @@ func (h *LocalHandler) PutChannelMembers(w http.ResponseWriter, r *http.Request,
 // persisting the message in SQLite, invoking the configured MessageRunner for live
 // bot execution, and returning 200 OK with the projected gen.Channel payload.
 func (h *LocalHandler) SendChannelMessage(w http.ResponseWriter, r *http.Request, channelId string, _ gen.SendChannelMessageParams) {
-	r = h.withLocalAccount(r)
+	r, senderID, ok := h.authenticateLocalRequest(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 
 	accountID, err := ports.RequireAccount(ctx)
@@ -777,15 +924,6 @@ func (h *LocalHandler) SendChannelMessage(w http.ResponseWriter, r *http.Request
 			resp := h.cloud.sendChannelMessageErrResponse(ctx, err)
 			_ = resp.VisitSendChannelMessageResponse(w)
 			return
-		}
-	}
-
-	senderID := parsed.SenderID
-	if senderID == "" {
-		if actor := strings.TrimSpace(r.Header.Get("X-Hugo-Actor")); actor != "" {
-			senderID = actor
-		} else {
-			senderID = "local-owner"
 		}
 	}
 

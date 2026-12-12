@@ -23,6 +23,7 @@ import (
 	hugodev "github.com/hugo-ai/hugo/cmd/hugo/dev"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -114,19 +115,29 @@ func (f *fakeCommands) items() []ports.Command {
 }
 
 type fakeForwarder struct {
-	mu        sync.Mutex
-	err       error
-	handler   http.Handler
-	callCount int
-	lastBot   string
-	lastPath  string
+	mu          sync.Mutex
+	err         error
+	handler     http.Handler
+	callCount   int
+	lastBot     string
+	lastPath    string
+	lastHeaders http.Header
+	lastBody    []byte
 }
 
 func (f *fakeForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	var bodyCopy []byte
+	if r.Body != nil {
+		bodyCopy, _ = io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(bodyCopy))
+	}
+
 	f.mu.Lock()
 	f.callCount++
 	f.lastBot = deviceID
 	f.lastPath = r.URL.Path
+	f.lastHeaders = r.Header.Clone()
+	f.lastBody = append([]byte(nil), bodyCopy...)
 	err := f.err
 	h := f.handler
 	f.mu.Unlock()
@@ -135,7 +146,8 @@ func (f *fakeForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID
 		return err
 	}
 	if h != nil {
-		h.ServeHTTP(w, r)
+		tunnelReq := r.WithContext(botapp.WithTransport(r.Context(), botapp.TransportTunnel))
+		h.ServeHTTP(w, tunnelReq)
 		return nil
 	}
 	return ports.ErrBotOffline
@@ -235,6 +247,13 @@ func setupChannelTestEnv(t *testing.T, withOnlineDevice bool) *channelTestEnv {
 	t.Cleanup(func() { _ = cs.Close() })
 	if err := cs.Migrate(ctx); err != nil {
 		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	sqlDB, err := cs.DB().DB()
+	if err != nil {
+		t.Fatalf("cs.DB().DB(): %v", err)
+	}
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
 	}
 
 	bs, err := bots.New(cs.DB(), bots.DialectSQLite, bots.WithClock(clk))
@@ -398,13 +417,7 @@ func setupChannelTestEnv(t *testing.T, withOnlineDevice bool) *channelTestEnv {
 	cmds := &fakeCommands{}
 	fwd := &fakeForwarder{handler: localRouter}
 
-	devResolver := channels.DeviceResolverFunc(func(ctx context.Context, accountID, _ string) (string, error) {
-		page, err := ds.Devices.List(ports.WithAccount(ctx, accountID), ports.ListOpts{Limit: 10})
-		if err != nil || len(page.Items) == 0 {
-			return "", err
-		}
-		return page.Items[0].ID, nil
-	})
+	devResolver := channels.NewDeviceStoreResolver(ds, clk)
 	if !withOnlineDevice {
 		// Still resolve device ID so offline queue tests can enqueue commands to the bot device.
 		devResolver = channels.DeviceResolverFunc(func(_ context.Context, accountID, _ string) (string, error) {
@@ -1238,8 +1251,11 @@ func TestAC6_VerifySeededStackFlowOfflineQueueAndBotAppliers(t *testing.T) {
 			t.Fatalf("idempotent replay Apply(%s) failed: err=%v res=%+v", cmd.Type, err, replayRes)
 		}
 	}
-	if len(ranMsgs) == 0 || ranMsgs[0].Text != "@atlas queued while offline" {
-		t.Fatalf("expected bot applier MessageRunner to run queued message, got %+v", ranMsgs)
+	if len(ranMsgs) != 1 || ranMsgs[0].Text != "@atlas queued while offline" {
+		t.Fatalf("expected bot applier MessageRunner to run queued message exactly once (idempotent replay), got %d runs: %+v", len(ranMsgs), ranMsgs)
+	}
+	if ranMsgs[0].SenderID != acmeOwnerID {
+		t.Fatalf("expected queued message SenderID = bare ULID %q, got %q", acmeOwnerID, ranMsgs[0].SenderID)
 	}
 
 	// Verify bot-side local store now has the applied channel with updated name & 3 members.
@@ -1274,8 +1290,13 @@ func TestAC6_VerifySeededStackFlowOfflineQueueAndBotAppliers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHandler(noQueue): %v", err)
 	}
+	authedAcmeCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+		UserID:    acmeOwnerID,
+		AccountID: acmeAccountID,
+		Subject:   enforcer.SubjectForUser(acmeOwnerID),
+	})
 	msgReqBody := apigen.SendChannelMessageJSONRequestBody{"text": "anyone home?"}
-	noQueueResp, err := noQueueH.SendChannelMessage(acmeCtx, apigen.SendChannelMessageRequestObject{
+	noQueueResp, err := noQueueH.SendChannelMessage(authedAcmeCtx, apigen.SendChannelMessageRequestObject{
 		ChannelId: acmeOpsChannelID,
 		Body:      &msgReqBody,
 	})
@@ -1331,6 +1352,11 @@ func TestAC6_VerifySeededStackFlowOfflineQueueAndBotAppliers(t *testing.T) {
 	t.Cleanup(func() { _ = wireCS.Close() })
 	if err := wireCS.Migrate(context.Background()); err != nil {
 		t.Fatalf("wireCS.Migrate: %v", err)
+	}
+	if wireSQLDB, err := wireCS.DB().DB(); err == nil {
+		if err := devices.MigrateSQLiteCloudTables(context.Background(), wireSQLDB); err != nil {
+			t.Fatalf("wireCS MigrateSQLiteCloudTables: %v", err)
+		}
 	}
 	if _, err := authzload.NewLoader(wireCS, nil).LoadDefault(context.Background()); err != nil {
 		t.Fatalf("authzload LoadDefault wire: %v", err)
@@ -1436,7 +1462,8 @@ func TestAC7_CleanCheckoutSelfCheckAndStructuredLogs(t *testing.T) {
 		t.Fatalf("RegisterAppliers(nil) err = %v, want ErrInvalidInput", err)
 	}
 
-	// WrapLocalServer serves all 6 operations cleanly on hugod.
+	// WrapLocalServer fails closed without local caller authentication, and serves
+	// all 6 operations when authenticated via InstallTokenMiddleware on loopback.
 	localH, err := channels.NewLocalHandler(channels.ApplierConfig{
 		Store:          env.localStore,
 		DefaultAccount: acmeAccountID,
@@ -1447,13 +1474,608 @@ func TestAC7_CleanCheckoutSelfCheckAndStructuredLogs(t *testing.T) {
 	}
 	localMux := chi.NewRouter()
 	apigen.HandlerFromMux(channels.WrapLocalServer(nil, localH), localMux)
+
+	// Unauthenticated loopback request must fail closed with 401.
+	recUnauth := httptest.NewRecorder()
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil)
+	unauthReq.Header.Set("X-Hugo-Account", acmeAccountID)
+	unauthReq.Header.Set("X-Hugo-Actor", acmeOwnerID)
+	localMux.ServeHTTP(recUnauth, unauthReq)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated WrapLocalServer GET /api/v1/channels = %d, want 401 (body=%s)", recUnauth.Code, recUnauth.Body.String())
+	}
+
+	// Authenticated loopback request succeeds and ignores spoofed X-Hugo-Account/X-Hugo-Actor.
+	authedMux := chi.NewRouter()
+	authedMux.Use(botapp.InstallTokenMiddleware("test-local-install-token", nil))
+	apigen.HandlerFromMux(channels.WrapLocalServer(nil, localH), authedMux)
 	rec := httptest.NewRecorder()
 	localReq := httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil)
-	localMux.ServeHTTP(rec, localReq)
+	localReq.Header.Set("Authorization", "Bearer test-local-install-token")
+	localReq.Header.Set("X-Hugo-Account", globexAccountID)
+	localReq.Header.Set("X-Hugo-Actor", "spoofed-actor")
+	authedMux.ServeHTTP(rec, localReq)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("WrapLocalServer GET /api/v1/channels = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		t.Fatalf("authenticated WrapLocalServer GET /api/v1/channels = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var localPage channelPageResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &localPage); err != nil || len(localPage.Items) != 1 || derefS(localPage.Items[0].Id) != acmeOpsChannelID {
+		t.Fatalf("authenticated loopback request did not stay pinned to defaultAccount acme: %s", rec.Body.String())
 	}
 }
+
+// TestBugbotRound1Regressions verifies all 7 Round-1 Bugbot fixes end-to-end:
+//  1. Client sender_id spoofing & privileged block keys stripped; text + blocks preserved.
+//  2. LocalHandler trusts X-Hugo-Account/X-Hugo-Actor ONLY on TransportTunnel and fails closed otherwise.
+//  3. Tunnel forward strips Authorization/Cookie/client X-Hugo-* headers, requires principal, and sends bare ULID X-Hugo-Actor.
+//  4. ApplySendChannelMessage does not re-run MessageRunner on command replay.
+//  5. NewDeviceStoreResolver skips expired leases and revoked devices, paging past 25 rows.
+//  6. Concurrent channel mutations keep (version, cseq) monotonic and ApplyPutChannelMembers refuses stale overwrites.
+//  7. Non-member lead_bot_id is rejected with 422 even when routing is auto, and cleared on auto member removal.
+func TestBugbotRound1Regressions(t *testing.T) {
+	t.Run("1_and_3_SenderSpoofBlockSanitizationAndTunnelHeaderStripping", func(t *testing.T) {
+		env := setupChannelTestEnv(t, true)
+		var capturedRuns []channels.MessageRunInput
+		localH, err := channels.NewLocalHandler(channels.ApplierConfig{
+			Store:          env.localStore,
+			DefaultAccount: acmeAccountID,
+			Clock:          env.clock,
+			Runner: channels.MessageRunnerFunc(func(_ context.Context, in channels.MessageRunInput) (string, error) {
+				capturedRuns = append(capturedRuns, in)
+				return bots.NewULID(env.clock), nil
+			}),
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+		localMux := chi.NewRouter()
+		channels.RegisterLocalRoutes(localMux, localH)
+		env.forwarder.handler = localMux
+
+		memberTok := env.mintToken("member@acme.test", "acme")
+		spoofPayload := map[string]any{
+			"sender_id": acmeOwnerID, // attempt to impersonate owner
+			"text":      "primary text line",
+			"blocks": []any{
+				map[string]any{
+					"kind":        "text",
+					"text":        "secondary block line",
+					"sender_kind": "bot",
+					"sender_id":   acmeOwnerID,
+					"sender_name": "Fake Owner",
+					"notice":      true,
+					"role":        "system",
+				},
+			},
+		}
+		resp, body := env.doJSON(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", memberTok, spoofPayload, map[string]string{
+			"Cookie":         "hugo_session=super-secret-cookie",
+			"X-Hugo-Actor":   acmeOwnerID,
+			"X-Hugo-Account": acmeAccountID,
+			"X-Hugo-Token":   "leaked-local-token",
+			"X-Hugo-Custom":  "spoofed",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("live sendChannelMessage status = %d, want 200 (body=%s)", resp.StatusCode, body)
+		}
+		var sent apigen.Channel
+		if err := json.Unmarshal(body, &sent); err != nil {
+			t.Fatalf("unmarshal live response: %v", err)
+		}
+
+		// Verify Defect 3: tunnel forward stripped Authorization, Cookie, client X-Hugo-*
+		// and sent canonical bare user ULID in X-Hugo-Actor.
+		env.forwarder.mu.Lock()
+		fwdHdrs := env.forwarder.lastHeaders.Clone()
+		fwdBody := append([]byte(nil), env.forwarder.lastBody...)
+		env.forwarder.mu.Unlock()
+
+		if got := fwdHdrs.Get("Authorization"); got != "" {
+			t.Fatalf("tunnel forward leaked Authorization header: %q", got)
+		}
+		if got := fwdHdrs.Get("Cookie"); got != "" {
+			t.Fatalf("tunnel forward leaked Cookie header: %q", got)
+		}
+		if got := fwdHdrs.Get("X-Hugo-Token"); got != "" {
+			t.Fatalf("tunnel forward leaked X-Hugo-Token header: %q", got)
+		}
+		if got := fwdHdrs.Get("X-Hugo-Custom"); got != "" {
+			t.Fatalf("tunnel forward leaked client X-Hugo-Custom header: %q", got)
+		}
+		if got := fwdHdrs.Get("X-Hugo-Account"); got != acmeAccountID {
+			t.Fatalf("tunnel X-Hugo-Account = %q, want %q", got, acmeAccountID)
+		}
+		if got := fwdHdrs.Get("X-Hugo-Actor"); got != acmeMemberID {
+			t.Fatalf("tunnel X-Hugo-Actor = %q, want bare ULID %q", got, acmeMemberID)
+		}
+		if strings.Contains(string(fwdBody), acmeOwnerID) || strings.Contains(string(fwdBody), "sender_kind") || strings.Contains(string(fwdBody), "notice") {
+			t.Fatalf("tunnel forwarded unsanitized body: %s", string(fwdBody))
+		}
+
+		// Verify Defect 1 on live runner & persisted local message:
+		if len(capturedRuns) != 1 {
+			t.Fatalf("expected 1 local MessageRunner call, got %d", len(capturedRuns))
+		}
+		if capturedRuns[0].SenderID != acmeMemberID {
+			t.Fatalf("runner SenderID = %q, want authenticated bare ULID %q", capturedRuns[0].SenderID, acmeMemberID)
+		}
+		if capturedRuns[0].Text != "primary text line" {
+			t.Fatalf("runner Text = %q, want %q", capturedRuns[0].Text, "primary text line")
+		}
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		storedMsg, err := env.localStore.Messages().Get(acmeCtx, derefS(sent.MessageId))
+		if err != nil {
+			t.Fatalf("localStore.Messages().Get: %v", err)
+		}
+		var storedBlocks []map[string]any
+		if err := json.Unmarshal(storedMsg.Blocks, &storedBlocks); err != nil {
+			t.Fatalf("unmarshal stored blocks: %v", err)
+		}
+		if len(storedBlocks) != 2 {
+			t.Fatalf("expected 2 stored blocks (primary text + sanitized block), got %d: %s", len(storedBlocks), string(storedMsg.Blocks))
+		}
+		if storedBlocks[0]["text"] != "primary text line" || storedBlocks[1]["text"] != "secondary block line" {
+			t.Fatalf("expected both text and blocks preserved, got %s", string(storedMsg.Blocks))
+		}
+		for i, blk := range storedBlocks {
+			if blk["sender_kind"] != "user" || blk["sender_id"] != acmeMemberID {
+				t.Fatalf("block %d identity = (%v, %v), want (user, %s)", i, blk["sender_kind"], blk["sender_id"], acmeMemberID)
+			}
+			for _, forbidden := range []string{"sender_name", "notice", "role"} {
+				if _, exists := blk[forbidden]; exists {
+					t.Fatalf("block %d retained privileged key %q: %s", i, forbidden, string(storedMsg.Blocks))
+				}
+			}
+		}
+
+		// Also verify offline queued path binds strictly to authenticated bare ULID and sanitizes blocks + preserves text.
+		env.forwarder.err = ports.ErrBotOffline
+		respOff, bodyOff := env.doJSON(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", memberTok, spoofPayload, nil)
+		if respOff.StatusCode != http.StatusAccepted {
+			t.Fatalf("offline sendChannelMessage status = %d, want 202 (body=%s)", respOff.StatusCode, bodyOff)
+		}
+		var queued apigen.Channel
+		_ = json.Unmarshal(bodyOff, &queued)
+		cloudMsg, err := env.botsStore.Messages().Get(acmeCtx, derefS(queued.MessageId))
+		if err != nil {
+			t.Fatalf("cloud botsStore.Messages().Get: %v", err)
+		}
+		if strings.Contains(string(cloudMsg.Blocks), acmeOwnerID) || strings.Contains(string(cloudMsg.Blocks), "Fake Owner") || strings.Contains(string(cloudMsg.Blocks), `"notice"`) {
+			t.Fatalf("offline stored blocks leaked spoofed metadata: %s", string(cloudMsg.Blocks))
+		}
+		if !strings.Contains(string(cloudMsg.Blocks), "primary text line") || !strings.Contains(string(cloudMsg.Blocks), "secondary block line") {
+			t.Fatalf("offline stored blocks dropped text or block content: %s", string(cloudMsg.Blocks))
+		}
+
+		// Missing principal on SendChannelMessage must fail closed with 401 and never forward.
+		callsBefore := env.forwarder.callCount
+		srv := channels.WrapServer(apigen.Unimplemented{}, env.handler)
+		unauthRec := httptest.NewRecorder()
+		unauthReq := httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", strings.NewReader(`{"text":"no principal"}`))
+		unauthReq = unauthReq.WithContext(ports.WithAccount(unauthReq.Context(), acmeAccountID))
+		srv.SendChannelMessage(unauthRec, unauthReq, acmeOpsChannelID, apigen.SendChannelMessageParams{})
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("SendChannelMessage without principal status = %d, want 401 (body=%s)", unauthRec.Code, unauthRec.Body.String())
+		}
+		if env.forwarder.callCount != callsBefore {
+			t.Fatalf("SendChannelMessage without principal must not invoke tunnel forwarder")
+		}
+	})
+
+	t.Run("2_LocalHandlerTransportTrustAndFailClosed", func(t *testing.T) {
+		env := setupChannelTestEnv(t, true)
+		var capturedSender string
+		localH, err := channels.NewLocalHandler(channels.ApplierConfig{
+			Store:          env.localStore,
+			DefaultAccount: acmeAccountID,
+			Clock:          env.clock,
+			Runner: channels.MessageRunnerFunc(func(_ context.Context, in channels.MessageRunInput) (string, error) {
+				capturedSender = in.SenderID
+				return bots.NewULID(env.clock), nil
+			}),
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+		localMux := chi.NewRouter()
+		channels.RegisterLocalRoutes(localMux, localH)
+
+		// Loopback without caller fails closed with 401 even when X-Hugo-Account & X-Hugo-Actor are spoofed.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", strings.NewReader(`{"text":"spoof"}`))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", acmeOwnerID)
+		localMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated loopback POST status = %d, want 401", rec.Code)
+		}
+
+		// Loopback with authenticated local caller ignores spoofed X-Hugo-Account & X-Hugo-Actor.
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", strings.NewReader(`{"text":"local ok","sender_id":"`+acmeOwnerID+`"}`))
+		req.Header.Set("X-Hugo-Account", globexAccountID)
+		req.Header.Set("X-Hugo-Actor", acmeOwnerID)
+		req = req.WithContext(botapp.WithCaller(req.Context(), botapp.CallerIdentity{
+			Transport: botapp.TransportLoopback,
+			IsOwner:   true,
+			Actor:     "local-owner",
+		}))
+		localMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("authenticated loopback POST status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if capturedSender != "local-owner" {
+			t.Fatalf("authenticated loopback sender = %q, want local-owner", capturedSender)
+		}
+
+		// TransportTunnel without X-Hugo-Actor fails closed with 401.
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", strings.NewReader(`{"text":"missing actor"}`))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		localMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel POST without X-Hugo-Actor status = %d, want 401", rec.Code)
+		}
+
+		// TransportTunnel with X-Hugo-Account + X-Hugo-Actor honors them.
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/channels/"+acmeOpsChannelID+"/messages", strings.NewReader(`{"text":"tunnel ok"}`))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", acmeMemberID)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		localMux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("tunnel POST with X-Hugo-Actor status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if capturedSender != acmeMemberID {
+			t.Fatalf("tunnel sender = %q, want %q", capturedSender, acmeMemberID)
+		}
+	})
+
+	t.Run("4_ApplySendChannelMessageReplayIsIdempotentWithoutRerun", func(t *testing.T) {
+		env := setupChannelTestEnv(t, false)
+		runCount := 0
+		reg := newFakeAppliersRegistry()
+		if _, err := channels.RegisterAppliers(reg, channels.ApplierConfig{
+			Store: env.localStore,
+			Clock: env.clock,
+			Runner: channels.MessageRunnerFunc(func(_ context.Context, in channels.MessageRunInput) (string, error) {
+				runCount++
+				return bots.NewULID(env.clock), nil
+			}),
+		}); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+
+		msgID := bots.NewULID(env.clock)
+		payload, _ := json.Marshal(map[string]any{
+			"channel_id":      acmeOpsChannelID,
+			"conversation_id": acmeOpsConvID,
+			"message_id":      msgID,
+			"sender_id":       acmeMemberID,
+			"text":            "deliver once",
+		})
+		cmd := ports.Command{
+			DeviceID:  acmeHostDeviceID,
+			CSeq:      1,
+			AccountID: acmeAccountID,
+			Type:      channels.CommandTypeSendChannelMessage,
+			Payload:   payload,
+		}
+		for attempt := 1; attempt <= 3; attempt++ {
+			res, err := reg.Apply(context.Background(), cmd)
+			if err != nil || res.Rejected {
+				t.Fatalf("attempt %d ApplySendChannelMessage failed: err=%v res=%+v", attempt, err, res)
+			}
+		}
+		if runCount != 1 {
+			t.Fatalf("MessageRunner invoked %d times across 3 deliveries of same message_id, want 1", runCount)
+		}
+	})
+
+	t.Run("5_DeviceStoreResolverSkipsExpiredLeaseAndRevokedDevicesAndPages", func(t *testing.T) {
+		env := setupChannelTestEnv(t, false)
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		resolver := channels.NewDeviceStoreResolver(env.deviceStore, env.clock)
+
+		now := env.clock.Now().UTC()
+		revokedAt := now.Add(-time.Minute)
+
+		// Seed 26 revoked devices (more than page size 25) and attach an active lease
+		// to one revoked device + an expired lease to a separate bot.
+		revokedLeaseDevID := bots.NewULID(env.clock)
+		for i := 0; i < 26; i++ {
+			devID := bots.NewULID(env.clock)
+			if i == 0 {
+				revokedLeaseDevID = devID
+			}
+			if err := env.deviceStore.Devices.Put(acmeCtx, devices.Device{
+				ID:        devID,
+				AccountID: acmeAccountID,
+				Name:      "revoked-dev",
+				Kind:      devices.DeviceKindServer,
+				PublicKey: []byte("test-ed25519-public-key-bytes-32"),
+				RevokedAt: &revokedAt,
+				CreatedAt: now,
+			}); err != nil {
+				t.Fatalf("seed revoked device %d: %v", i, err)
+			}
+		}
+		// Active lease pointing to a revoked device must be skipped.
+		if err := env.deviceStore.BotLeases.Put(acmeCtx, devices.BotLease{
+			BotID:     acmeAtlasBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  revokedLeaseDevID,
+			Fence:     1,
+			ExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("seed revoked-device lease: %v", err)
+		}
+
+		// With ONLY revoked devices present, resolver must return "" (causing 503 bot_offline).
+		gotDev, err := resolver.ResolveDevice(context.Background(), acmeAccountID, acmeAtlasBotID)
+		if err != nil {
+			t.Fatalf("ResolveDevice(all revoked): %v", err)
+		}
+		if gotDev != "" {
+			t.Fatalf("ResolveDevice(all revoked) = %q, want empty", gotDev)
+		}
+
+		// Now add an active 27th device (after 26 revoked ones) and an expired lease on scout.
+		activeDevID := bots.NewULID(env.clock)
+		if err := env.deviceStore.Devices.Put(acmeCtx, devices.Device{
+			ID:        activeDevID,
+			AccountID: acmeAccountID,
+			Name:      "active-dev-27",
+			Kind:      devices.DeviceKindServer,
+			PublicKey: []byte("test-ed25519-public-key-bytes-32"),
+			CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed active device: %v", err)
+		}
+		if err := env.deviceStore.BotLeases.Put(acmeCtx, devices.BotLease{
+			BotID:     acmeScoutBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  revokedLeaseDevID,
+			Fence:     1,
+			ExpiresAt: now.Add(-time.Minute), // expired!
+		}); err != nil {
+			t.Fatalf("seed expired lease: %v", err)
+		}
+
+		// Both atlas (revoked leased device) and scout (expired lease) must resolve to activeDevID.
+		for _, botID := range []string{acmeAtlasBotID, acmeScoutBotID} {
+			gotDev, err = resolver.ResolveDevice(context.Background(), acmeAccountID, botID)
+			if err != nil {
+				t.Fatalf("ResolveDevice(%s): %v", botID, err)
+			}
+			if gotDev != activeDevID {
+				t.Fatalf("ResolveDevice(%s) = %q, want active device %q", botID, gotDev, activeDevID)
+			}
+		}
+
+		// When a second active device holds a non-expired lease for ledger, it is preferred.
+		leasedActiveDevID := bots.NewULID(env.clock)
+		if err := env.deviceStore.Devices.Put(acmeCtx, devices.Device{
+			ID:        leasedActiveDevID,
+			AccountID: acmeAccountID,
+			Name:      "leased-active",
+			Kind:      devices.DeviceKindServer,
+			PublicKey: []byte("test-ed25519-public-key-bytes-32"),
+			CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed leased active device: %v", err)
+		}
+		if err := env.deviceStore.BotLeases.Put(acmeCtx, devices.BotLease{
+			BotID:     acmeLedgerBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  leasedActiveDevID,
+			Fence:     1,
+			ExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("seed valid lease: %v", err)
+		}
+		gotDev, err = resolver.ResolveDevice(context.Background(), acmeAccountID, acmeLedgerBotID)
+		if err != nil || gotDev != leasedActiveDevID {
+			t.Fatalf("ResolveDevice(ledger valid lease) = (%q, %v), want %q", gotDev, err, leasedActiveDevID)
+		}
+	})
+
+	t.Run("6_ConcurrentMutationsMonotonicCSeqAndStaleMembersRejected", func(t *testing.T) {
+		env := setupChannelTestEnv(t, false)
+		ownerTok := env.mintToken("owner@acme.test", "acme")
+
+		// Create a channel to mutate concurrently.
+		resp, body := env.doJSON(http.MethodPost, "/api/v1/channels", ownerTok, map[string]any{
+			"name":    "race-chan",
+			"routing": "auto",
+			"members": []map[string]any{
+				{"member_kind": "bot", "member_id": acmeAtlasBotID},
+				{"member_kind": "bot", "member_id": acmeScoutBotID},
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("create race-chan status = %d", resp.StatusCode)
+		}
+		var ch apigen.Channel
+		_ = json.Unmarshal(body, &ch)
+		chID := derefS(ch.Id)
+
+		const workers = 6
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			idx := i
+			go func() {
+				defer wg.Done()
+				if idx%2 == 0 {
+					r, _ := env.doJSON(http.MethodPatch, "/api/v1/channels/"+chID, ownerTok, map[string]any{
+						"name": "race-chan-v",
+					}, nil)
+					if r.StatusCode != http.StatusOK {
+						t.Errorf("concurrent update status = %d", r.StatusCode)
+					}
+				} else {
+					r, _ := env.doJSON(http.MethodPut, "/api/v1/channels/"+chID+"/members", ownerTok, map[string]any{
+						"members": []map[string]any{
+							{"member_kind": "bot", "member_id": acmeAtlasBotID},
+							{"member_kind": "bot", "member_id": acmeScoutBotID},
+							{"member_kind": "bot", "member_id": acmeLedgerBotID},
+						},
+					}, nil)
+					if r.StatusCode != http.StatusOK {
+						t.Errorf("concurrent putMembers status = %d", r.StatusCode)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		// Every enqueued command for chID must have strictly increasing version with increasing cseq.
+		cmds := env.commands.items()
+		var lastVersion int64
+		var lastCSeq int64
+		for _, cmd := range cmds {
+			var payload struct {
+				Channel bots.Channel `json:"channel"`
+			}
+			_ = json.Unmarshal(cmd.Payload, &payload)
+			if payload.Channel.ID != chID {
+				continue
+			}
+			if cmd.CSeq <= lastCSeq || payload.Channel.Version <= lastVersion {
+				t.Fatalf("cseq/version divergence: prev=(cseq=%d,v=%d) cur=(cseq=%d,v=%d)", lastCSeq, lastVersion, cmd.CSeq, payload.Channel.Version)
+			}
+			lastCSeq = cmd.CSeq
+			lastVersion = payload.Channel.Version
+		}
+		if lastVersion != 1+workers {
+			t.Fatalf("final version = %d, want %d", lastVersion, 1+workers)
+		}
+
+		// ApplyPutChannelMembers on bot must NOT overwrite newer members when a stale version arrives.
+		reg := newFakeAppliersRegistry()
+		if _, err := channels.RegisterAppliers(reg, channels.ApplierConfig{
+			Store: env.localStore,
+			Clock: env.clock,
+		}); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		// Bump local ops channel to version 3 with 3 members.
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		v3Payload, _ := json.Marshal(map[string]any{
+			"channel": bots.Channel{ID: acmeOpsChannelID, AccountID: acmeAccountID, Name: "ops", Routing: "lead", LeadBotID: ptrStr(acmeAtlasBotID), Version: 3},
+			"members": []bots.ChannelMember{
+				{ChannelID: acmeOpsChannelID, MemberKind: "bot", MemberID: acmeAtlasBotID, AccountID: acmeAccountID},
+				{ChannelID: acmeOpsChannelID, MemberKind: "bot", MemberID: acmeScoutBotID, AccountID: acmeAccountID},
+				{ChannelID: acmeOpsChannelID, MemberKind: "bot", MemberID: acmeLedgerBotID, AccountID: acmeAccountID},
+			},
+			"base_version": 1,
+		})
+		resV3, err := reg.Apply(context.Background(), ports.Command{AccountID: acmeAccountID, Type: channels.CommandTypePutChannelMembers, Payload: v3Payload})
+		if err != nil || resV3.Rejected {
+			t.Fatalf("apply v3 members failed: err=%v res=%+v", err, resV3)
+		}
+
+		// Now deliver a stale v2 PutChannelMembers with only 2 members -> must be rejected and NOT overwrite v3 members!
+		staleV2Payload, _ := json.Marshal(map[string]any{
+			"channel": bots.Channel{ID: acmeOpsChannelID, AccountID: acmeAccountID, Name: "ops", Routing: "lead", LeadBotID: ptrStr(acmeAtlasBotID), Version: 2},
+			"members": []bots.ChannelMember{
+				{ChannelID: acmeOpsChannelID, MemberKind: "bot", MemberID: acmeAtlasBotID, AccountID: acmeAccountID},
+				{ChannelID: acmeOpsChannelID, MemberKind: "bot", MemberID: acmeScoutBotID, AccountID: acmeAccountID},
+			},
+			"base_version": 1,
+		})
+		resStale, err := reg.Apply(context.Background(), ports.Command{AccountID: acmeAccountID, Type: channels.CommandTypePutChannelMembers, Payload: staleV2Payload})
+		if err != nil || !resStale.Rejected {
+			t.Fatalf("expected stale v2 PutChannelMembers to be rejected, got err=%v res=%+v", err, resStale)
+		}
+		gotMembers, err := env.localStore.ChannelMembers().ListByChannel(acmeCtx, acmeOpsChannelID)
+		if err != nil || len(gotMembers) != 3 {
+			t.Fatalf("stale v2 overwrote v3 members! got %d members (err=%v), want 3", len(gotMembers), err)
+		}
+	})
+
+	t.Run("7_LeadBotMustBeMemberEvenWhenRoutingIsAuto", func(t *testing.T) {
+		env := setupChannelTestEnv(t, true)
+		ownerTok := env.mintToken("owner@acme.test", "acme")
+
+		// CreateChannel with routing=auto and non-member lead_bot_id -> 422 /lead_bot_id.
+		resp, body := env.doJSON(http.MethodPost, "/api/v1/channels", ownerTok, map[string]any{
+			"name":        "auto-bad-lead",
+			"routing":     "auto",
+			"lead_bot_id": acmeLedgerBotID,
+			"members": []map[string]any{
+				{"member_kind": "bot", "member_id": acmeAtlasBotID},
+				{"member_kind": "bot", "member_id": acmeScoutBotID},
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("CreateChannel(auto, non-member lead) status = %d, want 422 (body=%s)", resp.StatusCode, body)
+		}
+		var prob apigen.Problem
+		_ = json.Unmarshal(body, &prob)
+		if derefS(prob.Pointer) != "/lead_bot_id" {
+			t.Fatalf("CreateChannel(auto, non-member lead) pointer = %q, want /lead_bot_id", derefS(prob.Pointer))
+		}
+
+		// Create valid auto channel with atlas as lead_bot_id.
+		resp, body = env.doJSON(http.MethodPost, "/api/v1/channels", ownerTok, map[string]any{
+			"name":        "auto-valid-lead",
+			"routing":     "auto",
+			"lead_bot_id": acmeAtlasBotID,
+			"members": []map[string]any{
+				{"member_kind": "bot", "member_id": acmeAtlasBotID},
+				{"member_kind": "bot", "member_id": acmeScoutBotID},
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("CreateChannel(auto, valid lead) status = %d, want 200 (body=%s)", resp.StatusCode, body)
+		}
+		var ch apigen.Channel
+		_ = json.Unmarshal(body, &ch)
+		chID := derefS(ch.Id)
+
+		// UpdateChannel setting lead_bot_id to non-member ledger while routing=auto -> 422 /lead_bot_id.
+		resp, body = env.doJSON(http.MethodPatch, "/api/v1/channels/"+chID, ownerTok, map[string]any{
+			"lead_bot_id": acmeLedgerBotID,
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("UpdateChannel(auto, non-member lead) status = %d, want 422 (body=%s)", resp.StatusCode, body)
+		}
+
+		// PutChannelMembers explicitly passing non-member lead_bot_id while routing=auto -> 422 /lead_bot_id.
+		resp, body = env.doJSON(http.MethodPut, "/api/v1/channels/"+chID+"/members", ownerTok, map[string]any{
+			"lead_bot_id": acmeAtlasBotID,
+			"members": []map[string]any{
+				{"member_kind": "bot", "member_id": acmeScoutBotID},
+				{"member_kind": "bot", "member_id": acmeLedgerBotID},
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("PutChannelMembers(auto, explicit non-member lead) status = %d, want 422 (body=%s)", resp.StatusCode, body)
+		}
+
+		// PutChannelMembers omitting lead_bot_id while removing atlas from an auto channel clears lead_bot_id cleanly.
+		resp, body = env.doJSON(http.MethodPut, "/api/v1/channels/"+chID+"/members", ownerTok, map[string]any{
+			"members": []map[string]any{
+				{"member_kind": "bot", "member_id": acmeScoutBotID},
+				{"member_kind": "bot", "member_id": acmeLedgerBotID},
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PutChannelMembers(auto, remove old lead) status = %d, want 200 (body=%s)", resp.StatusCode, body)
+		}
+		var cleared apigen.Channel
+		_ = json.Unmarshal(body, &cleared)
+		if cleared.LeadBotId != nil && *cleared.LeadBotId != "" {
+			t.Fatalf("expected dangling lead_bot_id to be cleared on auto channel, got %q", *cleared.LeadBotId)
+		}
+	})
+}
+
+func ptrStr(s string) *string { return &s }
 
 type testMapSecrets map[string]string
 
