@@ -2,12 +2,15 @@ package selector
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
 
@@ -178,49 +181,91 @@ func DefaultCloudCatalog() []modelselect.SelectionCandidate {
 	}
 }
 
-// PriceListCatalogProvider reads enabled rows from the global price_list table
-// (0008_billing.sql + 0016_model_profiles_and_selection_policy.sql) and merges
-// alias and cost-tier metadata into SelectionCandidates. Both router_eligible=true
-// and router_eligible=false rows are returned with RouterEligible preserved so
-// FilterCandidates restricts automatic/profile routing while CheckManualCandidate
-// can enforce MaxCostTier across every enabled cloud model.
+// PriceListCatalogProvider overlays active chat/LLM rows from the global
+// price_list table (0008_billing.sql + 0016_model_profiles_and_selection_policy.sql
+// + 0017_usage_metering_tags.sql) on top of DefaultCloudCatalog (fallback).
+// Both router_eligible=true and router_eligible=false active rows are returned
+// with RouterEligible preserved so FilterCandidates restricts automatic/profile
+// routing while CheckManualCandidate enforces MaxCostTier across every enabled
+// cloud model. Models explicitly disabled (enabled=false) or outside their
+// [effective_from, effective_to) window with no active row are excluded even if
+// present in fallback; non-chat SKUs (embedding, router, rerank, voice,
+// storage, browser, etc.) and staged/versioned keys (@, !) are ignored.
 type PriceListCatalogProvider struct {
 	db       *gorm.DB
 	fallback []modelselect.SelectionCandidate
+	clock    ports.Clock
 }
 
-// NewPriceListCatalogProvider builds a SQL-backed catalog provider with a
-// fallback slice used only if price_list has no enabled rows yet.
+// NewPriceListCatalogProvider builds a SQL-backed catalog provider that
+// overlays active price_list chat/LLM rows on top of fallback (defaulting to
+// DefaultCloudCatalog()).
 func NewPriceListCatalogProvider(db *gorm.DB, fallback []modelselect.SelectionCandidate) *PriceListCatalogProvider {
 	if len(fallback) == 0 {
 		fallback = DefaultCloudCatalog()
 	}
-	return &PriceListCatalogProvider{db: db, fallback: fallback}
+	return &PriceListCatalogProvider{
+		db:       db,
+		fallback: fallback,
+		clock:    ports.RealClock{},
+	}
+}
+
+// WithClock configures the clock used to evaluate [effective_from, effective_to)
+// rate-card windows. Passing nil preserves the current clock.
+func (p *PriceListCatalogProvider) WithClock(clk ports.Clock) *PriceListCatalogProvider {
+	if p != nil && clk != nil {
+		p.clock = clk
+	}
+	return p
+}
+
+func (p *PriceListCatalogProvider) now() time.Time {
+	if p != nil && p.clock != nil {
+		return p.clock.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type priceListRow struct {
-	Model                   string `gorm:"column:model"`
-	UpstreamModel           string `gorm:"column:upstream_model"`
-	Enabled                 bool   `gorm:"column:enabled"`
-	Aliases                 string `gorm:"column:aliases"`
-	CostTier                string `gorm:"column:cost_tier"`
-	SupportsReasoningEffort bool   `gorm:"column:supports_reasoning_effort"`
-	RouterEligible          bool   `gorm:"column:router_eligible"`
+	Model                   string
+	UpstreamModel           string
+	Enabled                 bool
+	Aliases                 string
+	CostTier                string
+	SupportsReasoningEffort bool
+	RouterEligible          bool
+	HasRouterEligible       bool
+	SKUKind                 string
+	EffectiveFrom           time.Time
+	EffectiveTo             *time.Time
 }
 
-// ListCloudCandidates loads all enabled cloud models from price_list (both
-// router-eligible and manual-only) with RouterEligible preserved accurately.
+type activePriceCandidate struct {
+	cand                modelselect.SelectionCandidate
+	effectiveFrom       time.Time
+	exactCanonicalModel bool
+}
+
+// ListCloudCandidates overlays active chat/LLM models from price_list on top of
+// p.fallback (DefaultCloudCatalog), excluding non-LLM sku_kinds, staged/versioned
+// keys, disabled/expired/future rows, and deduplicating canonical Refs
+// deterministically.
 func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]modelselect.SelectionCandidate, error) {
 	if p == nil || p.db == nil {
 		return NewStaticCatalogProvider(p.fallback).ListCloudCandidates(ctx)
 	}
-	var rows []priceListRow
-	err := p.db.WithContext(ctx).
+
+	sqlRows, err := p.db.WithContext(ctx).
 		Table("price_list").
-		Select("model, upstream_model, enabled, aliases, cost_tier, supports_reasoning_effort, router_eligible").
-		Where("enabled = ?", true).
 		Order("model ASC").
-		Scan(&rows).Error
+		Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sqlRows.Close() }()
+
+	rows, err := scanPriceListRows(sqlRows)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +275,28 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 
 	defaultsByRef := make(map[string]modelselect.SelectionCandidate, len(p.fallback))
 	for _, d := range p.fallback {
-		defaultsByRef[d.Ref] = d
+		if dp, parseErr := modelselect.ParseModelRef(d.Ref); parseErr == nil && dp.Scope == modelselect.ProviderScopeCloud {
+			cp := d
+			cp.Ref = dp.String()
+			cp.Aliases = slices.Clone(d.Aliases)
+			defaultsByRef[cp.Ref] = cp
+		}
 	}
 
-	out := make([]modelselect.SelectionCandidate, 0, len(rows))
+	now := p.now()
+	activeByRef := make(map[string]activePriceCandidate, len(rows))
+	inactiveRefs := make(map[string]bool)
+	extraRefs := make([]string, 0)
+	seenExtra := make(map[string]bool)
+
 	for _, row := range rows {
+		if isStagedOrVersionedPriceKey(row.Model) || containsStagedKeyMarker(row.UpstreamModel) {
+			continue
+		}
+		if !isChatLLMSKUKind(row.SKUKind) {
+			continue
+		}
+
 		rawRef := strings.TrimSpace(row.UpstreamModel)
 		if rawRef == "" {
 			rawRef = strings.TrimSpace(row.Model)
@@ -249,6 +311,13 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 		if parseErr != nil || parsed.Scope != modelselect.ProviderScopeCloud {
 			continue
 		}
+		canon := parsed.String()
+
+		if !isPriceRowActiveAt(row, now) {
+			inactiveRefs[canon] = true
+			continue
+		}
+
 		var aliases []string
 		if rawAliases := strings.TrimSpace(row.Aliases); rawAliases != "" {
 			_ = json.Unmarshal([]byte(rawAliases), &aliases)
@@ -259,12 +328,19 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 		for _, a := range inferFamilyAliases(parsed.Provider, parsed.Model) {
 			aliases = appendUniqueLower(aliases, a)
 		}
-		tier := modelselect.CostTier(strings.ToLower(strings.TrimSpace(row.CostTier)))
-		if !tier.Valid() {
-			tier = modelselect.CostTierStandard
+
+		def, hasDefault := defaultsByRef[canon]
+		tier := resolvePriceListCostTier(row.CostTier, def, hasDefault)
+
+		routerEligible := true
+		if row.HasRouterEligible {
+			routerEligible = row.RouterEligible
+		} else if hasDefault {
+			routerEligible = def.RouterEligible
 		}
+
 		cand := modelselect.SelectionCandidate{
-			Ref:                     parsed.String(),
+			Ref:                     canon,
 			Scope:                   modelselect.ProviderScopeCloud,
 			Provider:                parsed.Provider,
 			Model:                   parsed.Model,
@@ -274,23 +350,289 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 			SupportsTools:           true,
 			SupportsVision:          true,
 			SupportsReasoningEffort: row.SupportsReasoningEffort,
-			RouterEligible:          row.RouterEligible,
+			RouterEligible:          routerEligible,
 		}
-		if def, ok := defaultsByRef[cand.Ref]; ok {
+		if hasDefault {
 			cand.DisplayName = def.DisplayName
 			cand.ContextWindow = def.ContextWindow
 			cand.SupportsTools = def.SupportsTools
 			cand.SupportsVision = def.SupportsVision
+			cand.SupportsReasoningEffort = row.SupportsReasoningEffort || def.SupportsReasoningEffort
 			for _, a := range def.Aliases {
 				cand.Aliases = appendUniqueLower(cand.Aliases, a)
 			}
 		}
-		out = append(out, cand)
+
+		entry := activePriceCandidate{
+			cand:                cand,
+			effectiveFrom:       row.EffectiveFrom.UTC(),
+			exactCanonicalModel: strings.EqualFold(strings.TrimSpace(row.Model), parsed.Provider+"/"+parsed.Model),
+		}
+		if prev, dup := activeByRef[canon]; dup {
+			activeByRef[canon] = mergeDuplicatePriceCandidates(prev, entry)
+		} else {
+			activeByRef[canon] = entry
+			if !hasDefault && !seenExtra[canon] {
+				seenExtra[canon] = true
+				extraRefs = append(extraRefs, canon)
+			}
+		}
 	}
-	if len(out) == 0 {
-		return NewStaticCatalogProvider(p.fallback).ListCloudCandidates(ctx)
+
+	slices.Sort(extraRefs)
+
+	out := make([]modelselect.SelectionCandidate, 0, len(p.fallback)+len(extraRefs))
+	emitted := make(map[string]bool, len(p.fallback)+len(extraRefs))
+	for _, d := range p.fallback {
+		dp, parseErr := modelselect.ParseModelRef(d.Ref)
+		if parseErr != nil || dp.Scope != modelselect.ProviderScopeCloud {
+			continue
+		}
+		canon := dp.String()
+		if emitted[canon] {
+			continue
+		}
+		emitted[canon] = true
+		if active, ok := activeByRef[canon]; ok {
+			out = append(out, active.cand)
+			continue
+		}
+		if inactiveRefs[canon] {
+			continue
+		}
+		cp := d
+		cp.Ref = canon
+		cp.Aliases = slices.Clone(d.Aliases)
+		out = append(out, cp)
+	}
+	for _, canon := range extraRefs {
+		if emitted[canon] {
+			continue
+		}
+		emitted[canon] = true
+		out = append(out, activeByRef[canon].cand)
 	}
 	return out, nil
+}
+
+func scanPriceListRows(sqlRows *sql.Rows) ([]priceListRow, error) {
+	cols, err := sqlRows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	colIdx := make(map[string]int, len(cols))
+	for i, c := range cols {
+		colIdx[strings.ToLower(strings.TrimSpace(c))] = i
+	}
+
+	var rows []priceListRow
+	raw := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range raw {
+		ptrs[i] = &raw[i]
+	}
+
+	for sqlRows.Next() {
+		for i := range raw {
+			raw[i] = nil
+		}
+		if err := sqlRows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		var r priceListRow
+		if idx, ok := colIdx["model"]; ok {
+			r.Model = sqlValString(raw[idx])
+		}
+		if idx, ok := colIdx["upstream_model"]; ok {
+			r.UpstreamModel = sqlValString(raw[idx])
+		}
+		if idx, ok := colIdx["enabled"]; ok {
+			r.Enabled = sqlValBool(raw[idx], false)
+		}
+		if idx, ok := colIdx["aliases"]; ok {
+			r.Aliases = sqlValString(raw[idx])
+		}
+		if idx, ok := colIdx["cost_tier"]; ok {
+			r.CostTier = sqlValString(raw[idx])
+		}
+		if idx, ok := colIdx["supports_reasoning_effort"]; ok {
+			r.SupportsReasoningEffort = sqlValBool(raw[idx], false)
+		}
+		if idx, ok := colIdx["router_eligible"]; ok {
+			r.HasRouterEligible = true
+			r.RouterEligible = sqlValBool(raw[idx], true)
+		}
+		if idx, ok := colIdx["sku_kind"]; ok {
+			r.SKUKind = sqlValString(raw[idx])
+		}
+		if idx, ok := colIdx["effective_from"]; ok {
+			if t, okTime := sqlValTime(raw[idx]); okTime {
+				r.EffectiveFrom = t
+			}
+		}
+		if idx, ok := colIdx["effective_to"]; ok {
+			if t, okTime := sqlValTime(raw[idx]); okTime {
+				r.EffectiveTo = &t
+			}
+		}
+		rows = append(rows, r)
+	}
+	if err := sqlRows.Err(); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func sqlValString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	default:
+		return ""
+	}
+}
+
+func sqlValBool(v any, defaultVal bool) bool {
+	switch x := v.(type) {
+	case nil:
+		return defaultVal
+	case bool:
+		return x
+	case int64:
+		return x != 0
+	case int32:
+		return x != 0
+	case int:
+		return x != 0
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "1" || s == "true" || s == "t" || s == "yes"
+	case []byte:
+		s := strings.ToLower(strings.TrimSpace(string(x)))
+		return s == "1" || s == "true" || s == "t" || s == "yes"
+	default:
+		return defaultVal
+	}
+}
+
+func sqlValTime(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case nil:
+		return time.Time{}, false
+	case time.Time:
+		if x.IsZero() {
+			return time.Time{}, false
+		}
+		return x.UTC(), true
+	case *time.Time:
+		if x == nil || x.IsZero() {
+			return time.Time{}, false
+		}
+		return x.UTC(), true
+	case string:
+		return parseFlexibleSQLTime(x)
+	case []byte:
+		return parseFlexibleSQLTime(string(x))
+	default:
+		return time.Time{}, false
+	}
+}
+
+func parseFlexibleSQLTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func isStagedOrVersionedPriceKey(modelKey string) bool {
+	trimmed := strings.TrimSpace(modelKey)
+	if trimmed == "" {
+		return true
+	}
+	return containsStagedKeyMarker(trimmed)
+}
+
+func containsStagedKeyMarker(s string) bool {
+	return strings.Contains(s, "@") || strings.Contains(s, "!")
+}
+
+func isChatLLMSKUKind(skuKind string) bool {
+	switch strings.ToLower(strings.TrimSpace(skuKind)) {
+	case "", "llm", "chat":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPriceRowActiveAt(row priceListRow, now time.Time) bool {
+	if !row.Enabled {
+		return false
+	}
+	if now.IsZero() {
+		return true
+	}
+	utc := now.UTC()
+	if !row.EffectiveFrom.IsZero() && utc.Before(row.EffectiveFrom.UTC()) {
+		return false
+	}
+	if row.EffectiveTo != nil && !row.EffectiveTo.IsZero() && !utc.Before(row.EffectiveTo.UTC()) {
+		return false
+	}
+	return true
+}
+
+func resolvePriceListCostTier(rawTier string, def modelselect.SelectionCandidate, hasDefault bool) modelselect.CostTier {
+	tier := modelselect.CostTier(strings.ToLower(strings.TrimSpace(rawTier)))
+	if !tier.Valid() {
+		if hasDefault && def.CostTier.Valid() {
+			return def.CostTier
+		}
+		return modelselect.CostTierStandard
+	}
+	// price_list.cost_tier carries SQL `DEFAULT 'standard'` (0016), so seeded
+	// manifests that omit cost_tier (e.g. 255-xai-models.yaml) land with
+	// 'standard'. Preserve curated flagship/economy tiers from DefaultCloudCatalog
+	// unless an explicit non-default tier overrides them.
+	if hasDefault && tier == modelselect.CostTierStandard && def.CostTier.Valid() && def.CostTier != modelselect.CostTierStandard {
+		return def.CostTier
+	}
+	return tier
+}
+
+func mergeDuplicatePriceCandidates(prev, next activePriceCandidate) activePriceCandidate {
+	winner, loser := prev, next
+	if next.effectiveFrom.After(prev.effectiveFrom) ||
+		(next.effectiveFrom.Equal(prev.effectiveFrom) && next.exactCanonicalModel && !prev.exactCanonicalModel) {
+		winner, loser = next, prev
+	}
+	mergedAliases := slices.Clone(winner.cand.Aliases)
+	for _, a := range loser.cand.Aliases {
+		mergedAliases = appendUniqueLower(mergedAliases, a)
+	}
+	winner.cand.Aliases = mergedAliases
+	return winner
 }
 
 // canonicalAliasFamilies lists the well-known short names supported by HUGO's

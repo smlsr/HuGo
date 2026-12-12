@@ -228,7 +228,7 @@ func (s *Service) SelectAndStage(ctx context.Context, req modelselect.SelectRequ
 					s.deleteIdempotencyEntry(key, existing)
 					continue
 				}
-				if !s.cachedDecisionStillAllowed(ctx, evaluated, existing.decision) {
+				if !s.cachedDecisionStillAllowed(ctx, evaluated, req.LocalCandidates, existing.decision) {
 					s.deleteIdempotencyEntry(key, existing)
 					continue
 				}
@@ -772,7 +772,12 @@ func (s *Service) isStagedEntryLive(ctx context.Context, selectionID string) boo
 	return true
 }
 
-func (s *Service) cachedDecisionStillAllowed(ctx context.Context, evaluated EvaluatedSelection, dec modelselect.SelectDecision) bool {
+func (s *Service) cachedDecisionStillAllowed(
+	ctx context.Context,
+	evaluated EvaluatedSelection,
+	localCandidates []modelselect.SelectionCandidate,
+	dec modelselect.SelectDecision,
+) bool {
 	policy := evaluated.Policy
 	parsed, err := modelselect.ParseModelRef(dec.Target)
 	if err != nil {
@@ -781,34 +786,45 @@ func (s *Service) cachedDecisionStillAllowed(ctx context.Context, evaluated Eval
 	if !AllowsCandidateRef(policy, parsed) {
 		return false
 	}
-	if policy.MaxReasoningEffort != "" &&
-		policy.MaxReasoningEffort != modelselect.ReasoningEffortAuto &&
-		dec.ReasoningEffort.CeilingRank() > policy.MaxReasoningEffort.CeilingRank() {
+	eff := dec.ReasoningEffort
+	if eff == "" {
+		eff = modelselect.ReasoningEffortAuto
+	}
+	if modelselect.ClampReasoningEffort(eff, policy.MaxReasoningEffort) != eff {
 		return false
 	}
 	if policy.LockMode == modelselect.LockModeProfileLocked && strings.TrimSpace(dec.ProfileID) != strings.TrimSpace(policy.LockedProfileID) {
 		return false
 	}
-	if parsed.Scope == modelselect.ProviderScopeCloud &&
-		policy.MaxCostTier != "" &&
-		policy.MaxCostTier != modelselect.CostTierUnlimited {
-		catalog, catErr := s.catalog.ListCloudCandidates(ctx)
-		if catErr != nil {
-			return false
-		}
+	if policy.MaxCostTier != "" && policy.MaxCostTier != modelselect.CostTierUnlimited {
 		canon := parsed.String()
-		found := false
-		for _, c := range catalog {
-			if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
-				if c.CostTier == "" || !policy.AllowsCostTier(c.CostTier) {
-					return false
-				}
-				found = true
-				break
+		switch parsed.Scope {
+		case modelselect.ProviderScopeCloud:
+			catalog, catErr := s.catalog.ListCloudCandidates(ctx)
+			if catErr != nil {
+				return false
 			}
-		}
-		if !found {
-			return false
+			found := false
+			for _, c := range catalog {
+				if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
+					if c.CostTier == "" || !policy.AllowsCostTier(c.CostTier) {
+						return false
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		case modelselect.ProviderScopeLocal:
+			for _, c := range localCandidates {
+				if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
+					if c.CostTier != "" && !policy.AllowsCostTier(c.CostTier) {
+						return false
+					}
+				}
+			}
 		}
 	}
 	return true

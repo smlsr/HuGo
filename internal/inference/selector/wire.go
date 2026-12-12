@@ -218,7 +218,7 @@ func resolveCatalogProvider(a *app.App, coreDB *gorm.DB) CatalogProvider {
 		}
 	}
 	if coreDB != nil {
-		return NewPriceListCatalogProvider(coreDB, DefaultCloudCatalog())
+		return NewPriceListCatalogProvider(coreDB, DefaultCloudCatalog()).WithClock(a.Clock)
 	}
 	return NewStaticCatalogProvider(DefaultCloudCatalog())
 }

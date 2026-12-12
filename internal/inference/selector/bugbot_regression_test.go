@@ -763,8 +763,17 @@ func TestBugbot7_ManualMaxCostTierFailClosedAndWireAppPriceListCatalog(t *testin
 	if err != nil {
 		t.Fatalf("ListCloudCandidates: %v", err)
 	}
-	if len(cands) != 2 {
-		t.Fatalf("expected 2 enabled candidates (1 router_eligible=true, 1 router_eligible=false), got %d: %+v", len(cands), cands)
+	byRef := make(map[string]modelselect.SelectionCandidate, len(cands))
+	for _, c := range cands {
+		byRef[c.Ref] = c
+	}
+	opus, ok := byRef["cloud:anthropic/claude-opus-4-6"]
+	if !ok || opus.RouterEligible || opus.CostTier != modelselect.CostTierFlagship {
+		t.Fatalf("expected cloud:anthropic/claude-opus-4-6 with RouterEligible=false & CostTier=flagship, got ok=%v cand=%+v", ok, opus)
+	}
+	neon, ok := byRef["cloud:google/gemini-4-neon"]
+	if !ok || !neon.RouterEligible || neon.CostTier != modelselect.CostTierStandard {
+		t.Fatalf("expected cloud:google/gemini-4-neon with RouterEligible=true & CostTier=standard, got ok=%v cand=%+v", ok, neon)
 	}
 	permittedAuto := selector.FilterCandidates(modelselect.EffectiveModelPolicy{
 		LockMode:           modelselect.LockModeCurated,
@@ -772,8 +781,17 @@ func TestBugbot7_ManualMaxCostTierFailClosedAndWireAppPriceListCatalog(t *testin
 		MaxCostTier:        modelselect.CostTierFlagship,
 		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
 	}, cands, nil, modelselect.PromptHints{}, true)
-	if len(permittedAuto) != 1 || permittedAuto[0].Ref != "cloud:google/gemini-4-neon" {
-		t.Fatalf("FilterCandidates leaked router_eligible=false row into auto routing: %+v", permittedAuto)
+	foundNEON := false
+	for _, c := range permittedAuto {
+		if c.Ref == "cloud:anthropic/claude-opus-4-6" {
+			t.Fatalf("FilterCandidates leaked router_eligible=false row into auto routing: %+v", permittedAuto)
+		}
+		if c.Ref == "cloud:google/gemini-4-neon" {
+			foundNEON = true
+		}
+	}
+	if !foundNEON {
+		t.Fatalf("expected router_eligible=true cloud:google/gemini-4-neon in permittedAuto, got %+v", permittedAuto)
 	}
 
 	// Wire via WireApp and verify PriceListCatalogProvider + fail-closed MaxCostTier in manual mode.
@@ -977,5 +995,429 @@ func TestBugbot8_ProfileLockedDisjointAllowedModesAndTestProfileMismatch(t *test
 	}
 	if err := h.approvals.AuditChain().Verify(acmeCtx, conformance.AcmeAccountID); err != nil {
 		t.Fatalf("AuditChain.Verify failed: %v", err)
+	}
+}
+
+// TestBugbotR2_1_IdempotentReplayAllowsAutoEffortUnderCeilings verifies Round 2 Fix 1:
+// cachedDecisionStillAllowed preserves ReasoningEffortAuto under low/medium/high
+// MaxReasoningEffort ceilings (matching ClampReasoningEffort) so valid auto
+// decisions hit the idempotency cache instead of minting duplicate SelectionIDs,
+// while tightening MaxReasoningEffort to none invalidates the cached auto entry.
+func TestBugbotR2_1_IdempotentReplayAllowsAutoEffortUnderCeilings(t *testing.T) {
+	h := newTestHarness(t, 800*time.Millisecond, true)
+	acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+
+	polID := modelprofiles.NewULID()
+	for _, ceiling := range []modelselect.ReasoningEffort{
+		modelselect.ReasoningEffortLow,
+		modelselect.ReasoningEffortMedium,
+		modelselect.ReasoningEffortHigh,
+	} {
+		if err := h.policies.Put(acmeCtx, modelselect.AccountModelPolicy{
+			ID:                 polID,
+			LockMode:           modelselect.LockModeCurated,
+			DefaultCloudModel:  "cloud:google/gemini-4-neon",
+			AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual, modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+			MaxReasoningEffort: ceiling,
+			MaxCostTier:        modelselect.CostTierFlagship,
+		}); err != nil {
+			t.Fatalf("Policies.Put(ceiling=%s): %v", ceiling, err)
+		}
+
+		req := modelselect.SelectRequest{
+			BotID:          conformance.AcmeAtlasBotID,
+			ActorUserID:    conformance.AcmeOwnerUserID,
+			IdempotencyKey: "idem-r2-auto-" + string(ceiling),
+			Selection: modelselect.ModelSelection{
+				Mode:            modelselect.SelectionModeManual,
+				ModelRef:        "cloud:google/gemini-4-neon",
+				ReasoningEffort: modelselect.ReasoningEffortAuto,
+			},
+			TaskExcerpt:   "Explain DNS caching",
+			PromptPayload: []byte(`{"text":"Explain DNS caching"}`),
+			StagePrompt:   true,
+			StageTTL:      60 * time.Second,
+		}
+
+		dec1, err := h.svc.SelectAndStage(acmeCtx, req)
+		if err != nil {
+			t.Fatalf("SelectAndStage(first, ceiling=%s): %v", ceiling, err)
+		}
+		if dec1.ReasoningEffort != modelselect.ReasoningEffortAuto {
+			t.Fatalf("first decision ReasoningEffort = %q, want auto (ceiling=%s)", dec1.ReasoningEffort, ceiling)
+		}
+
+		dec2, err := h.svc.SelectAndStage(acmeCtx, req)
+		if err != nil {
+			t.Fatalf("SelectAndStage(replay, ceiling=%s): %v", ceiling, err)
+		}
+		if dec2.SelectionID != dec1.SelectionID {
+			t.Fatalf("replay under MaxReasoningEffort=%s minted duplicate SelectionID: %q vs %q", ceiling, dec1.SelectionID, dec2.SelectionID)
+		}
+	}
+
+	// Tightening MaxReasoningEffort to none MUST invalidate cached auto decision
+	// and re-execute with ReasoningEffortNone.
+	reqTighten := modelselect.SelectRequest{
+		BotID:          conformance.AcmeAtlasBotID,
+		ActorUserID:    conformance.AcmeOwnerUserID,
+		IdempotencyKey: "idem-r2-auto-tighten-none",
+		Selection: modelselect.ModelSelection{
+			Mode:            modelselect.SelectionModeManual,
+			ModelRef:        "cloud:google/gemini-4-neon",
+			ReasoningEffort: modelselect.ReasoningEffortAuto,
+		},
+		TaskExcerpt:   "Quick summary",
+		PromptPayload: []byte(`{"text":"Quick summary"}`),
+		StagePrompt:   true,
+		StageTTL:      60 * time.Second,
+	}
+	decBefore, err := h.svc.SelectAndStage(acmeCtx, reqTighten)
+	if err != nil {
+		t.Fatalf("SelectAndStage(before tighten): %v", err)
+	}
+	if decBefore.ReasoningEffort != modelselect.ReasoningEffortAuto {
+		t.Fatalf("decBefore ReasoningEffort = %q, want auto", decBefore.ReasoningEffort)
+	}
+
+	if err := h.policies.Put(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                 polID,
+		LockMode:           modelselect.LockModeCurated,
+		DefaultCloudModel:  "cloud:google/gemini-4-neon",
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual, modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		MaxReasoningEffort: modelselect.ReasoningEffortNone,
+		MaxCostTier:        modelselect.CostTierFlagship,
+	}); err != nil {
+		t.Fatalf("Policies.Put(none): %v", err)
+	}
+
+	decAfter, err := h.svc.SelectAndStage(acmeCtx, reqTighten)
+	if err != nil {
+		t.Fatalf("SelectAndStage(after tighten to none): %v", err)
+	}
+	if decAfter.SelectionID == decBefore.SelectionID {
+		t.Fatalf("tightening MaxReasoningEffort to none returned stale auto SelectionID %q", decBefore.SelectionID)
+	}
+	if decAfter.ReasoningEffort != modelselect.ReasoningEffortNone {
+		t.Fatalf("decAfter ReasoningEffort = %q, want none", decAfter.ReasoningEffort)
+	}
+}
+
+// TestBugbotR2_2_PartialSeededPriceListOverlaysDefaultCloudCatalog verifies Round 2 Fix 2:
+// A partial price_list seeded with only 255-xai-models.yaml preserves all non-disabled
+// DefaultCloudCatalog entries, preserves curated flagship CostTier and reasoning metadata
+// for cloud:xai/grok-4 despite DB DEFAULT 'standard'/false, appends new xai/* rows,
+// and removes entries explicitly disabled or expired in price_list.
+func TestBugbotR2_2_PartialSeededPriceListOverlaysDefaultCloudCatalog(t *testing.T) {
+	clk := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	coreStore, _, _ := openBugbotCoreSQLite(t, clk)
+
+	if err := coreStore.DB().Exec(`DROP TABLE IF EXISTS price_list`).Error; err != nil {
+		t.Fatalf("drop price_list: %v", err)
+	}
+	ddl := `CREATE TABLE price_list (
+		model TEXT PRIMARY KEY,
+		input_per_mtok_micros INTEGER NOT NULL DEFAULT 0,
+		output_per_mtok_micros INTEGER NOT NULL DEFAULT 0,
+		upstream_model TEXT NOT NULL,
+		enabled BOOLEAN NOT NULL DEFAULT 1,
+		aliases TEXT NOT NULL DEFAULT '[]',
+		cost_tier TEXT NOT NULL DEFAULT 'standard',
+		supports_reasoning_effort BOOLEAN NOT NULL DEFAULT 0,
+		router_eligible BOOLEAN NOT NULL DEFAULT 1,
+		sku_kind TEXT NOT NULL DEFAULT 'llm',
+		effective_from DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+		effective_to DATETIME
+	)`
+	if err := coreStore.DB().Exec(ddl).Error; err != nil {
+		t.Fatalf("create price_list: %v", err)
+	}
+
+	// Seed 255-xai-models.yaml rows using SQL DEFAULT cost_tier='standard' and supports_reasoning_effort=0.
+	for _, m := range []string{
+		"xai/grok-4",
+		"xai/grok-4-fast-reasoning",
+		"xai/grok-3",
+	} {
+		if err := coreStore.DB().Exec(
+			`INSERT INTO price_list (model, input_per_mtok_micros, output_per_mtok_micros, upstream_model, enabled)
+			 VALUES (?, 3000000, 15000000, ?, 1)`,
+			m, m,
+		).Error; err != nil {
+			t.Fatalf("insert %s: %v", m, err)
+		}
+	}
+	// Explicitly disable openai/gpt-5 and expire anthropic/claude-opus-4-6.
+	if err := coreStore.DB().Exec(
+		`INSERT INTO price_list (model, upstream_model, enabled, effective_from) VALUES ('openai/gpt-5', 'openai/gpt-5', 0, '2026-01-01T00:00:00Z')`,
+	).Error; err != nil {
+		t.Fatalf("insert disabled gpt-5: %v", err)
+	}
+	if err := coreStore.DB().Exec(
+		`INSERT INTO price_list (model, upstream_model, enabled, effective_from, effective_to) VALUES ('anthropic/claude-opus-4-6', 'anthropic/claude-opus-4-6', 1, '2026-01-01T00:00:00Z', '2026-12-12T11:00:00Z')`,
+	).Error; err != nil {
+		t.Fatalf("insert expired opus: %v", err)
+	}
+
+	provider := selector.NewPriceListCatalogProvider(coreStore.DB(), selector.DefaultCloudCatalog()).WithClock(clk)
+	cands, err := provider.ListCloudCandidates(context.Background())
+	if err != nil {
+		t.Fatalf("ListCloudCandidates: %v", err)
+	}
+
+	byRef := make(map[string]modelselect.SelectionCandidate, len(cands))
+	for _, c := range cands {
+		if _, dup := byRef[c.Ref]; dup {
+			t.Fatalf("duplicate candidate ref %q in ListCloudCandidates", c.Ref)
+		}
+		byRef[c.Ref] = c
+	}
+
+	// Non-xAI DefaultCloudCatalog entries MUST remain available.
+	for _, wantRef := range []string{
+		"cloud:google/gemini-4-neon",
+		"cloud:anthropic/claude-haiku-4-5",
+		"cloud:anthropic/claude-sonnet-4-6",
+		"cloud:google/gemini-3-flash",
+		"cloud:hugo/fast",
+		"cloud:hugo/smart",
+		"cloud:xai/grok-4",
+		"cloud:xai/grok-4-fast-reasoning",
+		"cloud:xai/grok-3",
+	} {
+		if _, ok := byRef[wantRef]; !ok {
+			t.Fatalf("expected %q in overlaid catalog; got refs=%v", wantRef, cands)
+		}
+	}
+
+	// Disabled and expired DefaultCloudCatalog entries MUST be removed.
+	for _, absentRef := range []string{
+		"cloud:openai/gpt-5",
+		"cloud:anthropic/claude-opus-4-6",
+	} {
+		if _, ok := byRef[absentRef]; ok {
+			t.Fatalf("expected disabled/expired %q to be excluded from catalog", absentRef)
+		}
+	}
+
+	// cloud:xai/grok-4 MUST preserve curated flagship CostTier and SupportsReasoningEffort.
+	grok4 := byRef["cloud:xai/grok-4"]
+	if grok4.CostTier != modelselect.CostTierFlagship {
+		t.Fatalf("cloud:xai/grok-4 CostTier = %q, want flagship (DB default 'standard' must not downgrade curated flagship)", grok4.CostTier)
+	}
+	if !grok4.SupportsReasoningEffort {
+		t.Fatalf("cloud:xai/grok-4 SupportsReasoningEffort = false, want true")
+	}
+
+	// Verify MaxCostTier: standard rejects cloud:xai/grok-4 while permitting cloud:google/gemini-4-neon.
+	eval := selector.NewPolicyEvaluator(nil)
+	stdPolicy := modelselect.EffectiveModelPolicy{
+		LockMode:    modelselect.LockModeCurated,
+		MaxCostTier: modelselect.CostTierStandard,
+	}
+	acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+	if _, err := eval.CheckManualCandidate(acmeCtx, stdPolicy, "cloud:xai/grok-4", cands, nil, conformance.AcmeOwnerUserID, conformance.AcmeAtlasBotID); !errors.Is(err, modelselect.ErrModelNotAllowed) {
+		t.Fatalf("CheckManualCandidate(grok-4 under standard): want ErrModelNotAllowed, got %v", err)
+	}
+	if _, err := eval.CheckManualCandidate(acmeCtx, stdPolicy, "cloud:google/gemini-4-neon", cands, nil, conformance.AcmeOwnerUserID, conformance.AcmeAtlasBotID); err != nil {
+		t.Fatalf("CheckManualCandidate(gemini-4-neon under standard): unexpected err %v", err)
+	}
+}
+
+// TestBugbotR2_3_PriceListFiltersNonChatSKUsWindowsStagedKeysAndDedups verifies Round 2 Fix 3:
+// PriceListCatalogProvider excludes non-LLM sku_kinds (embedding, router, rerank, voice,
+// storage, browser), excludes @version / !disabled staged keys without disabling live models,
+// enforces [effective_from, effective_to), and deterministically deduplicates canonical Refs.
+func TestBugbotR2_3_PriceListFiltersNonChatSKUsWindowsStagedKeysAndDedups(t *testing.T) {
+	clk := &fakeClock{now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)}
+	coreStore, _, _ := openBugbotCoreSQLite(t, clk)
+
+	if err := coreStore.DB().Exec(`DROP TABLE IF EXISTS price_list`).Error; err != nil {
+		t.Fatalf("drop price_list: %v", err)
+	}
+	ddl := `CREATE TABLE price_list (
+		model TEXT PRIMARY KEY,
+		upstream_model TEXT NOT NULL,
+		enabled BOOLEAN NOT NULL DEFAULT 1,
+		aliases TEXT NOT NULL DEFAULT '[]',
+		cost_tier TEXT NOT NULL DEFAULT 'standard',
+		supports_reasoning_effort BOOLEAN NOT NULL DEFAULT 0,
+		router_eligible BOOLEAN NOT NULL DEFAULT 1,
+		sku_kind TEXT NOT NULL DEFAULT 'llm',
+		effective_from DATETIME NOT NULL DEFAULT '2026-01-01T00:00:00Z',
+		effective_to DATETIME
+	)`
+	if err := coreStore.DB().Exec(ddl).Error; err != nil {
+		t.Fatalf("create price_list: %v", err)
+	}
+
+	inserts := []string{
+		// Non-LLM SKU kinds (all must be excluded).
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('google/text-embedding-004', 'google/text-embedding-004', 1, 'embedding')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('hugo/router-fast', 'hugo/router-fast', 1, 'router')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('cohere/rerank-v3', 'cohere/rerank-v3', 1, 'rerank')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('openai/gpt-realtime-voice', 'openai/gpt-realtime-voice', 1, 'voice')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('hugo/blob-storage', 'hugo/blob-storage', 1, 'storage')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('hugo/browser-session', 'hugo/browser-session', 1, 'browser')`,
+		// Staged/versioned keys (must be ignored and must not disable live defaults).
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('xai/grok-next@v2', 'xai/grok-next', 1, 'llm')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind) VALUES ('google/gemini-4-neon!disabled', 'google/gemini-4-neon', 0, 'llm')`,
+		// Future and expired windows (must be excluded).
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind, effective_from) VALUES ('openai/gpt-6-future', 'openai/gpt-6-future', 1, 'llm', '2026-12-13T00:00:00Z')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, sku_kind, effective_from, effective_to) VALUES ('openai/gpt-4-expired', 'openai/gpt-4-expired', 1, 'llm', '2025-01-01T00:00:00Z', '2026-12-12T12:00:00Z')`,
+		// Duplicate canonical Refs resolving to cloud:mistral/mistral-large-2411:
+		// later effective_from (flagship) should win deterministically and merge aliases.
+		`INSERT INTO price_list (model, upstream_model, enabled, aliases, cost_tier, sku_kind, effective_from) VALUES ('a-mistral-alias', 'mistral/mistral-large-2411', 1, '["mistral-old"]', 'economy', 'chat', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO price_list (model, upstream_model, enabled, aliases, cost_tier, sku_kind, effective_from) VALUES ('mistral/mistral-large-2411', 'mistral/mistral-large-2411', 1, '["mistral-new"]', 'flagship', 'llm', '2026-06-01T00:00:00Z')`,
+	}
+	for _, stmt := range inserts {
+		if err := coreStore.DB().Exec(stmt).Error; err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+
+	provider := selector.NewPriceListCatalogProvider(coreStore.DB(), selector.DefaultCloudCatalog()).WithClock(clk)
+	cands, err := provider.ListCloudCandidates(context.Background())
+	if err != nil {
+		t.Fatalf("ListCloudCandidates: %v", err)
+	}
+
+	counts := make(map[string]int, len(cands))
+	byRef := make(map[string]modelselect.SelectionCandidate, len(cands))
+	for _, c := range cands {
+		counts[c.Ref]++
+		byRef[c.Ref] = c
+	}
+
+	for ref, n := range counts {
+		if n != 1 {
+			t.Fatalf("canonical Ref %q appeared %d times, want 1", ref, n)
+		}
+	}
+
+	for _, forbidden := range []string{
+		"cloud:google/text-embedding-004",
+		"cloud:hugo/router-fast",
+		"cloud:cohere/rerank-v3",
+		"cloud:openai/gpt-realtime-voice",
+		"cloud:hugo/blob-storage",
+		"cloud:hugo/browser-session",
+		"cloud:xai/grok-next",
+		"cloud:openai/gpt-6-future",
+		"cloud:openai/gpt-4-expired",
+	} {
+		if _, ok := byRef[forbidden]; ok {
+			t.Fatalf("non-LLM, staged, expired, or future model %q unexpectedly present in catalog", forbidden)
+		}
+	}
+
+	if _, ok := byRef["cloud:google/gemini-4-neon"]; !ok {
+		t.Fatalf("staged !disabled row unexpectedly disabled live cloud:google/gemini-4-neon")
+	}
+
+	mistral, ok := byRef["cloud:mistral/mistral-large-2411"]
+	if !ok {
+		t.Fatalf("expected deduplicated cloud:mistral/mistral-large-2411 in catalog")
+	}
+	if mistral.CostTier != modelselect.CostTierFlagship {
+		t.Fatalf("deduped mistral CostTier = %q, want flagship (latest effective_from wins)", mistral.CostTier)
+	}
+	hasOld, hasNew := false, false
+	for _, a := range mistral.Aliases {
+		if a == "mistral-old" {
+			hasOld = true
+		}
+		if a == "mistral-new" {
+			hasNew = true
+		}
+	}
+	if !hasOld || !hasNew {
+		t.Fatalf("expected merged aliases from deduplicated rows, got %v", mistral.Aliases)
+	}
+}
+
+// TestBugbotR2_4_IdempotentReplayEnforcesTightenedMaxCostTierOnLocalTargets verifies Round 2 Fix 4:
+// Tightening account MaxCostTier invalidates a cached idempotent local:* decision whose
+// LocalCandidates entry exceeds the new MaxCostTier ceiling instead of replaying it.
+func TestBugbotR2_4_IdempotentReplayEnforcesTightenedMaxCostTierOnLocalTargets(t *testing.T) {
+	h := newTestHarness(t, 800*time.Millisecond, true)
+	acmeCtx := ports.WithAccount(context.Background(), conformance.AcmeAccountID)
+
+	polID := modelprofiles.NewULID()
+	if err := h.policies.Put(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                 polID,
+		LockMode:           modelselect.LockModeCurated,
+		AllowLocalBYOK:     true,
+		DefaultCloudModel:  "cloud:google/gemini-4-neon",
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual, modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierFlagship,
+	}); err != nil {
+		t.Fatalf("Policies.Put(initial): %v", err)
+	}
+
+	req := modelselect.SelectRequest{
+		BotID:          conformance.AcmeAtlasBotID,
+		ActorUserID:    conformance.AcmeOwnerUserID,
+		IdempotencyKey: "idem-r2-local-cost-tier",
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama/llama3.3-70b",
+		},
+		TaskExcerpt: "Draft release notes",
+		LocalCandidates: []modelselect.SelectionCandidate{
+			{
+				Ref:            "local:ollama/llama3.3-70b",
+				Scope:          modelselect.ProviderScopeLocal,
+				Provider:       "ollama",
+				Model:          "llama3.3-70b",
+				CostTier:       modelselect.CostTierFlagship,
+				SupportsTools:  true,
+				RouterEligible: true,
+			},
+		},
+	}
+
+	dec1, err := h.svc.SelectAndStage(acmeCtx, req)
+	if err != nil {
+		t.Fatalf("initial local SelectAndStage: %v", err)
+	}
+	if dec1.Target != "local:ollama/llama3.3-70b" {
+		t.Fatalf("dec1.Target = %q, want local:ollama/llama3.3-70b", dec1.Target)
+	}
+
+	// Identical replay under flagship ceiling hits cache.
+	decReplay, err := h.svc.SelectAndStage(acmeCtx, req)
+	if err != nil {
+		t.Fatalf("replay under flagship ceiling: %v", err)
+	}
+	if decReplay.SelectionID != dec1.SelectionID {
+		t.Fatalf("expected cache hit before tightening: %q vs %q", dec1.SelectionID, decReplay.SelectionID)
+	}
+
+	// Tighten MaxCostTier to economy -> replay MUST invalidate cached local decision
+	// and deny local:ollama/llama3.3-70b with ErrModelNotAllowed + audit_events.
+	if err := h.policies.Put(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                 polID,
+		LockMode:           modelselect.LockModeCurated,
+		AllowLocalBYOK:     true,
+		DefaultCloudModel:  "cloud:google/gemini-4-neon",
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual, modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierEconomy,
+	}); err != nil {
+		t.Fatalf("Policies.Put(tighten economy): %v", err)
+	}
+
+	if _, err := h.svc.SelectAndStage(acmeCtx, req); !errors.Is(err, modelselect.ErrModelNotAllowed) {
+		t.Fatalf("replay of local flagship model after tightening MaxCostTier=economy: want ErrModelNotAllowed, got %v", err)
+	}
+
+	auditPage, err := h.approvals.AuditEvents().List(acmeCtx, ports.ListOpts{Limit: 20})
+	if err != nil {
+		t.Fatalf("AuditEvents.List: %v", err)
+	}
+	if len(auditPage.Items) == 0 {
+		t.Fatalf("expected audit_events denial row after tightening MaxCostTier on cached local target")
 	}
 }
