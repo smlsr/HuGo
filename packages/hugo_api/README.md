@@ -171,6 +171,7 @@ Class | Method | HTTP request | Description
 [*MeApi*](doc/MeApi.md) | [**getMyPermissions**](doc/MeApi.md#getmypermissions) | **GET** /api/v1/me/permissions | Get my permissions
 [*MemoryApi*](doc/MemoryApi.md) | [**getSharedMemory**](doc/MemoryApi.md#getsharedmemory) | **GET** /api/v1/memory/shared | Get shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**listMemoryFiles**](doc/MemoryApi.md#listmemoryfiles) | **GET** /api/v1/bots/{botId}/memory | List memory files
+[*MemoryApi*](doc/MemoryApi.md) | [**listMemoryJournal**](doc/MemoryApi.md#listmemoryjournal) | **GET** /api/v1/bots/{botId}/memory/journal | List memory revision journal
 [*MemoryApi*](doc/MemoryApi.md) | [**putSharedMemory**](doc/MemoryApi.md#putsharedmemory) | **PUT** /api/v1/memory/shared | Put shared memory
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
@@ -179,9 +180,13 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
+[*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
+[*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
+[*PlatformApi*](doc/PlatformApi.md) | [**putPriceListEntry**](doc/PlatformApi.md#putpricelistentry) | **PUT** /api/v1/operator/price-list | Put versioned SKU price list entry
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**installPlugin**](doc/PluginsApi.md#installplugin) | **POST** /api/v1/plugins/install | Install plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**listInstalledPlugins**](doc/PluginsApi.md#listinstalledplugins) | **GET** /api/v1/plugins | List installed plugins
@@ -203,6 +208,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**createRoutine**](doc/RoutinesApi.md#createroutine) | **POST** /api/v1/bots/{botId}/routines | Create routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**deleteRoutine**](doc/RoutinesApi.md#deleteroutine) | **DELETE** /api/v1/routines/{routineId} | Delete routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**getRoutine**](doc/RoutinesApi.md#getroutine) | **GET** /api/v1/routines/{routineId} | Get routine
+[*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRunSteps**](doc/RoutinesApi.md#listroutinerunsteps) | **GET** /api/v1/routines/{routineId}/runs/{fireId}/steps | List routine run steps
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRuns**](doc/RoutinesApi.md#listroutineruns) | **GET** /api/v1/routines/{routineId}/runs | List routine runs
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutines**](doc/RoutinesApi.md#listroutines) | **GET** /api/v1/bots/{botId}/routines | List routines
 [*RoutinesApi*](doc/RoutinesApi.md) | [**runRoutineNow**](doc/RoutinesApi.md#runroutinenow) | **POST** /api/v1/routines/{routineId}/run | Run routine now
@@ -259,8 +265,11 @@ Class | Method | HTTP request | Description
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [BotGrant](doc/BotGrant.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
  - [Channel](doc/Channel.md)
+ - [ClientPlatform](doc/ClientPlatform.md)
+ - [ClientVersionPolicy](doc/ClientVersionPolicy.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
@@ -281,6 +290,7 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [KnownDirectoryEntry](doc/KnownDirectoryEntry.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -294,6 +304,7 @@ Class | Method | HTTP request | Description
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
+ - [ListMemoryJournal200Response](doc/ListMemoryJournal200Response.md)
  - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
@@ -303,10 +314,15 @@ Class | Method | HTTP request | Description
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [McpGateway](doc/McpGateway.md)
+ - [McpGatewayError](doc/McpGatewayError.md)
+ - [McpGatewayRequest](doc/McpGatewayRequest.md)
  - [McpServer](doc/McpServer.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
+ - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
+ - [ModelSelection](doc/ModelSelection.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
  - [PermissionPair](doc/PermissionPair.md)
@@ -319,14 +335,23 @@ Class | Method | HTTP request | Description
  - [PolicyTestAction](doc/PolicyTestAction.md)
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
+ - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutClientVersionPolicyRequest](doc/PutClientVersionPolicyRequest.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
+ - [RoutineRunStepsPage](doc/RoutineRunStepsPage.md)
+ - [RoutineStep](doc/RoutineStep.md)
+ - [RoutineStepRun](doc/RoutineStepRun.md)
+ - [RoutineTrigger](doc/RoutineTrigger.md)
  - [Run](doc/Run.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
@@ -352,6 +377,9 @@ Class | Method | HTTP request | Description
  - [SkillTestRequest](doc/SkillTestRequest.md)
  - [SkillTestResponse](doc/SkillTestResponse.md)
  - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
+ - [StorageCategory](doc/StorageCategory.md)
+ - [StorageTier](doc/StorageTier.md)
+ - [TeachDraft](doc/TeachDraft.md)
  - [TeachSession](doc/TeachSession.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)

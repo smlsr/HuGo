@@ -125,11 +125,11 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "AUTH-SCIM-USERS",
 		},
 		{
-			name:         "admin_plans_with_query",
+			name:         "registry_plugins_with_query",
 			method:       http.MethodGet,
-			target:       "/api/v1/admin/plans?limit=10",
-			wantOpID:     "ListPlans",
-			wantTicketID: "API-PLATFORM",
+			target:       "/api/v1/registry/plugins?limit=10",
+			wantOpID:     "SearchRegistry",
+			wantTicketID: "PLG-REGISTRY-API",
 		},
 	}
 

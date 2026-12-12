@@ -4,8 +4,24 @@
     tags:
     - blobs
     summary: Create blob upload
+    description: |
+      Initiates a content-addressed blob upload or finalizes a completed upload
+      scoped strictly to the authenticated caller's tenant account.
+
+      - **Deduplication (`finalize` omitted or `false`)**: if `sha256` already
+        exists for the caller's tenant, returns `200 OK` with `exists: true` and
+        omits `upload_url` and `download_url` (no URL is issued). Otherwise
+        returns `200 OK` with `exists: false` and a short-lived pre-signed `PUT`
+        URL targeting `accounts/<account_id>/blobs/<sha256>`.
+      - **Finalization (`finalize: true`)**: streams and hashes the uploaded
+        object in object storage, rejects digest mismatches with `422
+        validation_failed` (removing the corrupt object), records metadata in
+        `blobs`, marks CR-009 `cloud_synced: true` (defaulting `storage_tier` to
+        `cloud`), and emits an idempotent CR-012 `usage_ledger` storage upload
+        row (`storage:<account_id>:<sha256>:upload`) plus `hugo.usage.storage_bytes`.
+      - Enforced by Casbin (`x-authz: {obj: blob, act: write}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: SYNC-BLOBS
     security:
     - session: []
@@ -17,25 +33,89 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: >
+        Blob upload initiate or finalize payload (`sha256` required 64-char
+        lowercase hex; optional `size`, `content_type`, `finalize`,
+        `storage_tier` (`cloud|host|local_cache`, default `cloud`),
+        `category` (`artifacts|recordings|browser_cache|skill_venvs|offline_db|logs_temp`,
+        default `artifacts`), `pinned`, `device_id`, `bot_id`, `run_id`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            requestUploadUrl:
+              summary: Initiate a new screenshot blob upload (defaults to cloud tier)
+              value:
+                sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                size: 16384
+                content_type: image/png
+                storage_tier: cloud
+                category: artifacts
+                pinned: false
+            finalizeUpload:
+              summary: Finalize an uploaded blob after PUT to the signed URL
+              value:
+                sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                size: 16384
+                content_type: image/png
+                finalize: true
+                storage_tier: cloud
+                category: artifacts
+                pinned: false
     responses:
       '200':
-        description: OK
+        description: Blob upload URL issued, deduplicated existing blob, or finalized blob metadata.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so signed URLs are never cached by intermediaries.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Blob'
-            example: {}
+            examples:
+              uploadUrlIssued:
+                summary: New blob requiring PUT to short-lived signed URL
+                value:
+                  sha256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  size: 16384
+                  content_type: image/png
+                  created_at: '2026-12-12T12:00:00Z'
+                  exists: false
+                  upload_url: https://storage.googleapis.com/blobs/accounts/01J00000000000000000000010/blobs/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900
+                  upload_method: PUT
+                  upload_headers:
+                    Content-Type: image/png
+                  upload_expires_at: '2026-12-12T12:15:00Z'
+                  storage_tier: cloud
+                  category: artifacts
+                  pinned: false
+                  cloud_synced: false
+                  last_accessed_at: '2026-12-12T12:00:00Z'
+              dedupeHit:
+                summary: Existing blob for the tenant (no upload URL issued)
+                value:
+                  sha256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  size: 16384
+                  content_type: image/png
+                  created_at: '2026-12-12T12:00:00Z'
+                  exists: true
+                  storage_tier: cloud
+                  category: artifacts
+                  pinned: false
+                  cloud_synced: true
+                  last_accessed_at: '2026-12-12T12:05:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -60,8 +140,24 @@
     tags:
     - blobs
     summary: Get blob
+    description: |
+      Resolves a tenant-scoped blob by lowercase hex SHA-256 digest and issues a
+      short-lived pre-signed GET URL for direct object storage download.
+
+      - By default (or when `redirect=true`), responds with `302 Found` and a
+        `Location` header pointing to the short-lived signed GET URL along with
+        CR-009 storage tier headers.
+      - When `redirect=false` or `Accept: application/json` is requested
+        (without `redirect=true`), responds with `200 OK` and the JSON `Blob`
+        document containing `download_url`, `download_expires_at`, and CR-009
+        storage tier metadata (`storage_tier`, `category`, `pinned`,
+        `cloud_synced`, `last_accessed_at`).
+      - Updates `last_accessed_at` and emits an idempotent CR-012 storage egress
+        row (`storage:<account_id>:<sha256>:egress`) plus `hugo.usage.storage_bytes`.
+      - Enforced by Casbin (`x-authz: {obj: blob, act: read}`). Cross-tenant or
+        missing digests always return `404 not_found` without leaking existence.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: SYNC-BLOBS
     security:
     - session: []
@@ -73,21 +169,96 @@
     - name: sha
       in: path
       required: true
+      description: Lowercase 64-character hex SHA-256 digest of the blob.
+      schema:
+        type: string
+      example: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+    - name: redirect
+      in: query
+      required: false
+      description: Set `true` to force a `302 Found` redirect to the signed GET URL, or `false` to return `200 OK` JSON metadata with `download_url`.
+      schema:
+        type: boolean
+    - name: device_id
+      in: query
+      required: false
+      description: Optional companion device ULID to resolve and refresh `storage_object_tiers.last_accessed_at`.
       schema:
         type: string
     responses:
       '200':
-        description: OK
+        description: Blob metadata with short-lived signed GET download URL and CR-009 storage tier metadata.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so signed download URLs are never cached by intermediaries.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Blob'
-            example: {}
+            examples:
+              blobMetadata:
+                summary: Tenant blob metadata with signed download URL
+                value:
+                  sha256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  size: 16384
+                  content_type: image/png
+                  created_at: '2026-12-12T12:00:00Z'
+                  exists: true
+                  download_url: https://storage.googleapis.com/blobs/accounts/01J00000000000000000000010/blobs/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=300
+                  download_expires_at: '2026-12-12T12:05:00Z'
+                  storage_tier: cloud
+                  category: artifacts
+                  pinned: false
+                  cloud_synced: true
+                  last_accessed_at: '2026-12-12T12:05:00Z'
+      '302':
+        description: Redirects to a short-lived signed GET URL for direct download from object storage.
+        headers:
+          Location:
+            required: true
+            description: Short-lived pre-signed HTTP GET URL for direct blob download.
+            schema:
+              type: string
+              format: uri
+          Cache-Control:
+            description: Always `no-store` so signed redirect URLs are never cached by intermediaries.
+            schema:
+              type: string
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Storage-Tier:
+            description: CR-009 storage tier (`cloud`, `host`, or `local_cache`).
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageTier'
+          X-Hugo-Storage-Category:
+            description: CR-009 storage category (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, or `logs_temp`).
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageCategory'
+          X-Hugo-Storage-Pinned:
+            description: CR-009 pin flag (`true` or `false`).
+            schema:
+              type: string
+          X-Hugo-Last-Accessed-At:
+            description: CR-009 RFC 3339 UTC timestamp when the blob was last accessed.
+            schema:
+              type: string
+              format: date-time
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

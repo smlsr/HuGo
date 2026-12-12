@@ -17,6 +17,8 @@ abstract class _$BotCWProxy {
 
   Bot models(Object? models);
 
+  Bot defaultSelection(ModelSelection? defaultSelection);
+
   Bot computerId(String? computerId);
 
   Bot placement(String? placement);
@@ -24,6 +26,12 @@ abstract class _$BotCWProxy {
   Bot approvalMode(String? approvalMode);
 
   Bot memoryOn(bool? memoryOn);
+
+  Bot grants(List<BotGrant>? grants);
+
+  Bot commandCseq(int? commandCseq);
+
+  Bot exportedAt(DateTime? exportedAt);
 
   Bot version(int? version);
 
@@ -43,10 +51,14 @@ abstract class _$BotCWProxy {
     String? avatar,
     String? instructions,
     Object? models,
+    ModelSelection? defaultSelection,
     String? computerId,
     String? placement,
     String? approvalMode,
     bool? memoryOn,
+    List<BotGrant>? grants,
+    int? commandCseq,
+    DateTime? exportedAt,
     int? version,
     DateTime? deletedAt,
     DateTime? createdAt,
@@ -75,6 +87,10 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
   Bot models(Object? models) => this(models: models);
 
   @override
+  Bot defaultSelection(ModelSelection? defaultSelection) =>
+      this(defaultSelection: defaultSelection);
+
+  @override
   Bot computerId(String? computerId) => this(computerId: computerId);
 
   @override
@@ -85,6 +101,15 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
 
   @override
   Bot memoryOn(bool? memoryOn) => this(memoryOn: memoryOn);
+
+  @override
+  Bot grants(List<BotGrant>? grants) => this(grants: grants);
+
+  @override
+  Bot commandCseq(int? commandCseq) => this(commandCseq: commandCseq);
+
+  @override
+  Bot exportedAt(DateTime? exportedAt) => this(exportedAt: exportedAt);
 
   @override
   Bot version(int? version) => this(version: version);
@@ -108,10 +133,14 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
     Object? avatar = const $CopyWithPlaceholder(),
     Object? instructions = const $CopyWithPlaceholder(),
     Object? models = const $CopyWithPlaceholder(),
+    Object? defaultSelection = const $CopyWithPlaceholder(),
     Object? computerId = const $CopyWithPlaceholder(),
     Object? placement = const $CopyWithPlaceholder(),
     Object? approvalMode = const $CopyWithPlaceholder(),
     Object? memoryOn = const $CopyWithPlaceholder(),
+    Object? grants = const $CopyWithPlaceholder(),
+    Object? commandCseq = const $CopyWithPlaceholder(),
+    Object? exportedAt = const $CopyWithPlaceholder(),
     Object? version = const $CopyWithPlaceholder(),
     Object? deletedAt = const $CopyWithPlaceholder(),
     Object? createdAt = const $CopyWithPlaceholder(),
@@ -137,6 +166,10 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
           ? _value.models
           // ignore: cast_nullable_to_non_nullable
           : models as Object?,
+      defaultSelection: defaultSelection == const $CopyWithPlaceholder()
+          ? _value.defaultSelection
+          // ignore: cast_nullable_to_non_nullable
+          : defaultSelection as ModelSelection?,
       computerId: computerId == const $CopyWithPlaceholder()
           ? _value.computerId
           // ignore: cast_nullable_to_non_nullable
@@ -153,6 +186,18 @@ class _$BotCWProxyImpl implements _$BotCWProxy {
           ? _value.memoryOn
           // ignore: cast_nullable_to_non_nullable
           : memoryOn as bool?,
+      grants: grants == const $CopyWithPlaceholder()
+          ? _value.grants
+          // ignore: cast_nullable_to_non_nullable
+          : grants as List<BotGrant>?,
+      commandCseq: commandCseq == const $CopyWithPlaceholder()
+          ? _value.commandCseq
+          // ignore: cast_nullable_to_non_nullable
+          : commandCseq as int?,
+      exportedAt: exportedAt == const $CopyWithPlaceholder()
+          ? _value.exportedAt
+          // ignore: cast_nullable_to_non_nullable
+          : exportedAt as DateTime?,
       version: version == const $CopyWithPlaceholder()
           ? _value.version
           // ignore: cast_nullable_to_non_nullable
@@ -189,10 +234,27 @@ Bot _$BotFromJson(Map<String, dynamic> json) => $checkedCreate(
       avatar: $checkedConvert('avatar', (v) => v as String?),
       instructions: $checkedConvert('instructions', (v) => v as String?),
       models: $checkedConvert('models', (v) => v),
+      defaultSelection: $checkedConvert(
+        'default_selection',
+        (v) => v == null
+            ? null
+            : ModelSelection.fromJson(v as Map<String, dynamic>),
+      ),
       computerId: $checkedConvert('computer_id', (v) => v as String?),
       placement: $checkedConvert('placement', (v) => v as String?),
       approvalMode: $checkedConvert('approval_mode', (v) => v as String?),
       memoryOn: $checkedConvert('memory_on', (v) => v as bool?),
+      grants: $checkedConvert(
+        'grants',
+        (v) => (v as List<dynamic>?)
+            ?.map((e) => BotGrant.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      ),
+      commandCseq: $checkedConvert('command_cseq', (v) => (v as num?)?.toInt()),
+      exportedAt: $checkedConvert(
+        'exported_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
       version: $checkedConvert('version', (v) => (v as num?)?.toInt()),
       deletedAt: $checkedConvert(
         'deleted_at',
@@ -206,9 +268,12 @@ Bot _$BotFromJson(Map<String, dynamic> json) => $checkedCreate(
     return val;
   },
   fieldKeyMap: const {
+    'defaultSelection': 'default_selection',
     'computerId': 'computer_id',
     'approvalMode': 'approval_mode',
     'memoryOn': 'memory_on',
+    'commandCseq': 'command_cseq',
+    'exportedAt': 'exported_at',
     'deletedAt': 'deleted_at',
     'createdAt': 'created_at',
   },
@@ -220,10 +285,14 @@ Map<String, dynamic> _$BotToJson(Bot instance) => <String, dynamic>{
   'avatar': ?instance.avatar,
   'instructions': ?instance.instructions,
   'models': ?instance.models,
+  'default_selection': ?instance.defaultSelection?.toJson(),
   'computer_id': ?instance.computerId,
   'placement': ?instance.placement,
   'approval_mode': ?instance.approvalMode,
   'memory_on': ?instance.memoryOn,
+  'grants': ?instance.grants?.map((e) => e.toJson()).toList(),
+  'command_cseq': ?instance.commandCseq,
+  'exported_at': ?instance.exportedAt?.toIso8601String(),
   'version': ?instance.version,
   'deleted_at': ?instance.deletedAt?.toIso8601String(),
   'created_at': ?instance.createdAt?.toIso8601String(),

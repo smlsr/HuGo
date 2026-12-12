@@ -4,8 +4,31 @@
     tags:
     - mcpgateway
     summary: Mcp gateway
+    description: |
+      Streamable HTTP MCP JSON-RPC 2.0 gateway endpoint for account-level
+      shared MCP server connections (`runs_on: gateway`) and CR-007 managed
+      cloud Browser MCP backends (`browserbase-mcp`, `kernel-mcp`,
+      `custom-mcp-browser` with `runs_on: gateway`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: mcp_gateway, act: use}`)
+        in domain `acct:<account_id>`.
+      - Unauthenticated callers receive `401 invalid_credentials`; callers
+        addressing another tenant's account or server receive `404 not_found`
+        with an audit row omitting the target name; visible but unpermitted
+        callers receive `403 forbidden`.
+      - Multiplexes the caller's enabled `runs_on: gateway` MCP servers and
+        cloud Browser MCP backends under `<server>__<tool>` namespacing so host
+        and companion devices share one cloud OAuth/BYOK connection without a
+        second sign-in, leaving direct-mode servers (`runs_on: host`,
+        `computer`, `cloud`) untouched.
+      - OAuth tokens are KMS envelope-encrypted in `mcp_gateway_connections`
+        with single-flight refresh; CR-007 provider credentials (KMS-decrypted
+        BYOK keys or platform secrets) are injected strictly server-side and
+        scrubbed from responses, errors, and logs.
+      - Enforces SSRF private-IP and metadata egress blocking on remote and
+        `custom-mcp-browser` endpoints.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: MCP-GATEWAY
     security:
     - session: []
@@ -15,27 +38,106 @@
       act: use
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: Mcp-Session-Id
+      in: header
+      required: false
+      description: Optional Streamable HTTP MCP gateway session identifier reused across requests from the caller's device.
+      schema:
+        type: string
+        maxLength: 128
+    - name: X-Hugo-Device-Id
+      in: header
+      required: false
+      description: Optional caller device identifier (host or companion) sharing the account's cloud MCP gateway sessions.
+      schema:
+        type: string
+        maxLength: 128
+    - name: X-Hugo-Bot-Id
+      in: header
+      required: false
+      description: Optional bot identifier used to scope `bot:<id>` MCP server visibility and explicit `bot_grants` checks.
+      schema:
+        type: string
+        maxLength: 128
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/McpGatewayRequest'
+          examples:
+            toolsList:
+              summary: List multiplexed gateway tools
+              value:
+                jsonrpc: '2.0'
+                id: 1
+                method: tools/list
+                params: {}
+            toolsCall:
+              summary: Call a namespaced gateway tool
+              value:
+                jsonrpc: '2.0'
+                id: 2
+                method: tools/call
+                params:
+                  name: fake-oauth__echo
+                  arguments:
+                    text: hello
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache MCP gateway payloads.
+            schema:
+              type: string
+          Mcp-Session-Id:
+            description: Streamable HTTP MCP gateway session identifier for the caller's device connection.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/McpGateway'
-            example: {}
+            examples:
+              toolsList:
+                summary: Multiplexed tool list for an account's gateway servers
+                value:
+                  jsonrpc: '2.0'
+                  id: 1
+                  result:
+                    tools:
+                    - name: fake-oauth__echo
+                      description: Echo text back
+                      inputSchema:
+                        type: object
+      '202':
+        description: Accepted (JSON-RPC 2.0 notification acknowledged with no response body)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Mcp-Session-Id:
+            description: Streamable HTTP MCP gateway session identifier for the caller's device connection.
+            schema:
+              type: string
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -46,6 +148,17 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        description: Payload too large (request body exceeds the 1 MiB MCP gateway frame limit)
+        content:
+          application/problem+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Problem'
+            example:
+              type: about:blank
+              title: Payload too large
+              status: 413
+              code: payload_too_large
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':

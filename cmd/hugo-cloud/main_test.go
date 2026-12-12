@@ -167,15 +167,15 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 
-	resp, err := http.Get(api.baseURL + "/api/v1/admin/plans?limit=10")
+	resp, err := http.Get(api.baseURL + "/api/v1/registry/plugins?limit=10")
 	if err != nil {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10: %v", err)
+		t.Fatalf("GET /api/v1/registry/plugins?limit=10: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10 status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
+		t.Fatalf("GET /api/v1/registry/plugins?limit=10 status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -186,8 +186,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if got := resp.Header.Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := resp.Header.Get("X-Ticket"); got != "API-PLATFORM" {
-		t.Errorf("X-Ticket = %q, want API-PLATFORM", got)
+	if got := resp.Header.Get("X-Ticket"); got != "PLG-REGISTRY-API" {
+		t.Errorf("X-Ticket = %q, want PLG-REGISTRY-API", got)
 	}
 	if got := resp.Header.Get(httpx.HeaderRequestID); got == "" {
 		t.Errorf("expected non-empty X-Request-Id header")
@@ -200,14 +200,14 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if problem["code"] != "not_implemented" {
 		t.Errorf("problem.code = %v, want not_implemented", problem["code"])
 	}
-	if problem["x-ticket"] != "API-PLATFORM" {
-		t.Errorf("problem.x-ticket = %v, want API-PLATFORM", problem["x-ticket"])
+	if problem["x-ticket"] != "PLG-REGISTRY-API" {
+		t.Errorf("problem.x-ticket = %v, want PLG-REGISTRY-API", problem["x-ticket"])
 	}
 	if problem["status"] != float64(http.StatusNotImplemented) {
 		t.Errorf("problem.status = %v, want 501", problem["status"])
 	}
 
-	// Verify /api/v1/bots (implemented locally on hugod, unimplemented on cloud before API-BOTS) still answers 501 with version headers.
+	// Verify /api/v1/bots (without DATABASE_URL, botsapi.WireApp leaves the planned fallback active) answers 501 with version headers.
 	botsResp, err := http.Get(api.baseURL + "/api/v1/bots")
 	if err != nil {
 		t.Fatalf("GET /api/v1/bots: %v", err)

@@ -149,6 +149,8 @@ paths:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1run
   /api/v1/routines/{routineId}/runs:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs
+  /api/v1/routines/{routineId}/runs/{fireId}/steps:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs~1{fireId}~1steps
   /api/v1/routines/{routineId}/webhook:
     $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook
   /api/v1/routines/{routineId}/webhook:rotate:
@@ -265,6 +267,8 @@ paths:
     $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1file
   /api/v1/bots/{botId}/memory/undo:
     $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1undo
+  /api/v1/bots/{botId}/memory/journal:
+    $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1journal
   /api/v1/memory/shared:
     $ref: paths/memory.yaml#/~1api~1v1~1memory~1shared
   /api/v1/blobs/uploads:
@@ -313,6 +317,14 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/client/version-policy:
+    $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
+  /api/v1/admin/client-version-policies/{platform}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1client-version-policies~1{platform}
+  /api/v1/admin/integrations/directory/{entryId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1integrations~1directory~1{entryId}
+  /api/v1/operator/price-list:
+    $ref: paths/platform.yaml#/~1api~1v1~1operator~1price-list
   /api/v1/tunnel:
     $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
   /scim/v2/Users:
@@ -1058,6 +1070,59 @@ components:
           description: Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
         device:
           $ref: '#/components/schemas/Device'
+    BotGrant:
+      type: object
+      description: Non-secret capability grant attached to a bot (`bot_grants`).
+      required:
+        - kind
+        - ref
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Unique grant ULID.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning bot ULID.
+        kind:
+          type: string
+          description: Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`).
+        ref:
+          type: string
+          description: Non-secret grant target reference within `kind`.
+    ModelSelection:
+      type: object
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+      required:
+        - mode
+      properties:
+        mode:
+          type: string
+          enum:
+            - cloud
+            - profile
+            - manual
+          description: Routing mode (`cloud`, `profile`, or `manual`).
+        profile_id:
+          type: string
+          description: Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`).
+        profile_text:
+          type: string
+          description: Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`).
+        model_ref:
+          type: string
+          description: Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`).
+        reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+          description: Adaptive or explicit reasoning effort depth ceiling.
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).
@@ -1072,6 +1137,8 @@ components:
         instructions:
           type: string
         models: {}
+        default_selection:
+          $ref: '#/components/schemas/ModelSelection'
         computer_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -1081,6 +1148,19 @@ components:
           type: string
         memory_on:
           type: boolean
+        grants:
+          type: array
+          description: Attached non-secret capability grants returned by grants and export operations.
+          items:
+            $ref: '#/components/schemas/BotGrant'
+        command_cseq:
+          type: integer
+          format: int64
+          description: Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+        exported_at:
+          type: string
+          format: date-time
+          description: UTC export timestamp populated on `exportBot` responses.
         version:
           type: integer
           format: int64
@@ -1431,7 +1511,7 @@ components:
           format: int64
     Routine:
       type: object
-      description: Projection of table `routines` (secret and tenant columns never returned).
+      description: Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned).
       properties:
         id:
           type: string
@@ -1453,6 +1533,213 @@ components:
         version:
           type: integer
           format: int64
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+          description: Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+        briefing_template:
+          type: string
+          description: Optional consolidated briefing template used when workflow_mode is 'dag'.
+        triggers:
+          type: array
+          description: Triggers configured on this routine.
+          items:
+            $ref: '#/components/schemas/RoutineTrigger'
+        steps:
+          type: array
+          description: Ordered DAG step definitions when workflow_mode is 'dag'.
+          items:
+            $ref: '#/components/schemas/RoutineStep'
+        queued:
+          type: boolean
+          description: True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline.
+        command_seq:
+          type: integer
+          format: int64
+          description: Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+        fire_id:
+          type: string
+          description: Deterministic routine fire identifier (populated on manual fire and run-history items).
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Parent routine ULID (populated on manual fire and run-history items).
+        trigger_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Trigger ULID associated with a routine fire.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled UTC execution timestamp for a routine fire.
+        status:
+          type: string
+          description: Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Underlying agent run ULID when started.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target or executing device ULID.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the routine run record was created.
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for a DAG routine run, when produced.
+    RoutineTrigger:
+      type: object
+      description: Projection of table `routine_triggers` (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          type: string
+          enum:
+          - schedule
+          - once
+          - webhook
+          - email
+          - app_event
+          - watch
+          - page
+          - manual
+        spec:
+          type: object
+          additionalProperties: true
+    RoutineStep:
+      type: object
+      description: Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        depends_on:
+          type: array
+          items:
+            type: string
+        condition_cel:
+          type: string
+        tool_or_prompt:
+          type: object
+          additionalProperties: true
+        timeout_sec:
+          type: integer
+          minimum: 1
+        retry_policy:
+          type: object
+          additionalProperties: true
+        on_failure:
+          type: string
+          enum:
+          - continue
+          - abort
+          - fallback
+        created_at:
+          type: string
+          format: date-time
+    RoutineStepRun:
+      type: object
+      description: Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned).
+      required:
+      - id
+      - fire_id
+      - routine_id
+      - step_id
+      - status
+      - attempt
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - waiting_approval
+          - done
+          - failed
+          - skipped
+        attempt:
+          type: integer
+          minimum: 1
+        output_blob_sha:
+          type: string
+        output_summary:
+          type: string
+        error_code:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    RoutineRunStepsPage:
+      type: object
+      description: Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055).
+      required:
+      - fire_id
+      - routine_id
+      - workflow_mode
+      - items
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+        status:
+          type: string
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for this DAG routine run, when produced.
+        briefing_template:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoutineStepRun'
+        next_cursor:
+          type: string
     Skill:
       type: object
       description: Projection of table `skills` (secret and tenant columns never returned).
@@ -1921,6 +2208,30 @@ components:
         inputs:
           type: object
           additionalProperties: true
+    TeachDraft:
+      type: object
+      description: Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6).
+      properties:
+        name:
+          type: string
+          description: Suggested or saved skill name (lowercase slug or printable label without path separators).
+        description:
+          type: string
+          description: Human-readable summary of what the taught skill accomplishes.
+        skill_md:
+          type: string
+          description: Generated seven-section `SKILL.md` instructions (never contains secrets).
+        replay_yaml:
+          type: string
+          description: Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors.
+        steps_count:
+          type: integer
+          minimum: 0
+          description: Number of recorded interaction steps compiled into the draft.
+        compiled_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the draft was compiled.
     TeachSession:
       type: object
       description: Projection of table `teach_recordings` (secret and tenant columns never returned).
@@ -1928,24 +2239,55 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the teach session (`teach_recordings.id`).
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the bot being taught.
         goal:
           type: string
+          description: Operator-provided goal statement describing the task being taught.
         status:
           type: string
+          description: Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`).
         events_ref:
           type: string
+          description: Content-addressed blob reference to the scrubbed recorded teach events, when stopped.
         skill_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the saved skill once `saveTeachDraft` completes.
         started_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording started.
         stopped_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording stopped or expired.
+        max_duration_seconds:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6).
+        target_mode:
+          type: string
+          description: Recording capture target (`bot_browser` or `extension`).
+        start_url:
+          type: string
+          description: Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted).
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target device ULID executing or receiving the teach session command, when resolved.
+        command_id:
+          type: string
+          description: Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`).
+        queued:
+          type: boolean
+          description: True when the cloud persisted the change and queued a bot-side command for delivery.
+        draft:
+          $ref: '#/components/schemas/TeachDraft'
     Computer:
       type: object
       description: Projection of table `computers` (secret and tenant columns never returned).
@@ -2036,10 +2378,61 @@ components:
         version:
           type: integer
           format: int64
+    McpGatewayError:
+      type: object
+      description: JSON-RPC 2.0 error object returned inside a Streamable HTTP MCP Gateway response.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: integer
+          description: JSON-RPC 2.0 error code (for example -32600, -32601, -32602, -32603, -32001, -32003).
+        message:
+          type: string
+          description: Sanitized, secret-scrubbed human-readable error message.
+        data:
+          description: Optional non-secret structured error detail (for example `{"code":"ssrf_blocked"}`).
+    McpGatewayRequest:
+      type: object
+      description: Streamable HTTP MCP JSON-RPC 2.0 request envelope accepted by `POST /api/v1/mcp/gateway`.
+      additionalProperties: true
+      default:
+        jsonrpc: '2.0'
+        id: 1
+        method: tools/list
+        params: {}
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Caller-chosen JSON-RPC correlation identifier (string or integer; omitted for notifications).
+        method:
+          type: string
+          description: MCP JSON-RPC method (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`).
+        params:
+          type: object
+          additionalProperties: true
+          description: Optional method-specific JSON-RPC parameters.
     McpGateway:
       type: object
-      description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'
+      description: Streamable HTTP MCP JSON-RPC 2.0 response envelope returned by `POST /api/v1/mcp/gateway`. Never exposes OAuth tokens, KMS-encrypted BYOK keys, or provider auth headers.
+      required:
+        - jsonrpc
       additionalProperties: true
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Matching JSON-RPC correlation identifier from the request.
+        result:
+          type: object
+          additionalProperties: true
+          description: Method result payload on success (multiplexed `<server>__<tool>` lists, tool call content blocks, resources, prompts, or capabilities).
+        error:
+          $ref: '#/components/schemas/McpGatewayError'
     PluginInstall:
       type: object
       description: Projection of table `plugins_installed` (secret and tenant columns never returned).
@@ -2082,34 +2475,154 @@ components:
     MemoryFile:
       type: object
       description: Projection of table `memory_files` (secret and tenant columns never returned).
+      required:
+        - bot_id
+        - path
+        - content
+        - rev
+        - updated_at
       properties:
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Bot ULID owning this memory file (or account ULID for account-wide shared memory).
         path:
           type: string
+          description: Canonical slash-separated relative Markdown memory path (`MEMORY.md`, `SOUL.md`, `memory/*.md`, or `shared/MEMORY.md`).
         content:
           type: string
+          description: Secret-scrubbed Markdown content of the memory file.
         rev:
           type: integer
           format: int64
+          description: Monotonic optimistic-concurrency revision counter (0 when the file does not yet exist or was removed by undo).
         updated_at:
           type: string
           format: date-time
-    Blob:
+          description: UTC RFC 3339 timestamp of the last recorded revision.
+    MemoryJournalEntry:
       type: object
-      description: Projection of table `blobs` (secret and tenant columns never returned).
+      description: Projection of table `memory_journal` (secret and tenant columns never returned).
+      required:
+        - id
+        - bot_id
+        - path
+        - actor
+        - created_at
       properties:
-        sha256:
+        id:
           type: string
-        size:
-          type: integer
-          format: int64
-        content_type:
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Monotonic ULID identifying this memory revision journal entry.
+        bot_id:
           type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Bot ULID owning this memory revision (or account ULID for shared memory).
+        path:
+          type: string
+          description: Canonical slash-separated relative Markdown memory path modified by this revision.
+        before:
+          type: string
+          description: Secret-scrubbed content before the change (omitted when the change created the file).
+        after:
+          type: string
+          description: Secret-scrubbed content after the change (omitted when an undo removed a newly created file).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional run ULID associated with this memory revision.
+        actor:
+          type: string
+          description: Canonical initiator label recorded for the revision (e.g. `person:<user_id>`, `bot:<bot_id>`, `undo:<journal_id>`).
         created_at:
           type: string
           format: date-time
+          description: UTC RFC 3339 timestamp when this revision was recorded.
+    StorageTier:
+      type: string
+      enum:
+        - cloud
+        - host
+        - local_cache
+      description: CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+    StorageCategory:
+      type: string
+      enum:
+        - artifacts
+        - recordings
+        - browser_cache
+        - skill_venvs
+        - offline_db
+        - logs_temp
+      description: CR-009 storage object category used for quota accounting and local cache LRU eviction.
+    Blob:
+      type: object
+      description: Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned).
+      required:
+        - sha256
+        - size
+        - content_type
+        - created_at
+        - exists
+      properties:
+        sha256:
+          type: string
+          description: Lowercase 64-character hex SHA-256 content digest.
+        size:
+          type: integer
+          format: int64
+          description: Exact blob size in bytes.
+        content_type:
+          type: string
+          description: MIME media type of the blob.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the blob was stored or upload session was initialized.
+        exists:
+          type: boolean
+          description: True when the blob already exists for the caller's tenant and no upload URL is issued.
+        upload_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP PUT URL issued when `exists` is false; omitted when `exists` is true or finalized.
+        upload_method:
+          type: string
+          description: HTTP method required for `upload_url` (`PUT` when issued).
+        upload_headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Signed HTTP headers that must accompany the upload PUT request.
+        upload_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `upload_url`.
+        download_url:
+          type: string
+          format: uri
+          description: Short-lived pre-signed HTTP GET URL for streaming directly from object storage.
+        download_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp of `download_url`.
+        storage_tier:
+          $ref: '#/components/schemas/StorageTier'
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        pinned:
+          type: boolean
+          description: CR-009 pin flag protecting local cache copies from LRU eviction.
+        cloud_synced:
+          type: boolean
+          description: CR-009 flag set to `true` once the blob is verified and finalized in cloud object storage.
+        last_accessed_at:
+          type: string
+          format: date-time
+          description: CR-009 UTC timestamp when the blob was last uploaded or read.
+        device_id:
+          type: string
+          description: Optional companion device ULID owning the `storage_object_tiers` row.
     InferenceModel:
       type: object
       description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
@@ -2715,12 +3228,325 @@ components:
     Plan:
       type: object
       description: Projection of table `plans` (secret and tenant columns never returned).
+      required:
+      - id
+      - name
+      - entitlements
       properties:
         id:
           type: string
         name:
           type: string
-        entitlements: {}
+        entitlements:
+          type: object
+          additionalProperties: true
+    PutPlanRequest:
+      type: object
+      description: Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`).
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        entitlements:
+          type: object
+          additionalProperties: true
+    ClientPlatform:
+      type: string
+      description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+      enum:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - web
+      - hugod
+    ClientVersionPolicy:
+      type: object
+      description: Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`.
+      required:
+      - platform
+      - min_supported_version
+      - recommended_version
+      - force_update
+      - update_url
+      - updated_at
+      properties:
+        platform:
+          $ref: '#/components/schemas/ClientPlatform'
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutClientVersionPolicyRequest:
+      type: object
+      description: Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`).
+      properties:
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+    KnownDirectoryEntry:
+      type: object
+      description: Curated entry in the global signed Known Connectors Directory (`known_connector_directory`).
+      required:
+      - id
+      - domain_pattern
+      - vendor_name
+      - connector_kind
+      - endpoint_url
+      - transport
+      - auth_method
+      - trust_tier
+      - capabilities
+      - signature
+      - updated_at
+      properties:
+        id:
+          type: string
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+          enum:
+          - mcp
+          - openapi
+          - a2a
+          - top20
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_method:
+          type: string
+          enum:
+          - oauth21
+          - api_key
+          - oidc
+          - none
+        trust_tier:
+          type: string
+          enum:
+          - verified_first_party
+          - verified_vendor
+          - community
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutKnownDirectoryEntryRequest:
+      type: object
+      description: Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`).
+      properties:
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+        auth_method:
+          type: string
+        trust_tier:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+    PriceListEntry:
+      type: object
+      description: Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`).
+      required:
+      - model
+      - sku_kind
+      - provider
+      - upstream_model
+      - unit_kind
+      - unit_price_micros
+      - input_per_mtok_micros
+      - output_per_mtok_micros
+      - cache_read_per_mtok_micros
+      - cache_write_per_mtok_micros
+      - reasoning_per_mtok_micros
+      - embedding_per_mtok_micros
+      - audio_in_per_min_micros
+      - audio_out_per_min_micros
+      - image_per_unit_micros
+      - markup_bps
+      - rate_card_version
+      - effective_from
+      - enabled
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          - computer
+          - browser
+          - mcp
+          - routine
+          - storage
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+          enum:
+          - token
+          - second
+          - minute
+          - execution
+          - gb_month
+          - gb_egress
+          - image
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
+        previous_rate_card_version:
+          type: string
+        previous_effective_to:
+          type: string
+          format: date-time
+        archived_model_key:
+          type: string
+    PutPriceListEntryRequest:
+      type: object
+      description: Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`).
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
     Tunnel:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'

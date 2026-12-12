@@ -198,14 +198,14 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	}
 
 	// Still-planned operations continue returning 501 problem+json with x-ticket.
-	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/admin/plans?limit=10", nil)
+	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/registry/plugins?limit=10", nil)
 	if err != nil {
-		t.Fatalf("NewRequest GET /api/v1/admin/plans?limit=10: %v", err)
+		t.Fatalf("NewRequest GET /api/v1/registry/plugins?limit=10: %v", err)
 	}
 	plannedReq.Header.Set("Authorization", "Bearer "+token)
 	plannedResp, err := client.Do(plannedReq)
 	if err != nil {
-		t.Fatalf("GET /api/v1/admin/plans?limit=10 over Unix socket: %v", err)
+		t.Fatalf("GET /api/v1/registry/plugins?limit=10 over Unix socket: %v", err)
 	}
 	plannedBody, _ := io.ReadAll(plannedResp.Body)
 	_ = plannedResp.Body.Close()
@@ -222,11 +222,11 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	if problem["code"] != gen.CodeNotImplemented {
 		t.Fatalf("problem.code = %v, want %q", problem["code"], gen.CodeNotImplemented)
 	}
-	if problem["x-ticket"] != "API-PLATFORM" {
-		t.Fatalf("problem.x-ticket = %v, want API-PLATFORM (body=%s)", problem["x-ticket"], string(plannedBody))
+	if problem["x-ticket"] != "PLG-REGISTRY-API" {
+		t.Fatalf("problem.x-ticket = %v, want PLG-REGISTRY-API (body=%s)", problem["x-ticket"], string(plannedBody))
 	}
-	if xt := plannedResp.Header.Get("X-Ticket"); xt != "API-PLATFORM" {
-		t.Fatalf("X-Ticket header = %q, want API-PLATFORM", xt)
+	if xt := plannedResp.Header.Get("X-Ticket"); xt != "PLG-REGISTRY-API" {
+		t.Fatalf("X-Ticket header = %q, want PLG-REGISTRY-API", xt)
 	}
 }
 

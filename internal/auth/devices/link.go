@@ -723,7 +723,7 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 		interval := int(s.pollInterval / time.Second)
 		exp := link.ExpiresAt
 		return gen.DeviceLinkPollResponse{
-			Status:          gen.Pending,
+			Status:          gen.DeviceLinkPollResponseStatusPending,
 			IntervalSeconds: &interval,
 			ExpiresAt:       &exp,
 		}, nil
@@ -819,7 +819,7 @@ func (s *Service) PollDeviceLink(ctx context.Context, req gen.PollDeviceLinkJSON
 	genDev := DeviceToGen(created)
 	tokenType := "Bearer"
 	resp := gen.DeviceLinkPollResponse{
-		Status:     gen.Linked,
+		Status:     gen.DeviceLinkPollResponseStatusLinked,
 		DeviceId:   &created.ID,
 		AccountId:  &acctID,
 		Credential: &credential,
