@@ -28,6 +28,9 @@ const (
 	EventTypeAuditAppended            EventType = "audit.appended"
 	EventTypeBotActivate              EventType = "bot.activate"
 	EventTypeBotPresence              EventType = "bot.presence"
+	EventTypeBrowserBackendFailover   EventType = "browser.backend.failover"
+	EventTypeBrowserBackendHealth     EventType = "browser.backend.health"
+	EventTypeBrowserRouteSelected     EventType = "browser.route.selected"
 	EventTypeComputerBrowserRestarted EventType = "computer.browser_restarted"
 	EventTypeComputerState            EventType = "computer.state"
 	EventTypeConfigChanged            EventType = "config.changed"
@@ -168,6 +171,54 @@ type BotPresenceEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for BotPresenceEvent.
 func (BotPresenceEvent) Type() string { return "bot.presence" }
+
+// BrowserBackendFailoverEvent represents the "browser.backend.failover" event. Emitted by bot or router when ordered backend_order[] fails over or parks on an offline local_only host.
+type BrowserBackendFailoverEvent struct {
+	BotID         string `json:"bot_id"`
+	FromBackend   string `json:"from_backend"`
+	ToBackend     string `json:"to_backend"`
+	Reason        string `json:"reason"`
+	Attempt       *int32 `json:"attempt,omitempty"`
+	OfflineAction string `json:"offline_action,omitempty"`
+	RuleID        string `json:"rule_id,omitempty"`
+	SiteOrigin    string `json:"site_origin,omitempty"`
+	Tier          string `json:"tier,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserBackendFailoverEvent.
+func (BrowserBackendFailoverEvent) Type() string { return "browser.backend.failover" }
+
+// BrowserBackendHealthEvent represents the "browser.backend.health" event. Emitted by cloud or bot when a browser backend health probe transitions state.
+type BrowserBackendHealthEvent struct {
+	BackendID      string `json:"backend_id"`
+	BackendKind    string `json:"backend_kind"`
+	Health         string `json:"health"`
+	LatencyMs      *int64 `json:"latency_ms,omitempty"`
+	Message        string `json:"message,omitempty"`
+	PreviousHealth string `json:"previous_health,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserBackendHealthEvent.
+func (BrowserBackendHealthEvent) Type() string { return "browser.backend.health" }
+
+// BrowserRouteSelectedEvent represents the "browser.route.selected" event. Emitted by bot or router when BrowserRouter binds a browser task to a concrete backend.
+type BrowserRouteSelectedEvent struct {
+	BotID         string `json:"bot_id"`
+	BackendKind   string `json:"backend_kind"`
+	Tier          string `json:"tier"`
+	RoutingMode   string `json:"routing_mode"`
+	SiteOrigin    string `json:"site_origin"`
+	BackendID     string `json:"backend_id,omitempty"`
+	Locked        *bool  `json:"locked,omitempty"`
+	MatchedScope  string `json:"matched_scope,omitempty"`
+	OfflineAction string `json:"offline_action,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	RuleID        string `json:"rule_id,omitempty"`
+	RunsOn        string `json:"runs_on,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BrowserRouteSelectedEvent.
+func (BrowserRouteSelectedEvent) Type() string { return "browser.route.selected" }
 
 // ComputerBrowserRestartedEvent represents the "computer.browser_restarted" event. Emitted by computer lifecycle when the companion browser restarts.
 type ComputerBrowserRestartedEvent struct {
@@ -603,6 +654,9 @@ var eventTypeOrder = []string{
 	"audit.appended",
 	"bot.activate",
 	"bot.presence",
+	"browser.backend.failover",
+	"browser.backend.health",
+	"browser.route.selected",
 	"computer.browser_restarted",
 	"computer.state",
 	"config.changed",
@@ -646,6 +700,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"audit.appended":             func() HugoEvent { return &AuditAppendedEvent{} },
 	"bot.activate":               func() HugoEvent { return &BotActivateEvent{} },
 	"bot.presence":               func() HugoEvent { return &BotPresenceEvent{} },
+	"browser.backend.failover":   func() HugoEvent { return &BrowserBackendFailoverEvent{} },
+	"browser.backend.health":     func() HugoEvent { return &BrowserBackendHealthEvent{} },
+	"browser.route.selected":     func() HugoEvent { return &BrowserRouteSelectedEvent{} },
 	"computer.browser_restarted": func() HugoEvent { return &ComputerBrowserRestartedEvent{} },
 	"computer.state":             func() HugoEvent { return &ComputerStateEvent{} },
 	"config.changed":             func() HugoEvent { return &ConfigChangedEvent{} },

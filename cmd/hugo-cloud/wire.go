@@ -6,6 +6,7 @@ import (
 
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/mfa"
@@ -55,6 +56,7 @@ func init() {
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
 	register(vault.WireCloud)
+	register(browserrouter.WireCloud)
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
 	register(mfa.WireCloud)

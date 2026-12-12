@@ -18,6 +18,7 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `mcp.server.health` / `mcp.reconnect.needed` | bot or gateway | health change | server id, state | clients |
 | `plugin.installed` / `plugin.revoked` | bot / cloud | install lifecycle | name, version, digest | clients |
 | `computer.state` / `computer.browser_restarted` | lifecycle | state change | computer id, state | clients, billing |
+| `browser.route.selected` / `browser.backend.failover` / `browser.backend.health` | bot or cloud | route decision, ordered failover, or backend health transition | bot id / backend id, backend kind, tier, site origin, health | clients, audit |
 | `signin.requested` / `signin.finished` | bot | handoff | request id, site | clients, push |
 | `bot.presence` / `device.revoked` / `session.revoked` | cloud | presence and revocation | ids | clients, hub |
 | `lease.granted` / `bot.activate` | cloud | failover | bot, device, fence | devices |
@@ -29,11 +30,11 @@ Outbox rule: an event is written in the same transaction as the state change it 
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 40 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 43 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 40 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 43 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -57,11 +58,8 @@ The following event types will be added to `api/asyncapi/events.v1.yaml` and the
 
 ## Planned browser backend events (`CR-007`, `D-045`..`D-048`)
 
-These event types will be added to `api/asyncapi/events.v1.yaml` and promoted into the generated catalog table above when their owning Wave 12–13 tickets (`CAP-BRW-ROUTER`, `CAP-BRW-API`, `BRW-SIGNIN`) run `make gen` (documented as a bullet list until then to preserve strict generated-table parity with `api/gen/events_test.go`):
+`browser.route.selected`, `browser.backend.failover`, and `browser.backend.health` were promoted into `api/asyncapi/events.v1.yaml` and the canonical table above by `CAP-BRW-ROUTER`. The remaining additive fields below will be added when `BRW-SIGNIN` runs `make gen`:
 
-- `browser.route.selected` (publisher: bot/router; min data: `bot_id`, `backend_kind`, `tier`, `routing_mode`, `rule_id`, `site_origin`) — emitted when `ports.BrowserRouter` binds a run to a concrete `BrowserBackend` (zero secrets or raw URLs with query tokens).
-- `browser.backend.failover` (publisher: bot/router; min data: `bot_id`, `from_backend`, `to_backend`, `reason`) — emitted when an ordered `backend_order[]` fails over (e.g., `browserbase-mcp` → `kernel-mcp` on 429/unavailable) or queues because a `local_only` host is offline.
-- `browser.backend.health` (publisher: cloud/bot; min data: `backend_id`, `backend_kind`, `health`) — emitted when a backend health probe transitions state.
 - `signin.requested` (additive fields in `BRW-SIGNIN`: `handoff_mode`, `backend_kind`, `live_view_available`) — extends the existing sign-in handoff event so `S07 Live computer` knows whether to open `box_screencast`, `provider_live_view`, or `local_host_window` (never putting the signed `live_view_url` token in the broadcast event payload; clients fetch it over authenticated `takeOverSignIn`).
 
 ## Planned product-capability events (`CR-009`, `D-051..D-058`)

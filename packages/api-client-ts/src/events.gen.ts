@@ -6,6 +6,9 @@ export const EVENT_TYPES = [
   'audit.appended',
   'bot.activate',
   'bot.presence',
+  'browser.backend.failover',
+  'browser.backend.health',
+  'browser.route.selected',
   'computer.browser_restarted',
   'computer.state',
   'config.changed',
@@ -156,6 +159,57 @@ export interface BotPresenceData {
 export interface BotPresenceEvent extends EventEnvelopeBase {
   readonly type: 'bot.presence';
   data: BotPresenceData;
+}
+
+export interface BrowserBackendFailoverData {
+  bot_id: string;
+  from_backend: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  to_backend: string;
+  reason: string;
+  attempt?: number;
+  offline_action?: 'queue_and_notify' | 'fail_host_offline' | 'fallback_cloud_stealth';
+  rule_id?: string;
+  site_origin?: string;
+  tier?: 'tier1_stateless' | 'tier2_local_portal' | 'tier3_cloud_stealth';
+}
+
+export interface BrowserBackendFailoverEvent extends EventEnvelopeBase {
+  readonly type: 'browser.backend.failover';
+  data: BrowserBackendFailoverData;
+}
+
+export interface BrowserBackendHealthData {
+  backend_id: string;
+  backend_kind: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+  latency_ms?: number;
+  message?: string;
+  previous_health?: 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+}
+
+export interface BrowserBackendHealthEvent extends EventEnvelopeBase {
+  readonly type: 'browser.backend.health';
+  data: BrowserBackendHealthData;
+}
+
+export interface BrowserRouteSelectedData {
+  bot_id: string;
+  backend_kind: 'box-chromedp' | 'playwright-mcp' | 'playwright-persistent-mcp' | 'chrome-devtools-mcp' | 'browserbase-mcp' | 'kernel-mcp' | 'custom-mcp-browser';
+  tier: 'tier1_stateless' | 'tier2_local_portal' | 'tier3_cloud_stealth';
+  routing_mode: 'auto' | 'local_only' | 'cloud_stateless' | 'cloud_stealth';
+  site_origin: string;
+  backend_id?: string;
+  locked?: boolean;
+  matched_scope?: 'org_locked_rule' | 'bot_rule' | 'org_rule' | 'bot_policy' | 'org_policy' | 'default';
+  offline_action?: 'queue_and_notify' | 'fail_host_offline' | 'fallback_cloud_stealth';
+  reason?: string;
+  rule_id?: string;
+  runs_on?: 'host' | 'computer' | 'cloud' | 'gateway';
+}
+
+export interface BrowserRouteSelectedEvent extends EventEnvelopeBase {
+  readonly type: 'browser.route.selected';
+  data: BrowserRouteSelectedData;
 }
 
 export interface ComputerBrowserRestartedData {
@@ -627,6 +681,9 @@ export type HugoEvent =
   | AuditAppendedEvent
   | BotActivateEvent
   | BotPresenceEvent
+  | BrowserBackendFailoverEvent
+  | BrowserBackendHealthEvent
+  | BrowserRouteSelectedEvent
   | ComputerBrowserRestartedEvent
   | ComputerStateEvent
   | ConfigChangedEvent
@@ -669,6 +726,9 @@ export interface EventDataByType {
   'audit.appended': AuditAppendedData;
   'bot.activate': BotActivateData;
   'bot.presence': BotPresenceData;
+  'browser.backend.failover': BrowserBackendFailoverData;
+  'browser.backend.health': BrowserBackendHealthData;
+  'browser.route.selected': BrowserRouteSelectedData;
   'computer.browser_restarted': ComputerBrowserRestartedData;
   'computer.state': ComputerStateData;
   'config.changed': ConfigChangedData;
@@ -726,6 +786,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['bot.activate'](event);
     case 'bot.presence':
       return handlers['bot.presence'](event);
+    case 'browser.backend.failover':
+      return handlers['browser.backend.failover'](event);
+    case 'browser.backend.health':
+      return handlers['browser.backend.health'](event);
+    case 'browser.route.selected':
+      return handlers['browser.route.selected'](event);
     case 'computer.browser_restarted':
       return handlers['computer.browser_restarted'](event);
     case 'computer.state':
