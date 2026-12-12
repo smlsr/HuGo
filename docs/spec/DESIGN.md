@@ -2003,6 +2003,8 @@ A masked secret-entry card (`request_secret`) keeps values out of the transcript
 
 Text from pages, emails, files, MCP results and other bots is wrapped and labelled as untrusted in the context. It can never answer an approval, change mode, add a rule or install a plugin. A run that has read untrusted text is marked tainted, which triggers step 4 above. The approval model is given the person's original request and the proposed action, not the untrusted text, so injected instructions cannot argue their own case.
 
+Implementation (`POL-TAINT`): `internal/policy/taint` (`taint.go`, `taint_test.go`) provides sticky per-run taint tracking (`Tracker`, implementing `engine.TaintChecker`), catalogs untrusted built-in tools, all 7 `ports.BrowserBackend` outputs, and MCP `server__tool` results (while keeping person-only messages untainted), and provides `Guard` (`ports.Policy` middleware) enforcing taint escalations (`memory_write`, `skill_run_script`, `knowledge_write`, `knowledge_propose`) and audited taint hard blocks on approval answers, approval-mode changes, policy-rule mutations, plugin/connector installs, browser routing/backend/allowlist edits, model profile/policy/selection escalations, and MFA/integration domain policy mutations.
+
 ### Audit
 
 `audit_events` records actor, bot, run, tool, kind, target, rule that decided, outcome, and a hash of the previous row. Clients can filter and export CSV. Organization admins get policy management, model and MCP allowlists, and admin-approved skill learning, matching what OpenBot puts in its Business tier (`api/openapi/audit-events.yaml`, `admin-settings.yaml`).
