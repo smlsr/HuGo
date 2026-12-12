@@ -932,11 +932,15 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	defer r.mu.RUnlock()
 
 	scopes := policyScopes(req.AccountID)
-	effectiveModes := make(map[string]DomainPolicyMode, len(domains))
+	type resolvedDomainMode struct {
+		mode         DomainPolicyMode
+		policyDomain string
+	}
+	effectiveModes := make(map[string]resolvedDomainMode, len(domains))
 	digitalOnlyDomain := ""
 	for _, domain := range domains {
-		if mode, ok := r.effectiveDomainModeLocked(req.AccountID, domain); ok {
-			effectiveModes[domain] = mode
+		if mode, polDomain, ok := r.effectiveDomainModeLocked(req.AccountID, domain); ok {
+			effectiveModes[domain] = resolvedDomainMode{mode: mode, policyDomain: polDomain}
 			if mode == DomainModeDigitalOnly && digitalOnlyDomain == "" {
 				digitalOnlyDomain = domain
 			}
@@ -993,21 +997,38 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 				}
 			}
 		}
+	}
 
+	// Evaluate effective domain mode first (using the same account-then-global,
+	// most-specific-non-empty-mode walk as effectiveDomainModeLocked) so an
+	// empty-mode child policy cannot mask a parent force_browser mode and mode
+	// resolution stays consistent across every check.
+	for _, domain := range domains {
+		if eff, ok := effectiveModes[domain]; ok && eff.mode == DomainModeForceBrowser {
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "force_browser",
+				Domain:        domain,
+				FallbackRoute: FallbackRouteBrowserMCP,
+				Message:       fmt.Sprintf("domain %q enforces force_browser policy; use Browser MCP fallback", eff.policyDomain),
+			}, nil
+		}
+	}
+
+	for _, scopeAcct := range scopes {
+		byDomain := r.policies[scopeAcct]
+		if len(byDomain) == 0 {
+			continue
+		}
 		for _, domain := range domains {
-			if pol, matched := matchDomainPolicy(r.policies[scopeAcct], domain); matched {
-				if pol.Mode == DomainModeForceBrowser {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "force_browser",
-						Domain:        domain,
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("domain %q enforces force_browser policy; use Browser MCP fallback", pol.Domain),
-					}, nil
+			for _, cand := range domainCandidateSuffixes(domain) {
+				pol, matched := byDomain[cand]
+				if !matched {
+					continue
 				}
 				for _, deniedID := range pol.DeniedConnectors {
 					if deniedID == "*" || (connectorID != "" && deniedID == connectorID) || (serverName != "" && deniedID == serverName) {
-						effMode := effectiveModes[domain]
+						effMode := effectiveModes[domain].mode
 						if effMode == "" {
 							effMode = pol.Mode
 						}
@@ -1024,13 +1045,24 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	return RouteCheckDecision{Allowed: true}, nil
 }
 
-func (r *DomainPolicyRouter) effectiveDomainModeLocked(accountID, domain string) (DomainPolicyMode, bool) {
+// effectiveDomainModeLocked resolves the effective non-empty DomainPolicyMode
+// for domain by walking from most-specific to parent multi-label domains within
+// the account scope first, and only falling back to the global ("") scope if no
+// matching policy in the account scope specifies a non-empty Mode.
+func (r *DomainPolicyRouter) effectiveDomainModeLocked(accountID, domain string) (DomainPolicyMode, string, bool) {
+	candidates := domainCandidateSuffixes(domain)
 	for _, scopeAcct := range policyScopes(accountID) {
-		if pol, matched := matchDomainPolicy(r.policies[scopeAcct], domain); matched && pol.Mode != "" {
-			return pol.Mode, true
+		byDomain := r.policies[scopeAcct]
+		if len(byDomain) == 0 {
+			continue
+		}
+		for _, cand := range candidates {
+			if pol, ok := byDomain[cand]; ok && pol.Mode != "" {
+				return pol.Mode, pol.Domain, true
+			}
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 func policyScopes(accountID string) []string {
@@ -1082,22 +1114,19 @@ func firstSliceValue(vals []string) string {
 	return vals[0]
 }
 
-func matchDomainPolicy(byDomain map[string]DomainPolicy, target string) (DomainPolicy, bool) {
-	if len(byDomain) == 0 || target == "" {
-		return DomainPolicy{}, false
+func domainCandidateSuffixes(target string) []string {
+	if target == "" {
+		return nil
 	}
-	if pol, ok := byDomain[target]; ok {
-		return pol, true
-	}
-	// Match parent domain suffixes (e.g. "api.github.com" matches "github.com").
 	parts := strings.Split(target, ".")
-	for i := 1; i < len(parts)-1; i++ {
-		parent := strings.Join(parts[i:], ".")
-		if pol, ok := byDomain[parent]; ok {
-			return pol, true
-		}
+	if len(parts) < 2 {
+		return []string{target}
 	}
-	return DomainPolicy{}, false
+	out := make([]string, 0, len(parts)-1)
+	for i := 0; i <= len(parts)-2; i++ {
+		out = append(out, strings.Join(parts[i:], "."))
+	}
+	return out
 }
 
 func headerNameForSecret(secretName string) string {
