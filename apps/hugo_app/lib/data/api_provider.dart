@@ -527,10 +527,13 @@ class HugoAuthInterceptor extends Interceptor {
 
     try {
       final resp = await _refreshAuthApi.refreshSession(
-        requestBody: <String, Object?>{'refresh_token': refreshToken},
+        refreshSessionRequest: RefreshSessionRequest(
+          refreshToken: refreshToken,
+        ),
       );
+      final session = resp.data;
       final parsed = parseRefreshedTokens(
-        resp.data,
+        session == null ? null : Map<String, Object?>.from(session.toJson()),
         previous: current,
         now: _clock(),
       );
