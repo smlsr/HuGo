@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/seed"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 )
 
 // App aliases internal/cloud/app.App so wire.go registrations use the
@@ -42,4 +43,5 @@ func init() {
 		return seed.RunCLI(ctx, args, stdout, stderr, seedCommandDeps(ctx, lookupEnv))
 	})
 	register(fleet.WireApp)
+	register(mcpskills.WireCloud)
 }
