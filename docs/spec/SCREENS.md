@@ -591,3 +591,22 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 - **S02 Chat (`D-054`):** `chat-mode-research-toggle` (switches prompt execution to `mode: "research"`).
 - **S07 Routines (`D-055`):** `routine-dag-mode-toggle`, `routine-dag-add-step-btn`, `routine-dag-step-node-<key>`, `routine-dag-run-timeline`.
 - **S08 Browser / S32 Vault / Attention Drawer (`D-056`):** `mfa-quick-entry-input`, `mfa-quick-entry-submit`, `mfa-takeover-browser-btn`, `mfa-policy-local-profile-toggle`, `mfa-policy-totp-select`, `mfa-policy-otp-optin-toggle`.
+
+## Extension Popup (`apps/extension`, `EXT-SHELL`)
+
+- Entrypoint: `popup.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-SHELL`
+- Job: Connect to local `hugod` via native messaging (`ai.hugo.native_host`) or fall back to paired HuGo Cloud via `/link` one-time code, and list the account's bots.
+- Binds to: `listBots`, `startDeviceLink`, `pollDeviceLink`, `healthz`
+- States: loading (`ext-state-loading`), empty (`ext-state-empty`), error (`ext-state-error`), ready (`ext-state-ready`), offline (`ext-state-offline`), unpaired (`ext-pairing-flow`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `roster-row` | selects the bot and shows active transport status (`ext-selected-bot`) |
+| `ext-refresh` | re-probes native messaging / cloud fallback and reloads bots |
+| `ext-pair-start` | requests origin host permission for `ext-cloud-url`, starts one-time code pairing via `startDeviceLink`, persists session in `chrome.storage.session`, and displays `ext-pair-code` |
+| `ext-pair-open-link` | opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab (session survives popup close) |
+| `ext-pair-poll` | signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential, wipes session key material, and lists bots |
+| `ext-pair-cancel` | cancels the active pending pairing session and wipes session key material |
+| `ext-grant-permission` | requests revoked host permission for the paired cloud origin and reloads bots |
+| `ext-unpair` | clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud states) and returns to `ext-pairing-flow` with zero bot rows |
+| `ui-version` | opens `/health` |
