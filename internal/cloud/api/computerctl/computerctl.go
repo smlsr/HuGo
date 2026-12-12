@@ -8,17 +8,23 @@ package computerctl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/coder/websocket"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -30,8 +36,10 @@ import (
 	"github.com/hugo-ai/hugo/internal/computer/lifecycle"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -45,7 +53,9 @@ const (
 	codeLeaseHeld           = "lease_held"
 	codeComputerNotRunning  = "bot_offline"
 	auditWriteTimeout       = 5 * time.Second
+	wsWriteTimeout          = 10 * time.Second
 	maxWSMessageBytes       = 256 << 10
+	maxTerminalLineBufBytes = 64 << 10
 	defaultTerminalCols     = 80
 	defaultTerminalRows     = 24
 	maxTerminalDim          = 1000
@@ -55,13 +65,23 @@ const (
 	maxScreenQuality        = 100
 	defaultLeaseRenewWindow = lifecycle.DefaultLeaseRenewInterval
 	defaultLeaseTTL         = lifecycle.DefaultLeaseTTL
+	defaultTunnelFramePoll  = 50 * time.Millisecond
 	maxAuditTargetLen       = 160
 )
 
 var (
-	// ErrHumanSessionRequired indicates that screen control or takeover was
-	// attempted by a non-human, bot, API-key, device, service, or untrusted caller.
-	ErrHumanSessionRequired = errors.New("human interactive session required for screen control")
+	// ErrHumanSessionRequired indicates that screen control, takeover, or
+	// interactive terminal access was attempted by a non-human, bot, API-key,
+	// device, service, or untrusted caller.
+	ErrHumanSessionRequired = errors.New("human interactive session required for computer control")
+
+	// ErrAuditUnavailable indicates the hash-chained audit writer is unavailable
+	// and side effects must fail closed.
+	ErrAuditUnavailable = errors.New("audit log unavailable")
+
+	// ErrPolicyDenied indicates F2 Policy.Decide refused or required approval for
+	// a mutating computer control action.
+	ErrPolicyDenied = errors.New("action denied by policy")
 
 	// ErrCompanionOffline indicates the target companion computer is not running
 	// or has no reachable tunnel connection.
@@ -77,9 +97,24 @@ var (
 	ErrInvalidSignal = fmt.Errorf("%w: signal must be one of TERM, KILL, INT, HUP", ports.ErrInvalidInput)
 )
 
+var (
+	wholeDoubleQuotedAuthHeaderPattern   = regexp.MustCompile(`(?i)("(?:authorization\s*[:=]\s*(?:bearer|basic|token)\s+))(?:\\.|[^"\\])*"`)
+	wholeSingleQuotedAuthHeaderPattern   = regexp.MustCompile(`(?i)('(?:authorization\s*[:=]\s*(?:bearer|basic|token)\s+))(?:\\.|[^'\\])*'`)
+	wholeDoubleQuotedSecretHeaderPattern = regexp.MustCompile(`(?i)("[a-z0-9_-]*(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey)\s*[:=]\s*)(?:\\.|[^"\\])*"`)
+	wholeSingleQuotedSecretHeaderPattern = regexp.MustCompile(`(?i)('[a-z0-9_-]*(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey)\s*[:=]\s*)(?:\\.|[^'\\])*'`)
+	quotedAuthHeaderPattern              = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"']+)`)
+	quotedSecretFlagPattern              = regexp.MustCompile(`(?i)((?:^|[\s"'(\[])(?:--?)?(?:[a-z0-9_-]*[_-])?(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey|authorization|bearer)(?:\s*[:=]\s*|\s+))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"']+)`)
+	extraSecretTokenPattern              = regexp.MustCompile(`\b(?:sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{8,}|hugo_[A-Za-z0-9_-]{4,}|gh[pousr]_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)\b`)
+)
+
 // ComputerStore reads tenant-scoped companion computer records from DB-COMPUTERS.
 type ComputerStore interface {
 	Get(ctx context.Context, id string) (computers.Computer, error)
+}
+
+// BotStore reads tenant-scoped bot records from DB-BOTS for bot_id ownership validation.
+type BotStore interface {
+	Get(ctx context.Context, id string) (bots.Bot, error)
 }
 
 // BoxResolver resolves a running companion computer's ports.Box client directly
@@ -99,7 +134,7 @@ func (f BoxResolverFunc) ResolveBox(ctx context.Context, comp computers.Computer
 
 // TerminalOpenRequest describes parameters for opening an interactive PTY on a
 // companion computer. Actor is always derived server-side from the authenticated
-// principal.
+// human principal.
 type TerminalOpenRequest struct {
 	Computer computers.Computer
 	BotID    string
@@ -165,9 +200,10 @@ func NewAuditChainWriter(chain *approvals.AuditChain) *AuditChainWriter {
 }
 
 // AppendAudit appends ev to the account's hash-chained audit log.
+// Fails closed with ErrAuditUnavailable when the chain is nil.
 func (w *AuditChainWriter) AppendAudit(ctx context.Context, ev AuditEvent) (string, error) {
 	if w == nil || w.chain == nil {
-		return "", nil
+		return "", ErrAuditUnavailable
 	}
 	if strings.TrimSpace(ev.AccountID) == "" {
 		return "", ports.ErrMissingAccount
@@ -207,38 +243,46 @@ func (w *AuditChainWriter) AppendAudit(ctx context.Context, ev AuditEvent) (stri
 
 // Config configures the computerctl API Handler.
 type Config struct {
-	Computers       ComputerStore
-	Boxes           BoxResolver
-	Terminals       TerminalProvider
-	Processes       ProcessProvider
-	Forwarder       ports.Forwarder
-	Leases          *lifecycle.LeaseManager
-	Enforcer        app.Enforcer
-	RefusalEnforcer *enforcer.Enforcer
-	AuthzAuditor    enforcer.AuditRecorder
-	Audit           AuditWriter
-	Idempotency     ports.Repo[httpx.IdempotencyRecord]
-	Bus             ports.Bus
-	Clock           ports.Clock
-	Logger          *slog.Logger
+	Computers          ComputerStore
+	Bots               BotStore
+	Boxes              BoxResolver
+	Terminals          TerminalProvider
+	Processes          ProcessProvider
+	Forwarder          ports.Forwarder
+	Leases             *lifecycle.LeaseManager
+	LeaseRenewInterval time.Duration
+	Policy             ports.Policy
+	Enforcer           app.Enforcer
+	RefusalEnforcer    *enforcer.Enforcer
+	AuthzAuditor       enforcer.AuditRecorder
+	Audit              AuditWriter
+	Idempotency        ports.Repo[httpx.IdempotencyRecord]
+	AllowedOrigins     []string
+	Bus                ports.Bus
+	Clock              ports.Clock
+	Logger             *slog.Logger
 }
 
 // Handler implements the 8 OpenAPI computerctl operations.
 type Handler struct {
-	computers       ComputerStore
-	boxes           BoxResolver
-	terminals       TerminalProvider
-	processes       ProcessProvider
-	leases          *lifecycle.LeaseManager
-	enforcer        app.Enforcer
-	refusalEnforcer *enforcer.Enforcer
-	authzAuditor    enforcer.AuditRecorder
-	audit           AuditWriter
-	idempotency     ports.Repo[httpx.IdempotencyRecord]
-	bus             ports.Bus
-	clock           ports.Clock
-	logger          *slog.Logger
-	tracer          trace.Tracer
+	computers          ComputerStore
+	bots               BotStore
+	boxes              BoxResolver
+	terminals          TerminalProvider
+	processes          ProcessProvider
+	leases             *lifecycle.LeaseManager
+	leaseRenewInterval time.Duration
+	policy             ports.Policy
+	enforcer           app.Enforcer
+	refusalEnforcer    *enforcer.Enforcer
+	authzAuditor       enforcer.AuditRecorder
+	audit              AuditWriter
+	idemMW             *httpx.IdempotencyMiddleware
+	allowedOrigins     []string
+	bus                ports.Bus
+	clock              ports.Clock
+	logger             *slog.Logger
+	tracer             trace.Tracer
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -259,33 +303,48 @@ func NewHandler(cfg Config) *Handler {
 			Logger:     logger,
 		})
 	}
+	renewInterval := cfg.LeaseRenewInterval
+	if renewInterval <= 0 {
+		renewInterval = defaultLeaseRenewWindow
+	}
 	boxes := cfg.Boxes
 	if boxes == nil && cfg.Forwarder != nil {
 		boxes = NewForwarderBoxResolver(cfg.Forwarder)
 	}
 	terminals := cfg.Terminals
 	if terminals == nil && boxes != nil {
-		terminals = newBoxExecTerminalProvider(boxes, clk)
+		terminals = newBoxExecTerminalProvider(boxes, cfg.Policy, clk)
 	}
 	processes := cfg.Processes
 	if processes == nil && boxes != nil {
 		processes = newBoxProcessProvider(boxes)
 	}
+	var idemMW *httpx.IdempotencyMiddleware
+	if cfg.Idempotency != nil {
+		idemMW = httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+			Repo:  cfg.Idempotency,
+			Clock: clk,
+		})
+	}
 	return &Handler{
-		computers:       cfg.Computers,
-		boxes:           boxes,
-		terminals:       terminals,
-		processes:       processes,
-		leases:          leases,
-		enforcer:        cfg.Enforcer,
-		refusalEnforcer: cfg.RefusalEnforcer,
-		authzAuditor:    cfg.AuthzAuditor,
-		audit:           cfg.Audit,
-		idempotency:     cfg.Idempotency,
-		bus:             cfg.Bus,
-		clock:           clk,
-		logger:          logger,
-		tracer:          otel.Tracer(tracerName),
+		computers:          cfg.Computers,
+		bots:               cfg.Bots,
+		boxes:              boxes,
+		terminals:          terminals,
+		processes:          processes,
+		leases:             leases,
+		leaseRenewInterval: renewInterval,
+		policy:             cfg.Policy,
+		enforcer:           cfg.Enforcer,
+		refusalEnforcer:    cfg.RefusalEnforcer,
+		authzAuditor:       cfg.AuthzAuditor,
+		audit:              cfg.Audit,
+		idemMW:             idemMW,
+		allowedOrigins:     normalizeAllowedOrigins(cfg.AllowedOrigins),
+		bus:                cfg.Bus,
+		clock:              clk,
+		logger:             logger,
+		tracer:             otel.Tracer(tracerName),
 	}
 }
 
@@ -381,9 +440,9 @@ func (s *server) KillComputerProcess(w http.ResponseWriter, r *http.Request, com
 // WireApp wires the computerctl API handlers into hugo-cloud's API App from
 // cmd/hugo-cloud/wire.go. It composes onto a.Server (preserving prior
 // registrations such as authzenforcer's /me handlers) and connects to
-// computers.Store, approvals.AuditChain, Casbin Enforcer, and optional
-// BoxResolver/TerminalProvider/ProcessProvider/LeaseManager ports registered in
-// a.Repos.
+// computers.Store, bots.Store, approvals.AuditChain, ports.Policy, Casbin
+// Enforcer, and optional BoxResolver/TerminalProvider/ProcessProvider/LeaseManager
+// ports registered in a.Repos.
 func WireApp(a *app.App) {
 	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
@@ -401,6 +460,18 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	var botStore BotStore
+	if raw, ok := a.Repos.Lookup("bots.store"); ok {
+		switch v := raw.(type) {
+		case *bots.Store:
+			if v != nil {
+				botStore = v.Bots()
+			}
+		case BotStore:
+			botStore = v
+		}
+	}
+
 	var (
 		auditWriter  AuditWriter
 		authzAuditor enforcer.AuditRecorder
@@ -415,12 +486,29 @@ func WireApp(a *app.App) {
 				if cstore, err := computers.NewStore(cs.DB(), dialect, computers.WithLogger(a.Logger)); err == nil {
 					compStore = cstore.Computers()
 					a.Repos.Register("computers.store", cstore)
+				} else if a.Logger != nil {
+					a.Logger.Error(logEventName, slog.String("outcome", "computers_store_init_failed"), slog.String("error", scrubSecretText(err.Error())))
+				}
+			}
+			if botStore == nil {
+				dialect := bots.DialectPostgres
+				if cs.Dialect() == corestore.DialectSQLite {
+					dialect = bots.DialectSQLite
+				}
+				if bstore, err := bots.New(cs.DB(), dialect, bots.WithLogger(a.Logger), bots.WithClock(a.Clock)); err == nil {
+					botStore = bstore.Bots()
+					a.Repos.Register("bots.store", bstore)
+				} else if a.Logger != nil {
+					a.Logger.Error(logEventName, slog.String("outcome", "bots_store_init_failed"), slog.String("error", scrubSecretText(err.Error())))
 				}
 			}
 			if appStore, err := approvals.OpenGORM(cs.DB(), approvals.WithClock(a.Clock), approvals.WithLogger(a.Logger)); err == nil {
 				chain := appStore.AuditChain()
 				auditWriter = NewAuditChainWriter(chain)
 				authzAuditor = enforcer.NewAuditChainAdapter(chain)
+			} else if a.Logger != nil {
+				// Leave auditWriter nil so recordAudit fails closed with 503.
+				a.Logger.Error(logEventName, slog.String("outcome", "audit_chain_init_failed"), slog.String("error", scrubSecretText(err.Error())))
 			}
 		}
 	}
@@ -468,18 +556,26 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	var allowedOrigins []string
+	if base := strings.TrimSpace(a.Config.BaseURL); base != "" {
+		allowedOrigins = append(allowedOrigins, base)
+	}
+
 	handler := NewHandler(Config{
 		Computers:       compStore,
+		Bots:            botStore,
 		Boxes:           boxes,
 		Terminals:       terminals,
 		Processes:       processes,
 		Forwarder:       a.Forwarder,
 		Leases:          leases,
+		Policy:          a.Policy,
 		Enforcer:        enf,
 		RefusalEnforcer: refusalEnf,
 		AuthzAuditor:    authzAuditor,
 		Audit:           auditWriter,
 		Idempotency:     a.Repos.Idempotency,
+		AllowedOrigins:  allowedOrigins,
 		Bus:             a.Bus,
 		Clock:           a.Clock,
 		Logger:          a.Logger,
@@ -534,9 +630,9 @@ func (h *Handler) requireControlOrWrite403(w http.ResponseWriter, r *http.Reques
 }
 
 // validateHumanTakeoverPrincipal verifies that p represents an authenticated
-// interactive human session and returns the server-derived canonical takeover
-// holder (`user:<id>`). Bots, API keys, devices, service accounts, and untrusted
-// callers are strictly rejected regardless of any client-supplied fields.
+// interactive human session and returns the server-derived canonical actor /
+// takeover holder (`user:<id>`). Bots, API keys, devices, service accounts, and
+// untrusted callers are strictly rejected regardless of any client-supplied fields.
 func validateHumanTakeoverPrincipal(p enforcer.Principal) (string, error) {
 	sub := strings.TrimSpace(p.Subject)
 	if !strings.HasPrefix(sub, enforcer.UserSubjectPrefix) {
@@ -558,6 +654,92 @@ func validateHumanTakeoverPrincipal(p enforcer.Principal) (string, error) {
 	default:
 		return "", ErrHumanSessionRequired
 	}
+}
+
+// evaluatePolicy checks F2 Policy.Decide before dispatching a mutating computer
+// control side effect. When a policy engine is configured, anything other than
+// PolicyOutcomeAllow (or any evaluation error) fails closed.
+func (h *Handler) evaluatePolicy(ctx context.Context, p enforcer.Principal, botID, opName string, kind ports.ActionKind, target string, meta map[string]string) error {
+	if h == nil || h.policy == nil {
+		return nil
+	}
+	tenantCtx := ports.WithAccount(ctx, p.AccountID)
+	dec, err := h.policy.Decide(tenantCtx, ports.PolicyRequest{
+		AccountID: p.AccountID,
+		BotID:     strings.TrimSpace(botID),
+		Origin:    "person",
+		Call:      ports.ToolCall{Name: opName},
+		Kind:      kind,
+		Target:    sanitizeAuditTarget(target),
+		Metadata:  meta,
+	})
+	if err != nil {
+		return fmt.Errorf("policy evaluation failed: %w", err)
+	}
+	if dec.Outcome != ports.PolicyOutcomeAllow {
+		reason := strings.TrimSpace(dec.Reason)
+		if reason == "" {
+			reason = string(dec.Outcome)
+		}
+		if reason == "" {
+			reason = "policy_denied"
+		}
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, scrubSecretText(reason))
+	}
+	return nil
+}
+
+// requirePolicyOrWriteError runs evaluatePolicy and writes RFC 9457 403
+// forbidden (or 503 unavailable on engine error) with a refusal audit event.
+func (h *Handler) requirePolicyOrWriteError(w http.ResponseWriter, r *http.Request, p enforcer.Principal, botID, opName string, kind ports.ActionKind, target string, meta map[string]string) bool {
+	err := h.evaluatePolicy(r.Context(), p, botID, opName, kind, target, meta)
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, ErrPolicyDenied) {
+		h.recordAuthzRefusal(r.Context(), p, "control", opName, http.StatusForbidden, "f2_policy_deny")
+		h.logOutcome(r.Context(), p.AccountID, botID, "", "policy_denied")
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, ErrPolicyDenied)
+		return false
+	}
+	h.logOutcome(r.Context(), p.AccountID, botID, "", "policy_error")
+	httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("policy engine unavailable"))
+	return false
+}
+
+// validateOptionalBotID validates an optional bot_id query/body field:
+// malformed ULIDs return 422 validation_failed; when BotStore is configured,
+// missing or cross-tenant bots return 404 not_found via RejectCrossTenant.
+func (h *Handler) validateOptionalBotID(w http.ResponseWriter, r *http.Request, p enforcer.Principal, rawBotID, act string) (string, bool) {
+	botID := strings.TrimSpace(rawBotID)
+	if botID == "" {
+		return "", true
+	}
+	if !computers.IsValidULID(botID) {
+		httpx.ErrorContext(w, r.Context(), http.StatusUnprocessableEntity, httpx.CodeValidationFailed, errors.New("bot_id must be a valid ULID"))
+		return "", false
+	}
+	if h == nil || h.bots == nil {
+		return botID, true
+	}
+	ctx := ports.WithAccount(r.Context(), p.AccountID)
+	bot, err := h.bots.Get(ctx, botID)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) || errors.Is(err, ports.ErrInvalidInput) {
+			enforcer.RejectCrossTenant(w, r, p, "bot", act, h.authzAuditor, h.refusalEnforcer, h.logger)
+			h.logOutcome(r.Context(), p.AccountID, "", "", "bot_not_found")
+			return "", false
+		}
+		h.logOutcome(r.Context(), p.AccountID, "", "", "bot_store_error")
+		httpx.FromError(w, r, err)
+		return "", false
+	}
+	if strings.TrimSpace(bot.AccountID) != strings.TrimSpace(p.AccountID) {
+		enforcer.RejectCrossTenant(w, r, p, "bot", act, h.authzAuditor, h.refusalEnforcer, h.logger)
+		h.logOutcome(r.Context(), p.AccountID, "", "", "bot_cross_tenant_denied")
+		return "", false
+	}
+	return botID, true
 }
 
 // lookupComputer loads computerID within the authenticated caller's tenant.
@@ -652,13 +834,16 @@ func (h *Handler) writeBoxError(w http.ResponseWriter, r *http.Request, err erro
 	}
 }
 
+// recordAudit writes a tamper-evident hash-chained audit row, failing closed
+// with ErrAuditUnavailable when no audit writer is configured.
 func (h *Handler) recordAudit(ctx context.Context, ev AuditEvent) (string, error) {
 	if h == nil || h.audit == nil {
-		return "", nil
+		return "", ErrAuditUnavailable
 	}
 	if ev.At.IsZero() {
 		ev.At = h.clock.Now().UTC()
 	}
+	ev.Target = sanitizeAuditTarget(ev.Target)
 	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
 	defer cancel()
 	return h.audit.AppendAudit(auditCtx, ev)
@@ -695,19 +880,124 @@ func (h *Handler) recordAuthzRefusal(ctx context.Context, p enforcer.Principal, 
 	}
 }
 
-// withIdempotency runs fn behind httpx.Idempotency when an idempotency
-// repository is configured, ensuring safe mutation retries and conflict checks.
+// withIdempotency runs fn behind the Handler's shared httpx.IdempotencyMiddleware
+// instance (preserving singleflight inflight coordination across concurrent
+// retries) with keys scoped per (accountID, principal.Subject, method, path, key).
 func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, p enforcer.Principal, fn func(http.ResponseWriter, *http.Request)) {
-	if h == nil || h.idempotency == nil {
+	if h == nil || h.idemMW == nil {
+		fn(w, r)
+		return
+	}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
 		fn(w, r)
 		return
 	}
 	ctx := ports.WithAccount(r.Context(), p.AccountID)
-	mw := httpx.Idempotency(httpx.IdempotencyConfig{
-		Repo:  h.idempotency,
-		Clock: h.clock,
-	})
-	mw(http.HandlerFunc(fn)).ServeHTTP(w, r.WithContext(ctx))
+	req := r.Clone(ctx)
+	if isValidRawIdempotencyKey(rawKey) {
+		sum := sha256.Sum256([]byte(
+			strings.TrimSpace(p.AccountID) + "\x00" +
+				strings.TrimSpace(p.Subject) + "\x00" +
+				strings.ToUpper(r.Method) + "\x00" +
+				r.URL.Path + "\x00" +
+				rawKey,
+		))
+		req.Header = r.Header.Clone()
+		req.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
+	}
+	h.idemMW.Middleware(http.HandlerFunc(fn)).ServeHTTP(w, req)
+}
+
+func isValidRawIdempotencyKey(key string) bool {
+	if len(key) < 1 || len(key) > 128 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x20 || key[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeAllowedOrigins validates configured origin strings, stripping empty
+// values and rejecting any wildcard patterns.
+func normalizeAllowedOrigins(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		s := strings.TrimSpace(entry)
+		if s == "" || strings.Contains(s, "*") {
+			continue
+		}
+		if strings.Contains(s, "://") {
+			u, err := url.Parse(s)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				continue
+			}
+			norm := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+			continue
+		}
+		norm := strings.ToLower(s)
+		if _, dup := seen[norm]; !dup {
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+// validateWSOrigin validates the HTTP Origin header on WebSocket upgrade
+// requests before allocating box sessions or leases. Requests with no Origin
+// header (native/CLI/desktop clients) are allowed; browser requests with an
+// Origin header must match r.Host or an explicitly configured non-wildcard
+// AllowedOrigins entry.
+func (h *Handler) validateWSOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("websocket origin not allowed"))
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	originSchemeHost := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	originHost := strings.ToLower(u.Host)
+	for _, allowed := range h.allowedOrigins {
+		if strings.Contains(allowed, "://") {
+			if originSchemeHost == allowed {
+				return true
+			}
+		} else if originHost == allowed {
+			return true
+		}
+	}
+	httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("websocket origin not allowed"))
+	return false
+}
+
+// wsAcceptOptions returns strict coder/websocket AcceptOptions with
+// InsecureSkipVerify explicitly disabled.
+func (h *Handler) wsAcceptOptions() *websocket.AcceptOptions {
+	opts := &websocket.AcceptOptions{
+		InsecureSkipVerify: false,
+	}
+	if len(h.allowedOrigins) > 0 {
+		opts.OriginPatterns = append([]string(nil), h.allowedOrigins...)
+	}
+	return opts
 }
 
 func (h *Handler) logOutcome(ctx context.Context, accountID, botID, runID, outcome string) {
@@ -737,12 +1027,71 @@ func sanitizeActor(sub string) string {
 	return s
 }
 
-func sanitizeAuditTarget(target string) string {
-	t := strings.TrimSpace(target)
-	if len(t) > maxAuditTargetLen {
-		t = t[:maxAuditTargetLen]
+// scrubSecretText redacts quoted and unquoted CLI secret flags, Authorization
+// headers, URL userinfo credentials, PEM blocks, JWTs, and provider tokens
+// (sk-, hugo_, ghp_/ghs_/..., xox...) via telemetry.ScrubString and flag rules.
+func scrubSecretText(s string) string {
+	if s == "" {
+		return s
 	}
-	return t
+	out := wholeDoubleQuotedAuthHeaderPattern.ReplaceAllString(s, `${1}`+telemetry.RedactedPlaceholder+`"`)
+	out = wholeSingleQuotedAuthHeaderPattern.ReplaceAllString(out, `${1}`+telemetry.RedactedPlaceholder+`'`)
+	out = wholeDoubleQuotedSecretHeaderPattern.ReplaceAllString(out, `${1}`+telemetry.RedactedPlaceholder+`"`)
+	out = wholeSingleQuotedSecretHeaderPattern.ReplaceAllString(out, `${1}`+telemetry.RedactedPlaceholder+`'`)
+	out = quotedAuthHeaderPattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := quotedAuthHeaderPattern.FindStringSubmatch(match)
+		if len(parts) < 2 {
+			return telemetry.RedactedPlaceholder
+		}
+		val := strings.TrimPrefix(match, parts[1])
+		return parts[1] + redactPreservingQuotes(val)
+	})
+	out = quotedSecretFlagPattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := quotedSecretFlagPattern.FindStringSubmatch(match)
+		if len(parts) < 2 {
+			return telemetry.RedactedPlaceholder
+		}
+		val := strings.TrimPrefix(match, parts[1])
+		// Keep already-redacted Authorization: Bearer/Basic/Token headers clean.
+		if strings.EqualFold(val, "bearer") || strings.EqualFold(val, "basic") || strings.EqualFold(val, "token") {
+			return match
+		}
+		return parts[1] + redactPreservingQuotes(val)
+	})
+	out = telemetry.ScrubString(out, false)
+	out = extraSecretTokenPattern.ReplaceAllString(out, telemetry.RedactedPlaceholder)
+	return out
+}
+
+func redactPreservingQuotes(val string) string {
+	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+		return `"` + telemetry.RedactedPlaceholder + `"`
+	}
+	if len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'' {
+		return `'` + telemetry.RedactedPlaceholder + `'`
+	}
+	return telemetry.RedactedPlaceholder
+}
+
+// sanitizeAuditTarget scrubs secrets from target, removes invalid UTF-8
+// sequences, and truncates strictly on a valid UTF-8 rune boundary <= maxAuditTargetLen.
+func sanitizeAuditTarget(target string) string {
+	t := scrubSecretText(strings.TrimSpace(target))
+	if !utf8.ValidString(t) {
+		t = strings.ToValidUTF8(t, "")
+	}
+	if len(t) <= maxAuditTargetLen {
+		return t
+	}
+	cut := 0
+	for i, r := range t {
+		end := i + utf8.RuneLen(r)
+		if end > maxAuditTargetLen {
+			break
+		}
+		cut = end
+	}
+	return t[:cut]
 }
 
 // cleanRelativeHomePath validates and normalizes a path confined strictly inside
@@ -847,12 +1196,16 @@ func execBuffered(ctx context.Context, box ports.Box, req ports.ExecRequest) (st
 // control RPCs directly to the companion's own device_id over ports.Forwarder.
 // This path works even when the bot's local host hugod is stopped or offline.
 type ForwarderBoxResolver struct {
-	forwarder ports.Forwarder
+	forwarder     ports.Forwarder
+	framePollWait time.Duration
 }
 
 // NewForwarderBoxResolver constructs a BoxResolver over ports.Forwarder.
 func NewForwarderBoxResolver(fwd ports.Forwarder) *ForwarderBoxResolver {
-	return &ForwarderBoxResolver{forwarder: fwd}
+	return &ForwarderBoxResolver{
+		forwarder:     fwd,
+		framePollWait: defaultTunnelFramePoll,
+	}
 }
 
 // ResolveBox verifies the companion has a device_id and returns a
@@ -865,19 +1218,25 @@ func (r *ForwarderBoxResolver) ResolveBox(_ context.Context, comp computers.Comp
 	if devID == "" {
 		return nil, ErrCompanionOffline
 	}
+	pollWait := r.framePollWait
+	if pollWait <= 0 {
+		pollWait = defaultTunnelFramePoll
+	}
 	return &tunnelBox{
-		forwarder:  r.forwarder,
-		computerID: comp.ID,
-		deviceID:   devID,
+		forwarder:     r.forwarder,
+		computerID:    comp.ID,
+		deviceID:      devID,
+		framePollWait: pollWait,
 	}, nil
 }
 
 // tunnelBox implements ports.Box by forwarding box control requests directly
 // through ports.Forwarder to the companion computer's device_id.
 type tunnelBox struct {
-	forwarder  ports.Forwarder
-	computerID string
-	deviceID   string
+	forwarder     ports.Forwarder
+	computerID    string
+	deviceID      string
+	framePollWait time.Duration
 }
 
 var _ ports.Box = (*tunnelBox)(nil)
@@ -1079,23 +1438,69 @@ func (s *tunnelBoxScreen) Open(ctx context.Context, req ports.ScreenOpenRequest)
 	return &out, nil
 }
 
+type tunnelFrameRequest struct {
+	SessionID string `json:"session_id"`
+	AfterSeq  uint64 `json:"after_seq,omitempty"`
+}
+
+// Frames continuously polls /box/screen/frame until ctx is canceled or the
+// companion reports session termination / offline status.
 func (s *tunnelBoxScreen) Frames(ctx context.Context, sessionID string, out chan<- ports.ScreenFrame) error {
 	if out != nil {
 		defer close(out)
 	}
-	var frame ports.ScreenFrame
-	if err := (*tunnelBox)(s).forwardJSON(ctx, http.MethodPost, "/box/screen/frame", map[string]string{"session_id": sessionID}, &frame); err != nil {
-		return err
+	tb := (*tunnelBox)(s)
+	pollWait := tb.framePollWait
+	if pollWait <= 0 {
+		pollWait = defaultTunnelFramePoll
 	}
-	if out != nil && (len(frame.Data) > 0 || frame.Width > 0) {
+
+	var lastSeq uint64
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+
+	for {
 		select {
-		case out <- frame:
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-timer.C:
 		}
+
+		var frame ports.ScreenFrame
+		err := tb.forwardJSON(ctx, http.MethodPost, "/box/screen/frame", tunnelFrameRequest{
+			SessionID: sessionID,
+			AfterSeq:  lastSeq,
+		}, &frame)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, ports.ErrBoxFileNotFound) ||
+				errors.Is(err, ports.ErrBoxForbidden) ||
+				errors.Is(err, ports.ErrBotOffline) ||
+				errors.Is(err, ports.ErrComputerNotRunning) {
+				return err
+			}
+			timer.Reset(pollWait)
+			continue
+		}
+
+		hasPayload := len(frame.Data) > 0 || frame.Width > 0
+		isNewFrame := frame.Seq == 0 || frame.Seq > lastSeq
+		if hasPayload && isNewFrame {
+			if frame.Seq > lastSeq {
+				lastSeq = frame.Seq
+			}
+			if out != nil {
+				select {
+				case out <- frame:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+		timer.Reset(pollWait)
 	}
-	<-ctx.Done()
-	return ctx.Err()
 }
 
 func (s *tunnelBoxScreen) AcquireLease(ctx context.Context, req ports.ScreenLeaseRequest) (*ports.ScreenLease, error) {

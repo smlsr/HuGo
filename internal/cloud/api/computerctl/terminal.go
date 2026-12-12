@@ -52,13 +52,15 @@ type terminalClientMessage struct {
 
 // OpenComputerTerminal handles GET /api/v1/computers/{computerId}/terminal.
 //
-// It authorizes Casbin (computer, control), verifies tenant isolation (404 on
-// cross-tenant probes), resolves the companion computer over its own tunnel
-// (independent of whether the local host is online), records a fail-closed
-// hash-chained pty.session.start audit row attributed strictly to the
-// authenticated principal, bridges bidirectional PTY input/output/resize frames
-// over WebSocket without ever logging terminal I/O, and always records a
-// hash-chained pty.session.end audit row on exit or disconnect.
+// It authorizes Casbin (computer, control), requires an authenticated
+// interactive human principal, enforces strict WebSocket Origin validation,
+// validates optional bot_id format and tenant ownership, enforces F2
+// Policy.Decide, resolves the companion computer over its own tunnel
+// (independent of whether the local host is online), persists a fail-closed
+// hash-chained pty.session.start audit row BEFORE starting the PTY session,
+// bridges bidirectional PTY input/output/resize frames with live Casbin
+// re-checks and secret scrubbing on output, never logs terminal I/O, and always
+// records a hash-chained pty.session.end audit row on exit or disconnect.
 func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string, params gen.OpenComputerTerminalParams) {
 	ctx, span := h.startSpan(r.Context(), "computerctl.open_terminal", attribute.String("op", "openComputerTerminal"))
 	defer span.End()
@@ -69,7 +71,20 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
+	if !h.validateWSOrigin(w, r) {
+		return
+	}
+
 	if !h.requireControlOrWrite403(w, r, principal, "openComputerTerminal") {
+		return
+	}
+
+	// Enforce interactive human-only principal policy for terminal PTY access.
+	humanActor, humanErr := validateHumanTakeoverPrincipal(principal)
+	if humanErr != nil {
+		h.recordAuthzRefusal(ctx, principal, "control", "openComputerTerminal", http.StatusForbidden, "non_human_terminal_denied")
+		h.logOutcome(ctx, principal.AccountID, "", "", "terminal_non_human_forbidden")
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, ErrHumanSessionRequired)
 		return
 	}
 
@@ -78,13 +93,22 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
+	rawBotID := ""
+	if params.BotId != nil {
+		rawBotID = *params.BotId
+	}
+	botID, ok := h.validateOptionalBotID(w, r, principal, rawBotID, "control")
+	if !ok {
+		return
+	}
+
 	if !isComputerControllableState(comp.State) {
-		h.logOutcome(ctx, principal.AccountID, "", "", "computer_not_running")
+		h.logOutcome(ctx, principal.AccountID, botID, "", "computer_not_running")
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, codeComputerNotRunning, ports.ErrComputerNotRunning)
 		return
 	}
 	if h.terminals == nil {
-		h.logOutcome(ctx, principal.AccountID, "", "", "terminal_provider_unavailable")
+		h.logOutcome(ctx, principal.AccountID, botID, "", "terminal_provider_unavailable")
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, codeComputerNotRunning, ErrCompanionOffline)
 		return
 	}
@@ -120,13 +144,34 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		}
 	}
 
-	botID := ""
-	if params.BotId != nil {
-		botID = strings.TrimSpace(*params.BotId)
+	actor := humanActor
+	tenantCtx := ports.WithAccount(ctx, principal.AccountID)
+
+	// Enforce F2 Policy.Decide BEFORE opening PTY or auditing start.
+	if !h.requirePolicyOrWriteError(w, r, principal, botID, "computer.terminal.open", ports.ActionKindExec, fmt.Sprintf("computer:%s/terminal", comp.ID), map[string]string{
+		"computer_id": comp.ID,
+		"cwd":         cwd,
+	}) {
+		return
 	}
 
-	actor := sanitizeActor(principal.Subject)
-	tenantCtx := ports.WithAccount(ctx, principal.AccountID)
+	sessionID := computers.NewULID()
+
+	// Fail-closed: persist hash-chained pty.session.start audit row BEFORE
+	// opening the companion PTY or accepting WebSocket traffic.
+	if _, auditErr := h.recordAudit(tenantCtx, AuditEvent{
+		AccountID: principal.AccountID,
+		Actor:     actor,
+		BotID:     botID,
+		Action:    "pty.session.start",
+		Kind:      "exec",
+		Target:    fmt.Sprintf("computer:%s/terminal:%s", comp.ID, sessionID),
+		Outcome:   "allow",
+	}); auditErr != nil {
+		h.logOutcome(ctx, principal.AccountID, botID, "", "audit_failed")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
+		return
+	}
 
 	// Open the companion PTY session over the companion's own tunnel before
 	// upgrading to WebSocket so offline companions return clean 503 problem+json.
@@ -139,36 +184,25 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		Rows:     rows,
 	})
 	if err != nil {
+		_, _ = h.recordAudit(tenantCtx, AuditEvent{
+			AccountID: principal.AccountID,
+			Actor:     actor,
+			BotID:     botID,
+			Action:    "pty.session.end",
+			Kind:      "exec",
+			Target:    fmt.Sprintf("computer:%s/terminal:%s", comp.ID, sessionID),
+			Outcome:   "open_failed",
+		})
 		h.logOutcome(ctx, principal.AccountID, botID, "", "terminal_open_failed")
 		h.writeBoxError(w, r, err)
 		return
 	}
 
-	sessionID := strings.TrimSpace(sess.ID())
-	if sessionID == "" {
-		sessionID = computers.NewULID()
+	if providerID := strings.TrimSpace(sess.ID()); providerID != "" {
+		sessionID = providerID
 	}
 
-	// Fail-closed: persist hash-chained pty.session.start audit row BEFORE
-	// accepting the WebSocket or transferring any terminal I/O.
-	if _, auditErr := h.recordAudit(tenantCtx, AuditEvent{
-		AccountID: principal.AccountID,
-		Actor:     actor,
-		BotID:     botID,
-		Action:    "pty.session.start",
-		Kind:      "exec",
-		Target:    fmt.Sprintf("computer:%s/terminal:%s", comp.ID, sessionID),
-		Outcome:   "allow",
-	}); auditErr != nil {
-		_ = sess.Close(context.WithoutCancel(tenantCtx))
-		h.logOutcome(ctx, principal.AccountID, botID, "", "audit_failed")
-		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
-		return
-	}
-
-	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	wsConn, err := websocket.Accept(w, r, h.wsAcceptOptions())
 	if err != nil {
 		_ = sess.Close(context.WithoutCancel(tenantCtx))
 		_, _ = h.recordAudit(tenantCtx, AuditEvent{
@@ -191,7 +225,17 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		writeMu     sync.Mutex
 		closeReason = "client_close"
 		reasonMu    sync.Mutex
+		closeOnce   sync.Once
+		wg          sync.WaitGroup
 	)
+
+	closeSession := func() {
+		closeOnce.Do(func() {
+			closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			defer cancelClose()
+			_ = sess.Close(closeCtx)
+		})
+	}
 
 	setReason := func(reason string) {
 		reasonMu.Lock()
@@ -213,14 +257,21 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return wsConn.Write(sessCtx, websocket.MessageText, payload)
+		writeCtx, cancelWrite := context.WithTimeout(sessCtx, wsWriteTimeout)
+		defer cancelWrite()
+		return wsConn.Write(writeCtx, websocket.MessageText, payload)
 	}
 
 	defer func() {
+		// Always cancel context and close PTY session BEFORE wg.Wait() so a
+		// blocked sess.Read unblocks promptly, goroutines never leak, and
+		// pty.session.end audit is guaranteed to run.
 		cancelSess()
+		closeSession()
+		wg.Wait()
+
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
 		defer cleanupCancel()
-		_ = sess.Close(cleanupCtx)
 		outcome := getReason()
 		_, _ = h.recordAudit(cleanupCtx, AuditEvent{
 			AccountID: principal.AccountID,
@@ -247,8 +298,7 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 	}
 	h.logOutcome(ctx, principal.AccountID, botID, "", "terminal_opened")
 
-	// Stream PTY output -> WebSocket.
-	var wg sync.WaitGroup
+	// Stream PTY output -> WebSocket with secret redaction.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -259,10 +309,10 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 				outMsg.Type = "output"
 				if utf8.Valid(chunk) {
 					outMsg.Encoding = "utf8"
-					outMsg.Data = string(chunk)
+					outMsg.Data = scrubSecretText(string(chunk))
 				} else {
 					outMsg.Encoding = "base64"
-					outMsg.Data = base64.StdEncoding.EncodeToString(chunk)
+					outMsg.Data = base64.StdEncoding.EncodeToString([]byte(scrubSecretText(string(chunk))))
 				}
 				if wErr := writeJSON(outMsg); wErr != nil {
 					cancelSess()
@@ -296,20 +346,47 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		}
 	}()
 
+	enforceLiveTerminalAccess := func(op string) bool {
+		allowedNow, enfErr := h.enforceControl(sessCtx, principal)
+		if enfErr == nil && allowedNow {
+			if _, humErr := validateHumanTakeoverPrincipal(principal); humErr == nil {
+				return true
+			}
+		}
+		reason := "policy_revoked"
+		if enfErr != nil {
+			reason = "authz_error"
+		}
+		h.recordAuthzRefusal(sessCtx, principal, "control", op, http.StatusForbidden, reason)
+		h.logOutcome(sessCtx, principal.AccountID, botID, "", "terminal_policy_revoked")
+		_ = writeJSON(TerminalWSMessage{
+			Type:    "error",
+			Code:    httpx.CodeForbidden,
+			Message: "computer control permission revoked",
+		})
+		setReason("policy_revoked")
+		cancelSess()
+		return false
+	}
+
 	// Read client frames -> PTY stdin / resize / close.
+readLoop:
 	for {
 		msgType, data, err := wsConn.Read(sessCtx)
 		if err != nil {
-			break
+			break readLoop
 		}
 		if msgType == websocket.MessageBinary {
+			if !enforceLiveTerminalAccess("openComputerTerminal.input") {
+				break readLoop
+			}
 			if wErr := sess.Write(sessCtx, data); wErr != nil {
 				_ = writeJSON(TerminalWSMessage{
 					Type:    "error",
 					Code:    httpx.CodeUnavailable,
 					Message: "terminal write failed",
 				})
-				break
+				break readLoop
 			}
 			continue
 		}
@@ -332,6 +409,9 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 			_ = writeJSON(TerminalWSMessage{Type: "pong"})
 
 		case "input":
+			if !enforceLiveTerminalAccess("openComputerTerminal.input") {
+				break readLoop
+			}
 			rawBytes, decErr := decodeTerminalInput(env.Data, env.Encoding)
 			if decErr != nil {
 				_ = writeJSON(TerminalWSMessage{
@@ -345,15 +425,30 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 				continue
 			}
 			if wErr := sess.Write(sessCtx, rawBytes); wErr != nil {
+				code := httpx.CodeUnavailable
+				msg := "terminal write failed"
+				if errors.Is(wErr, ports.ErrInvalidInput) {
+					code = httpx.CodeInvalidRequest
+					msg = "terminal input buffer limit exceeded"
+				} else if errors.Is(wErr, ErrPolicyDenied) {
+					code = httpx.CodeForbidden
+					msg = ErrPolicyDenied.Error()
+				}
 				_ = writeJSON(TerminalWSMessage{
 					Type:    "error",
-					Code:    httpx.CodeUnavailable,
-					Message: "terminal write failed",
+					Code:    code,
+					Message: msg,
 				})
-				cancelSess()
+				if !errors.Is(wErr, ErrPolicyDenied) && !errors.Is(wErr, ports.ErrInvalidInput) {
+					cancelSess()
+					break readLoop
+				}
 			}
 
 		case "resize":
+			if !enforceLiveTerminalAccess("openComputerTerminal.resize") {
+				break readLoop
+			}
 			if env.Cols < 1 || env.Cols > maxTerminalDim || env.Rows < 1 || env.Rows > maxTerminalDim {
 				_ = writeJSON(TerminalWSMessage{
 					Type:    "error",
@@ -379,6 +474,7 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 		case "close":
 			setReason("client_close")
 			cancelSess()
+			break readLoop
 
 		default:
 			_ = writeJSON(TerminalWSMessage{
@@ -390,6 +486,7 @@ func (h *Handler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, c
 	}
 
 	cancelSess()
+	closeSession()
 	wg.Wait()
 }
 
@@ -406,15 +503,17 @@ func decodeTerminalInput(data, encoding string) ([]byte, error) {
 
 // boxExecTerminalProvider bridges any ports.Box (via BoxResolver) into an
 // interactive line-oriented TerminalSession when a dedicated PTY RPC provider
-// is not explicitly configured. Commands written to stdin execute inside the
-// companion box via ports.Box.Exec, returning stdout/stderr verbatim.
+// is not explicitly configured. Commands written to stdin pass F2 Policy.Decide
+// (when configured), execute inside the companion box via ports.Box.Exec, and
+// return secret-scrubbed stdout/stderr.
 type boxExecTerminalProvider struct {
-	boxes BoxResolver
-	clock ports.Clock
+	boxes  BoxResolver
+	policy ports.Policy
+	clock  ports.Clock
 }
 
-func newBoxExecTerminalProvider(boxes BoxResolver, clock ports.Clock) *boxExecTerminalProvider {
-	return &boxExecTerminalProvider{boxes: boxes, clock: clock}
+func newBoxExecTerminalProvider(boxes BoxResolver, policy ports.Policy, clock ports.Clock) *boxExecTerminalProvider {
+	return &boxExecTerminalProvider{boxes: boxes, policy: policy, clock: clock}
 }
 
 func (p *boxExecTerminalProvider) OpenTerminal(ctx context.Context, req TerminalOpenRequest) (TerminalSession, error) {
@@ -423,23 +522,31 @@ func (p *boxExecTerminalProvider) OpenTerminal(ctx context.Context, req Terminal
 		return nil, err
 	}
 	return &boxExecTerminalSession{
-		id:      computers.NewULID(),
-		box:     box,
-		cwd:     req.Cwd,
-		cols:    req.Cols,
-		rows:    req.Rows,
-		outCh:   make(chan []byte, 32),
-		doneCh:  make(chan struct{}),
-		lastRet: 0,
+		id:         computers.NewULID(),
+		box:        box,
+		policy:     p.policy,
+		accountID:  req.Computer.AccountID,
+		computerID: req.Computer.ID,
+		botID:      req.BotID,
+		cwd:        req.Cwd,
+		cols:       req.Cols,
+		rows:       req.Rows,
+		outCh:      make(chan []byte, 32),
+		doneCh:     make(chan struct{}),
+		lastRet:    0,
 	}, nil
 }
 
 type boxExecTerminalSession struct {
-	id     string
-	box    ports.Box
-	cwd    string
-	outCh  chan []byte
-	doneCh chan struct{}
+	id         string
+	box        ports.Box
+	policy     ports.Policy
+	accountID  string
+	computerID string
+	botID      string
+	cwd        string
+	outCh      chan []byte
+	doneCh     chan struct{}
 
 	mu      sync.Mutex
 	cols    uint16
@@ -474,6 +581,10 @@ func (s *boxExecTerminalSession) Write(ctx context.Context, data []byte) error {
 		s.mu.Unlock()
 		return io.ErrClosedPipe
 	}
+	if s.buf.Len()+len(data) > maxTerminalLineBufBytes {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: terminal input buffer exceeded %d bytes", ports.ErrInvalidInput, maxTerminalLineBufBytes)
+	}
 	s.buf.Write(data)
 	var lines []string
 	for {
@@ -501,19 +612,43 @@ func (s *boxExecTerminalSession) Write(ctx context.Context, data []byte) error {
 			return nil
 		}
 		argv := strings.Fields(line)
+		if len(argv) == 0 {
+			continue
+		}
+		if s.policy != nil {
+			dec, pErr := s.policy.Decide(ports.WithAccount(ctx, s.accountID), ports.PolicyRequest{
+				AccountID: s.accountID,
+				BotID:     s.botID,
+				Origin:    "person",
+				Call:      ports.ToolCall{Name: "computer.terminal.exec"},
+				Kind:      ports.ActionKindExec,
+				Target:    sanitizeAuditTarget(fmt.Sprintf("computer:%s/cmd:%s", s.computerID, argv[0])),
+				Metadata: map[string]string{
+					"computer_id": s.computerID,
+					"command":     scrubSecretText(argv[0]),
+				},
+			})
+			if pErr != nil {
+				return fmt.Errorf("policy evaluation failed: %w", pErr)
+			}
+			if dec.Outcome != ports.PolicyOutcomeAllow {
+				return ErrPolicyDenied
+			}
+		}
+
 		stdout, stderr, res, err := execBuffered(ctx, s.box, ports.ExecRequest{
 			Argv: argv,
 			Cwd:  cwd,
 		})
 		if err != nil {
-			s.emit([]byte(fmt.Sprintf("error: %s\n", err.Error())))
+			s.emit(ctx, []byte(fmt.Sprintf("error: %s\n", scrubSecretText(err.Error()))))
 			continue
 		}
 		if len(stdout) > 0 {
-			s.emit(stdout)
+			s.emit(ctx, []byte(scrubSecretText(string(stdout))))
 		}
 		if len(stderr) > 0 {
-			s.emit(stderr)
+			s.emit(ctx, []byte(scrubSecretText(string(stderr))))
 		}
 		if res != nil {
 			s.mu.Lock()
@@ -524,7 +659,7 @@ func (s *boxExecTerminalSession) Write(ctx context.Context, data []byte) error {
 	return nil
 }
 
-func (s *boxExecTerminalSession) emit(chunk []byte) {
+func (s *boxExecTerminalSession) emit(ctx context.Context, chunk []byte) {
 	cp := append([]byte(nil), chunk...)
 	s.mu.Lock()
 	closed := s.closed
@@ -535,6 +670,7 @@ func (s *boxExecTerminalSession) emit(chunk []byte) {
 	select {
 	case s.outCh <- cp:
 	case <-s.doneCh:
+	case <-ctx.Done():
 	}
 }
 

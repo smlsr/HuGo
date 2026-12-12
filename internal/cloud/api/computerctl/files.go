@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,12 +31,6 @@ var allowedSignals = map[string]struct{}{
 	"INT":  {},
 	"HUP":  {},
 }
-
-var (
-	authHeaderSecretPattern = regexp.MustCompile(`(?i)(authorization[:=\s]+(?:bearer|basic|token)\s+)([^\s"']+)`)
-	secretFlagPattern       = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|bearer)[=:\s]+)([^\s"']+)`)
-	knownSecretTokenPattern = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b`)
-)
 
 // RestartComputerBrowser handles POST /api/v1/computers/{computerId}/restart-browser.
 func (h *Handler) RestartComputerBrowser(w http.ResponseWriter, r *http.Request, computerId string, _ gen.RestartComputerBrowserParams) {
@@ -69,9 +62,13 @@ func (h *Handler) RestartComputerBrowser(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		botID := ""
+		rawBotID := ""
 		if body.BotId != nil {
-			botID = strings.TrimSpace(*body.BotId)
+			rawBotID = *body.BotId
+		}
+		botID, ok := h.validateOptionalBotID(w, r, principal, rawBotID, "control")
+		if !ok {
+			return
 		}
 		boxBotKey := botID
 		if boxBotKey == "" {
@@ -83,6 +80,14 @@ func (h *Handler) RestartComputerBrowser(w http.ResponseWriter, r *http.Request,
 		}
 
 		tenantCtx := ports.WithAccount(r.Context(), principal.AccountID)
+
+		// Enforce F2 Policy.Decide BEFORE auditing and restarting Chrome.
+		if !h.requirePolicyOrWriteError(w, r, principal, botID, "computer.browser.restart", ports.ActionKindChange, fmt.Sprintf("computer:%s/browser", comp.ID), map[string]string{
+			"computer_id": comp.ID,
+			"reason":      scrubSecretText(reason),
+		}) {
+			return
+		}
 
 		// Fail-closed: persist hash-chained audit row BEFORE restarting Chrome.
 		auditID, auditErr := h.recordAudit(tenantCtx, AuditEvent{
@@ -96,7 +101,7 @@ func (h *Handler) RestartComputerBrowser(w http.ResponseWriter, r *http.Request,
 		})
 		if auditErr != nil {
 			h.logOutcome(r.Context(), principal.AccountID, botID, "", "audit_failed")
-			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
 			return
 		}
 
@@ -474,6 +479,14 @@ func (h *Handler) WriteComputerFile(w http.ResponseWriter, r *http.Request, comp
 
 		tenantCtx := ports.WithAccount(r.Context(), principal.AccountID)
 
+		// Enforce F2 Policy.Decide BEFORE auditing and writing the file.
+		if !h.requirePolicyOrWriteError(w, r, principal, "", "computer.file.write", ports.ActionKindChange, fmt.Sprintf("computer:%s/file:%s", comp.ID, relPath), map[string]string{
+			"computer_id": comp.ID,
+			"path":        sanitizeAuditTarget(relPath),
+		}) {
+			return
+		}
+
 		// Fail-closed: record hash-chained audit row BEFORE writing the file.
 		// Never include file content in the audit record.
 		auditID, auditErr := h.recordAudit(tenantCtx, AuditEvent{
@@ -486,7 +499,7 @@ func (h *Handler) WriteComputerFile(w http.ResponseWriter, r *http.Request, comp
 		})
 		if auditErr != nil {
 			h.logOutcome(r.Context(), principal.AccountID, "", "", "audit_failed")
-			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
 			return
 		}
 
@@ -667,6 +680,15 @@ func (h *Handler) KillComputerProcess(w http.ResponseWriter, r *http.Request, co
 
 		tenantCtx := ports.WithAccount(r.Context(), principal.AccountID)
 
+		// Enforce F2 Policy.Decide BEFORE auditing and signaling the process.
+		if !h.requirePolicyOrWriteError(w, r, principal, "", "computer.process.kill", ports.ActionKindChange, fmt.Sprintf("computer:%s/pid:%d/sig:%s", comp.ID, pid, sig), map[string]string{
+			"computer_id": comp.ID,
+			"pid":         strconv.Itoa(int(pid)),
+			"signal":      sig,
+		}) {
+			return
+		}
+
 		// Fail-closed: persist hash-chained audit row BEFORE signaling the process.
 		auditID, auditErr := h.recordAudit(tenantCtx, AuditEvent{
 			AccountID: principal.AccountID,
@@ -678,7 +700,7 @@ func (h *Handler) KillComputerProcess(w http.ResponseWriter, r *http.Request, co
 		})
 		if auditErr != nil {
 			h.logOutcome(r.Context(), principal.AccountID, "", "", "audit_failed")
-			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("audit log unavailable"))
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
 			return
 		}
 
@@ -721,10 +743,7 @@ func formatOctalMode(mode uint32, isDir bool) string {
 }
 
 func scrubProcessCommand(cmd string) string {
-	out := authHeaderSecretPattern.ReplaceAllString(cmd, "${1}[REDACTED]")
-	out = secretFlagPattern.ReplaceAllString(out, "${1}[REDACTED]")
-	out = knownSecretTokenPattern.ReplaceAllString(out, "[REDACTED]")
-	return out
+	return scrubSecretText(cmd)
 }
 
 // boxProcessProvider implements ProcessProvider on top of any ports.Box via

@@ -36,6 +36,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/computer/lifecycle"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -58,6 +59,7 @@ const (
 	acmeHostDevID  = "01J00000000000000000000201"
 	acmeCompDevID  = "01J00000000000000000000202"
 	acmeBotAtlasID = "01J00000000000000000000301"
+	globexBotID    = "01J00000000000000000000399"
 	secretCompName = "acme-secret-companion-name"
 	testSigningKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
@@ -126,6 +128,7 @@ func (r *staticBoxResolver) ResolveBox(_ context.Context, comp computers.Compute
 type testEnv struct {
 	store          *corestore.Store
 	compStore      *computers.Store
+	botStore       *bots.Store
 	approvalsStore *approvals.Store
 	auditChain     *approvals.AuditChain
 	enforcer       *enforcer.Enforcer
@@ -175,6 +178,11 @@ func setupTestEnv(t *testing.T, customAudit computerctl.AuditWriter) *testEnv {
 	compStore, err := computers.NewStore(store.DB(), computers.DialectSQLite)
 	if err != nil {
 		t.Fatalf("computers.NewStore: %v", err)
+	}
+
+	botStore, err := bots.New(store.DB(), bots.DialectSQLite)
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
 	}
 
 	appStore, err := approvals.OpenGORM(store.DB())
@@ -266,6 +274,39 @@ func setupTestEnv(t *testing.T, customAudit computerctl.AuditWriter) *testEnv {
 		}
 	}
 
+	// Seed bots in acme and globex for bot_id ownership validation.
+	compRef := acmeCompCompID
+	if err := botStore.Bots().Put(acmeCtx, bots.Bot{
+		ID:           acmeBotAtlasID,
+		AccountID:    acmeAccountID,
+		Name:         "atlas",
+		Instructions: "atlas test bot",
+		Models:       bots.JSON(`{}`),
+		ComputerID:   &compRef,
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		MemoryOn:     true,
+		Version:      1,
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed acme bot: %v", err)
+	}
+	globexCtx := ports.WithAccount(ctx, globexAccountID)
+	if err := botStore.Bots().Put(globexCtx, bots.Bot{
+		ID:           globexBotID,
+		AccountID:    globexAccountID,
+		Name:         "globex-bot",
+		Instructions: "globex test bot",
+		Models:       bots.JSON(`{}`),
+		Placement:    "cloud",
+		ApprovalMode: "ask",
+		MemoryOn:     true,
+		Version:      1,
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed globex bot: %v", err)
+	}
+
 	box := newConfiguredFakeBox(t, clk)
 	killedPIDs := &sync.Map{}
 	scriptBoxCommands(box, killedPIDs)
@@ -287,6 +328,7 @@ func setupTestEnv(t *testing.T, customAudit computerctl.AuditWriter) *testEnv {
 
 	handler := computerctl.NewHandler(computerctl.Config{
 		Computers:       compStore.Computers(),
+		Bots:            botStore.Bots(),
 		Boxes:           boxes,
 		Leases:          leases,
 		Enforcer:        enf,
@@ -329,6 +371,7 @@ func setupTestEnv(t *testing.T, customAudit computerctl.AuditWriter) *testEnv {
 	return &testEnv{
 		store:          store,
 		compStore:      compStore,
+		botStore:       botStore,
 		approvalsStore: appStore,
 		auditChain:     appStore.AuditChain(),
 		enforcer:       enf,
@@ -1297,6 +1340,7 @@ func TestAC6_VerifyRestartBrowserThroughWiredCloudApp(t *testing.T) {
 				a.Bus = bus
 				a.Repos.Register("core.store", env.store)
 				a.Repos.Register("computers.store", env.compStore)
+				a.Repos.Register("bots.store", env.botStore)
 				a.Repos.Register("computerctl.boxes", boxes)
 				a.Repos.Idempotency = corefakes.NewMemoryRepo[httpx.IdempotencyRecord](func(r httpx.IdempotencyRecord) string { return r.Key })
 			},
