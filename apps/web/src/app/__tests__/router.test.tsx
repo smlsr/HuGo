@@ -1,0 +1,556 @@
+import { createMemoryHistory } from '@tanstack/react-router';
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  PermissionGate,
+  SHELL_NAV_ITEMS,
+  ShellScreenView,
+  WEB_SCREEN_ROUTES,
+  WebAppShell,
+  createAuthController,
+  createHugoApiClient,
+  createMemoryTokenStore,
+  parsePermissions,
+  sanitizeRedirectPath,
+  type AuthUser,
+  type PermissionCheck,
+} from '../index';
+
+const STUB_BUILD_INFO = {
+  version: '0.1.0.184.9d6463c87',
+  baseVersion: '0.1.0',
+  build: '184',
+  commit: '9d6463c87ba2689428e5228e939e458c44136826',
+  shortHash: '9d6463c87',
+  buildDate: '2026-10-27T14:00:00Z',
+};
+
+const MATCHING_FLEET_REPORT = {
+  status: 'ok',
+  service: 'hugo-cloud-api',
+  mode: 'live',
+  checkedAt: '2026-10-27T15:00:00Z',
+  version: STUB_BUILD_INFO.version,
+  baseVersion: STUB_BUILD_INFO.baseVersion,
+  build: STUB_BUILD_INFO.build,
+  shortHash: STUB_BUILD_INFO.shortHash,
+  allUp: true,
+  allVersionMatch: true,
+  totalServices: 1,
+  upServices: 1,
+  matchedServices: 1,
+  services: [
+    {
+      service: 'hugo-cloud-api',
+      program: 'Platform',
+      module: 'API',
+      kind: 'gateway',
+      status: 'ok',
+      version: STUB_BUILD_INFO.version,
+      versionMatch: true,
+    },
+  ],
+  runnerd: [],
+};
+
+const OWNER_USER: AuthUser = {
+  id: 'usr_owner',
+  email: 'owner@acme.test',
+  name: 'Acme Owner',
+  accountId: 'acct_acme',
+};
+
+const FULL_PERMISSIONS: readonly PermissionCheck[] = [
+  { obj: 'bot', act: 'read' },
+  { obj: 'bot', act: 'write' },
+  { obj: 'conversation', act: 'read' },
+  { obj: 'approval', act: 'read' },
+  { obj: 'routine', act: 'read' },
+  { obj: 'skill', act: 'read' },
+  { obj: 'plugin', act: 'read' },
+  { obj: 'mcp_server', act: 'read' },
+  { obj: 'computer', act: 'read' },
+  { obj: 'computer', act: 'control' },
+  { obj: 'teach', act: 'read' },
+  { obj: 'device', act: 'read' },
+  { obj: 'device', act: 'write' },
+  { obj: 'inference', act: 'use' },
+  { obj: 'api_key', act: 'admin' },
+  { obj: 'memory', act: 'read' },
+  { obj: 'channel', act: 'read' },
+  { obj: 'audit', act: 'read' },
+  { obj: 'self', act: 'read' },
+  { obj: 'self', act: 'write' },
+  { obj: 'billing', act: 'read' },
+  { obj: 'entitlement', act: 'read' },
+  { obj: 'member', act: 'read' },
+  { obj: 'oidc_provider', act: 'admin' },
+  { obj: 'policy', act: 'read' },
+  { obj: 'registry', act: 'read' },
+  { obj: 'platform', act: 'read' },
+];
+
+const VIEWER_PERMISSIONS: readonly PermissionCheck[] = [
+  { obj: 'bot', act: 'read' },
+  { obj: 'approval', act: 'read' },
+  { obj: 'routine', act: 'read' },
+  { obj: 'skill', act: 'read' },
+  { obj: 'plugin', act: 'read' },
+  { obj: 'mcp_server', act: 'read' },
+  { obj: 'computer', act: 'read' },
+  { obj: 'device', act: 'read' },
+  { obj: 'self', act: 'read' },
+  { obj: 'entitlement', act: 'read' },
+  { obj: 'member', act: 'read' },
+  { obj: 'policy', act: 'read' },
+  { obj: 'registry', act: 'read' },
+];
+
+const OPERATOR_PERMISSIONS: readonly PermissionCheck[] = [
+  { obj: 'platform', act: 'read' },
+  { obj: 'platform', act: 'admin' },
+  { obj: 'registry', act: 'admin' },
+];
+
+function createStubFetch(handlers?: {
+  meStatus?: number;
+  meBody?: Record<string, unknown>;
+  permStatus?: number;
+  permBody?: Record<string, unknown>;
+  onLogout?: (req: Request) => void;
+}) {
+  return vi.fn(async (input: Request): Promise<Response> => {
+    const url = new URL(input.url, 'http://localhost');
+    if (url.pathname === '/api/v1/healthz') {
+      return new Response(JSON.stringify(MATCHING_FLEET_REPORT), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname === '/api/v1/me') {
+      const status = handlers?.meStatus ?? 401;
+      return new Response(
+        JSON.stringify(
+          handlers?.meBody ??
+            (status === 200
+              ? { id: OWNER_USER.id, email: OWNER_USER.email, name: OWNER_USER.name, account_id: OWNER_USER.accountId }
+              : { type: 'about:blank', title: 'Unauthorized', status: 401, code: 'invalid_credentials' }),
+        ),
+        { status, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/me/permissions') {
+      const status = handlers?.permStatus ?? 200;
+      return new Response(
+        JSON.stringify(handlers?.permBody ?? { permissions: FULL_PERMISSIONS }),
+        { status, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/auth/refresh') {
+      return new Response(
+        JSON.stringify({ type: 'about:blank', title: 'Unauthorized', status: 401, code: 'invalid_credentials' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/api/v1/auth/logout') {
+      handlers?.onLogout?.(input);
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({}), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+}
+
+function makeQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  delete document.documentElement.dataset.theme;
+});
+
+describe('UIF-WEB-SHELL router, auth guard, navigation, permissions, and 5 screen states', () => {
+  it('AC1: Given a signed-out visitor, when a protected route loads, then the app shows /login', async () => {
+    const protectedPaths = [
+      '/',
+      '/approvals',
+      '/bots/atlas/c/conv_1',
+      '/portal/billing',
+      '/operator',
+      '/settings',
+      '/link',
+    ];
+
+    for (const initialPath of protectedPaths) {
+      const stubFetch = createStubFetch({ meStatus: 401 });
+      const history = createMemoryHistory({ initialEntries: [initialPath] });
+
+      const { unmount } = render(
+        <WebAppShell
+          buildInfo={STUB_BUILD_INFO}
+          history={history}
+          queryClient={makeQueryClient()}
+          apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        />,
+      );
+
+      expect(await screen.findByTestId('screen-login')).toBeInTheDocument();
+      expect(history.location.pathname).toBe('/login');
+      expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
+      expect(screen.queryByTestId('shell-nav')).not.toBeInTheDocument();
+
+      if (initialPath !== '/') {
+        expect(history.location.search).toContain('redirect=');
+      }
+
+      unmount();
+    }
+
+    // Public /health remains accessible when signed out without redirecting to /login.
+    const healthHistory = createMemoryHistory({ initialEntries: ['/health'] });
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={healthHistory}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: createStubFetch({ meStatus: 401 }), allowCookieRefresh: false }}
+      />,
+    );
+    expect(await screen.findByTestId('system-health-page')).toBeInTheDocument();
+    expect(healthHistory.location.pathname).toBe('/health');
+    expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
+
+    // Open-redirect protection strips external / protocol-relative / CRLF targets.
+    expect(sanitizeRedirectPath('/approvals?tab=open')).toBe('/approvals?tab=open');
+    expect(sanitizeRedirectPath('https://evil.example/phish')).toBeUndefined();
+    expect(sanitizeRedirectPath('//evil.example/phish')).toBeUndefined();
+    expect(sanitizeRedirectPath('/\\evil.example')).toBeUndefined();
+    expect(sanitizeRedirectPath('/login')).toBeUndefined();
+    expect(sanitizeRedirectPath('/approvals\r\nSet-Cookie: a=b')).toBeUndefined();
+  });
+
+  it('navigates all W screen routes and exercises every shell clickable (nav links, cmdk-open, nav toggle, theme toggle, roster-new-bot, logout)', async () => {
+    const user = userEvent.setup();
+    const logoutCalls: Request[] = [];
+    const stubFetch = createStubFetch({
+      meStatus: 200,
+      permBody: { permissions: FULL_PERMISSIONS },
+      onLogout: (req) => logoutCalls.push(req),
+    });
+    const history = createMemoryHistory({ initialEntries: ['/'] });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-roster')).toHaveAttribute('aria-current', 'page');
+
+    // Every shell nav link navigates and shows its screen with active aria-current.
+    for (const item of SHELL_NAV_ITEMS) {
+      await user.click(screen.getByTestId(item.testId));
+      const routeDef = WEB_SCREEN_ROUTES.find((r) => r.id === item.screenId);
+      expect(routeDef).toBeDefined();
+      expect(await screen.findByTestId(routeDef!.testId)).toBeInTheDocument();
+      expect(screen.getByTestId(item.testId)).toHaveAttribute('aria-current', 'page');
+    }
+
+    // Command palette (`cmdk-open`) opens, filters, and navigates on click.
+    await user.click(screen.getByTestId('cmdk-open'));
+    expect(await screen.findByTestId('cmdk-dialog')).toBeInTheDocument();
+    await user.type(screen.getByTestId('cmdk-input'), 'Approvals');
+    await user.click(screen.getByTestId('cmdk-item-approvals'));
+    expect(await screen.findByTestId('screen-approvals')).toBeInTheDocument();
+
+    // Navigation drawer toggle (`shell-nav-toggle`) hides and restores navigation.
+    expect(screen.getByTestId('shell-nav')).toBeInTheDocument();
+    await user.click(screen.getByTestId('shell-nav-toggle'));
+    expect(screen.queryByTestId('shell-nav')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shell-nav-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await user.click(screen.getByTestId('shell-nav-toggle'));
+    expect(screen.getByTestId('shell-nav')).toBeInTheDocument();
+    expect(screen.getByTestId('shell-nav-toggle')).toHaveAttribute('aria-expanded', 'true');
+
+    // Theme toggle (`shell-theme-toggle`) cycles dark -> light -> high-contrast -> dark.
+    const themeToggle = screen.getByTestId('shell-theme-toggle');
+    expect(themeToggle).toHaveTextContent('Theme: Dark');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    await user.click(themeToggle);
+    expect(themeToggle).toHaveTextContent('Theme: Light');
+    expect(document.documentElement.dataset.theme).toBe('light');
+    await user.click(themeToggle);
+    expect(themeToggle).toHaveTextContent('Theme: High contrast');
+    expect(document.documentElement.dataset.theme).toBe('high-contrast');
+    await user.click(themeToggle);
+    expect(themeToggle).toHaveTextContent('Theme: Dark');
+
+    // Parameterized & secondary W routes resolve directly.
+    const paramRoutes: Array<[string, string]> = [
+      ['/bots/atlas/c/conv_42#card', 'screen-chat'],
+      ['/bots/atlas/panel', 'screen-bot-panel'],
+      ['/bots/new', 'screen-create-bot'],
+      ['/bots/atlas/teach', 'screen-teach'],
+      ['/bots/atlas/memory', 'screen-memory'],
+      ['/channels/ch_eng', 'screen-channel'],
+      ['/computers/box_1/live', 'screen-live-computer'],
+      ['/computers/box_1/tools', 'screen-terminal-files'],
+      ['/link', 'screen-link'],
+      ['/admin/system/health', 'system-health-page'],
+    ];
+
+    for (const [path, expectedTestId] of paramRoutes) {
+      await act(async () => {
+        history.push(path);
+      });
+      expect(await screen.findByTestId(expectedTestId)).toBeInTheDocument();
+      expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
+    }
+
+    // Roster `roster-new-bot` opens `/bots/new`.
+    await user.click(screen.getByTestId('nav-roster'));
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    await user.click(screen.getByTestId('roster-new-bot'));
+    expect(await screen.findByTestId('screen-create-bot')).toBeInTheDocument();
+
+    // Sign out (`shell-logout`) posts to /api/v1/auth/logout with Idempotency-Key and returns to /login.
+    await user.click(screen.getByTestId('shell-logout'));
+    expect(await screen.findByTestId('screen-login')).toBeInTheDocument();
+    expect(logoutCalls).toHaveLength(1);
+    expect(logoutCalls[0]?.headers.get('Idempotency-Key')).toMatch(/^logout-/);
+  });
+
+  it('hides disallowed navigation links, command palette entries, and actions strictly from getMyPermissions', async () => {
+    const user = userEvent.setup();
+
+    // 1. Viewer capability set from getMyPermissions (no audit, billing, sso, models, operator, bot:write, self:write).
+    const viewerFetch = createStubFetch({
+      meStatus: 200,
+      permBody: { permissions: VIEWER_PERMISSIONS },
+    });
+    const viewerHistory = createMemoryHistory({ initialEntries: ['/'] });
+
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={viewerHistory}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: viewerFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+
+    // Permitted links visible.
+    expect(screen.getByTestId('nav-roster')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-approvals')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-portal-plan')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-portal-members')).toBeInTheDocument();
+
+    // Disallowed links and actions hidden.
+    expect(screen.queryByTestId('nav-audit')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-models')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-portal-billing')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-portal-sso')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('nav-operator')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shell-nav-operator')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('roster-new-bot')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shell-logout')).not.toBeInTheDocument();
+
+    // Command palette omits unpermitted destinations.
+    await user.click(screen.getByTestId('cmdk-open'));
+    expect(await screen.findByTestId('cmdk-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('cmdk-item-approvals')).toBeInTheDocument();
+    expect(screen.queryByTestId('cmdk-item-portal-billing')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cmdk-item-operator')).not.toBeInTheDocument();
+
+    // Direct URL visit to a disallowed route shows shell-forbidden.
+    await act(async () => {
+      viewerHistory.push('/portal/billing');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+
+    await act(async () => {
+      viewerHistory.push('/admin/system/health');
+    });
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+    unmount();
+
+    // 2. Operator capability set shows Operator section and hides workspace/portal sections.
+    const operatorFetch = createStubFetch({
+      meStatus: 200,
+      permBody: { permissions: OPERATOR_PERMISSIONS },
+    });
+    const operatorHistory = createMemoryHistory({ initialEntries: ['/operator'] });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={operatorHistory}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: operatorFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-operator')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-operator')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-nav-workspace')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shell-nav-portal')).not.toBeInTheDocument();
+
+    // 3. parsePermissions handles array-of-objects, string list, and map forms.
+    const fromStrings = parsePermissions({ permissions: ['bot:read', 'audit:read'] });
+    expect(fromStrings.has('bot:read')).toBe(true);
+    expect(fromStrings.has('audit:read')).toBe(true);
+    const fromMap = parsePermissions({ permissions: { billing: ['read', 'admin'], 'platform:read': true } });
+    expect(fromMap.has('billing:read')).toBe(true);
+    expect(fromMap.has('billing:admin')).toBe(true);
+    expect(fromMap.has('platform:read')).toBe(true);
+  });
+
+  it('supports all five screen states (loading, empty, error, ready, offline) and PermissionGate modes', async () => {
+    const user = userEvent.setup();
+
+    // 1. Error -> Retry -> Ready flow on auth bootstrap failure.
+    let meAttempts = 0;
+    const flakyFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return new Response(JSON.stringify(MATCHING_FLEET_REPORT), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/api/v1/me') {
+        meAttempts += 1;
+        if (meAttempts === 1) {
+          return new Response(JSON.stringify({ title: 'Service Unavailable', status: 503 }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ id: OWNER_USER.id, email: OWNER_USER.email, name: OWNER_USER.name }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return new Response(JSON.stringify({ permissions: FULL_PERMISSIONS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const history = createMemoryHistory({ initialEntries: ['/'] });
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: flakyFetch }}
+      />,
+    );
+
+    const retryBtn = await screen.findByTestId('shell-auth-retry');
+    expect(retryBtn).toBeInTheDocument();
+    await user.click(retryBtn);
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+
+    // 2. Offline event shows visible Offline status pill and offline screen state.
+    act(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      window.dispatchEvent(new Event('offline'));
+    });
+    expect(await screen.findByTestId('shell-offline-pill')).toHaveTextContent('Offline');
+    expect(document.querySelector('[data-state="offline"]')).toBeInTheDocument();
+
+    // Returning online restores ready state.
+    act(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      window.dispatchEvent(new Event('online'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('shell-offline-pill')).not.toBeInTheDocument();
+    });
+
+    // 3. Unknown route renders empty 404 state cleanly.
+    await act(async () => {
+      history.push('/does-not-exist');
+    });
+    expect(await screen.findByTestId('shell-not-found')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    unmount();
+
+    // 4. Explicit loading, empty, and PermissionGate disable states.
+    const bundle = createHugoApiClient({ fetch: createStubFetch({ meStatus: 200 }) });
+    const auth = createAuthController({
+      apiClient: bundle.client,
+      tokenStore: createMemoryTokenStore(),
+      initialState: {
+        status: 'authenticated',
+        user: OWNER_USER,
+        permissions: new Set(['bot:read']),
+        permissionsLoaded: true,
+      },
+    });
+    const rosterDef = WEB_SCREEN_ROUTES.find((r) => r.id === 'S02')!;
+
+    const blockedClick = vi.fn();
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        authController={auth}
+        apiClient={bundle.client}
+        queryClient={makeQueryClient()}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        screens={{
+          S02: () => (
+            <div>
+              <ShellScreenView definition={rosterDef} state="loading" />
+              <ShellScreenView definition={rosterDef} state="empty" />
+              <PermissionGate require={{ obj: 'bot', act: 'write' }} mode="disable">
+                <button
+                  type="button"
+                  data-testid="disabled-by-perm"
+                  onClick={blockedClick}
+                >
+                  Write bot
+                </button>
+              </PermissionGate>
+            </div>
+          ),
+        }}
+      />,
+    );
+
+    const disabledBtn = await screen.findByTestId('disabled-by-perm');
+    expect(disabledBtn).toBeDisabled();
+    await user.click(disabledBtn);
+    expect(blockedClick).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-permission-denied="true"]')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
+});
