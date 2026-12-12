@@ -5,6 +5,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/service"
+	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
@@ -41,5 +42,6 @@ func init() {
 	})
 	register(localapi.Wire)
 	register(xai.Wire)
+	register(selection.Wire)
 	register(integrationcatalog.WireHugod)
 }
