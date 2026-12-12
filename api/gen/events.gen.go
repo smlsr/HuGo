@@ -60,6 +60,7 @@ const (
 	EventTypeSigninRequested          EventType = "signin.requested"
 	EventTypeSkillProposed            EventType = "skill.proposed"
 	EventTypeSkillSaved               EventType = "skill.saved"
+	EventTypeSkillScriptExecuted      EventType = "skill.script.executed"
 	EventTypeTeachDrafted             EventType = "teach.drafted"
 	EventTypeTeachStarted             EventType = "teach.started"
 	EventTypeTeachStopped             EventType = "teach.stopped"
@@ -572,6 +573,23 @@ type SkillSavedEvent struct {
 // Type returns the canonical AsyncAPI event type string for SkillSavedEvent.
 func (SkillSavedEvent) Type() string { return "skill.saved" }
 
+// SkillScriptExecutedEvent represents the "skill.script.executed" event. Emitted by a bot when a sandboxed Python or Bash skill script finishes.
+type SkillScriptExecutedEvent struct {
+	SkillID      string `json:"skill_id"`
+	ScriptPath   string `json:"script_path"`
+	ScriptSha256 string `json:"script_sha256"`
+	Runtime      string `json:"runtime"`
+	ExitCode     int32  `json:"exit_code"`
+	DurationMs   int64  `json:"duration_ms"`
+	Decision     string `json:"decision"`
+	OutputSHA    string `json:"output_sha,omitempty"`
+	TimedOut     *bool  `json:"timed_out,omitempty"`
+	Truncated    *bool  `json:"truncated,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for SkillScriptExecutedEvent.
+func (SkillScriptExecutedEvent) Type() string { return "skill.script.executed" }
+
 // TeachDraftedEvent represents the "teach.drafted" event. Emitted by a bot when a teach recording is compiled into a skill draft.
 type TeachDraftedEvent struct {
 	SessionID string `json:"session_id"`
@@ -686,6 +704,7 @@ var eventTypeOrder = []string{
 	"signin.requested",
 	"skill.proposed",
 	"skill.saved",
+	"skill.script.executed",
 	"teach.drafted",
 	"teach.started",
 	"teach.stopped",
@@ -732,6 +751,7 @@ var eventRegistry = map[string]func() HugoEvent{
 	"signin.requested":           func() HugoEvent { return &SigninRequestedEvent{} },
 	"skill.proposed":             func() HugoEvent { return &SkillProposedEvent{} },
 	"skill.saved":                func() HugoEvent { return &SkillSavedEvent{} },
+	"skill.script.executed":      func() HugoEvent { return &SkillScriptExecutedEvent{} },
 	"teach.drafted":              func() HugoEvent { return &TeachDraftedEvent{} },
 	"teach.started":              func() HugoEvent { return &TeachStartedEvent{} },
 	"teach.stopped":              func() HugoEvent { return &TeachStoppedEvent{} },

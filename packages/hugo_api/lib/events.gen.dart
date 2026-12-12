@@ -50,6 +50,7 @@ const List<String> hugoEventTypes = <String>[
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -96,6 +97,7 @@ const Set<String> _hugoEventTypeSet = <String>{
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -604,6 +606,18 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: SkillSavedData.fromJson(rawData),
+        );
+      case 'skill.script.executed':
+        return SkillScriptExecutedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: SkillScriptExecutedData.fromJson(rawData),
         );
       case 'teach.drafted':
         return TeachDraftedEvent(
@@ -2898,6 +2912,82 @@ final class SkillSavedEvent extends HugoEvent {
   String get type => eventType;
 
   final SkillSavedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class SkillScriptExecutedData {
+  const SkillScriptExecutedData({
+    required this.skillId,
+    required this.scriptPath,
+    required this.scriptSha256,
+    required this.runtime,
+    required this.exitCode,
+    required this.durationMs,
+    required this.decision,
+    this.outputSha,
+    this.timedOut,
+    this.truncated,
+  });
+
+  final String skillId;
+  final String scriptPath;
+  final String scriptSha256;
+  final String runtime;
+  final int exitCode;
+  final int durationMs;
+  final String decision;
+  final String? outputSha;
+  final bool? timedOut;
+  final bool? truncated;
+
+  factory SkillScriptExecutedData.fromJson(Map<String, dynamic> json) => SkillScriptExecutedData(
+        skillId: _reqString(json, 'skill_id'),
+        scriptPath: _reqString(json, 'script_path'),
+        scriptSha256: _reqString(json, 'script_sha256'),
+        runtime: _reqString(json, 'runtime'),
+        exitCode: _reqInt(json, 'exit_code'),
+        durationMs: _reqInt(json, 'duration_ms'),
+        decision: _reqString(json, 'decision'),
+        outputSha: _optString(json, 'output_sha'),
+        timedOut: _optBool(json, 'timed_out'),
+        truncated: _optBool(json, 'truncated'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'skill_id': skillId,
+        'script_path': scriptPath,
+        'script_sha256': scriptSha256,
+        'runtime': runtime,
+        'exit_code': exitCode,
+        'duration_ms': durationMs,
+        'decision': decision,
+        if (outputSha != null) 'output_sha': outputSha,
+        if (timedOut != null) 'timed_out': timedOut,
+        if (truncated != null) 'truncated': truncated,
+      };
+}
+
+final class SkillScriptExecutedEvent extends HugoEvent {
+  const SkillScriptExecutedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'skill.script.executed';
+
+  @override
+  String get type => eventType;
+
+  final SkillScriptExecutedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

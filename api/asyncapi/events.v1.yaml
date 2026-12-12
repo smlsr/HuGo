@@ -58,6 +58,8 @@ channels:
         $ref: '#/components/messages/SkillSaved'
       SkillProposed:
         $ref: '#/components/messages/SkillProposed'
+      SkillScriptExecuted:
+        $ref: '#/components/messages/SkillScriptExecuted'
       TeachStarted:
         $ref: '#/components/messages/TeachStarted'
       TeachStopped:
@@ -810,6 +812,48 @@ components:
         summary:
           type: string
         teach_session_id:
+          type: string
+
+    SkillScriptExecutedData:
+      type: object
+      description: Payload for skill.script.executed emitted when a sandboxed Python or Bash skill script finishes. Never carries secrets, tokens, or raw stdout/stderr.
+      required:
+        - skill_id
+        - script_path
+        - script_sha256
+        - runtime
+        - exit_code
+        - duration_ms
+        - decision
+      properties:
+        skill_id:
+          type: string
+        script_path:
+          type: string
+        script_sha256:
+          type: string
+        runtime:
+          type: string
+          enum:
+            - python3
+            - bash
+        exit_code:
+          type: integer
+          format: int32
+        duration_ms:
+          type: integer
+          format: int64
+        decision:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        timed_out:
+          type: boolean
+        truncated:
+          type: boolean
+        output_sha:
           type: string
 
     TeachStartedData:
@@ -1789,6 +1833,27 @@ components:
             name: export-crm-csv
             summary: Export weekly pipeline CSV from CRM
             teach_session_id: 01J00000000000000000000010
+
+    SkillScriptExecuted:
+      name: skill.script.executed
+      title: Skill Script Executed
+      summary: Emitted by a bot when a sandboxed Python or Bash skill script finishes.
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/SkillScriptExecutedData'
+      examples:
+        - name: default
+          summary: Approved Python skill script completed inside sandbox
+          payload:
+            skill_id: 01J0000000000000000000000F
+            script_path: scripts/summarize.py
+            script_sha256: 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+            runtime: python3
+            exit_code: 0
+            duration_ms: 142
+            decision: allow
+            output_sha: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
     TeachStarted:
       name: teach.started

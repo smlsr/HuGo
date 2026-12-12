@@ -49,6 +49,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       SigninRequestedEvent(:final data) => 'signin.requested:${data.site}',
       SkillProposedEvent(:final data) => 'skill.proposed:${data.revision}',
       SkillSavedEvent(:final data) => 'skill.saved:${data.revision}',
+      SkillScriptExecutedEvent(:final data) =>
+        'skill.script.executed:${data.runtime}',
       TeachDraftedEvent(:final data) => 'teach.drafted:${data.sessionId}',
       TeachStartedEvent(:final data) => 'teach.started:${data.sessionId}',
       TeachStoppedEvent(:final data) => 'teach.stopped:${data.sessionId}',
@@ -59,8 +61,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 43 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(43));
+    test('registers all 44 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(44));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });
@@ -243,10 +245,31 @@ void main() {
             },
           ),
         ),
-        BrowserRouteSelectedEvent(
+        SkillScriptExecutedEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
           seq: 12,
+          fence: 4,
+          at: at,
+          data: const SkillScriptExecutedData(
+            skillId: '01J00000000000000000000012',
+            scriptPath: 'scripts/summarize.py',
+            scriptSha256:
+                'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            runtime: 'python3',
+            exitCode: 0,
+            durationMs: 142,
+            decision: 'allow',
+            outputSha:
+                '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+            timedOut: false,
+            truncated: false,
+          ),
+        ),
+        BrowserRouteSelectedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 13,
           fence: 4,
           at: at,
           data: const BrowserRouteSelectedData(
@@ -262,7 +285,7 @@ void main() {
         BrowserBackendFailoverEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
-          seq: 13,
+          seq: 14,
           fence: 4,
           at: at,
           data: const BrowserBackendFailoverData(
@@ -276,7 +299,7 @@ void main() {
         BrowserBackendHealthEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
-          seq: 14,
+          seq: 15,
           fence: 4,
           at: at,
           data: const BrowserBackendHealthData(
