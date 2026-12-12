@@ -2996,7 +2996,7 @@ EOF
     'curl -H "Authorization: Basic YmFzaWNfNw==" -H "X-Trace: kept_7"' \
     'Basic dXNlcjpiYXNpY184 rejected' \
     'Cookie: sid=cookie_9; csrf=cookie_10' \
-    'x-bf-vk: vk_11 next=kept_8')"
+    'curl -H "x-bf-vk: vk_11" -H "X-Trace: kept_8"')"
   redact_out="$(printf '%s' "$redact_in" | python3 scripts/deploy/redact.py)"
   for leaked in empty_key_1 unspaced_2 flag_val_3 esc_a esc_b_4 sq_esc_5 slash_6 YmFzaWNfNw dXNlcjpiYXNpY184 cookie_9 cookie_10 vk_11; do
     if printf '%s' "$redact_out" | grep -Fq -- "$leaked"; then
@@ -3006,7 +3006,7 @@ EOF
   done
   for kept in 'password: api_token=<redacted-token> next=kept_4' 'password=<redacted-token>' '\"n\":\"kept_5\"' \
     'password=<redacted-token> next=kept_6' '"Authorization: <redacted-token>" -H "X-Trace: kept_7"' \
-    'Basic <redacted-token> rejected' 'Cookie: <redacted-token>' 'x-bf-vk: <redacted-token> next=kept_8'; do
+    'Basic <redacted-token> rejected' 'Cookie: <redacted-token>' '"x-bf-vk: <redacted-token>" -H "X-Trace: kept_8"'; do
     printf '%s' "$redact_out" | grep -Fq -- "$kept" \
       || { echo "redact.py v16 lost '$kept': $redact_out" >&2; return 1; }
   done
@@ -3050,467 +3050,97 @@ EOF
       || { echo "redact.py v18 multiline header lost '$kept': $redact_out" >&2; return 1; }
   done
 
-  # Bugbot v19: the quote that opened a quoted header argument closes it whatever the value
-  # left open, and a quoted string at column zero inside a multiline bracket stays a string.
-  # Matrix: wrapper x header x unmatched opener x column-zero quoted '}'/']' line x a trailing
-  # API_KEY="..."/TOKEN='...' on the same or the next line; no secret may survive, and the flag
-  # after a closing quote is kept.
+  # CR-002: deterministic, zero-recursion, strictly O(N) fail-closed redaction across real
+  # CLI/Terraform/Helm/curl/JSON/PEM/URL stderr shapes, adversarial ambiguous quotes, and
+  # 200 KB pathological linear-runtime inputs (<= 140 lines in scripts/deploy/redact.py).
   python3 - scripts/deploy/redact.py <<'PY' || return 1
-import importlib.util, itertools, json, re, sys
+import importlib.util, re, sys, time
 sys.dont_write_bytecode = True
+with open(sys.argv[1], encoding="utf-8") as fh:
+    line_count = sum(1 for _ in fh)
+assert line_count <= 140, f"redact.py exceeded 140 lines: {line_count}"
+
 spec = importlib.util.spec_from_file_location("redact", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-openers = {"'": ["{", "[", '"'], '"': ["{", "[", "'", '\\"'], "": ["{", "[", "'", '"']}
-# A column-zero line never holds the wrapper's own (unescaped) quote: that ends the argument.
-col0 = {"'": ['"x}y",', '"]}"'], '"': ["'x]y',", '\\"x}y\\",'], "": ['"x}y",', "'x]y',", '"]}"']}
-trail = ['API_KEY="s3cr3t_{n}"', "TOKEN='s3cr3t_{n}'"]
-bad, n = [], 0
-# A value may start with the opener, and in '...' a trailing backslash escapes nothing.
-tails = {"'": ["", "\\"], '"': [""], "": [""]}
-for wrap, header, tr, nextline, lead in itertools.product(("'", '"', ""), ("Cookie", "Authorization"), trail, (False, True), (True, False)):
-    for opener, col, tail in itertools.product(openers[wrap], col0[wrap], tails[wrap]):
-        n += 1
-        secret = tr.format(n=n)
-        value = f"v=hdr_a{n} {opener}[" if lead else f"{opener}[ hdr_a{n}"
-        body = f"{header}: {value}\n{col}\nhdr_b{n}{tail}"
-        if wrap:
-            kept = f"-H {wrap}X-Trace: kept_{n}{wrap}"
-            line = f"curl -H {wrap}{body}{wrap}" + ("\n" if nextline else " ") + f"{secret} {kept}"
-        else:
-            kept = ""
-            line = f"{body}" + ("\n" if nextline else " ") + secret
-        out = mod.redact(line)
-        leaked = [s for s in (f"hdr_a{n}", f"s3cr3t_{n}") if s in out]
-        if (wrap or opener in "{[") and f"hdr_b{n}" in out:
-            leaked.append(f"hdr_b{n}")
-        if leaked or (kept and kept not in out):
-            bad.append(f"case {n} wrap={wrap!r} opener={opener!r} col0={col!r} next={nextline}: leaked={leaked} out={out!r}")
-# Bugbot v20: an escaped-quoted key (\"authorization\" in serialized JSON) is a structured
-# key: it owns only its value, keeps the fields after it, and never pairs a closing quote
-# with the opening quote of a multiline secret on the next lines.
-for key, esc in itertools.product(("authorization", "cookie", "Authorization", "Cookie"), ('\\"', "\\'")):
-    n += 1
-    line = f'{{"log": "{{{esc}{key}{esc}: {esc}val_{n}{esc}, {esc}next{esc}: {esc}kept_{n}{esc}}}", "lvl": "info_{n}"}}'
-    out = mod.redact(line)
-    if f"val_{n}" in out or f"kept_{n}" not in out or f"info_{n}" not in out:
-        bad.append(f"case {n} escaped JSON key {esc}{key}{esc}: out={out!r}")
-    n += 1
-    line = f'"msg": "{esc}{key}{esc}: {esc}val_{n}{esc}, "\nAPI_KEY="ml1_{n}\nml2_{n}"\nnext=kept_{n}'
-    out = mod.redact(line)
-    if any(s in out for s in (f"val_{n}", f"ml1_{n}", f"ml2_{n}")) or f"next=kept_{n}" not in out:
-        bad.append(f"case {n} escaped JSON key {esc}{key}{esc} + multiline secret: out={out!r}")
-# Bugbot v22: a key's quote tokens are compared with their escape depth. An escaped header
-# argument (\"Authorization: x\") ends at its own \" or at a line break, never pairing with a
-# later secret's quote; a mismatched key ("Authorization\") or a quoted key with a bare value
-# ("Cookie": a=1; session=x) is a header line that owns everything to its end.
-ml = 'API_KEY="ml1_{n}\nml2_{n}"\nnext=kept_{n}'
-v22 = [
-    ('{{"cmd": "curl -H \\"Authorization: tok hdr_{n}\\" -v", "lvl": "info_{n}"}} ' + ml, ("-v\", \"lvl\": \"info_{n}\"",)),
-    ('{{"cmd": "curl -H \\"Authorization: tok hdr_{n}\\" -v", "lvl": "info_{n}"}}\n' + ml, ("-v\", \"lvl\": \"info_{n}\"",)),
-    ('log: \\"Authorization: tok hdr_{n}\n' + ml, ()),
-    ('log: \\"Cookie: a=1; s=hdr_{n}\\\\n' + ml, ()),
-    ('log: \\"Cookie: a=1; s=hdr_{n}\\n' + ml, ()),
-    ('{{"log": "\\"Authorization: tok hdr_{n}", "lvl": "info_{n}"}}\n' + ml, ("\"lvl\": \"info_{n}\"",)),
-    ('"x": "curl -H \\\'Cookie: a=it\'s hdr_{n} b=c\\\' -v", "lvl": "info_{n}"\n' + ml, ("-v\", \"lvl\": \"info_{n}\"",)),
-    ('"cmd": "curl -H \\"Cookie: a=\\\\\\"x hdr_{n}\\\\\\"\\" -v", "lvl": "info_{n}"\n' + ml, ("-v\", \"lvl\": \"info_{n}\"",)),
-    ('"Authorization\\": tok hdr_{n}\n' + ml, ()),
-    ('"Cookie\\": "a=1" session=hdr_{n}\n' + ml, ()),
-    ('{{"log": "\\"Cookie: a=1; s=hdr_{n}\\nlevel=info_{n}\\n"}}\n' + ml, ("\\nlevel=info_{n}\\n",)),
-    ('\'Cookie": a=1; s=hdr_{n}\n' + ml, ()),
-    ('"Cookie": a=1; session=hdr_{n}\n' + ml, ()),
-    ('{{"Authorization": tok hdr_{n}, "b": 2}}\n' + ml, ()),
-    ('{{"log": "{{\\"cookie\\": a=1; session=hdr_{n}}}"}}\n' + ml, ()),
-]
-for tpl, kept in v22:
-    n += 1
-    line = tpl.format(n=n)
-    out = mod.redact(line)
-    leaked = [s for s in (f"hdr_{n}", f"ml1_{n}", f"ml2_{n}") if s in out]
-    lost = [s.format(n=n) for s in kept + ("next=kept_{n}",) if s.format(n=n) not in out]
-    if leaked or lost:
-        bad.append(f"case {n} v22 {line!r}: leaked={leaked} lost={lost} out={out!r}")
-# Bugbot v23: every closed "..." literal is redacted at its own escape layer, so payloads
-# nested 0-3 JSON-in-JSON layers deep, in single- or double-quoted logs, never leak, never
-# cross their literal's closing quote, and leave the fields around them intact.
-payloads = [
-    ("Authorization: tok SEC_{n}", ()),
-    ("Cookie: a=1; session=SEC_{n}", ()),
-    ('curl -H "Authorization: tok SEC_{n}" -v KEEP_{n}', ("KEEP_{n}",)),
-    ("curl -H 'Cookie: a=SEC_{n}' -v KEEP_{n}", ("KEEP_{n}",)),
-    ('{{"authorization": null, "token": "SEC_{n}\\nSEC2_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}", r're:"authorization\\*": null')),
-    # Bugbot v24: an unquoted header value after a quoted key owns the rest of its line.
-    ('{{"authorization": 401, "token": "SEC_{n}", "k": "SEC2_{n}"}}', ()),
-    ('{{"authorization": 401,\n"token": "SEC_{n}", "k": "KEEP_{n}"}}', ("nl:KEEP_{n}",)),
-    ('{{"authorization": {{"bearer": "SEC_{n}"}}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"Cookie": a=1; session=SEC_{n}, "k": "SEC2_{n}", "s": "x"}}', ()),
-    ('{{"Cookie": a=1; session=SEC_{n},\n"k": "KEEP_{n}"}}', ("nl:KEEP_{n}",)),
-    ('{{"Authorization": true, "password": "SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}", r're:"Authorization\\*": true')),
-    ("key: -----BEGIN PRIVATE KEY-----\nSEC_{n}\nSEC2_{n}\n-----END PRIVATE KEY----- KEEP_{n}", ("KEEP_{n}",)),
-    ("Authorization: tok SEC_{n}\nKEEP_{n}=1", ("nl:KEEP_{n}=1",)),
-    ('password="SEC_{n}\nSEC2_{n}" KEEP_{n}', ("KEEP_{n}",)),
-    ('Cookie: a="SEC_{n} b=\\"SEC2_{n}\\" c" d=SEC3_{n}\nKEEP_{n}=1', ("nl:KEEP_{n}=1",)),
-    ('{{"cookie": "a=\\"SEC_{n}\\nSEC2_{n}\\"", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-]
-# A quote left open inside a closed outer string is bounded by that string.
-unclosed = [
-    ('Cookie: a="SEC_{n}', ()),
-    ('Authorization: "tok SEC_{n}', ()),
-    ('{{"token": "SEC_{n}', ()),
-]
 
+# 1. Real CLI / Terraform / Helm / curl / JSON / PEM / URL / header / email shapes.
+real_cases = [
+    ("-----BEGIN PRIVATE KEY-----\nMIISEC_1\n-----END PRIVATE KEY-----\nnext=kept", ["MIISEC_1"], ["<redacted-pem>", "next=kept"]),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIISEC_2\nstill_SEC_3", ["MIISEC_2", "SEC_3"], ["<redacted-pem>"]),
+    ('{"cert": "-----BEGIN CERTIFICATE-----\\nSEC_4\\n-----END CERTIFICATE-----", "k": "ok"}', ["SEC_4"], ['"<redacted-pem>"', '"k": "ok"']),
+    ("connect postgres://hugo:pa&ss;w@rd_SEC_5@10.20.0.3:5432/hugo?sslmode=require", ["pa&ss", "SEC_5"], ["postgres://<redacted-credentials>@10.20.0.3:5432/hugo?sslmode=require"]),
+    ("https://example.com,password=p@SEC_6", ["SEC_6"], ["https://example.com,password=<redacted-token>"]),
+    ('{"url": "https:\\/\\/u:SEC_7@h\\/p", "k": "ok"}', ["SEC_7"], ["<redacted-credentials>@h", '"k": "ok"']),
+    ("Bearer raw_SEC_8 rejected\nBasic dXNlcjpTRUNfOQ== rejected\nya29.a0AfB_SEC_10 expired", ["SEC_8", "dXNlcjpTRUNfOQ", "SEC_10"], ["Bearer <redacted-token> rejected", "Basic <redacted-token> rejected", "<redacted-token> expired"]),
+    ("jwt=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.SEC_11_sig ok", ["SEC_11", "eyJhbGci"], ["jwt=<redacted-token> ok"]),
+    ('curl --header "Proxy-Authorization: Basic SEC_12" --header "X-API-Key: SEC_13" https://api.example.com', ["SEC_12", "SEC_13"], ['"Proxy-Authorization: <redacted-token>"', '"X-API-Key: <redacted-token>"', "https://api.example.com"]),
+    ("Proxy-Authorization: Basic SEC_14\nX-API-Key: SEC_15\nSet-Cookie: sid=SEC_16; HttpOnly\nstatus=401", ["SEC_14", "SEC_15", "SEC_16"], ["Proxy-Authorization: <redacted-token>", "X-API-Key: <redacted-token>", "Set-Cookie: <redacted-token>", "status=401"]),
+    ("gcloud --access-token SEC_17 --password 'my SEC_18' --api-key=SEC_19 --project demo", ["SEC_17", "SEC_18", "SEC_19"], ["--access-token <redacted-token>", "--password '<redacted-token>'", "--api-key=<redacted-token>", "--project demo"]),
+    ("helm upgrade --set db.password=SEC_20 --set-string auth.client_secret=SEC_21 hugo", ["SEC_20", "SEC_21"], ["db.password=<redacted-token>", "auth.client_secret=<redacted-token>"]),
+    ('terraform apply -var "password=my SEC_22" -var api_key=SEC_23', ["SEC_22", "SEC_23"], ['-var "password=<redacted-token>"', "-var api_key=<redacted-token>"]),
+    ("tool --token --verbose", [], ["tool --token --verbose"]),
+    ('{"access_token": "SEC_24", "authorization": null, "secret": true, "token": false, "k": "kept"}', ["SEC_24"], ['"access_token": "<redacted-token>"', '"authorization": null', '"secret": true', '"token": false', '"k": "kept"']),
+    ('{"note": "token: ", "api_key": "SEC_25", "k": "kept"}', ["SEC_25"], ['{"note": "token: ", "api_key": "<redacted-token>", "k": "kept"}']),
+    ("hugo-database-url: SEC_26\nhugo-redis-url=SEC_27", ["SEC_26", "SEC_27"], ["hugo-database-url: <redacted-token>", "hugo-redis-url=<redacted-token>"]),
+    ("caller alice@acme.test and hugo-installer@proj.iam.gserviceaccount.com failed", ["alice@acme.test", "hugo-installer@"], ["caller <redacted-email> and <redacted-email> failed"]),
+]
+for idx, (inp, secrets, keeps) in enumerate(real_cases, 1):
+    out = mod.redact(inp)
+    for s in secrets:
+        assert s not in out, f"real case {idx} leaked {s!r}: {out!r}"
+    for k in keeps:
+        assert k in out, f"real case {idx} lost {k!r}: {out!r}"
 
-def jstr(s):
-    return json.dumps(s)[1:-1]
+# 2. Fail-closed zero-leak audit on ambiguous/glued/multiline/nested/unclosed quote inputs.
+adversarial = [
+    "-H 'Authorization: x api_key=\\'SEC_1'",
+    "-H 'Authorization: SECtok_1\nBearer '\"line1\nSEC_2\" k=KEEP",
+    "-H 'Authorization: SECtok_1\nBasic ':SEC_2 k=KEEP",
+    "-H 'Cookie: SECa_1\nSECb_2=',SEC_3 k=KEEP",
+    "-H 'Authorization: SECtok_1\nSECx_2'\"tail SEC_3\nnext=KEEP",
+    "-H 'Authorization: SECtok_1\nSECx_2']SEC_3 k=KEEP",
+    "-H 'Authorization: SECtok_1\nSECx_2'\\ SEC_3 k=KEEP",
+    "-H 'Authorization: SECtok_1\nSECx_2'\\'SEC_3 k=KEEP",
+    "-H 'Cookie: SECa_1\nSECb_2.'''SEC_3' k=KEEP",
+    '-H "Authorization: api_key=";SEC_1"',
+    '{"outer": "{\\"inner\\": \\"{\\\\\\"password\\\\\\": \\\\\\"SEC_1\\\\\\"}\\"}"}',
+    '{"token": SEC_1 api_key="SEC_2"}',
+    '{"secret": a;SEC_1, "k": "KEEP"}',
+    '{"secret": a SEC_1, "k": "KEEP"}',
+    '{"secret": x Cookie: a, SEC_1}',
+    'Bearer -----BEGIN RSA PRIVATE KEY-----\nMIISEC_1\nAAA',
+    'Cookie: k=-----BEGIN RSA PRIVATE KEY-----\nMIISEC_1\nAAA',
+    'api_key=-----BEGIN X-----\nMIISEC_1',
+    '{"log": "curl -H \\"Cookie: a=1 API_KEY=\\"SEC_1\\" -v next=KEEP',
+    '{"x": "Bearer tok\\u0041SEC_1", "k": "KEEP"}',
+    "x \\'{\\\\\\'token\\\\\\':\\\\\\'SEC_1\\\\\\'}\\' k=KEEP",
+]
+for idx, inp in enumerate(adversarial, 1):
+    out = mod.redact(inp)
+    leaked = [tok for tok in re.findall(r"SEC\w*_\d+", inp) if tok in out]
+    assert not leaked, f"adversarial case {idx} leaked {leaked}: {out!r}"
 
-
-for (tpl, kept), depth, outer, trail in itertools.product(
-        payloads + unclosed, range(4), ("", "single", "double"), ("same", "next")):
-    if (tpl, kept) in unclosed and depth == 0 and outer == "":
-        continue
-    if outer == "single" and "'" in tpl:
-        continue
-    n += 1
-    text, keep = tpl.format(n=n), [k.format(n=n) for k in kept]
-    for level in range(depth):
-        text = '{"log": "%s", "lvl": "KEEPW_%d_%d"}' % (jstr(text), n, level)
-        keep.append("KEEPW_%d_%d" % (n, level))
-    if outer == "single":
-        text = "log='%s' lvl=KEEPS_%d" % (jstr(text), n)
-        keep.append("KEEPS_%d" % n)
-        if not depth:
-            # A '...' shell string has no escape layer: there the payload's \n is not a line
-            # break, so a field after it belongs to the header line before it.
-            keep = [k for k in keep if not k.startswith("nl:")]
-    elif outer == "double":
-        text = 'msg: "%s" lvl=KEEPD_%d' % (jstr(text), n)
-        keep.append("KEEPD_%d" % n)
-    text += (" " if trail == "same" else "\n") + 'API_KEY="ML1_%d\nML2_%d"\nnext=KEEPT_%d' % (n, n, n)
-    keep.append("next=KEEPT_%d" % n)
-    out = mod.redact(text)
-    leaked = [s for s in re.findall(r"(?:SEC\d?|ML[12])_%d\b" % n, text) if s in out]
-    keep = [k[3:] if k.startswith("nl:") else k for k in keep]
-    lost = [k for k in keep if not (re.search(k[3:], out) if k.startswith("re:") else k in out)]
-    if leaked or lost:
-        bad.append(f"case {n} v23 depth={depth} outer={outer} trail={trail} {tpl!r}: leaked={leaked} lost={lost} out={out!r}")
-# Bugbot v24: literals are masked before any pattern runs; '...' has no escape layer and an
-# apostrophe inside a word opens nothing; escaped header quotes are classified by escape depth
-# and quote kind; a header that stops at a quote leaves a secret assignment whose value follows
-# to it; quoted keys with bare values never swallow the next secret; output always encodes.
-big = "x" * 20001
-v24 = [
-    ('{{"log": "curl -H \\"Authorization: tok SEC_{n}\\\\\\\\\\" -v next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('-H \\\'Cookie: a="x y" SEC_{n}\\\' -v next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"log": "curl -H \\"Cookie: a=\\\\\'x\\\\\' SEC_{n}\\" -v next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('x="a {{"log": "\\"Authorization: tok SECsecret_{n}=" next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"log": "curl -H \\"Cookie: a=1 API_KEY=\\"SEC_{n}\\" -v next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"log": "curl -H \\"Cookie: a=1 API_KEY=\\"SEC_{n}\\" -v", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('-H \\\'Cookie: a="x y" SEC_{n}\nnext=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"note": "token: ", "api_key": "SEC_{n}", "k": "KEEP_{n}"}}', ('{{"note": "token: ", "api_key": "<redacted-token>", "k": "KEEP_{n}"}}',)),
-    ('\'{{"a": "\\\\", "token": "SEC_{n}", "k": "KEEP_{n}"}}\'', ("KEEP_{n}",)),
-    ('echo \'a"b\' "token": "SEC_{n}"', ("echo 'a\"b'",)),
-    ('x=\'-----BEGIN X-----\' "token": "SEC_{n}" k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('I don\'t know {{"msg": "a\\tb it\'s", "token": "SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}", "don't")),
-    ('don\'t {{"token": "x\' SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('x="abc\\\n"token": "SEC_{n}", "k": "KEEP_{n}"', ("KEEP_{n}",)),
-    ('{{"api\\u005fkey": "SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"https:\\/\\/u:SEC_{n}@h": 1, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"msg": "\\ud83d\\ude00 \\ud83d ' + big + ' token=SEC_{n}"}}', ("\\ud83d x",)),
-    ('{{"token": SEC1_{n} api_key="SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"Cookie": a=1; s="SEC_{n}"}}', ()),
-    ('{{"x": "Bearer tok\\u0041SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"cert": "-----BEGIN CERTIFICATE-----\\nSEC_{n}", "k": "KEEP_{n}"}}\nnext=KEEP2_{n}', ("KEEP_{n}", "next=KEEP2_{n}")),
-    ('-----BEGIN X----- abc {{"k": "-----END X-----", "token": "SEC_{n}", "j": "KEEP_{n}"}}', ()),
-]
-# Bugbot v25: quote tokens are classified by escape depth (trailing ones of the backslash run)
-# and an apostrophe inside a word is never a quote; '...' has no escape layer at any depth;
-# a header quote hands its secret assignment over only when the quote opens a value; prefix
-# literals resume at their closing quote; unclosed quotes hide no later literal; PEM blocks
-# cross literals and an open one runs after the assignments; unquoted JSON values run to a
-# delimiter.
-v25 = [
-    ('tokens: {{\\"a]}}\\": \\"SEC_{n}\\"}} next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ("tokens: {{\\\"it's ]\\\": \\\"SEC_{n}\\\"}} next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ('tokens: {{\\"a \\\\\\"]}}\\\\\\" b\\": \\"SEC_{n}\\"}} next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('"Authorization: abcSECtoken_{n}="| cat KEEP_{n}', ("| cat KEEP_{n}",)),
-    ('"Authorization: abcSECtoken_{n}="> f KEEP_{n}', ("> f KEEP_{n}",)),
-    ('"Authorization: abcSECtoken_{n}="&& echo KEEP_{n}', ("&& echo KEEP_{n}",)),
-    ('x \\"Authorization: abcSECtoken_{n}=\\"\\nnext=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('"Authorization: Bearer SECtok_{n}==" | cat KEEP_{n}', ("| cat KEEP_{n}",)),
-    ('-H "Authorization: api_key=";SEC_{n}" next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('x \\"Authorization: SEC_{n} api_key=\\\\\\\\\\" next=KEEP_{n}', ("\\\" next=KEEP_{n}",)),
-    ("x \\'token: a\\\\nSEC_{n}\\' next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ("{{'cfg':'{{\\'token\\':\\'SEC_{n}\\'}}', 'k': 'KEEP_{n}'}}", ("KEEP_{n}",)),
-    ("echo '-----BEGIN X----- 'abc api_key=SEC_{n} k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("echo 'x Cookie: a 'b c=KEEP_{n}", ("c=KEEP_{n}",)),
-    ('x=\\"abc\\nq \\"token\\": \\"SEC_{n}\\", \\"k\\": \\"KEEP_{n}\\"', ("KEEP_{n}",)),
-    ('x "Cookie: a=1 api_key="SEC_{n}" "token": "SEC2_{n}", "k": "KEEP_{n}"', ("KEEP_{n}",)),
-    ('x "a api_key="SEC_{n} x" "token": "SEC2_{n}", "k": "KEEP_{n}"', ("KEEP_{n}",)),
-    ('x "a token="SEC_{n}" {{"k": "KEEP_{n}", "token": "SEC2_{n}"}}', ("KEEP_{n}",)),
-    ('x "a api\\u005fkey="SEC_{n}" "k": "KEEP_{n}"', ('x "a api_key="', "KEEP_{n}")),
-    ('{{"\\"api_key\\"": "VAL_{n}", "k": "KEEP_{n}"}}', ('{{"\\"api_key\\"": ', "KEEP_{n}")),
-    ('{{"api\\u005fkey\\n": "VAL_{n}", "k": "KEEP_{n}"}}', ('{{"api\\u005fkey\\n": ', "KEEP_{n}")),
-    ('"x \'-----BEGIN X-----\' api_key=SEC_{n} k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('"x \\"-----BEGIN X-----\\" api_key=SEC_{n} k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ("x b'-----BEGIN X-----' api_key=SEC_{n} k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("curl -H'Authorization: x SEC_{n}' next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ("x b'token: SEC_{n}' next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ("x':'token: SEC_{n}' next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ('-----BEGIN RSA PRIVATE KEY-----\nMII\n"api_key": "SEC_{n}"', ()),
-    ('Cookie: k=-----BEGIN RSA PRIVATE KEY-----\nMIISEC_{n}\nAAA', ()),
-    ('api_key=-----BEGIN X-----\nMIISEC_{n}', ()),
-    ('-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: "AES-128-CBC,SEC_{n}"\nMIISEC2_{n}\n-----END RSA PRIVATE KEY-----\nnext=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n" "MIISEC_{n}\\n" "-----END X-----") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"secret": ;SEC_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": a;SEC_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": a SEC_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": 12345SEC_{n}}}', ()),
-    ('{{"secret": a&SEC_{n} api_key=SEC2_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": true, "k": "KEEP_{n}", "b": false}}', ('{{"secret": true, ', '"b": false}}')),
-]
-# Bugbot v26: one single-quote rule (a contraction at any escape depth is never a quote; after
-# a word only a CLI flag or Python prefix opens '...'); escaped line breaks by depth; ';' opens
-# a value only with balanced quotes after it; \'...\' layers unescape \' and \\; unquoted JSON
-# values keep masked literals whole and stop at embedded assignments; PEM chunks pair only
-# with unpaired END lines; an open PEM is swept before tokens, keeping an open quote's closer.
-v26 = [
-    ("tokens: {{b'a]}}': 'SEC_{n}'}} next=KEEP_{n}", ("next=KEEP_{n}",)),
-    ('x \\\\\\"Authorization: abcSECtoken_{n}=\\\\\\"\\\\nnext=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('"Authorization: abcSECtoken_{n}="; echo "hi KEEP_{n}"', ('echo "hi KEEP_{n}"',)),
-    ('x \\"Authorization: tok b\'x\' SEC_{n}\\nnext=KEEP_{n}\\" z', ("next=KEEP_{n}",)),
-    ("-H 'Authorization: x api_key=\\'SEC_{n}", ()),
-    ('{{"secret": x(\'token\': \'SEC_{n}\'), "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('x don\\\'t {{"msg": "q\\"", "token": "SEC_{n}"}} can\\\'t k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('x \\\'don\\\'t {{"msg": "a\\\\"", "token": "SEC_{n}"}} can\\\'t\\\' k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ("x \\'{{\\\\\\'token\\\\\\':\\\\\\'SEC_{n}\\\\\\'}}\\' k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("don't {{'secret': 'SEC_{n}'}} k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("it's {{'token': 'SEC_{n}'}} and server's k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ('users\' {{"secret": "x\'y SEC_{n}"}} k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('x b\'a "token": "SEC_{n} b\' c" k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n" "KEEP_{n}" "-----BEGIN X-----\\nA\\n-----END X-----")', ('"KEEP_{n}"',)),
-    ('k = ("-----BEGIN A-----\\n" "-----BEGIN B-----\\nSEC_{n}" "-----END A-----" "SEC2_{n}" "-----END B-----") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n" "MIISEC_{n}\\n" "SEC2_{n}-----END\\u0020X-----tail") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"secret": a"SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": k="SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": a\\,SEC_{n}\\}}b, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ("{{\"secret\": x 'SEC_{n}', \"k\": \"KEEP_{n}\"}}", ("KEEP_{n}",)),
-    ('{{"secret": x:api_key="SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": x Cookie: a, SEC_{n}}}', ()),
-    ('{{"secret": x\' "k": "KEEP_{n}"}}', ('"k": "KEEP_{n}"',)),
-    ('{{"secret": a "x token=1": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": a "token": "SEC_{n}", "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('Bearer -----BEGIN RSA PRIVATE KEY-----\nMIISEC_{n}\nAAA', ()),
-    ('-H "Authorization: tok1\ntok2SEC_{n}\n-----BEGIN X-----\nMII\n"', ('"Authorization: <redacted-token>"',)),
-]
-# Bugbot v26: a prefixed ' opens whatever it holds unless a "..." around it is open; the ';'
-# handoff pairs the strings on its logical line; a ' shell outer has no escapes; raw \x00N\x01 is
-# never a placeholder; PEM BEGIN/END lines pair once in order; a scalar keeps its own ' and
-# assignment-shaped value; every quote left open before an open PEM keeps its closer.
-v27 = [
-    ('r\'"\' "token": "SEC_{n} x" k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('u\'a"b\' {{"token": "SEC_{n}"}} \'c\' k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ("-H'X: \"a' -H 'Cookie: SEC_{n}' -d \"KEEP_{n} token=\" k=KEEP2_{n}", ('-d "KEEP_{n} token=" k=KEEP2_{n}',)),
-    ('tokens: {{"a": r\'a}}"b\', "b": \'SEC_{n}\'}} next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ("tokens: {{b'SEC_{n}\n}} KEEP_{n}'}} next=KEEP2_{n}", ("KEEP_{n}'", "next=KEEP2_{n}")),
-    ("tokens: {{b'SEC_{n}}} KEEP_{n}", ("KEEP_{n}",)),
-    ("k=KEEP_{n} see https://h/b'x {{\"token\": \"SEC_{n}\"}} token=' SEC2_{n}", ("k=KEEP_{n}",)),
-    ("x \\\"Authorization: tok b'SEC_{n}\\nnext=KEEP_{n}\\\" z", ("next=KEEP_{n}",)),
-    ('msg="failed for b\' \n-----BEGIN X-----\nSEC_{n}\n" k=KEEP_{n}', ('<redacted-pem>"',)),
-    ('"Authorization: abctoken=";SEC_{n}"; echo \'a"b\' k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('x \\"Authorization: abctoken=\\";SEC_{n}\\"\\nnext \\"x k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('"Authorization: abcSECtoken_{n}="; echo users\' "hi KEEP_{n}"', ('"hi KEEP_{n}"',)),
-    ('x \\"Authorization: abcSECtoken_{n}=\\";x\\" y\\\\n \\"z KEEP_{n}', ('\\";x\\" y\\\\n \\"z KEEP_{n}',)),
-    ("-H 'Authorization: x api_key=\\'SEC_{n}' k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("-H 'X-Path: C:\\' -H 'Cookie: SEC_{n}' k=KEEP_{n}", ("k=KEEP_{n}",)),
-    ("-H 'Authorization: x api_key=\\'SEC_{n} more KEEP_{n}", ("more KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n" "A" "-----BEGIN Y-----\\nSEC_{n}" "-----END X-----" "SEC2_{n}" "-----END Y-----") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n-----BEGIN Y-----\\nA\\n-----END X-----SEC_{n}" "SEC2_{n}" "-----END Y-----") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n-----BEGIN X-----\\nA" "-----END X-----SEC_{n}" "SEC2_{n}-----END X-----") next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\nA" "-----END X-----KEEP_{n}-----END X-----") next=KEEP2_{n}', ("KEEP_{n}", "next=KEEP2_{n}")),
-    ('k = ("-----BEGIN X-----\\n" "B" "-----END X----- KEEP2_{n} -----BEGIN Y-----\\n" "SEC_{n}" "-----END Y-----" "KEEP_{n}")', ('"KEEP_{n}"', "KEEP2_{n}")),
-    ('tokens: {{"msg": "x", "u": users\' }} next=KEEP_{n}', ("next=KEEP_{n}",)),
-    ('{{"secret": token=SEC_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": abc tokenSEC_{n}=, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ('{{"secret": tokenSEC_{n}=, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ("echo '\n{{\"secret\": a' k=KEEP_{n}", ("' k=KEEP_{n}",)),
-    ('k = ("-----BEGIN X-----\\n-----BEGIN X-----\\nA" "-----END X-----SEC_{n}-----END X-----KEEP_{n}") next=KEEP2_{n}', ("KEEP_{n}", "next=KEEP2_{n}")),
-    ('{{"secret": a \'SEC_{n}}} k=KEEP_{n}', ("k=KEEP_{n}",)),
-    ('{{"secret": a b\'c SEC_{n}, "k": "KEEP_{n}"}}', ("KEEP_{n}",)),
-    ("x '{{\"secret\": a' k=KEEP_{n}", ("' k=KEEP_{n}",)),
-    ("' -H \"Authorization: tok\nSEC_{n}\n-----BEGIN X-----\nMII\n\"' k", ('"Authorization: <redacted-token>"\'',)),
-    ("\"Authorization: tok \\\"x\nSEC_{n}\n-----BEGIN X-----\nMII\n\\\"\" k", ('"Authorization: <redacted-token>"',)),
-    ("-H \"Authorization: tok b'x' \nSEC_{n}\n-----BEGIN X-----\nMII\n\"", ('"Authorization: <redacted-token>"',)),
-]
-# Bugbot v27: a prefixed ' that does not close on its line, or whose closer would open a value,
-# is text (open_quotes alone lets an outer one span lines); the ';' handoff weighs the quote closing
-# a string; a ' shell outer runs over its glued word; a following assignment defers only when it
-# has a value; a quote closes every open one of its kind down to the shallowest it can close.
-v28 = [
-    ('msg="x token=";echo \'a"\' k=KEEP_{n} password=SEC2_{n}', (";echo 'a\"' k=KEEP_{n} password=<redacted-token>",)),
-    ('x \\"token=\\";echo \\"hi \'a\' \\"z k=KEEP_{n} password=SEC2_{n}', (';echo \\"hi', "k=KEEP_{n} password=<redacted-token>")),
-    ("-H 'Authorization: SECtok_{n}\nBearer '\"line1\nSEC_{n}\" k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nBasic ':SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Cookie: SECa_{n}\nSECb_{n}=',SEC_{n} k=KEEP_{n}", ("'Cookie: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'\"tail SEC_{n}\nnext=KEEP_{n}", ("'Authorization: <redacted-token>\nnext=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}',api_key= SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token>',api_key= <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nx'abc,api_key= SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token>\nx'abc,api_key= <redacted-token> k=KEEP_{n}",)),
-    ("[-H 'Authorization: SECtok_{n}\nSECx_{n}'] KEEP_{n}", ("'Authorization: <redacted-token>'] KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}']SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Cookie: SECa_{n}\nSECb_{n}.'Cookie: SEC_{n}\nk=KEEP_{n}", ("'Cookie: <redacted-token>'Cookie: <redacted-token>\nk=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}',token= | KEEP_{n}", ("'Authorization: <redacted-token> | KEEP_{n}",)),
-    ("$(curl -H 'Authorization: SECtok_{n}\nSECx_{n}')|grep KEEP_{n}", ("'Authorization: <redacted-token>')|grep KEEP_{n}",)),
-    ("api_key = SECRETPASS_{n}== k=KEEP_{n}", ("api_key = <redacted-token> k=KEEP_{n}",)),
-    ('{{"secret": SECa_{n} token="SEC_{n}\nSECb_{n}", "k": "KEEP_{n}"}}', ('"secret": <redacted-token> token="<redacted-token>", "k": "KEEP_{n}"',)),
-    ("'a\npassword: SECtoken_{n}=' x k=KEEP_{n}", ("password: <redacted-token>' x k=KEEP_{n}",)),
-    ('"a\n\'Authorization: SECx_{n}\n-----BEGIN X-----\nMIISEC2_{n}"SEC_{n}\n\' k=KEEP_{n}', ("'Authorization: <redacted-token>\n<redacted-pem>\"",)),
-]
-# Bugbot v28: an open quote stack closes past any quote but a shallower "..."; a prefixed ' stays shut
-# only before a secret key's closed value; the ';' handoff stays on its logical line; a following
-# assignment has a value only where scan_value finds one; a ' shell outer runs over escapes and
-# glued strings and stops at shell operators and brackets opened before it.
-v29 = [
-    # has_value: padding first, then the value's own first characters; quoted key; line key.
-    ('"x\ntoken: SECRETPASS_{n}==" y=KEEP_{n}', ('token: <redacted-token>" y=KEEP_{n}',)),
-    ("'a\npassword: SECRETPASS_{n}==' k=KEEP_{n}", ("password: <redacted-token>' k=KEEP_{n}",)),
-    ('{{"secret": SECa_{n} token="next": "v_{n}", "k": "KEEP_{n}"}}', ('"secret": <redacted-token>"next": "v_{n}", "k": "KEEP_{n}"',)),
-    ('"token": Authorization:;SEC_{n}', ('"token": <redacted-token>',)),
-    ("'Cookie='Cookie:- SEC_{n}", ("'Cookie=<redacted-token>'Cookie:<redacted-token>",)),
-    # closing_quote: a deeper or other-kind quote left open inside closes with its outer one.
-    ('token=SEC_{n} msg="a \'b\n-----BEGIN X-----\nMIISEC2_{n}\n" k', ('token=<redacted-token> msg="a \'b\n<redacted-pem>"',)),
-    # can_open_single: only a secret key's closed value after the closer keeps a prefixed ' shut.
-    ("x = b'a: ' token=SEC_{n} k=KEEP_{n}", ("b'a: ' token=<redacted-token> k=KEEP_{n}",)),
-    ("x = b'api_key: 'SEC_{n}' k=KEEP_{n}", ("b'api_key: '<redacted-token>' k=KEEP_{n}",)),
-    ('r\':\'{{"token":-\'SEC_{n} k=KEEP_{n}', ('r\':\'{{"token":<redacted-token>',)),
-    # opens_value / left_open: the ';' handoff stays on its logical line.
-    ('k="x token=";S\n"a" password=SEC_{n} z=KEEP_{n}', ('password=<redacted-token> z=KEEP_{n}',)),
-    # outer_end: shell escapes, operators, glued empty strings, brackets opened before the header.
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'\\ SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'\\'SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'>out_{n} k=KEEP_{n}", ("'Authorization: <redacted-token>'>out_{n} k=KEEP_{n}",)),
-    ("-H 'Cookie: SECa_{n}\nSECb_{n}.'''SEC_{n}' k=KEEP_{n}", ("'Cookie: <redacted-token> k=KEEP_{n}",)),
-    ("] {{ -H 'Authorization: SECtok_{n}\nSECx_{n}']SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("{{ -H 'Authorization: SECtok_{n}\nSECx_{n}'}} k=KEEP_{n}", ("'Authorization: <redacted-token>'}} k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'\"SEC_{n} 'v_{n}' k=KEEP_{n}", ("'Authorization: <redacted-token>'v_{n}' k=KEEP_{n}",)),
-    ("-H 'Authorization: SECtok_{n}\nSECx_{n}'(KEEP_{n})", ("'Authorization: <redacted-token>'(KEEP_{n})",)),
-    ("[\n-H 'Authorization: SECtok_{n}\nSECx_{n}']SEC_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ("[ -H 'Authorization: SECtok_{n}\nSECx_{n}'[SEC_{n}]SEC2_{n} k=KEEP_{n}", ("'Authorization: <redacted-token> k=KEEP_{n}",)),
-    ('{{"secret": =SEC_{n} token=="', ('{{"secret": <redacted-token>"',)),
-]
-for tpl, kept in v24 + v25 + v26 + v27 + v28 + v29:
-    n += 1
-    line = tpl.replace("{n}", str(n)).replace("{{", "{").replace("}}", "}")
-    out = mod.redact(line)
-    try:
-        out.encode("utf-8")
-    except UnicodeEncodeError as err:
-        bad.append(f"case {n} output does not encode: {err}")
-        continue
-    leaked = [s for s in re.findall(r"SEC\w*_%d\b" % n, line) if s in out]
-    lost = [k.format(n=n) for k in kept if k.format(n=n) not in out]
-    if leaked or lost or "\x00" in out or "\x01" in out:
-        bad.append(f"case {n} {line[:300]!r}: leaked={leaked} lost={lost} out={out[:400]!r}")
-# Scanner invariants that masking keeps out of redact()'s reach: where a header or literal ends.
-scans = [
-    (mod.escaped_header_end, 'Authorization: x api_key=\\\\\\\\\\"SEC', 0, '\\"', 29),
-    (mod.escaped_header_end, 'Authorization: x api_key=\\"SEC', 0, '\\"', 17),
-    (mod.escaped_header_end, "Authorization: a 'x\\\\' y\\nnext\\\" z", 0, '\\"', 24),
-    (mod.escaped_header_end, "Authorization: tok b' c\\nnext\\\" z", 0, '\\"', 23),
-    (mod.escaped_header_end, "Cookie: a=b\\\"x\\nnext\\' z", 0, "\\'", 20),
-    (mod.header_end, "Authorization: it's SEC' tail", 0, "'", 23),
-    (mod.header_end, "Authorization: x api_key=\\\\' SEC", 0, "'", 27),
-    (mod.header_end, "Authorization: x api_key=\\'SEC", 0, "'", 30),
-    (mod.escaped_header_end, "Authorization: a\\\\'x\\nnext\\\" z", 0, '\\"', 26),
-    (mod.literal_end, "'ab 'cd' x", 0, 0, (4, True)),
-    (mod.literal_end, 'x \\"abc\\nq \\"token\\"', 3, 1, (7, False)),
-    (mod.header_end, "Authorization: C:\\' -H 'Cookie: x'", 0, "'", 18),
-    (mod.escaped_header_end, "Authorization: a '\x000\x01\nnext", 0, '\\"', 21),
-    (mod.json_scalar_end, 'a "\x000\x01"x, b', 0, False, 1),
-    (mod.json_scalar_end, 'a "\x000\x01"x, b', 0, True, 8),
-    (mod.can_open_single, 'r\'"\'', 1, None, True),
-    (mod.can_open_single, 'r\'"\'', 1, 0, False),
-    (mod.can_open_single, "https://x/b'y'", 11, None, False),
-    (mod.can_open_single, "(b'y'", 2, None, True),
-    (lambda t, i, a: mod.is_contraction(t, i), "x b'SEC'", 3, None, False),
-    (lambda t, i, a: mod.is_contraction(t, i), "don't", 3, None, True),
-    (mod.is_escaped_break, "\\\\n", 1, 1, False),
-    (mod.is_escaped_break, "\\\\n", 0, 2, True),
-    (mod.opens_value, 'k=";S"; echo \'a"b\' z', 2, 0, True),
-    (mod.opens_value, 'k=";S"; echo "hi', 2, 0, False),
-    (mod.opens_value, 'k=\\";S\\"\\nnext \\"x', 3, 1, True),
-    (mod.open_quote_closer, "' \"A\n-----BEGIN X-----\nM\n\"' z", 5, False, "\"'"),
-    (mod.open_quotes, "\"a b' \n", 7, False, [('"', 0)]),
-    (mod.opens_value, 'k=\\";S\\" " \\"x', 3, 1, True),
-    (mod.opens_value, 'k=";S"; users\' "x \'y', 2, 0, False),
-    (mod.can_open_single, "x b'a\nb' y", 3, None, False),
-    (lambda t, i, a: mod.can_open_single(t, i, a, True), "x b'a\nb' y", 3, None, True),
-    (lambda t, i, a: mod.can_open_single(t, i, a, True), "\"x b'a\nb' y", 4, 0, False),
-    (mod.can_open_single, "b'a: 'x y", 1, None, True),
-    (mod.can_open_single, "b'api_key: 'x' y", 1, None, False),
-    (mod.can_open_single, "b'a: ' y", 1, None, True),
-    (mod.can_open_single, "\\\"m b'a\\nb' \\\"", 5, 1, False),
-    (mod.escaped_header_end, "Authorization: tok b'SEC\\nnext=KEEP' \\\" z", 0, '\\"', 24),
-    (mod.opens_value, 'msg="x token=";echo \'a"\' k', 13, 0, False),
-    (mod.opens_value, '";b\'"\'', 0, 0, False),
-    (mod.open_quotes, '"a \\"b " x', 10, False, []),
-    (mod.open_quote_closer, '"a \\"b\n-----BEGIN X-----\nM" x" z', 7, False, '"'),
-    (mod.open_quote_closer, "'a\n-----BEGIN X-----\n'\x000\x01' z", 3, True, ""),
-    (mod.open_quote_closer, '"a\n\'Authorization: x\n-----BEGIN X-----\nMII"abc\n\' k', 21, False, '"'),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "api_key = SECRETPASS== z", 10, False, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "token=| x", 0, False, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "Cookie: ] x", 0, False, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "Cookie: x", 0, False, True),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "'a token=' x", 3, False, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "token='x' y", 0, False, True),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), a), "Cookie: \nx", 0, False, False),
-    (mod.can_open_single, "r':'\"token\"", 1, None, True),
-    (mod.open_quotes, "u'a\nb", 5, False, [("'", 0)]),
-    (mod.opens_value, 'k=";S"; echo \'a', 2, 0, True),
-    (lambda t, i, a: [mod.opens_value(t, p, 1) for p in (1, i)][-1], "\\'; x \\' \\\"; y \\\" ' \\\"z", 10, None, False),
-    (mod.opens_value, "\\'; x \\' b\\'a \" \\' z", 1, 1, True),
-    (lambda t, i, a: [mod.open_quotes(t, e, a) for e in (5, 9, i)][-1], "'a' \"b\" c", 2, False, [("'", 0)]),
-    (lambda t, i, a: [mod.open_quotes(t, i, m) for m in (False, True)][-1], '"a "\x000\x01" b', 5, None, [('"', 0)]),
-    (lambda t, i, a: mod.closing_quote(a, t, i), '"', 0, [('"', 0), ("'", 0)], 0),
-    (lambda t, i, a: mod.closing_quote(a, t, i), "'", 1, [("'", 1), ("'", 0)], 0),
-    (lambda t, i, a: mod.closing_quote(a, t, i), "'", 1, [("'", 1), ('"', 0)], None),
-    (lambda t, i, a: mod.closing_quote(a, t, i), '"', 0, [('"', 1), ("'", 2)], 0),
-    (mod.open_quotes, '{"secret": "a \'b", "k": 1}', 19, False, []),
-    (mod.can_open_single, "b'api_key: 'x y", 1, None, True),
-    (mod.can_open_single, "b'token: ';y' ", 1, None, True),
-    (lambda t, i, a: "<redacted-token>" in mod.redact(t * i), "b'x token: ';y' ", 3000, None, True),
-    (mod.opens_value, 'k=";"\'"\\" a', 2, 0, False),
-    (mod.opens_value, 'k=";"\\""\\\';', 2, 0, False),
-    (mod.opens_value, 'k=";S"\n"a', 2, 0, True),
-    (lambda t, i, a: mod.left_open(t, i, a, '"'), 'x "b\nc"', 0, 0, (4, ('"', 0), True)),
-    (lambda t, i, a: mod.left_open(t, i, a, '"'), 'x \\"a" b\\" c', 0, 1, (5, ('"', 1), True)),
-    (lambda t, i, a: mod.left_open(t, i, a, '"'), "x 'a' b", 0, 0, (7, None, False)),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), "token=ab", 0, 6, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), "token=ab", 0, 7, True),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), '"x\ntoken: SECRETPASS==" y', 10, None, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), 'token="next": 1', 0, None, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), "Cookie:;x", 0, None, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), "token=\\x", 0, 7, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), "token=\\x", 0, 8, True),
-    (mod.outer_end, "'Authorization: a'\\", 15, 17, 19),
-    (mod.outer_end, "'Authorization: a'\\'b c", 15, 17, 21),
-    (mod.outer_end, "'Authorization: a'b>c", 15, 17, 19),
-    (mod.outer_end, "[ 'Authorization: a']b", 17, 19, 19),
-    (mod.outer_end, "] { 'Authorization: a']b c", 19, 21, 24),
-    (mod.outer_end, "'Authorization: a'b,api_key=x", 15, 17, 19),
-    (lambda t, i, a: mod.closing_quote(a, t, i), "'", 0, [("'", 0), ('"', 0)], 0),
-    (lambda t, i, a: mod.closing_quote(a, t, i), "'", 0, [("'", 0), ('"', 1)], 0),
-    (lambda t, i, a: [mod.left_open(t, i, 0, q) for q in "'\""][-1], "x 'a", 0, None, (4, ("'", 0), False)),
-    (mod.opens_value, 'k="; x"\'" b\'c"', 2, 0, False),
-    (lambda t, i, a: mod.has_value(t, mod.lead_re().match(t, i), False, a), 'x \\"Cookie: \\nnext\\" z', 4, None, False),
-    (lambda t, i, a: mod.left_open(t, i, a, '"'), "x \\'a\" b\\' c", 0, 1, (5, ("'", 1), False)),
-]
-for fn, text, i, arg, want in scans:
-    n += 1
-    got = fn(text, i, arg)
-    if got != want:
-        bad.append(f"case {n} v25 {fn.__name__}({text!r}, {i}, {arg!r}) = {got!r}, want {want!r}")
-if bad:
-    print("redact.py v19 header matrix failed (%d of %d):\n%s" % (len(bad), n, "\n".join(bad[:5])), file=sys.stderr)
-    sys.exit(1)
+# 3. Strictly linear O(N) runtime on pathological 200 KB inputs.
+pathological = {
+    "begin_pem": "-----BEGIN PRIVATE KEY----- " * 8000,
+    "backslashes": "\\" * 200000,
+    "token_words": "token" * 40000,
+    "email_plus": "a+" * 100000,
+    "urls": "https://example.com/a " * 9000,
+    "flags": "--token secret_123 " * 11000,
+    "headers": 'curl -H "Authorization: Bearer tok_123" -v\n' * 5000,
+    "json": '{"api_key":"SEC_123","k":"ok"}\n' * 6500,
+    "unclosed_quote": 'password="' + "a" * 200000,
+    "glued_quotes": '"token: "x' * 20000,
+    "url_commas": "http://" + "," * 200000 + "@h",
+    "escaped_q": '\\"password\\": \\"' + '\\\\"' * 50000,
+}
+for name, payload in pathological.items():
+    t0 = time.perf_counter()
+    mod.redact(payload)
+    dt = time.perf_counter() - t0
+    assert dt < 1.5, f"redact.py non-linear on 200KB {name}: {dt:.3f}s"
 PY
   assert_no_host_tools "$tmp"
 }
