@@ -16,11 +16,18 @@ dependencies:
   dio: ^5.11.1
   drift: ^2.36.0
   rive: ^0.14.11
+  hugo_api:
+    path: ../../packages/hugo_api
+  meta: ^1.19.0
+  path: ^1.9.1
+  uuid: ^4.7.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  drift_dev: ^2.36.0
+  build_runner: ^2.7.0
 
 flutter:
   uses-material-design: true
