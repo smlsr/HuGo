@@ -1229,6 +1229,46 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: getClientVersionPolicy
+  method: GET
+  path: /api/v1/client/version-policy
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: putClientVersionPolicy
+  method: PUT
+  path: /api/v1/admin/client-version-policies/{platform}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putKnownDirectoryEntry
+  method: PUT
+  path: /api/v1/admin/integrations/directory/{entryId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putPriceListEntry
+  method: PUT
+  path: /api/v1/operator/price-list
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: openTunnel
   method: GET
   path: /api/v1/tunnel

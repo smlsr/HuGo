@@ -292,6 +292,14 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/client/version-policy:
+    $ref: paths/platform.yaml#/~1api~1v1~1client~1version-policy
+  /api/v1/admin/client-version-policies/{platform}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1client-version-policies~1{platform}
+  /api/v1/admin/integrations/directory/{entryId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1integrations~1directory~1{entryId}
+  /api/v1/operator/price-list:
+    $ref: paths/platform.yaml#/~1api~1v1~1operator~1price-list
   /api/v1/tunnel:
     $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
   /scim/v2/Users:
@@ -1250,12 +1258,325 @@ components:
     Plan:
       type: object
       description: Projection of table `plans` (secret and tenant columns never returned).
+      required:
+      - id
+      - name
+      - entitlements
       properties:
         id:
           type: string
         name:
           type: string
-        entitlements: {}
+        entitlements:
+          type: object
+          additionalProperties: true
+    PutPlanRequest:
+      type: object
+      description: Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`).
+      additionalProperties: true
+      properties:
+        name:
+          type: string
+        entitlements:
+          type: object
+          additionalProperties: true
+    ClientPlatform:
+      type: string
+      description: HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+      enum:
+      - macos
+      - windows
+      - linux
+      - ios
+      - android
+      - web
+      - hugod
+    ClientVersionPolicy:
+      type: object
+      description: Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`.
+      required:
+      - platform
+      - min_supported_version
+      - recommended_version
+      - force_update
+      - update_url
+      - updated_at
+      properties:
+        platform:
+          $ref: '#/components/schemas/ClientPlatform'
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutClientVersionPolicyRequest:
+      type: object
+      description: Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`).
+      properties:
+        min_supported_version:
+          type: string
+        recommended_version:
+          type: string
+        force_update:
+          type: boolean
+        update_url:
+          type: string
+        release_notes_url:
+          type: string
+        message:
+          type: string
+    KnownDirectoryEntry:
+      type: object
+      description: Curated entry in the global signed Known Connectors Directory (`known_connector_directory`).
+      required:
+      - id
+      - domain_pattern
+      - vendor_name
+      - connector_kind
+      - endpoint_url
+      - transport
+      - auth_method
+      - trust_tier
+      - capabilities
+      - signature
+      - updated_at
+      properties:
+        id:
+          type: string
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+          enum:
+          - mcp
+          - openapi
+          - a2a
+          - top20
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+          enum:
+          - streamable_http
+          - sse
+          - stdio
+        auth_method:
+          type: string
+          enum:
+          - oauth21
+          - api_key
+          - oidc
+          - none
+        trust_tier:
+          type: string
+          enum:
+          - verified_first_party
+          - verified_vendor
+          - community
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PutKnownDirectoryEntryRequest:
+      type: object
+      description: Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`).
+      properties:
+        domain_pattern:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        transport:
+          type: string
+        auth_method:
+          type: string
+        trust_tier:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        signature:
+          type: string
+    PriceListEntry:
+      type: object
+      description: Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`).
+      required:
+      - model
+      - sku_kind
+      - provider
+      - upstream_model
+      - unit_kind
+      - unit_price_micros
+      - input_per_mtok_micros
+      - output_per_mtok_micros
+      - cache_read_per_mtok_micros
+      - cache_write_per_mtok_micros
+      - reasoning_per_mtok_micros
+      - embedding_per_mtok_micros
+      - audio_in_per_min_micros
+      - audio_out_per_min_micros
+      - image_per_unit_micros
+      - markup_bps
+      - rate_card_version
+      - effective_from
+      - enabled
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          - computer
+          - browser
+          - mcp
+          - routine
+          - storage
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+          enum:
+          - token
+          - second
+          - minute
+          - execution
+          - gb_month
+          - gb_egress
+          - image
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
+        previous_rate_card_version:
+          type: string
+        previous_effective_to:
+          type: string
+          format: date-time
+        archived_model_key:
+          type: string
+    PutPriceListEntryRequest:
+      type: object
+      description: Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`).
+      properties:
+        model:
+          type: string
+        sku_kind:
+          type: string
+        provider:
+          type: string
+        upstream_model:
+          type: string
+        unit_kind:
+          type: string
+        unit_price_micros:
+          type: integer
+          format: int64
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+        audio_in_per_min_micros:
+          type: integer
+          format: int64
+        audio_out_per_min_micros:
+          type: integer
+          format: int64
+        image_per_unit_micros:
+          type: integer
+          format: int64
+        markup_bps:
+          type: integer
+        rate_card_version:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: string
+          format: date-time
+        enabled:
+          type: boolean
     Tunnel:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'

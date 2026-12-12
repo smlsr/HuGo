@@ -172,9 +172,13 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
+[*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
+[*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
+[*PlatformApi*](doc/PlatformApi.md) | [**putPriceListEntry**](doc/PlatformApi.md#putpricelistentry) | **PUT** /api/v1/operator/price-list | Put versioned SKU price list entry
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**installPlugin**](doc/PluginsApi.md#installplugin) | **POST** /api/v1/plugins/install | Install plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**listInstalledPlugins**](doc/PluginsApi.md#listinstalledplugins) | **GET** /api/v1/plugins | List installed plugins
@@ -241,12 +245,15 @@ Class | Method | HTTP request | Description
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)
+ - [ClientPlatform](doc/ClientPlatform.md)
+ - [ClientVersionPolicy](doc/ClientVersionPolicy.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [Device](doc/Device.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [KnownDirectoryEntry](doc/KnownDirectoryEntry.md)
  - [ListApiKeys200Response](doc/ListApiKeys200Response.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
@@ -277,8 +284,13 @@ Class | Method | HTTP request | Description
  - [Plan](doc/Plan.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
+ - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutClientVersionPolicyRequest](doc/PutClientVersionPolicyRequest.md)
+ - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)

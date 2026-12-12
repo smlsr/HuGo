@@ -187,5 +187,5 @@ Added to `config/casbin/policy.csv` by `AUTH-CASBIN-MODEL` and enforced on the c
 | `signin` | `write` | allow | allow | allow | allow | deny | deny | submitSignInMFACode (`POST /api/v1/sign-in-requests/{requestId}/mfa-code`) |
 | `platform` | `admin` | deny | deny | deny | deny | deny | allow | putClientVersionPolicy, putKnownDirectoryEntry |
 
-Planned public operation (`security: []`):
-- `getClientVersionPolicy` (`GET /api/v1/client/version-policy`) — `x-public-reason`: clients must inspect minimum supported version and force-update links before authentication or when an outdated client receives `426`.
+Implemented public operation (`security: []`, delivered by `API-PLATFORM`):
+- `getClientVersionPolicy` (`GET /api/v1/client/version-policy`) — `x-public-reason`: clients must check force-update policy before auth (and when an outdated client receives `426`).

@@ -750,6 +750,7 @@ Every request carries `X-Request-Id`; every error is `application/problem+json` 
 | Files | `/blobs/uploads` (signed URL), `/blobs/{sha}` | Cloud |
 | Inference | `/inference/models`, `/inference/chat/completions`, `/inference/responses`, `/inference/embeddings` | Cloud proxy to Bifrost |
 | Billing | `/billing/balance`, `/billing/usage`, `/billing/usage/summary`, `/billing/usage/export`, `/billing/budget`, `/billing/price-list`, `/billing/checkout`, `/billing/invoices`, `/runs/{runId}/usage`, `/operator/price-list` | Cloud |
+| Platform | `/admin/fleet`, `/admin/plans`, `/admin/plans/{planId}`, `/client/version-policy`, `/admin/client-version-policies/{platform}`, `/admin/integrations/directory/{entryId}`, `/operator/price-list` | Cloud (`internal/cloud/api/platform/`) + bot command appliers & local handlers (`hugod`) |
 | Events | `/events` (WebSocket) | Cloud |
 | Hooks | `/hooks/{id}`, `/inbound-email` | Cloud |
 | Health | `/healthz`, `/readyz`, `/version`, `/fleet/health` | Every service |

@@ -5,12 +5,14 @@ import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
+import 'package:hugo_api/src/model/client_version_policy.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/known_directory_entry.dart';
 import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
@@ -41,8 +43,13 @@ import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
+import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_client_version_policy_request.dart';
+import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
+import 'package:hugo_api/src/model/put_plan_request.dart';
+import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
@@ -96,6 +103,11 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ClientPlatform':
+          
+          
+        case 'ClientVersionPolicy':
+          return ClientVersionPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
@@ -108,6 +120,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnownDirectoryEntry':
+          return KnownDirectoryEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApiKeys200Response':
           return ListApiKeys200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
@@ -168,10 +182,20 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PluginInstall.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyRule':
           return PolicyRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PriceListEntry':
+          return PriceListEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutClientVersionPolicyRequest':
+          return PutClientVersionPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutKnownDirectoryEntryRequest':
+          return PutKnownDirectoryEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPlanRequest':
+          return PutPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutPriceListEntryRequest':
+          return PutPriceListEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
