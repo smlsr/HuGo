@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -76,6 +77,15 @@ const (
 	CommandTypeComputerDelete = "computer.delete"
 	CommandTypeComputerWake   = "computer.wake"
 	CommandTypeComputerSleep  = "computer.sleep"
+
+	// Offline command queue response headers (matching runs API).
+	HeaderQueued    = "X-Hugo-Queued"
+	HeaderCommandID = "X-Hugo-Command-Id"
+
+	// Internal tunnel forwarding identity headers (matching approvals API).
+	headerActor    = "X-Hugo-Actor"
+	headerScopes   = "X-Hugo-Scopes"
+	maxForwardBody = 1 << 20
 
 	maxNameRunes        = 128
 	maxRegionRunes      = 64
@@ -169,6 +179,11 @@ type Config struct {
 	// Automatically enabled by WireApp on hugo-cloud.
 	RequireEnforcer bool
 
+	// DeviceLocal marks the handler as running locally on hugod rather than in
+	// hugo-cloud. When true, device-bound wake/sleep execute directly against
+	// the local provider/lifecycle/store instead of re-forwarding over a tunnel.
+	DeviceLocal bool
+
 	// Entitlements optionally enforces companion, size, provider, always_on,
 	// and monthly included compute hour limits.
 	Entitlements EntitlementsChecker
@@ -220,6 +235,7 @@ type Handler struct {
 	tx              ports.Tx
 	enforcer        Authorizer
 	requireEnforcer bool
+	deviceLocal     bool
 	entitlements    EntitlementsChecker
 	providers       map[string]ports.Provider
 	lifecycle       LifecycleController
@@ -285,6 +301,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tx:              cfg.Tx,
 		enforcer:        cfg.Enforcer,
 		requireEnforcer: cfg.RequireEnforcer,
+		deviceLocal:     cfg.DeviceLocal,
 		entitlements:    cfg.Entitlements,
 		providers:       provs,
 		lifecycle:       cfg.Lifecycle,
@@ -536,7 +553,7 @@ func (h *Handler) createComputer(
 	// Reject explicit cross-tenant account_id in body with 404 before 422.
 	if rawAcct, hasAcct := bodyMap["account_id"]; hasAcct && rawAcct != nil {
 		if acctStr, isStr := rawAcct.(string); isStr && strings.TrimSpace(acctStr) != "" &&
-			!strings.EqualFold(strings.TrimSpace(acctStr), principal.AccountID) {
+			!sameTenant(principal, acctStr) {
 			h.rejectCrossTenant(w, r, principal, authzActWrite)
 			return
 		}
@@ -547,6 +564,14 @@ func (h *Handler) createComputer(
 		h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "create_validation_failed")
 		writeValidationError(w, ctx, fieldErr.Field, fieldErr.Message)
 		return
+	}
+
+	if input.DeviceID != "" {
+		if devErr := h.verifyDevice(ctx, principal.AccountID, input.DeviceID); devErr != nil {
+			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "create_device_invalid")
+			writeValidationError(w, ctx, devErr.Field, devErr.Message)
+			return
+		}
 	}
 
 	// Duplicate name check within account -> 409 conflict.
@@ -687,7 +712,7 @@ func (h *Handler) createComputer(
 	h.enqueueComputerCommand(ctx, principal.AccountID, rec.DeviceID, CommandTypeComputerCreate, ComputerCommandPayload{
 		Computer:       rec,
 		IdempotencyKey: idemKey,
-		Actor:          principal.Subject,
+		Actor:          forwardActor(principal),
 	})
 
 	_ = rawBody
@@ -711,7 +736,7 @@ func (h *Handler) GetComputer(w http.ResponseWriter, r *http.Request, computerId
 	ctx, span := h.tracer.Start(r.Context(), "api.computers.get")
 	defer span.End()
 
-	principal, acctCtx, ok := h.authorize(w, r.WithContext(ctx), authzActRead, "getComputer")
+	principal, acctCtx, ok := h.authorizeForResource(w, r.WithContext(ctx), computerId, authzActRead, "getComputer")
 	if !ok {
 		return
 	}
@@ -758,7 +783,7 @@ func (h *Handler) UpdateComputer(w http.ResponseWriter, r *http.Request, compute
 	ctx, span := h.tracer.Start(r.Context(), "api.computers.update")
 	defer span.End()
 
-	principal, acctCtx, ok := h.authorize(w, r.WithContext(ctx), authzActWrite, "updateComputer")
+	principal, acctCtx, ok := h.authorizeForResource(w, r.WithContext(ctx), computerId, authzActWrite, "updateComputer")
 	if !ok {
 		return
 	}
@@ -811,6 +836,14 @@ func (h *Handler) updateComputer(
 		return
 	}
 
+	if patch.DeviceIDSet && patch.DeviceID != nil {
+		if devErr := h.verifyDevice(ctx, principal.AccountID, *patch.DeviceID); devErr != nil {
+			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "update_device_invalid")
+			writeValidationError(w, ctx, devErr.Field, devErr.Message)
+			return
+		}
+	}
+
 	updated := existing
 	if patch.Name != nil {
 		if *patch.Name != existing.Name {
@@ -843,9 +876,34 @@ func (h *Handler) updateComputer(
 		updated.DeviceID = patch.DeviceID
 	}
 
+	if patch.Role != nil {
+		if roleErr := validateRoleProvider(existing.Provider, updated.Role); roleErr != nil {
+			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "update_validation_failed")
+			writeValidationError(w, ctx, roleErr.Field, roleErr.Message)
+			return
+		}
+	}
+
+	// Enforce companion entitlements if a PATCH promotes a local computer into a
+	// cloud companion role.
+	if h.entitlements != nil && entitlements.IsLocalDockerComputer(existing) && !entitlements.IsLocalDockerComputer(updated) {
+		if entErr := h.entitlements.CheckCreateCompanion(ctx, principal.AccountID, entitlements.CreateCompanionRequest{
+			Size:         updated.Size,
+			Provider:     updated.Provider,
+			Role:         updated.Role,
+			ProviderRef:  derefString(updated.ProviderRef),
+			AlwaysOn:     updated.AlwaysOn,
+			OwnProvider:  entitlements.IsOwnProviderComputer(updated),
+			MemberUserID: principal.UserID,
+		}); entErr != nil {
+			h.writeEntitlementError(w, r, principal.AccountID, "update_entitlement_denied", entErr)
+			return
+		}
+	}
+
 	// Enforce entitlements when flipping always_on false -> true or changing size
-	// for cloud companion providers ("host" is the user's own local machine).
-	if h.entitlements != nil && existing.Provider != "host" {
+	// for cloud companion computers (local Docker / host machines are excluded).
+	if h.entitlements != nil && !entitlements.IsLocalDockerComputer(updated) {
 		if !existing.AlwaysOn && updated.AlwaysOn {
 			if entErr := h.entitlements.CheckAlwaysOn(ctx, principal.AccountID, entitlements.CheckAlwaysOnRequest{
 				Provider:     updated.Provider,
@@ -898,7 +956,7 @@ func (h *Handler) updateComputer(
 	h.enqueueComputerCommand(ctx, principal.AccountID, updated.DeviceID, CommandTypeComputerUpdate, ComputerCommandPayload{
 		Computer:       updated,
 		IdempotencyKey: idemKey,
-		Actor:          principal.Subject,
+		Actor:          forwardActor(principal),
 	})
 
 	h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "update_ok")
@@ -1001,7 +1059,7 @@ func (h *Handler) deleteComputer(
 		ComputerID:     existing.ID,
 		Computer:       gone,
 		IdempotencyKey: idemKey,
-		Actor:          principal.Subject,
+		Actor:          forwardActor(principal),
 	})
 
 	h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "delete_ok")
@@ -1023,7 +1081,7 @@ func (h *Handler) WakeComputer(w http.ResponseWriter, r *http.Request, computerI
 	ctx, span := h.tracer.Start(r.Context(), "api.computers.wake")
 	defer span.End()
 
-	principal, acctCtx, ok := h.authorize(w, r.WithContext(ctx), authzActWrite, "wakeComputer")
+	principal, acctCtx, ok := h.authorizeForResource(w, r.WithContext(ctx), computerId, authzActWrite, "wakeComputer")
 	if !ok {
 		return
 	}
@@ -1099,13 +1157,15 @@ func (h *Handler) wakeComputer(
 		return
 	}
 
-	// Enforce monthly included cloud compute hours when waking a cloud-hosted companion.
-	if h.entitlements != nil {
+	// Enforce monthly included cloud compute hours when waking a cloud-hosted companion
+	// ("host" represents the user's own machine and is never metered on cloud hours).
+	if h.entitlements != nil && existing.Provider != "host" {
 		if entErr := h.entitlements.CheckComputerHours(ctx, principal.AccountID, entitlements.CheckComputerHoursRequest{
 			Provider:       existing.Provider,
 			Role:           existing.Role,
 			ProviderRef:    derefString(existing.ProviderRef),
 			EstimatedHours: ctrl.EstimatedHours,
+			OwnProvider:    entitlements.IsOwnProviderComputer(existing),
 			MemberUserID:   principal.UserID,
 		}); entErr != nil {
 			h.writeEntitlementError(w, r, principal.AccountID, "wake_entitlement_denied", entErr)
@@ -1115,56 +1175,58 @@ func (h *Handler) wakeComputer(
 
 	idemKey := extractIdempotencyKey(params.IdempotencyKey, r)
 
-	// Device-managed path (tunnel forward or offline queue / 503 bot_offline):
-	// used when a computer is pinned to a paired device_id AND either explicit
-	// forward is requested or no local/cloud provider or lifecycle manager owns it.
+	// Device-managed path (tunnel forward or offline queue / fail-closed 503 bot_offline):
+	// used on hugo-cloud (!h.deviceLocal) when a computer is pinned to a paired device_id
+	// AND either explicit forward is requested or no local/cloud provider or lifecycle owns it.
 	deviceID := strings.TrimSpace(derefString(existing.DeviceID))
 	prov := h.providerFor(existing.Provider)
-	if deviceID != "" && (ctrl.Forward || (h.lifecycle == nil && prov == nil)) {
+	if !h.deviceLocal && deviceID != "" && (ctrl.Forward || (h.lifecycle == nil && prov == nil)) {
 		if h.forwarder != nil {
-			fwdReq := r.Clone(ctx)
-			fwdReq.Body = io.NopCloser(bytes.NewReader(rawBody))
-			fwdReq.ContentLength = int64(len(rawBody))
-			fwdErr := h.forwarder.Forward(w, fwdReq, deviceID)
+			updatedRec, handled, fwdErr := h.forwardPower(ctx, w, r, principal, existing, deviceID, "wake", rawBody, idemKey, ctrl.Reason, map[string]any{
+				"reason":  ctrl.Reason,
+				"forward": true,
+			})
+			if handled {
+				return
+			}
 			if fwdErr == nil {
 				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "wake_forwarded")
+				resp := gen.WakeComputer200JSONResponse{
+					Body: toGenComputer(updatedRec),
+					Headers: gen.WakeComputer200ResponseHeaders{
+						XHugoVersion: strPtr(buildinfo.FullVersion()),
+						XHugoCommit:  strPtr(buildinfo.ShortHash()),
+					},
+				}
+				_ = resp.VisitWakeComputerResponse(w)
 				return
 			}
-			if !errors.Is(fwdErr, ports.ErrBotOffline) {
-				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "wake_forward_error")
-				httpx.FromError(w, r, fwdErr)
-				return
-			}
-			// Device is offline.
-			if ctrl.Forward || h.commands == nil {
-				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "wake_bot_offline")
-				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-				return
-			}
-		} else if ctrl.Forward {
+			// fwdErr is ports.ErrBotOffline — fall through to queue unless ctrl.Forward.
+		}
+		if ctrl.Forward {
 			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "wake_bot_offline")
 			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 			return
 		}
-
-		// Queue durable ordered computer.wake command when device is offline.
 		if h.commands != nil {
 			payload, err := marshalCommandPayload(ComputerCommandPayload{
 				ComputerID:     existing.ID,
 				Reason:         ctrl.Reason,
 				IdempotencyKey: idemKey,
-				Actor:          principal.Subject,
+				Actor:          forwardActor(principal),
 			})
 			if err != nil {
 				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "wake_marshal_error")
 				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to enqueue wake command"))
 				return
 			}
-			if _, err := h.commands.Enqueue(ctx, deviceID, CommandTypeComputerWake, payload); err != nil {
+			cmd, err := h.commands.Enqueue(ctx, deviceID, CommandTypeComputerWake, payload)
+			if err != nil {
 				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "wake_enqueue_error")
 				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("failed to enqueue wake command"))
 				return
 			}
+			cmdID := commandIDOf(cmd)
 			h.recordAudit(ctx, principal, "computer.wake", existing.ID, "allow", map[string]any{
 				"reason": ctrl.Reason,
 				"queued": true,
@@ -1172,18 +1234,26 @@ func (h *Handler) wakeComputer(
 				"computer_id": existing.ID,
 				"state":       existing.State,
 				"queued":      true,
+				"command_id":  cmdID,
 			})
 			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "wake_queued")
 			resp := gen.WakeComputer202JSONResponse{
 				Body: toGenComputer(existing),
 				Headers: gen.WakeComputer202ResponseHeaders{
-					XHugoVersion: strPtr(buildinfo.FullVersion()),
-					XHugoCommit:  strPtr(buildinfo.ShortHash()),
+					XHugoVersion:   strPtr(buildinfo.FullVersion()),
+					XHugoCommit:    strPtr(buildinfo.ShortHash()),
+					XHugoQueued:    strPtr("true"),
+					XHugoCommandId: strPtr(cmdID),
 				},
 			}
 			_ = resp.VisitWakeComputerResponse(w)
 			return
 		}
+		// Fail closed: never fall through to local/provider wake when device-bound
+		// has neither an active tunnel nor a durable command queue.
+		h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "wake_bot_offline")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		return
 	}
 
 	// Cloud/local lifecycle or direct provider wake path.
@@ -1250,7 +1320,7 @@ func (h *Handler) SleepComputer(w http.ResponseWriter, r *http.Request, computer
 	ctx, span := h.tracer.Start(r.Context(), "api.computers.sleep")
 	defer span.End()
 
-	principal, acctCtx, ok := h.authorize(w, r.WithContext(ctx), authzActWrite, "sleepComputer")
+	principal, acctCtx, ok := h.authorizeForResource(w, r.WithContext(ctx), computerId, authzActWrite, "sleepComputer")
 	if !ok {
 		return
 	}
@@ -1323,53 +1393,58 @@ func (h *Handler) sleepComputer(
 
 	idemKey := extractIdempotencyKey(params.IdempotencyKey, r)
 
-	// Device-managed path (tunnel forward or offline queue / 503 bot_offline).
+	// Device-managed path (tunnel forward or offline queue / fail-closed 503 bot_offline).
 	deviceID := strings.TrimSpace(derefString(existing.DeviceID))
 	prov := h.providerFor(existing.Provider)
-	if deviceID != "" && (ctrl.Forward || (h.lifecycle == nil && prov == nil)) {
+	if !h.deviceLocal && deviceID != "" && (ctrl.Forward || (h.lifecycle == nil && prov == nil)) {
 		if h.forwarder != nil {
-			fwdReq := r.Clone(ctx)
-			fwdReq.Body = io.NopCloser(bytes.NewReader(rawBody))
-			fwdReq.ContentLength = int64(len(rawBody))
-			fwdErr := h.forwarder.Forward(w, fwdReq, deviceID)
+			updatedRec, handled, fwdErr := h.forwardPower(ctx, w, r, principal, existing, deviceID, "sleep", rawBody, idemKey, ctrl.Reason, map[string]any{
+				"reason":  ctrl.Reason,
+				"force":   ctrl.Force,
+				"forward": true,
+			})
+			if handled {
+				return
+			}
 			if fwdErr == nil {
 				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "sleep_forwarded")
+				resp := gen.SleepComputer200JSONResponse{
+					Body: toGenComputer(updatedRec),
+					Headers: gen.SleepComputer200ResponseHeaders{
+						XHugoVersion: strPtr(buildinfo.FullVersion()),
+						XHugoCommit:  strPtr(buildinfo.ShortHash()),
+					},
+				}
+				_ = resp.VisitSleepComputerResponse(w)
 				return
 			}
-			if !errors.Is(fwdErr, ports.ErrBotOffline) {
-				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "sleep_forward_error")
-				httpx.FromError(w, r, fwdErr)
-				return
-			}
-			if ctrl.Forward || h.commands == nil {
-				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "sleep_bot_offline")
-				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-				return
-			}
-		} else if ctrl.Forward {
+			// fwdErr is ports.ErrBotOffline — fall through to queue unless ctrl.Forward.
+		}
+		if ctrl.Forward {
 			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "sleep_bot_offline")
 			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 			return
 		}
-
 		if h.commands != nil {
 			payload, err := marshalCommandPayload(ComputerCommandPayload{
 				ComputerID:     existing.ID,
 				Reason:         ctrl.Reason,
 				Force:          ctrl.Force,
 				IdempotencyKey: idemKey,
-				Actor:          principal.Subject,
+				Actor:          forwardActor(principal),
 			})
 			if err != nil {
 				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "sleep_marshal_error")
 				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to enqueue sleep command"))
 				return
 			}
-			if _, err := h.commands.Enqueue(ctx, deviceID, CommandTypeComputerSleep, payload); err != nil {
+			cmd, err := h.commands.Enqueue(ctx, deviceID, CommandTypeComputerSleep, payload)
+			if err != nil {
 				h.log(ctx, slog.LevelError, principal.AccountID, "", "", "sleep_enqueue_error")
 				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("failed to enqueue sleep command"))
 				return
 			}
+			cmdID := commandIDOf(cmd)
 			h.recordAudit(ctx, principal, "computer.sleep", existing.ID, "allow", map[string]any{
 				"reason": ctrl.Reason,
 				"force":  ctrl.Force,
@@ -1378,18 +1453,26 @@ func (h *Handler) sleepComputer(
 				"computer_id": existing.ID,
 				"state":       existing.State,
 				"queued":      true,
+				"command_id":  cmdID,
 			})
 			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "sleep_queued")
 			resp := gen.SleepComputer202JSONResponse{
 				Body: toGenComputer(existing),
 				Headers: gen.SleepComputer202ResponseHeaders{
-					XHugoVersion: strPtr(buildinfo.FullVersion()),
-					XHugoCommit:  strPtr(buildinfo.ShortHash()),
+					XHugoVersion:   strPtr(buildinfo.FullVersion()),
+					XHugoCommit:    strPtr(buildinfo.ShortHash()),
+					XHugoQueued:    strPtr("true"),
+					XHugoCommandId: strPtr(cmdID),
 				},
 			}
 			_ = resp.VisitSleepComputerResponse(w)
 			return
 		}
+		// Fail closed: never fall through to local/provider sleep when device-bound
+		// has neither an active tunnel nor a durable command queue.
+		h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", "sleep_bot_offline")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		return
 	}
 
 	// Cloud/local lifecycle or direct provider sleep path.
@@ -1453,9 +1536,195 @@ func (h *Handler) sleepComputer(
 	_ = resp.VisitSleepComputerResponse(w)
 }
 
+func (h *Handler) forwardPower(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	p authzenforcer.Principal,
+	rec compstore.Computer,
+	deviceID, op string,
+	body []byte,
+	idemKey, reason string,
+	auditParams map[string]any,
+) (compstore.Computer, bool, error) {
+	fwdURL := "/api/v1/computers/" + url.PathEscape(rec.ID) + "/" + op
+	fwdReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fwdURL, bytes.NewReader(body))
+	if err != nil {
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_build_error")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to build forwarded request"))
+		return rec, true, nil
+	}
+	fwdReq.Header.Set("Content-Type", "application/json")
+	fwdReq.Header.Set(headerActor, forwardActor(p))
+	fwdReq.Header.Set(authzenforcer.HeaderTargetAccount, p.AccountID)
+	fwdReq.Header.Set(headerScopes, "computer:write")
+	if idemKey != "" {
+		fwdReq.Header.Set(httpx.HeaderIdempotencyKey, idemKey)
+	}
+
+	recW := httptest.NewRecorder()
+	if fwdErr := h.forwarder.Forward(recW, fwdReq, deviceID); fwdErr != nil {
+		if errors.Is(fwdErr, ports.ErrBotOffline) {
+			return rec, false, ports.ErrBotOffline
+		}
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_error")
+		httpx.FromError(w, r, fwdErr)
+		return rec, true, nil
+	}
+
+	respStatus := recW.Code
+	if respStatus == 0 {
+		respStatus = http.StatusOK
+	}
+	rawResp := recW.Body.Bytes()
+	if respStatus < 200 || respStatus >= 300 {
+		if len(rawResp) > maxForwardBody {
+			rawResp = rawResp[:maxForwardBody]
+		}
+		if ct := strings.TrimSpace(recW.Header().Get("Content-Type")); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(respStatus)
+		_, _ = w.Write(rawResp)
+		return rec, true, nil
+	}
+
+	if len(rawResp) > maxForwardBody {
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_invalid_response")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("invalid forwarded response"))
+		return rec, true, nil
+	}
+
+	var remote gen.Computer
+	if err := json.Unmarshal(rawResp, &remote); err != nil || remote.State == nil {
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_invalid_response")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("invalid forwarded response"))
+		return rec, true, nil
+	}
+	state := strings.ToLower(strings.TrimSpace(*remote.State))
+	switch state {
+	case string(ports.StateRunning), string(ports.StateStopped), string(ports.StatePaused), string(ports.StateCreating):
+	default:
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_invalid_response")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("invalid forwarded response"))
+		return rec, true, nil
+	}
+
+	prevState := rec.State
+	rec.State = state
+	if op == "wake" {
+		now := h.clock.Now().UTC()
+		rec.LastActiveAt = &now
+	}
+	if err := h.inComputersTx(ctx, func(txCtx context.Context) error {
+		return updateComputerState(txCtx, h.computers, rec)
+	}); err != nil {
+		h.log(ctx, slog.LevelError, p.AccountID, "", "", op+"_forward_store_error")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to persist forwarded computer state"))
+		return rec, true, nil
+	}
+
+	publishComputerStateEvent(ctx, h.bus, h.clock, p.AccountID, rec, prevState, nonEmpty(reason, op))
+	h.recordAudit(ctx, p, "computer."+op, rec.ID, "allow", auditParams, map[string]any{
+		"computer_id": rec.ID,
+		"state":       rec.State,
+		"forwarded":   true,
+	})
+	return rec, false, nil
+}
+
+func (h *Handler) verifyDevice(ctx context.Context, accountID, deviceID string) *httpx.FieldError {
+	if h.devices == nil {
+		return &httpx.FieldError{Field: "/device_id", Message: "device_id cannot be verified"}
+	}
+	ids, err := h.devices.ListDeviceIDs(ctx, accountID)
+	if err != nil || !slices.Contains(ids, deviceID) {
+		return &httpx.FieldError{Field: "/device_id", Message: "device_id is not an active paired device of this account"}
+	}
+	return nil
+}
+
+func sameTenant(p authzenforcer.Principal, raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return true
+	}
+	t = strings.TrimSpace(strings.TrimPrefix(t, authzenforcer.AccountDomainPrefix))
+	return (p.AccountID != "" && strings.EqualFold(t, p.AccountID)) ||
+		(p.AccountSlug != "" && strings.EqualFold(t, p.AccountSlug))
+}
+
+func commandIDOf(c ports.Command) string {
+	return fmt.Sprintf("%s:%d", c.DeviceID, c.CSeq)
+}
+
+func forwardActor(p authzenforcer.Principal) string {
+	if uid := strings.TrimSpace(p.UserID); compstore.IsValidULID(uid) {
+		return "user:" + uid
+	}
+	if sub := strings.TrimSpace(p.Subject); sub != "" && !strings.Contains(sub, "@") {
+		return sub
+	}
+	if uid := strings.TrimSpace(p.UserID); uid != "" && !strings.Contains(uid, "@") {
+		return "user:" + uid
+	}
+	if strings.Contains(p.Subject, "@") || strings.Contains(p.UserID, "@") {
+		return "user:redacted"
+	}
+	return "unknown"
+}
+
+func validateRoleProvider(provider, role string) *httpx.FieldError {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r == "host" && p != "host" {
+		return &httpx.FieldError{
+			Field:   "/role",
+			Message: "role host is only valid with provider host",
+		}
+	}
+	if p == "host" && r != "host" {
+		return &httpx.FieldError{
+			Field:   "/role",
+			Message: "provider host requires role host",
+		}
+	}
+	return nil
+}
+
 // -----------------------------------------------------------------------------
 // Authorization, Idempotency & Validation Helpers
 // -----------------------------------------------------------------------------
+
+func (h *Handler) checkTargetAccount(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal authzenforcer.Principal,
+	act, op string,
+) bool {
+	ctx := r.Context()
+	targetAcct, hasTarget := explicitTargetAccount(r)
+	if !hasTarget || sameTenant(principal, targetAcct) {
+		return true
+	}
+	platformAllowed := false
+	if h.enforcer != nil {
+		var err error
+		platformAllowed, err = h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, authzObjComputer, act)
+		if err != nil {
+			h.log(ctx, slog.LevelError, principal.AccountID, "", "", op+"_authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return false
+		}
+	}
+	if !platformAllowed {
+		h.rejectCrossTenant(w, r, principal, act)
+		return false
+	}
+	return true
+}
 
 func (h *Handler) authorize(
 	w http.ResponseWriter,
@@ -1478,21 +1747,8 @@ func (h *Handler) authorize(
 	}
 
 	// Cross-tenant refusal BEFORE Casbin 403 / validation 422.
-	if targetAcct, hasTarget := explicitTargetAccount(r); hasTarget && !strings.EqualFold(targetAcct, principal.AccountID) {
-		platformAllowed := false
-		if h.enforcer != nil {
-			var err error
-			platformAllowed, err = h.enforcer.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, authzObjComputer, act)
-			if err != nil {
-				h.log(ctx, slog.LevelError, principal.AccountID, "", "", op+"_authz_error")
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return authzenforcer.Principal{}, nil, false
-			}
-		}
-		if !platformAllowed {
-			h.rejectCrossTenant(w, r, principal, act)
-			return authzenforcer.Principal{}, nil, false
-		}
+	if !h.checkTargetAccount(w, r, principal, act, op) {
+		return authzenforcer.Principal{}, nil, false
 	}
 
 	if h.enforcer != nil {
@@ -1513,8 +1769,8 @@ func (h *Handler) authorize(
 }
 
 // authorizeForResource enforces authentication and cross-tenant 404 before Casbin
-// 403 on resource-addressed operations (e.g. deleteComputer), ensuring a caller
-// from another tenant receives 404 without leaking resource existence or role.
+// 403 on resource-addressed operations, ensuring a caller from another tenant
+// receives 404 without leaking resource existence or role.
 func (h *Handler) authorizeForResource(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1535,8 +1791,7 @@ func (h *Handler) authorizeForResource(
 		return authzenforcer.Principal{}, nil, false
 	}
 
-	if targetAcct, hasTarget := explicitTargetAccount(r); hasTarget && !strings.EqualFold(targetAcct, principal.AccountID) {
-		h.rejectCrossTenant(w, r, principal, act)
+	if !h.checkTargetAccount(w, r, principal, act, op) {
 		return authzenforcer.Principal{}, nil, false
 	}
 
@@ -1551,14 +1806,17 @@ func (h *Handler) authorizeForResource(
 		}
 		if !allowed {
 			// If the resource does not belong to the caller's tenant, return 404
-			// rather than 403 so cross-tenant resource IDs never leak existence.
+			// rather than 403 so cross-tenant or unknown resource IDs never leak existence.
 			id := strings.TrimSpace(computerID)
-			if id != "" && len(id) <= 26 && !strings.ContainsAny(id, " \t\r\n") {
-				if _, getErr := h.computers.Get(acctCtx, id); errors.Is(getErr, ports.ErrNotFound) {
-					h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", op+"_not_found")
-					httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
-					return authzenforcer.Principal{}, nil, false
-				}
+			if id == "" || len(id) > 26 || strings.ContainsAny(id, " \t\r\n") {
+				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", op+"_not_found")
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+				return authzenforcer.Principal{}, nil, false
+			}
+			if _, getErr := h.computers.Get(acctCtx, id); errors.Is(getErr, ports.ErrNotFound) {
+				h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", op+"_not_found")
+				httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+				return authzenforcer.Principal{}, nil, false
 			}
 			h.log(ctx, slog.LevelInfo, principal.AccountID, "", "", op+"_forbidden")
 			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
@@ -1655,12 +1913,22 @@ func parseCreateInput(m map[string]any) (createInput, *httpx.FieldError) {
 		out.Size = size
 	}
 
+	ownProv, _, fErr := extractBoolField(m, "own_provider", "/own_provider")
+	if fErr != nil {
+		return out, fErr
+	}
+
 	role, hasRole, fErr := extractStringField(m, "role", "/role", false, 32)
 	if fErr != nil {
 		return out, fErr
 	}
 	if !hasRole || role == "" {
-		if out.Provider == "host" {
+		if ownProv {
+			if out.Provider == "host" {
+				return out, &httpx.FieldError{Field: "/own_provider", Message: "own_provider requires role own_provider or byok_companion"}
+			}
+			out.Role = "own_provider"
+		} else if out.Provider == "host" {
 			out.Role = "host"
 		} else {
 			out.Role = "primary"
@@ -1671,6 +1939,19 @@ func parseCreateInput(m map[string]any) (createInput, *httpx.FieldError) {
 			return out, &httpx.FieldError{Field: "/role", Message: "role must be one of primary, additional, host, own_provider, byok_companion"}
 		}
 		out.Role = role
+	}
+
+	if roleErr := validateRoleProvider(out.Provider, out.Role); roleErr != nil {
+		return out, roleErr
+	}
+
+	if ownProv {
+		if out.Provider == "host" || (out.Role != "own_provider" && out.Role != "byok_companion") {
+			return out, &httpx.FieldError{Field: "/own_provider", Message: "own_provider requires role own_provider or byok_companion"}
+		}
+		out.OwnProvider = true
+	} else if out.Role == "own_provider" || out.Role == "byok_companion" {
+		out.OwnProvider = true
 	}
 
 	region, _, fErr := extractStringField(m, "region", "/region", false, maxRegionRunes)
@@ -1716,12 +1997,6 @@ func parseCreateInput(m map[string]any) (createInput, *httpx.FieldError) {
 		return out, fErr
 	}
 	out.AlwaysOn = alwaysOn
-
-	ownProv, _, fErr := extractBoolField(m, "own_provider", "/own_provider")
-	if fErr != nil {
-		return out, fErr
-	}
-	out.OwnProvider = ownProv
 
 	return out, nil
 }
@@ -2457,15 +2732,25 @@ func WireApp(a *app.App) {
 		compStore, _ = raw.(*compstore.Store)
 	}
 
-	var coreDB *gorm.DB
+	var (
+		coreStore   *corestore.Store
+		coreDB      *gorm.DB
+		compDialect = compstore.DialectPostgres
+		devDialect  = devstore.DialectPostgres
+	)
 	if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 		if cs, ok := rawCore.(*corestore.Store); ok && cs != nil {
+			coreStore = cs
 			coreDB = cs.DB()
+			if cs.Dialect() == corestore.DialectSQLite {
+				compDialect = compstore.DialectSQLite
+				devDialect = devstore.DialectSQLite
+			}
 		}
 	}
 
 	if compStore == nil && coreDB != nil {
-		if s, err := compstore.NewStore(coreDB, compstore.DialectPostgres, compstore.WithLogger(a.Logger)); err == nil {
+		if s, err := compstore.NewStore(coreDB, compDialect, compstore.WithLogger(a.Logger)); err == nil {
 			compStore = s
 			a.Repos.Register("computers.store", compStore)
 			a.Repos.Register("computers.computers", compStore.Computers())
@@ -2473,6 +2758,9 @@ func WireApp(a *app.App) {
 	}
 	if compStore == nil {
 		return
+	}
+	if coreStore == nil && compStore.Dialect() == compstore.DialectSQLite {
+		devDialect = devstore.DialectSQLite
 	}
 
 	var enf Authorizer
@@ -2499,20 +2787,30 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	dbForDevices := coreDB
+	if dbForDevices == nil {
+		dbForDevices = compStore.DB()
+	}
+
 	var devices DeviceLister
 	if rawDevs, ok := a.Repos.Lookup("computers.devices"); ok {
 		devices, _ = rawDevs.(DeviceLister)
 	}
-	if devices == nil && coreDB != nil {
-		devices = &gormDeviceLister{db: coreDB}
+	if devices == nil && dbForDevices != nil {
+		devices = &gormDeviceLister{db: dbForDevices}
 	}
 
 	cmds := a.Commands
 	if cmds == nil {
-		if rawCmdRepo, ok := a.Repos.Lookup("devices.commands"); ok {
-			if cr, ok := rawCmdRepo.(*devstore.CommandRepo); ok && cr != nil {
-				cmds = deviceCommandsAdapter{repo: cr}
+		if rawDevStore, ok := a.Repos.Lookup("devices.store"); ok {
+			if ds, ok := rawDevStore.(*devstore.Store); ok && ds != nil && ds.Commands != nil {
+				cmds = deviceCommandsAdapter{repo: ds.Commands}
 			}
+		}
+	}
+	if cmds == nil && dbForDevices != nil {
+		if ds, err := devstore.NewStore(dbForDevices, devDialect, devstore.WithLogger(a.Logger), devstore.WithClock(a.Clock)); err == nil {
+			cmds = deviceCommandsAdapter{repo: ds.Commands}
 		}
 	}
 

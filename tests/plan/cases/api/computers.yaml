@@ -336,4 +336,118 @@ cases:
     obj: computer
     act: write
   expected_status: 202
+  expected_headers:
+    X-Hugo-Queued: 'true'
+    X-Hugo-Command-Id: '<device_id>:<cseq>'
   description: When the paired host device is offline, sleepComputer enqueues a durable computer.sleep command and returns 202 Accepted with X-Hugo-Queued and X-Hugo-Command-Id.
+
+- id: API-COMPUTERS-WAKE-OFFLINE-QUEUED
+  ticket: API-COMPUTERS
+  ac: AC-6
+  operationId: wakeComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/wake
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 202
+  expected_headers:
+    X-Hugo-Queued: 'true'
+    X-Hugo-Command-Id: '<device_id>:<cseq>'
+  description: When the paired host device is offline, wakeComputer enqueues a durable computer.wake command and returns 202 Accepted with X-Hugo-Queued and X-Hugo-Command-Id.
+
+- id: API-COMPUTERS-CREATE-UNPAIRED-DEVICE-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /device_id
+  description: Supplying an unknown, cross-tenant, or revoked device_id returns 422 validation_failed with RFC 6901 pointer /device_id (failing closed when no device lister is configured).
+
+- id: API-COMPUTERS-UPDATE-UNPAIRED-DEVICE-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /device_id
+  description: Updating device_id to an unknown, cross-tenant, or revoked device returns 422 validation_failed with pointer /device_id.
+
+- id: API-COMPUTERS-CREATE-ROLE-PROVIDER-MISMATCH-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /role
+  description: Role host is valid only with provider host (and provider host requires role host); mismatches return 422 with pointer /role.
+
+- id: API-COMPUTERS-UPDATE-ROLE-PROVIDER-MISMATCH-422
+  ticket: API-COMPUTERS
+  ac: AC-2
+  operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: computer
+    act: write
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /role
+  description: Patching role to or from host on an incompatible provider returns 422 with pointer /role.
+
+- id: API-COMPUTERS-LIST-SAME-TENANT-SLUG-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: listComputers
+  method: GET
+  path: /api/v1/computers?account_id=acme
+  persona: owner@acme.test
+  account: acme
+  target_account: acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Same-tenant selector via account slug in X-Hugo-Account or account_id query is accepted as same tenant (200 OK).
+
+- id: API-COMPUTERS-GET-SAME-TENANT-ACCT-PREFIX-ALLOW
+  ticket: API-COMPUTERS
+  ac: AC-5
+  operationId: getComputer
+  method: GET
+  path: /api/v1/computers/{computerId}
+  persona: owner@acme.test
+  account: acme
+  target_account: acct:acme
+  authz:
+    obj: computer
+    act: read
+  expected_status: 200
+  description: Same-tenant selector via acct:<id> or acct:<slug> prefix in X-Hugo-Account is accepted as same tenant (200 OK).

@@ -535,6 +535,14 @@
               type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Queued:
+            description: Command durably queued while the paired device is offline.
+            schema:
+              type: string
+          X-Hugo-Command-Id:
+            description: Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.wake command.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -648,6 +656,14 @@
               type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Queued:
+            description: Command durably queued while the paired device is offline.
+            schema:
+              type: string
+          X-Hugo-Command-Id:
+            description: Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.sleep command.
+            schema:
+              type: string
         content:
           application/json:
             schema:

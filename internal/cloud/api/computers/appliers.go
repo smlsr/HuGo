@@ -255,6 +255,10 @@ func (a *computerApplier) applyCreate(ctx context.Context, cmd ports.Command) (p
 		return res, nil
 	}
 
+	if payloadAcct := strings.TrimSpace(payload.Computer.AccountID); payloadAcct != "" && !strings.EqualFold(payloadAcct, acct) {
+		return ports.CommandResult{Rejected: true, Reason: "cross-tenant computer payload"}, nil
+	}
+
 	rec := payload.Computer
 	rec.ID = strings.TrimSpace(rec.ID)
 	rec.Name = strings.TrimSpace(rec.Name)
@@ -266,9 +270,20 @@ func (a *computerApplier) applyCreate(ctx context.Context, cmd ports.Command) (p
 	}
 	if rec.Size == "" {
 		rec.Size = string(ports.ComputerSizeStandard)
+	} else if !slices.Contains(validSizes, rec.Size) {
+		return ports.CommandResult{Rejected: true, Reason: "invalid computer size in computer.create"}, nil
 	}
 	if rec.Role == "" {
-		rec.Role = "primary"
+		if rec.Provider == "host" {
+			rec.Role = "host"
+		} else {
+			rec.Role = "primary"
+		}
+	} else if !slices.Contains(validRoles, rec.Role) {
+		return ports.CommandResult{Rejected: true, Reason: "invalid computer role in computer.create"}, nil
+	}
+	if roleErr := validateRoleProvider(rec.Provider, rec.Role); roleErr != nil {
+		return ports.CommandResult{Rejected: true, Reason: roleErr.Message}, nil
 	}
 	if rec.State == "" {
 		rec.State = string(ports.StateStopped)
@@ -312,22 +327,61 @@ func (a *computerApplier) applyUpdate(ctx context.Context, cmd ports.Command) (p
 		return res, nil
 	}
 
-	rec := payload.Computer
-	rec.ID = strings.TrimSpace(rec.ID)
-	if rec.ID == "" {
-		rec.ID = strings.TrimSpace(payload.ComputerID)
+	if payloadAcct := strings.TrimSpace(payload.Computer.AccountID); payloadAcct != "" && !strings.EqualFold(payloadAcct, acct) {
+		return ports.CommandResult{Rejected: true, Reason: "cross-tenant computer payload"}, nil
 	}
-	if rec.ID == "" {
+
+	id := strings.TrimSpace(payload.Computer.ID)
+	if id == "" {
+		id = strings.TrimSpace(payload.ComputerID)
+	}
+	if id == "" {
 		return ports.CommandResult{Rejected: true, Reason: "computer id is required"}, nil
 	}
-	rec.AccountID = acct
-	if rec.CreatedAt.IsZero() {
-		if existing, getErr := a.computers.Get(acctCtx, rec.ID); getErr == nil {
-			rec.CreatedAt = existing.CreatedAt
-		} else {
-			rec.CreatedAt = a.clock.Now().UTC()
+
+	existing, err := a.computers.Get(acctCtx, id)
+	if errors.Is(err, ports.ErrNotFound) {
+		return ports.CommandResult{Rejected: true, Reason: "computer not found"}, nil
+	}
+	if err != nil {
+		return ports.CommandResult{}, err
+	}
+
+	in := payload.Computer
+	inName := strings.TrimSpace(in.Name)
+	if inName == "" {
+		return ports.CommandResult{Rejected: true, Reason: "computer name is required"}, nil
+	}
+	if inProv := strings.ToLower(strings.TrimSpace(in.Provider)); inProv != "" && !strings.EqualFold(inProv, existing.Provider) {
+		return ports.CommandResult{Rejected: true, Reason: "computer provider is immutable"}, nil
+	}
+	inSize := strings.ToLower(strings.TrimSpace(in.Size))
+	if inSize != "" && !slices.Contains(validSizes, inSize) {
+		return ports.CommandResult{Rejected: true, Reason: "invalid computer size"}, nil
+	}
+	inRole := strings.ToLower(strings.TrimSpace(in.Role))
+	if inRole != "" {
+		if !slices.Contains(validRoles, inRole) {
+			return ports.CommandResult{Rejected: true, Reason: "invalid computer role"}, nil
+		}
+		if roleErr := validateRoleProvider(existing.Provider, inRole); roleErr != nil {
+			return ports.CommandResult{Rejected: true, Reason: roleErr.Message}, nil
 		}
 	}
+
+	// Merge ONLY editable fields onto existing, preserving ID, AccountID,
+	// Provider, ProviderRef, State, LastActiveAt, and CreatedAt.
+	rec := existing
+	rec.Name = inName
+	if inSize != "" {
+		rec.Size = inSize
+	}
+	if inRole != "" {
+		rec.Role = inRole
+	}
+	rec.Region = in.Region
+	rec.AlwaysOn = in.AlwaysOn
+	rec.DeviceID = in.DeviceID
 
 	if err := a.inTx(acctCtx, func(txCtx context.Context) error {
 		return a.computers.Put(txCtx, rec)
@@ -336,7 +390,7 @@ func (a *computerApplier) applyUpdate(ctx context.Context, cmd ports.Command) (p
 		return ports.CommandResult{}, err
 	}
 
-	if a.lifecycle != nil {
+	if a.lifecycle != nil && existing.AlwaysOn != rec.AlwaysOn {
 		_ = a.lifecycle.SetAlwaysOn(acctCtx, rec.ID, rec.AlwaysOn)
 	}
 
@@ -657,11 +711,12 @@ func WireHugod(a *botapp.App) error {
 	}
 
 	handler, err := NewHandler(Config{
-		Computers: compStore.Computers(),
-		Tx:        compStore,
-		Bus:       a.Bus,
-		Clock:     a.Clock,
-		Logger:    a.Logger,
+		Computers:   compStore.Computers(),
+		Tx:          compStore,
+		DeviceLocal: true,
+		Bus:         a.Bus,
+		Clock:       a.Clock,
+		Logger:      a.Logger,
 	})
 	if err != nil {
 		return err
@@ -719,6 +774,10 @@ func WireHugod(a *botapp.App) error {
 						httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, localapi.ErrUnauthenticated)
 						return
 					}
+					if !ident.IsOwner && !hasComputerScope(ident.Scopes, act) {
+						httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+						return
+					}
 				}
 
 				ctx := authzenforcer.WithPrincipal(r.Context(), authzenforcer.Principal{
@@ -738,4 +797,16 @@ func WireHugod(a *botapp.App) error {
 	})
 
 	return nil
+}
+
+func hasComputerScope(scopes []string, act string) bool {
+	want := authzObjComputer + ":" + strings.ToLower(strings.TrimSpace(act))
+	objWildcard := authzObjComputer + ":*"
+	for _, sc := range scopes {
+		s := strings.ToLower(strings.TrimSpace(sc))
+		if s == want || s == objWildcard || s == "*:*" || s == "*" {
+			return true
+		}
+	}
+	return false
 }

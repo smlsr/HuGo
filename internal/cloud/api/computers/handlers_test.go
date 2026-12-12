@@ -22,12 +22,14 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	cloudapp "github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	compstore "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	devstore "github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -659,6 +661,8 @@ func TestAC1_AllSevenOperationsHappyPath(t *testing.T) {
 	if env.auditor.count() < 5 {
 		t.Fatalf("expected >= 5 audit entries for mutations, got %d", env.auditor.count())
 	}
+	_ = sub.Unsubscribe()
+	<-subDone
 	evMu.Lock()
 	evCount := len(stateEvents)
 	evMu.Unlock()
@@ -1426,5 +1430,1030 @@ func TestAC7_BotAppliersHugodLocalRouterAndSQLiteDeadlockSafety(t *testing.T) {
 	}
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listOut); err != nil || len(listOut.Items) != 6 {
 		t.Fatalf("local list items = %d (err=%v), want 6", len(listOut.Items), err)
+	}
+}
+
+// -----------------------------------------------------------------------------
+// Bugbot Round 1 Fix Regression Tests (R1-1 .. R1-12)
+// -----------------------------------------------------------------------------
+
+func TestR1_1_WireAppResolvesDevicesStoreCommands(t *testing.T) {
+	env := newTestEnv(t)
+
+	// 1. Primary resolution via "devices.store" registered by authdevices.WireApp.
+	devSt, err := devstore.NewStore(env.store.DB(), devstore.DialectSQLite, devstore.WithClock(env.clock))
+	if err != nil {
+		t.Fatalf("devstore.NewStore: %v", err)
+	}
+	a1, err := cloudapp.New(context.Background(), cloudapp.Config{
+		Role: cloudapp.RoleAPI,
+	},
+		cloudapp.WithClock(env.clock),
+		cloudapp.WithRegistrations(
+			func(ca *cloudapp.App) {
+				ca.Repos.Register("computers.store", env.store)
+				ca.Repos.Register("devices.store", devSt)
+				ca.Repos.Register("authz.enforcer", env.enforcer)
+			},
+			WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("cloudapp.New (devices.store): %v", err)
+	}
+	rawH1, ok := a1.Repos.Lookup("api.computers")
+	if !ok {
+		t.Fatalf("expected api.computers registered")
+	}
+	h1, ok := rawH1.(*Handler)
+	if !ok || h1.commands == nil {
+		t.Fatalf("expected WireApp handler.commands != nil when devices.store is registered")
+	}
+
+	// 2. Fallback resolution from computers.store/core.store DB without overwriting "devices.store".
+	a2, err := cloudapp.New(context.Background(), cloudapp.Config{
+		Role: cloudapp.RoleAPI,
+	},
+		cloudapp.WithClock(env.clock),
+		cloudapp.WithRegistrations(
+			func(ca *cloudapp.App) {
+				ca.Repos.Register("computers.store", env.store)
+				ca.Repos.Register("authz.enforcer", env.enforcer)
+			},
+			WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("cloudapp.New (fallback): %v", err)
+	}
+	rawH2, ok := a2.Repos.Lookup("api.computers")
+	if !ok {
+		t.Fatalf("expected api.computers registered on fallback")
+	}
+	h2, ok := rawH2.(*Handler)
+	if !ok || h2.commands == nil {
+		t.Fatalf("expected WireApp fallback handler.commands != nil")
+	}
+	if _, leaked := a2.Repos.Lookup("devices.store"); leaked {
+		t.Fatalf("WireApp must not register devices.store (owned by authdevices)")
+	}
+}
+
+func TestR1_2_DeviceIDValidationCreateAndPatch(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+
+	unknownDevID := compstore.NewULID()
+	globexDevID := compstore.NewULID()
+	revokedDevID := compstore.NewULID()
+
+	// Create devices table in test SQLite DB to also verify real gormDeviceLister filtering.
+	if err := env.store.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS devices (
+			id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL,
+			revoked_at DATETIME NULL
+		);
+	`).Error; err != nil {
+		t.Fatalf("create devices table: %v", err)
+	}
+	if err := env.store.DB().Exec(
+		`INSERT INTO devices (id, account_id, revoked_at) VALUES (?, ?, NULL), (?, ?, NULL), (?, ?, CURRENT_TIMESTAMP)`,
+		acmeDeviceID, acmeAcctID,
+		globexDevID, globexAcctID,
+		revokedDevID, acmeAcctID,
+	).Error; err != nil {
+		t.Fatalf("seed devices table: %v", err)
+	}
+	env.handler.devices = &gormDeviceLister{db: env.store.DB()}
+
+	for _, tc := range []struct {
+		name string
+		dev  string
+	}{
+		{"unknown device", unknownDevID},
+		{"cross-tenant globex device", globexDevID},
+		{"revoked device", revokedDevID},
+	} {
+		rec := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+			"name":      "bad-dev-" + tc.name,
+			"provider":  "host",
+			"device_id": tc.dev,
+		}, nil)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("create %s status = %d, want 422; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if p := decodeJSON[httpx.Problem](t, rec); p.Pointer != "/device_id" {
+			t.Fatalf("create %s pointer = %q, want /device_id", tc.name, p.Pointer)
+		}
+	}
+
+	// Valid active device succeeds on create.
+	recOK := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":      "good-host",
+		"provider":  "host",
+		"device_id": acmeDeviceID,
+	}, nil)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("create valid device status = %d, want 200; body=%s", recOK.Code, recOK.Body.String())
+	}
+	compID := *decodeJSON[gen.Computer](t, recOK).Id
+
+	// PATCH with unknown, cross-tenant, and revoked device IDs returns 422 /device_id.
+	for _, tc := range []struct {
+		name string
+		dev  string
+	}{
+		{"unknown device", unknownDevID},
+		{"cross-tenant globex device", globexDevID},
+		{"revoked device", revokedDevID},
+	} {
+		rec := env.do(http.MethodPatch, "/api/v1/computers/"+compID, &owner, map[string]any{
+			"device_id": tc.dev,
+		}, nil)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("patch %s status = %d, want 422; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		if p := decodeJSON[httpx.Problem](t, rec); p.Pointer != "/device_id" {
+			t.Fatalf("patch %s pointer = %q, want /device_id", tc.name, p.Pointer)
+		}
+	}
+
+	// Nil DeviceLister fails closed with 422 /device_id on both create and PATCH.
+	env.handler.devices = nil
+	recNilCreate := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":      "nil-lister-create",
+		"provider":  "host",
+		"device_id": acmeDeviceID,
+	}, nil)
+	if recNilCreate.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("create with nil lister status = %d, want 422; body=%s", recNilCreate.Code, recNilCreate.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recNilCreate); p.Pointer != "/device_id" {
+		t.Fatalf("create with nil lister pointer = %q, want /device_id", p.Pointer)
+	}
+
+	recNilPatch := env.do(http.MethodPatch, "/api/v1/computers/"+compID, &owner, map[string]any{
+		"device_id": acmeDeviceID,
+	}, nil)
+	if recNilPatch.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("patch with nil lister status = %d, want 422; body=%s", recNilPatch.Code, recNilPatch.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recNilPatch); p.Pointer != "/device_id" {
+		t.Fatalf("patch with nil lister pointer = %q, want /device_id", p.Pointer)
+	}
+}
+
+func TestR1_3_LiveForwardHeadersAndStateSync(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+	owner.AccountSlug = "acme"
+
+	recCreate := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":      "fwd-laptop",
+		"provider":  "host",
+		"device_id": acmeDeviceID,
+	}, nil)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create host = %d; body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	compID := *decodeJSON[gen.Computer](t, recCreate).Id
+
+	// Subscribe to computer.state events on bus.
+	acctCtx := ports.WithAccount(context.Background(), acmeAcctID)
+	var busEvents [][]byte
+	var busMu sync.Mutex
+	sub, err := env.bus.Subscribe(acctCtx, string(gen.EventTypeComputerState))
+	if err != nil {
+		t.Fatalf("bus subscribe: %v", err)
+	}
+	subDone := make(chan struct{})
+	go func() {
+		defer close(subDone)
+		for msg := range sub.Messages() {
+			busMu.Lock()
+			busEvents = append(busEvents, append([]byte(nil), msg.Payload...))
+			busMu.Unlock()
+		}
+	}()
+	defer func() {
+		_ = sub.Unsubscribe()
+		<-subDone
+	}()
+
+	var capturedHdr http.Header
+	var capturedPath string
+	env.forwarder.handler = func(w http.ResponseWriter, r *http.Request, _ string) error {
+		capturedHdr = r.Header.Clone()
+		capturedPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"id":%q,"state":"stopped"}`, compID)
+		return nil
+	}
+
+	auditBefore := env.auditor.count()
+	recSleep := env.do(http.MethodPost, "/api/v1/computers/"+compID+"/sleep", &owner, map[string]any{
+		"forward": true,
+		"reason":  "live_sleep",
+	}, map[string]string{
+		"Authorization":            "Bearer caller-secret-jwt",
+		"Cookie":                   "hugo_session=secret-cookie",
+		"X-Hugo-Scopes":            "computer:admin",
+		"X-Hugo-Account":           "acme",
+		"X-Hugo-Custom":            "must-not-forward",
+		httpx.HeaderIdempotencyKey: "fwd-idem-1",
+	})
+	if recSleep.Code != http.StatusOK {
+		t.Fatalf("forwarded sleep status = %d, want 200; body=%s", recSleep.Code, recSleep.Body.String())
+	}
+	if capturedPath != "/api/v1/computers/"+compID+"/sleep" {
+		t.Fatalf("forwarded path = %q", capturedPath)
+	}
+	if got := capturedHdr.Get("Authorization"); got != "" {
+		t.Fatalf("Authorization leaked on forward: %q", got)
+	}
+	if got := capturedHdr.Get("Cookie"); got != "" {
+		t.Fatalf("Cookie leaked on forward: %q", got)
+	}
+	if got := capturedHdr.Get("X-Hugo-Custom"); got != "" {
+		t.Fatalf("custom X-Hugo-* header leaked on forward: %q", got)
+	}
+	if got := capturedHdr.Get(headerActor); got != "user:"+acmeOwnerUserID {
+		t.Fatalf("X-Hugo-Actor = %q, want user:%s", got, acmeOwnerUserID)
+	}
+	if got := capturedHdr.Get(authzenforcer.HeaderTargetAccount); got != acmeAcctID {
+		t.Fatalf("X-Hugo-Account = %q, want %s", got, acmeAcctID)
+	}
+	if got := capturedHdr.Get(headerScopes); got != "computer:write" {
+		t.Fatalf("X-Hugo-Scopes = %q, want computer:write", got)
+	}
+	if got := capturedHdr.Get(httpx.HeaderIdempotencyKey); got != "fwd-idem-1" {
+		t.Fatalf("Idempotency-Key = %q, want fwd-idem-1", got)
+	}
+
+	// Verify cloud store updated to stopped.
+	stored, err := env.store.Computers().Get(acctCtx, compID)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if stored.State != string(ports.StateStopped) {
+		t.Fatalf("stored state = %q, want stopped", stored.State)
+	}
+
+	// Verify one computer.state event published (close subscription first to flush goroutine).
+	_ = sub.Unsubscribe()
+	<-subDone
+	busMu.Lock()
+	evCount := len(busEvents)
+	busMu.Unlock()
+	if evCount != 1 {
+		t.Fatalf("computer.state events published = %d, want 1", evCount)
+	}
+
+	// Verify audit row records forwarded: true.
+	if env.auditor.count() != auditBefore+1 {
+		t.Fatalf("audit entries = %d, want %d", env.auditor.count(), auditBefore+1)
+	}
+	env.auditor.mu.Lock()
+	lastAudit := env.auditor.entries[len(env.auditor.entries)-1]
+	env.auditor.mu.Unlock()
+	if fwd, _ := lastAudit.Result["forwarded"].(bool); !fwd {
+		t.Fatalf("audit result forwarded = %v, want true", lastAudit.Result)
+	}
+
+	// Non-2xx relayed verbatim without mutating cloud state.
+	env.forwarder.handler = func(w http.ResponseWriter, _ *http.Request, _ string) error {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"conflict","detail":"busy"}`))
+		return nil
+	}
+	rec409 := env.do(http.MethodPost, "/api/v1/computers/"+compID+"/wake", &owner, map[string]any{"forward": true}, nil)
+	if rec409.Code != http.StatusConflict {
+		t.Fatalf("non-2xx forward relay status = %d, want 409", rec409.Code)
+	}
+	storedAfter409, _ := env.store.Computers().Get(acctCtx, compID)
+	if storedAfter409.State != string(ports.StateStopped) {
+		t.Fatalf("state mutated on non-2xx forward: %q", storedAfter409.State)
+	}
+
+	// Invalid 2xx body returns 500 without mutating cloud state.
+	env.forwarder.handler = func(w http.ResponseWriter, _ *http.Request, _ string) error {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"x","state":"bogus"}`))
+		return nil
+	}
+	rec500 := env.do(http.MethodPost, "/api/v1/computers/"+compID+"/wake", &owner, map[string]any{"forward": true}, nil)
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("invalid 2xx forward status = %d, want 500; body=%s", rec500.Code, rec500.Body.String())
+	}
+	storedAfter500, _ := env.store.Computers().Get(acctCtx, compID)
+	if storedAfter500.State != string(ports.StateStopped) {
+		t.Fatalf("state mutated on invalid 2xx forward: %q", storedAfter500.State)
+	}
+}
+
+func TestR1_4_DeviceBoundFailClosedNoTunnelNoQueue(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+
+	// Build a handler with nil Forwarder, Commands, Lifecycle, and Providers.
+	h, err := NewHandler(Config{
+		Computers:       env.store.Computers(),
+		Tx:              env.store,
+		Enforcer:        env.enforcer,
+		RequireEnforcer: true,
+		Devices:         &fakeDeviceLister{byAcct: map[string][]string{acmeAcctID: {acmeDeviceID}}},
+		Clock:           env.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	router := NewLocalRouter(h)
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		ctx := authzenforcer.WithPrincipal(req.Context(), owner)
+		ctx = ports.WithAccount(ctx, owner.AccountID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(ctx))
+		return rec
+	}
+
+	// Seed a stopped device-bound computer.
+	acctCtx := ports.WithAccount(context.Background(), acmeAcctID)
+	devID := acmeDeviceID
+	compID := compstore.NewULID()
+	if err := env.store.Computers().Put(acctCtx, compstore.Computer{
+		ID:        compID,
+		AccountID: acmeAcctID,
+		Name:      "fail-closed-host",
+		Provider:  "host",
+		Size:      "standard",
+		State:     string(ports.StateStopped),
+		Role:      "host",
+		DeviceID:  &devID,
+		CreatedAt: env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed computer: %v", err)
+	}
+
+	// Wake must fail closed with 503 bot_offline and leave state stopped.
+	recWake := doReq(http.MethodPost, "/api/v1/computers/"+compID+"/wake", map[string]any{})
+	if recWake.Code != http.StatusServiceUnavailable {
+		t.Fatalf("wake without tunnel/queue status = %d, want 503; body=%s", recWake.Code, recWake.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recWake); p.Code != httpx.CodeBotOffline {
+		t.Fatalf("wake code = %q, want %q", p.Code, httpx.CodeBotOffline)
+	}
+	gotWake, _ := env.store.Computers().Get(acctCtx, compID)
+	if gotWake.State != string(ports.StateStopped) {
+		t.Fatalf("wake mutated store state to %q, want stopped", gotWake.State)
+	}
+
+	// Flip to running and test sleep -> 503 bot_offline and state remains running.
+	gotWake.State = string(ports.StateRunning)
+	if err := env.store.Computers().Put(acctCtx, gotWake); err != nil {
+		t.Fatalf("put running: %v", err)
+	}
+	recSleep := doReq(http.MethodPost, "/api/v1/computers/"+compID+"/sleep", map[string]any{})
+	if recSleep.Code != http.StatusServiceUnavailable {
+		t.Fatalf("sleep without tunnel/queue status = %d, want 503; body=%s", recSleep.Code, recSleep.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recSleep); p.Code != httpx.CodeBotOffline {
+		t.Fatalf("sleep code = %q, want %q", p.Code, httpx.CodeBotOffline)
+	}
+	gotSleep, _ := env.store.Computers().Get(acctCtx, compID)
+	if gotSleep.State != string(ports.StateRunning) {
+		t.Fatalf("sleep mutated store state to %q, want running", gotSleep.State)
+	}
+}
+
+func TestR1_5_RoleProviderInvariantAndPromotionEntitlements(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+	globexOwner := principal(globexOwnerUserID, globexAcctID)
+
+	// 1. Create provider e2b with role host -> 422 /role.
+	recE2BHost := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":     "e2b-as-host",
+		"provider": "e2b",
+		"role":     "host",
+	}, nil)
+	if recE2BHost.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("create e2b+host status = %d, want 422; body=%s", recE2BHost.Code, recE2BHost.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recE2BHost); p.Pointer != "/role" {
+		t.Fatalf("create e2b+host pointer = %q, want /role", p.Pointer)
+	}
+
+	// 2. Create provider host with role primary -> 422 /role.
+	recHostPrimary := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":     "host-as-primary",
+		"provider": "host",
+		"role":     "primary",
+	}, nil)
+	if recHostPrimary.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("create host+primary status = %d, want 422; body=%s", recHostPrimary.Code, recHostPrimary.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recHostPrimary); p.Pointer != "/role" {
+		t.Fatalf("create host+primary pointer = %q, want /role", p.Pointer)
+	}
+
+	// 3. PATCH docker primary -> host gives 422 /role, and PATCH host -> primary gives 422 /role.
+	recDocker := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":     "local-docker",
+		"provider": "docker",
+	}, nil)
+	if recDocker.Code != http.StatusOK {
+		t.Fatalf("create docker = %d; body=%s", recDocker.Code, recDocker.Body.String())
+	}
+	dockerID := *decodeJSON[gen.Computer](t, recDocker).Id
+
+	recPatchDockerToHost := env.do(http.MethodPatch, "/api/v1/computers/"+dockerID, &owner, map[string]any{
+		"role": "host",
+	}, nil)
+	if recPatchDockerToHost.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("patch docker->host status = %d, want 422; body=%s", recPatchDockerToHost.Code, recPatchDockerToHost.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recPatchDockerToHost); p.Pointer != "/role" {
+		t.Fatalf("patch docker->host pointer = %q, want /role", p.Pointer)
+	}
+
+	recHost := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":     "my-host",
+		"provider": "host",
+	}, nil)
+	if recHost.Code != http.StatusOK {
+		t.Fatalf("create host = %d; body=%s", recHost.Code, recHost.Body.String())
+	}
+	hostID := *decodeJSON[gen.Computer](t, recHost).Id
+
+	recPatchHostToPrimary := env.do(http.MethodPatch, "/api/v1/computers/"+hostID, &owner, map[string]any{
+		"role": "primary",
+	}, nil)
+	if recPatchHostToPrimary.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("patch host->primary status = %d, want 422; body=%s", recPatchHostToPrimary.Code, recPatchHostToPrimary.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recPatchHostToPrimary); p.Pointer != "/role" {
+		t.Fatalf("patch host->primary pointer = %q, want /role", p.Pointer)
+	}
+
+	// 4. Legacy local-counted computer promoted to companion while at MaxCompanions limit -> 402/403.
+	// Acme is on the "pro" plan (MaxCompanions == 3).
+	acmeCtx := ports.WithAccount(context.Background(), acmeAcctID)
+	for i := 0; i < 3; i++ {
+		recComp := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+			"name":     fmt.Sprintf("acme-comp-%d", i),
+			"provider": "e2b",
+			"size":     "small",
+		}, nil)
+		if recComp.Code != http.StatusOK {
+			t.Fatalf("acme create companion %d = %d; body=%s", i, recComp.Code, recComp.Body.String())
+		}
+	}
+	// Seed a legacy row with provider=e2b, role=host (IsLocalDockerComputer == true).
+	legacyID := compstore.NewULID()
+	if err := env.store.Computers().Put(acmeCtx, compstore.Computer{
+		ID:        legacyID,
+		AccountID: acmeAcctID,
+		Name:      "acme-legacy-local",
+		Provider:  "e2b",
+		Size:      "small",
+		State:     string(ports.StateStopped),
+		Role:      "host",
+		CreatedAt: env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed legacy computer: %v", err)
+	}
+	recPromote := env.do(http.MethodPatch, "/api/v1/computers/"+legacyID, &owner, map[string]any{
+		"role": "primary",
+	}, nil)
+	if recPromote.Code != http.StatusPaymentRequired && recPromote.Code != http.StatusForbidden {
+		t.Fatalf("promote local->companion at limit status = %d, want 402 or 403; body=%s", recPromote.Code, recPromote.Body.String())
+	}
+	_ = globexOwner
+}
+
+func TestR1_6_OwnProviderRolePersistenceAndValidation(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+
+	// own_provider: true with no role stores role=own_provider and IsOwnProviderComputer == true.
+	rec := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":         "byok-box",
+		"provider":     "e2b",
+		"own_provider": true,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create own_provider status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	created := decodeJSON[gen.Computer](t, rec)
+	if created.Role == nil || *created.Role != "own_provider" {
+		t.Fatalf("created role = %v, want own_provider", created.Role)
+	}
+	stored, err := env.store.Computers().Get(ports.WithAccount(context.Background(), acmeAcctID), *created.Id)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if stored.Role != "own_provider" || !entitlements.IsOwnProviderComputer(stored) {
+		t.Fatalf("stored role=%q IsOwnProvider=%v, want own_provider/true", stored.Role, entitlements.IsOwnProviderComputer(stored))
+	}
+
+	// own_provider: true with explicit primary role -> 422 /own_provider.
+	recBad := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":         "bad-own-primary",
+		"provider":     "e2b",
+		"role":         "primary",
+		"own_provider": true,
+	}, nil)
+	if recBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("create own_provider+primary status = %d, want 422; body=%s", recBad.Code, recBad.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recBad); p.Pointer != "/own_provider" {
+		t.Fatalf("pointer = %q, want /own_provider", p.Pointer)
+	}
+
+	// own_provider: true with provider host -> 422 /own_provider.
+	recBadHost := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":         "bad-own-host",
+		"provider":     "host",
+		"own_provider": true,
+	}, nil)
+	if recBadHost.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("create own_provider+host status = %d, want 422; body=%s", recBadHost.Code, recBadHost.Body.String())
+	}
+	if p := decodeJSON[httpx.Problem](t, recBadHost); p.Pointer != "/own_provider" {
+		t.Fatalf("pointer = %q, want /own_provider", p.Pointer)
+	}
+}
+
+type spyEntitlementsChecker struct {
+	EntitlementsChecker
+	mu              sync.Mutex
+	checkHoursCalls int
+	lastHoursReq    entitlements.CheckComputerHoursRequest
+}
+
+func (s *spyEntitlementsChecker) CheckComputerHours(ctx context.Context, accountID string, req entitlements.CheckComputerHoursRequest) error {
+	s.mu.Lock()
+	s.checkHoursCalls++
+	s.lastHoursReq = req
+	s.mu.Unlock()
+	if s.EntitlementsChecker != nil {
+		return s.EntitlementsChecker.CheckComputerHours(ctx, accountID, req)
+	}
+	return nil
+}
+
+func TestR1_7_WakeHostSkipsComputerHoursEntitlement(t *testing.T) {
+	env := newTestEnv(t)
+	spy := &spyEntitlementsChecker{EntitlementsChecker: env.entService}
+	env.handler.entitlements = spy
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+	acctCtx := ports.WithAccount(context.Background(), acmeAcctID)
+
+	// Seed a stopped host computer (no device_id so wake executes directly).
+	hostID := compstore.NewULID()
+	if err := env.store.Computers().Put(acctCtx, compstore.Computer{
+		ID:        hostID,
+		AccountID: acmeAcctID,
+		Name:      "stopped-host",
+		Provider:  "host",
+		Size:      "standard",
+		State:     string(ports.StateStopped),
+		Role:      "host",
+		CreatedAt: env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed host: %v", err)
+	}
+
+	recHost := env.do(http.MethodPost, "/api/v1/computers/"+hostID+"/wake", &owner, map[string]any{}, nil)
+	if recHost.Code != http.StatusOK {
+		t.Fatalf("wake host status = %d, want 200; body=%s", recHost.Code, recHost.Body.String())
+	}
+	spy.mu.Lock()
+	callsAfterHost := spy.checkHoursCalls
+	spy.mu.Unlock()
+	if callsAfterHost != 0 {
+		t.Fatalf("CheckComputerHours called %d times on host wake, want 0", callsAfterHost)
+	}
+
+	// Wake an own_provider e2b computer -> CheckComputerHours called with OwnProvider=true.
+	ownID := compstore.NewULID()
+	if err := env.store.Computers().Put(acctCtx, compstore.Computer{
+		ID:        ownID,
+		AccountID: acmeAcctID,
+		Name:      "stopped-own-e2b",
+		Provider:  "e2b",
+		Size:      "standard",
+		State:     string(ports.StateStopped),
+		Role:      "own_provider",
+		CreatedAt: env.clock.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed own_provider e2b: %v", err)
+	}
+	recOwn := env.do(http.MethodPost, "/api/v1/computers/"+ownID+"/wake", &owner, map[string]any{}, nil)
+	if recOwn.Code != http.StatusOK {
+		t.Fatalf("wake own_provider status = %d, want 200; body=%s", recOwn.Code, recOwn.Body.String())
+	}
+	spy.mu.Lock()
+	callsAfterOwn := spy.checkHoursCalls
+	lastReq := spy.lastHoursReq
+	spy.mu.Unlock()
+	if callsAfterOwn != 1 || !lastReq.OwnProvider {
+		t.Fatalf("CheckComputerHours calls=%d ownProvider=%v, want 1/true", callsAfterOwn, lastReq.OwnProvider)
+	}
+}
+
+func TestR1_8_SameTenantSlugAndAcctPrefix(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+	owner.AccountSlug = "acme"
+
+	// Create with body account_id set to slug -> 200.
+	recCreate := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"account_id": "acme",
+		"name":       "slug-box",
+		"provider":   "docker",
+	}, nil)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create with slug account_id = %d, want 200; body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	compID := *decodeJSON[gen.Computer](t, recCreate).Id
+
+	// List & Get with X-Hugo-Account as slug, acct:<id>, acct:<slug>, and query ?account_id=acme -> 200.
+	for _, tc := range []struct {
+		name string
+		path string
+		hdr  map[string]string
+	}{
+		{"list header slug", "/api/v1/computers", map[string]string{"X-Hugo-Account": "acme"}},
+		{"list header acct:id", "/api/v1/computers", map[string]string{"X-Hugo-Account": "acct:" + acmeAcctID}},
+		{"list query slug", "/api/v1/computers?account_id=acme", nil},
+		{"get header slug", "/api/v1/computers/" + compID, map[string]string{"X-Hugo-Account": "acme"}},
+		{"get header acct:id", "/api/v1/computers/" + compID, map[string]string{"X-Hugo-Account": "acct:" + acmeAcctID}},
+		{"get header acct:slug", "/api/v1/computers/" + compID, map[string]string{"X-Hugo-Account": "acct:acme"}},
+	} {
+		rec := env.do(http.MethodGet, tc.path, &owner, nil, tc.hdr)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Cross-tenant slug still returns 404.
+	recCross := env.do(http.MethodGet, "/api/v1/computers/"+compID, &owner, nil, map[string]string{
+		"X-Hugo-Account": "globex",
+	})
+	if recCross.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant slug status = %d, want 404; body=%s", recCross.Code, recCross.Body.String())
+	}
+}
+
+type denyAllAuthorizer struct{}
+
+func (denyAllAuthorizer) Enforce(_ context.Context, _, _, _, _ string) (bool, error) {
+	return false, nil
+}
+
+func TestR1_9_CrossTenant404Before403(t *testing.T) {
+	env := newTestEnv(t)
+	acmeOwner := principal(acmeOwnerUserID, acmeAcctID)
+	globexMember := principal(globexMemberUserID, globexAcctID)
+
+	recCreate := env.do(http.MethodPost, "/api/v1/computers", &acmeOwner, map[string]any{
+		"name":     "acme-secret-box",
+		"provider": "docker",
+	}, nil)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create acme box = %d; body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	acmeCompID := *decodeJSON[gen.Computer](t, recCreate).Id
+
+	// Install a deny-all enforcer and hit GET, PATCH, wake, sleep, DELETE as globex on acme's ID.
+	env.handler.enforcer = denyAllAuthorizer{}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/computers/" + acmeCompID, nil},
+		{http.MethodPatch, "/api/v1/computers/" + acmeCompID, map[string]any{"name": "pwn"}},
+		{http.MethodPost, "/api/v1/computers/" + acmeCompID + "/wake", map[string]any{}},
+		{http.MethodPost, "/api/v1/computers/" + acmeCompID + "/sleep", map[string]any{}},
+		{http.MethodDelete, "/api/v1/computers/" + acmeCompID, nil},
+	} {
+		rec := env.do(tc.method, tc.path, &globexMember, tc.body, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("globex %s %s status = %d, want 404 (not 403); body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Same deny-all enforcer for acme on acme's OWN computer ID returns 403 forbidden.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/computers/" + acmeCompID, nil},
+		{http.MethodPatch, "/api/v1/computers/" + acmeCompID, map[string]any{"name": "rename"}},
+		{http.MethodPost, "/api/v1/computers/" + acmeCompID + "/wake", map[string]any{}},
+		{http.MethodPost, "/api/v1/computers/" + acmeCompID + "/sleep", map[string]any{}},
+	} {
+		rec := env.do(tc.method, tc.path, &acmeOwner, tc.body, nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("acme denied %s %s status = %d, want 403; body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestR1_10_ApplierCrossTenantAndMerge(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	acctCtx := ports.WithAccount(ctx, acmeAcctID)
+
+	appliers := corefakes.NewMemoryAppliers()
+	if err := RegisterAppliers(appliers, ApplierConfig{
+		Computers: env.store.Computers(),
+		Tx:        env.store,
+		Bus:       env.bus,
+		Clock:     env.clock,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+
+	compID := compstore.NewULID()
+
+	// 1. Cross-tenant create payload is rejected.
+	crossCreate, _ := marshalCommandPayload(ComputerCommandPayload{
+		Computer: compstore.Computer{
+			ID:        compID,
+			AccountID: globexAcctID,
+			Name:      "evil-box",
+			Provider:  "e2b",
+			Size:      "standard",
+			Role:      "primary",
+		},
+	})
+	resCrossCreate, err := appliers.Apply(acctCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		CSeq:      1,
+		AccountID: acmeAcctID,
+		Type:      CommandTypeComputerCreate,
+		Payload:   crossCreate,
+	})
+	if err != nil || !resCrossCreate.Rejected {
+		t.Fatalf("cross-tenant create: res=%+v err=%v, want Rejected=true", resCrossCreate, err)
+	}
+
+	// 2. Invalid role/provider pair on create is rejected.
+	badRoleCreate, _ := marshalCommandPayload(ComputerCommandPayload{
+		Computer: compstore.Computer{
+			ID:        compID,
+			AccountID: acmeAcctID,
+			Name:      "bad-role",
+			Provider:  "e2b",
+			Size:      "standard",
+			Role:      "host",
+		},
+	})
+	resBadRole, err := appliers.Apply(acctCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		CSeq:      2,
+		AccountID: acmeAcctID,
+		Type:      CommandTypeComputerCreate,
+		Payload:   badRoleCreate,
+	})
+	if err != nil || !resBadRole.Rejected {
+		t.Fatalf("bad role create: res=%+v err=%v, want Rejected=true", resBadRole, err)
+	}
+
+	// Seed a valid stored computer directly.
+	origRef := "e2b://box-keep"
+	origCreated := env.clock.Now().UTC().Add(-time.Hour)
+	origActive := env.clock.Now().UTC().Add(-5 * time.Minute)
+	if err := env.store.Computers().Put(acctCtx, compstore.Computer{
+		ID:           compID,
+		AccountID:    acmeAcctID,
+		Name:         "orig-name",
+		Provider:     "e2b",
+		ProviderRef:  &origRef,
+		Size:         "standard",
+		State:        string(ports.StateRunning),
+		Role:         "primary",
+		AlwaysOn:     false,
+		LastActiveAt: &origActive,
+		CreatedAt:    origCreated,
+	}); err != nil {
+		t.Fatalf("seed computer: %v", err)
+	}
+
+	// 3. Cross-tenant update payload is rejected and row is unchanged.
+	crossUpd, _ := marshalCommandPayload(ComputerCommandPayload{
+		Computer: compstore.Computer{
+			ID:        compID,
+			AccountID: globexAcctID,
+			Name:      "hijacked",
+		},
+	})
+	resCrossUpd, err := appliers.Apply(acctCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		CSeq:      3,
+		AccountID: acmeAcctID,
+		Type:      CommandTypeComputerUpdate,
+		Payload:   crossUpd,
+	})
+	if err != nil || !resCrossUpd.Rejected {
+		t.Fatalf("cross-tenant update: res=%+v err=%v, want Rejected=true", resCrossUpd, err)
+	}
+
+	// 4. Blank-field update payload is rejected and row is unchanged.
+	blankUpd, _ := marshalCommandPayload(ComputerCommandPayload{
+		Computer: compstore.Computer{
+			ID: compID,
+		},
+	})
+	resBlank, err := appliers.Apply(acctCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		CSeq:      4,
+		AccountID: acmeAcctID,
+		Type:      CommandTypeComputerUpdate,
+		Payload:   blankUpd,
+	})
+	if err != nil || !resBlank.Rejected {
+		t.Fatalf("blank update: res=%+v err=%v, want Rejected=true", resBlank, err)
+	}
+
+	unchanged, err := env.store.Computers().Get(acctCtx, compID)
+	if err != nil {
+		t.Fatalf("Get unchanged: %v", err)
+	}
+	if unchanged.Name != "orig-name" || unchanged.Provider != "e2b" || unchanged.State != string(ports.StateRunning) {
+		t.Fatalf("stored row mutated after rejected updates: %+v", unchanged)
+	}
+
+	// 5. Valid update merges editable fields while preserving Provider, ProviderRef, State, LastActiveAt, CreatedAt.
+	validUpd, _ := marshalCommandPayload(ComputerCommandPayload{
+		Computer: compstore.Computer{
+			ID:        compID,
+			AccountID: acmeAcctID,
+			Name:      "renamed-box",
+			Size:      "large",
+			Role:      "additional",
+			AlwaysOn:  true,
+			State:     string(ports.StateGone), // must be ignored
+		},
+	})
+	resValid, err := appliers.Apply(acctCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		CSeq:      5,
+		AccountID: acmeAcctID,
+		Type:      CommandTypeComputerUpdate,
+		Payload:   validUpd,
+	})
+	if err != nil || resValid.Rejected {
+		t.Fatalf("valid update: res=%+v err=%v", resValid, err)
+	}
+	merged, err := env.store.Computers().Get(acctCtx, compID)
+	if err != nil {
+		t.Fatalf("Get merged: %v", err)
+	}
+	if merged.Name != "renamed-box" || merged.Size != "large" || merged.Role != "additional" || !merged.AlwaysOn {
+		t.Fatalf("editable fields not merged: %+v", merged)
+	}
+	if merged.Provider != "e2b" || derefString(merged.ProviderRef) != origRef || merged.State != string(ports.StateRunning) || !merged.CreatedAt.Equal(origCreated) || merged.LastActiveAt == nil || !merged.LastActiveAt.Equal(origActive) {
+		t.Fatalf("immutable fields were not preserved: %+v", merged)
+	}
+}
+
+func TestR1_11_Offline202Headers(t *testing.T) {
+	env := newTestEnv(t)
+	owner := principal(acmeOwnerUserID, acmeAcctID)
+	acctCtx := ports.WithAccount(context.Background(), acmeAcctID)
+
+	recCreate := env.do(http.MethodPost, "/api/v1/computers", &owner, map[string]any{
+		"name":      "offline-host",
+		"provider":  "host",
+		"device_id": acmeDeviceID,
+	}, nil)
+	if recCreate.Code != http.StatusOK {
+		t.Fatalf("create host = %d; body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	compID := *decodeJSON[gen.Computer](t, recCreate).Id
+
+	// Offline sleep -> 202 with X-Hugo-Queued: true and X-Hugo-Command-Id: <dev>:<cseq>.
+	env.forwarder.online = false
+	recSleep := env.do(http.MethodPost, "/api/v1/computers/"+compID+"/sleep", &owner, map[string]any{"reason": "night"}, nil)
+	if recSleep.Code != http.StatusAccepted {
+		t.Fatalf("offline sleep status = %d, want 202; body=%s", recSleep.Code, recSleep.Body.String())
+	}
+	if got := recSleep.Header().Get(HeaderQueued); got != "true" {
+		t.Fatalf("sleep X-Hugo-Queued = %q, want true", got)
+	}
+	sleepCmdID := recSleep.Header().Get(HeaderCommandID)
+	if !strings.HasPrefix(sleepCmdID, acmeDeviceID+":") {
+		t.Fatalf("sleep X-Hugo-Command-Id = %q, want prefix %s:", sleepCmdID, acmeDeviceID)
+	}
+
+	// Flip to stopped, test offline wake -> 202 with X-Hugo-Queued & X-Hugo-Command-Id.
+	rec, _ := env.store.Computers().Get(acctCtx, compID)
+	rec.State = string(ports.StateStopped)
+	_ = env.store.Computers().Put(acctCtx, rec)
+
+	recWake := env.do(http.MethodPost, "/api/v1/computers/"+compID+"/wake", &owner, map[string]any{"reason": "morning"}, nil)
+	if recWake.Code != http.StatusAccepted {
+		t.Fatalf("offline wake status = %d, want 202; body=%s", recWake.Code, recWake.Body.String())
+	}
+	if got := recWake.Header().Get(HeaderQueued); got != "true" {
+		t.Fatalf("wake X-Hugo-Queued = %q, want true", got)
+	}
+	wakeCmdID := recWake.Header().Get(HeaderCommandID)
+	if !strings.HasPrefix(wakeCmdID, acmeDeviceID+":") || wakeCmdID == sleepCmdID {
+		t.Fatalf("wake X-Hugo-Command-Id = %q (sleep=%q)", wakeCmdID, sleepCmdID)
+	}
+}
+
+func TestR1_12_WireHugodScopeEnforcementWithoutLocalServer(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC))
+
+	// Boot hugod WITHOUT localapi.WireHugod so localapi.FromApp(a) == nil.
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Clock:            clk,
+		Registrars:       []func(*botapp.App) error{WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	// 1. Non-owner caller over tunnel with NO scopes -> 403 forbidden.
+	reqNoScope := httptest.NewRequest(http.MethodPost, "/api/v1/computers", strings.NewReader(`{"name":"no-scope","provider":"docker"}`))
+	reqNoScope.Header.Set("Content-Type", "application/json")
+	reqNoScope.Header.Set(headerActor, "user:"+acmeMemberUserID)
+	reqNoScope.Header.Set(authzenforcer.HeaderTargetAccount, acmeAcctID)
+	reqNoScope = reqNoScope.WithContext(botapp.WithTransport(reqNoScope.Context(), botapp.TransportTunnel))
+	recNoScope := httptest.NewRecorder()
+	a.Router().ServeHTTP(recNoScope, reqNoScope)
+	if recNoScope.Code != http.StatusForbidden {
+		t.Fatalf("non-owner without scope status = %d, want 403; body=%s", recNoScope.Code, recNoScope.Body.String())
+	}
+
+	// 2. Non-owner caller with computer:read on write endpoint -> 403 forbidden.
+	reqReadOnly := httptest.NewRequest(http.MethodPost, "/api/v1/computers", strings.NewReader(`{"name":"read-only","provider":"docker"}`))
+	reqReadOnly.Header.Set("Content-Type", "application/json")
+	reqReadOnly = reqReadOnly.WithContext(botapp.WithTransport(
+		localapi.WithIdentity(reqReadOnly.Context(), localapi.Identity{
+			Actor:     "user:" + acmeMemberUserID,
+			AccountID: acmeAcctID,
+			IsOwner:   false,
+			Scopes:    []string{"computer:read"},
+		}),
+		botapp.TransportTunnel,
+	))
+	recReadOnly := httptest.NewRecorder()
+	a.Router().ServeHTTP(recReadOnly, reqReadOnly)
+	if recReadOnly.Code != http.StatusForbidden {
+		t.Fatalf("non-owner computer:read on POST status = %d, want 403; body=%s", recReadOnly.Code, recReadOnly.Body.String())
+	}
+
+	// 3. Non-owner caller over tunnel with X-Hugo-Scopes: computer:write -> 200 OK.
+	reqWrite := httptest.NewRequest(http.MethodPost, "/api/v1/computers", strings.NewReader(`{"name":"scoped-box","provider":"docker"}`))
+	reqWrite.Header.Set("Content-Type", "application/json")
+	reqWrite.Header.Set(headerActor, "user:"+acmeMemberUserID)
+	reqWrite.Header.Set(authzenforcer.HeaderTargetAccount, acmeAcctID)
+	reqWrite.Header.Set(headerScopes, "computer:write")
+	reqWrite = reqWrite.WithContext(botapp.WithTransport(reqWrite.Context(), botapp.TransportTunnel))
+	recWrite := httptest.NewRecorder()
+	a.Router().ServeHTTP(recWrite, reqWrite)
+	if recWrite.Code != http.StatusOK {
+		t.Fatalf("non-owner computer:write status = %d, want 200; body=%s", recWrite.Code, recWrite.Body.String())
+	}
+	compID := *decodeJSON[gen.Computer](t, recWrite).Id
+
+	// 4. Pin device_id on the hugod SQLite row and send forwarded wake with forward:true.
+	// DeviceLocal: true must execute locally on hugod (200, NOT 503 bot_offline).
+	if _, err := a.Store.DB().Exec(`UPDATE computers SET device_id = ? WHERE id = ?`, acmeDeviceID, compID); err != nil {
+		t.Fatalf("pin device_id in hugod sqlite: %v", err)
+	}
+	reqWake := httptest.NewRequest(http.MethodPost, "/api/v1/computers/"+compID+"/wake", strings.NewReader(`{"forward":true}`))
+	reqWake.Header.Set("Content-Type", "application/json")
+	reqWake.Header.Set(headerActor, "user:"+acmeMemberUserID)
+	reqWake.Header.Set(authzenforcer.HeaderTargetAccount, acmeAcctID)
+	reqWake.Header.Set(headerScopes, "computer:write")
+	reqWake = reqWake.WithContext(botapp.WithTransport(reqWake.Context(), botapp.TransportTunnel))
+	recWake := httptest.NewRecorder()
+	a.Router().ServeHTTP(recWake, reqWake)
+	if recWake.Code != http.StatusOK {
+		t.Fatalf("hugod local wake with forward:true status = %d, want 200; body=%s", recWake.Code, recWake.Body.String())
+	}
+	if w := decodeJSON[gen.Computer](t, recWake); w.State == nil || *w.State != "running" {
+		t.Fatalf("hugod wake state = %v, want running", w.State)
 	}
 }

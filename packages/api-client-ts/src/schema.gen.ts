@@ -9300,6 +9300,10 @@ export interface operations {
                     /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
                     "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Command durably queued while the paired device is offline. */
+                    "X-Hugo-Queued"?: string;
+                    /** @description Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.wake command. */
+                    "X-Hugo-Command-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9393,6 +9397,10 @@ export interface operations {
                     /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
                     "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Command durably queued while the paired device is offline. */
+                    "X-Hugo-Queued"?: string;
+                    /** @description Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.sleep command. */
+                    "X-Hugo-Command-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
