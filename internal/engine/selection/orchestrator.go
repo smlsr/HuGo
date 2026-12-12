@@ -120,11 +120,12 @@ func NewParkManagerExecutor(mgr *park.Manager) LocalRunExecutor {
 	}
 	return LocalRunExecutorFunc(func(ctx context.Context, run *loop.Run) (*loop.RunResult, error) {
 		pr, err := mgr.Execute(ctx, run)
-		if err != nil {
+		if pr == nil {
 			return nil, err
 		}
-		if pr == nil {
-			return nil, nil
+		var pinned *loop.PinnedSelection
+		if run != nil {
+			pinned = run.PinnedSelection.Clone()
 		}
 		return &loop.RunResult{
 			RunID:           pr.RunID,
@@ -134,8 +135,8 @@ func NewParkManagerExecutor(mgr *park.Manager) LocalRunExecutor {
 			FinalMessage:    pr.FinalMessage,
 			ErrorCode:       pr.ErrorCode,
 			Duration:        pr.Duration,
-			PinnedSelection: run.PinnedSelection.Clone(),
-		}, nil
+			PinnedSelection: pinned,
+		}, err
 	})
 }
 
@@ -630,41 +631,46 @@ func (o *Orchestrator) resolveLocalModel(
 		Effort: effort,
 	}
 
-	cat, _, err := o.registry.LookupModel(ctx, modelRef)
-	if errors.Is(err, registry.ErrEngineNotFound) {
-		// ENG-CATALOG indexes engine IDs case-sensitively while canonical
-		// NamespacedModelRef lowercases provider segments. Resolve a unique
-		// case-insensitive match when present, failing closed on ambiguity.
-		cats, listErr := o.registry.ListCatalogs(ctx)
-		if listErr != nil {
-			return registry.ModelRef{}, registry.EngineCatalog{}, nil, listErr
+	// Always scan all registered engines case-insensitively so lowercase +
+	// uppercase collisions (e.g. "ollama" and "Ollama") fail closed with
+	// ports.ErrConflict, and KindHugo engines under custom IDs are rejected
+	// with ErrModelPolicyViolation before any availability/model lookup errors.
+	cats, listErr := o.registry.ListCatalogs(ctx)
+	if listErr != nil {
+		return registry.ModelRef{}, registry.EngineCatalog{}, nil, listErr
+	}
+	var matches []registry.EngineCatalog
+	for _, c := range cats {
+		if strings.EqualFold(strings.TrimSpace(c.EngineID), target.Provider) {
+			matches = append(matches, c)
 		}
-		var matches []string
-		for _, c := range cats {
-			if strings.EqualFold(strings.TrimSpace(c.EngineID), target.Provider) {
-				matches = append(matches, c.EngineID)
-			}
-		}
-		if len(matches) > 1 {
-			return registry.ModelRef{}, registry.EngineCatalog{}, nil, fmt.Errorf(
-				"%w: local engine %q matches multiple case-distinct registrations",
-				ports.ErrConflict, target.Provider,
+	}
+	if len(matches) > 1 {
+		return registry.ModelRef{}, registry.EngineCatalog{}, nil, fmt.Errorf(
+			"%w: local engine %q matches multiple case-distinct registrations",
+			ports.ErrConflict, target.Provider,
+		)
+	}
+	if len(matches) == 1 {
+		matched := matches[0]
+		if matched.Kind == ports.KindHugo || isReservedCloudEngine(matched.EngineID) {
+			return registry.ModelRef{}, matched, nil, fmt.Errorf(
+				"%w: engine %q (kind=%q) is cloud-metered HUGO Inference and cannot execute under local scope",
+				modelselect.ErrModelPolicyViolation, matched.EngineID, matched.Kind,
 			)
 		}
-		if len(matches) == 1 {
-			modelRef.Engine = matches[0]
-			cat, _, err = o.registry.LookupModel(ctx, modelRef)
-		}
-	}
-	if err != nil {
-		return registry.ModelRef{}, registry.EngineCatalog{}, nil, err
+		modelRef.Engine = matched.EngineID
 	}
 
+	cat, _, err := o.registry.LookupModel(ctx, modelRef)
 	if cat.Kind == ports.KindHugo || isReservedCloudEngine(cat.EngineID) {
 		return registry.ModelRef{}, cat, nil, fmt.Errorf(
 			"%w: engine %q (kind=%q) is cloud-metered HUGO Inference and cannot execute under local scope",
 			modelselect.ErrModelPolicyViolation, cat.EngineID, cat.Kind,
 		)
+	}
+	if err != nil {
+		return registry.ModelRef{}, registry.EngineCatalog{}, nil, err
 	}
 	if !isLocalCatalogEligible(cat) {
 		return registry.ModelRef{}, cat, nil, fmt.Errorf(

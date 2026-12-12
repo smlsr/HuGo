@@ -2,14 +2,13 @@ package selection
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
+
+	celgo "github.com/google/cel-go/cel"
 
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/park"
@@ -18,7 +17,10 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/hugoinference"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
+	policycel "github.com/hugo-ai/hugo/internal/policy/cel"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
+	"github.com/hugo-ai/hugo/internal/policy/taint"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -32,10 +34,13 @@ const (
 )
 
 type wiredBundle struct {
-	orch     *Orchestrator
-	parkMgr  *park.Manager
-	registry *registry.Registry
-	tools    *loop.ToolRegistry
+	orch           *Orchestrator
+	parkMgr        *park.Manager
+	registry       *registry.Registry
+	tools          *loop.ToolRegistry
+	approvalsStore *approvals.Store
+	policy         ports.Policy
+	taintTracker   *taint.Tracker
 }
 
 var (
@@ -46,7 +51,8 @@ var (
 // Wire constructs and attaches a hybrid F22 selection Orchestrator onto hugod's
 // App composition root (cmd/hugod/wire.go), backed by the synced local SQLite
 // account_model_policies store (CAP-MDL-SCHEMA), ENG-CATALOG registry,
-// policy-gated & audited park.Manager (internal/agent/park + internal/policy/engine),
+// taint-guarded + CEL-ruled policy engine (default.cel.yaml + SQLite policy_rules),
+// hash-chained approvals.AuditChain (audit_events), checkpoint-backed park.Manager,
 // and hugo-cloud HTTP client.
 //
 // Downstream registrars may customize or replace the local runner after startup
@@ -73,22 +79,58 @@ func Wire(a *app.App) error {
 	}
 
 	var (
-		localRunner LocalRunExecutor
-		parkMgr     *park.Manager
-		toolReg     *loop.ToolRegistry
+		localRunner    LocalRunExecutor
+		parkMgr        *park.Manager
+		toolReg        *loop.ToolRegistry
+		approvalsStore *approvals.Store
+		guardedPolicy  ports.Policy
+		taintTracker   *taint.Tracker
 	)
 	if evLog := eventlog.FromApp(a); evLog != nil {
 		toolReg = loop.NewToolRegistry()
-		pol := policyengine.New(
+
+		celEnv, err := policycel.NewEnv()
+		if err != nil {
+			return fmt.Errorf("selection: init CEL env: %w", err)
+		}
+		defaultRules, err := policycel.DefaultRuleSet(policycel.WithEnv(celEnv))
+		if err != nil {
+			return fmt.Errorf("selection: load default CEL ruleset: %w", err)
+		}
+
+		taintTracker = taint.New(taint.WithLogger(a.Logger))
+
+		polOpts := []policyengine.Option{
+			policyengine.WithRuleSet(defaultRules),
+			policyengine.WithTaintChecker(taintTracker),
 			policyengine.WithLogger(a.Logger),
 			policyengine.WithTelemetry(a.Telemetry),
-		)
-		var auditRec loop.AuditRecorder
-		if a.Repos.AuditEvents != nil {
-			auditRec = &appAuditRecorder{repo: a.Repos.AuditEvents, clock: a.Clock}
-		} else {
-			auditRec = loop.NewMemoryAuditRecorder()
 		}
+
+		var auditRec loop.AuditRecorder = loop.NewMemoryAuditRecorder()
+		if a.Store != nil && a.Store.DB() != nil {
+			apStore, err := approvals.Open(
+				approvals.DialectSQLite,
+				a.Store.DB(),
+				approvals.WithClock(a.Clock),
+				approvals.WithLogger(a.Logger),
+			)
+			if err != nil {
+				return fmt.Errorf("selection: init approvals store: %w", err)
+			}
+			approvalsStore = apStore
+			auditRec = &chainAuditRecorder{
+				chain: apStore.AuditChain(),
+				clock: a.Clock,
+			}
+			polOpts = append(polOpts, policyengine.WithRuleProvider(&sqliteRuleProvider{
+				repo: apStore.PolicyRules(),
+				env:  celEnv,
+			}))
+		}
+
+		polEngine := policyengine.New(polOpts...)
+		guardedPolicy = taint.NewGuard(polEngine, taintTracker, taint.WithGuardLogger(a.Logger))
 
 		if a.Store != nil && a.Store.DB() != nil {
 			cpStore, err := park.NewSQLiteStore(context.Background(), a.Store.DB(), a.Clock)
@@ -99,7 +141,7 @@ func Wire(a *app.App) error {
 				Store:     cpStore,
 				Events:    evLog,
 				Tools:     toolReg,
-				Policy:    pol,
+				Policy:    guardedPolicy,
 				Audit:     auditRec,
 				Registry:  reg,
 				Clock:     a.Clock,
@@ -114,7 +156,7 @@ func Wire(a *app.App) error {
 			runner, err := loop.NewRunner(loop.RunnerConfig{
 				Events:    evLog,
 				Tools:     toolReg,
-				Policy:    pol,
+				Policy:    guardedPolicy,
 				Audit:     auditRec,
 				Registry:  reg,
 				Clock:     a.Clock,
@@ -165,10 +207,13 @@ func Wire(a *app.App) error {
 
 	wiredMu.Lock()
 	wired[a] = &wiredBundle{
-		orch:     orch,
-		parkMgr:  parkMgr,
-		registry: reg,
-		tools:    toolReg,
+		orch:           orch,
+		parkMgr:        parkMgr,
+		registry:       reg,
+		tools:          toolReg,
+		approvalsStore: approvalsStore,
+		policy:         guardedPolicy,
+		taintTracker:   taintTracker,
 	}
 	wiredMu.Unlock()
 
@@ -235,27 +280,73 @@ func ToolsFromApp(a *app.App) *loop.ToolRegistry {
 	return nil
 }
 
-// appAuditRecorder persists pre-dispatch tool audit entries into hugod's SQLite
-// audit_events repository so policy-gated local:* turns never skip audit.
-type appAuditRecorder struct {
-	repo  ports.AuditEventRepo[app.AuditEventRecord]
-	clock ports.Clock
-	seq   atomic.Uint64
+// ApprovalsStoreFromApp returns the SQLite *approvals.Store backing the wired
+// hash-chained AuditChain and PolicyRules repository on a, or nil if none.
+func ApprovalsStoreFromApp(a *app.App) *approvals.Store {
+	if a == nil {
+		return nil
+	}
+	wiredMu.RLock()
+	defer wiredMu.RUnlock()
+	if b := wired[a]; b != nil {
+		return b.approvalsStore
+	}
+	return nil
 }
 
-func (r *appAuditRecorder) Record(ctx context.Context, entry loop.AuditEntry) (string, error) {
+// PolicyFromApp returns the taint-guarded, CEL-ruled ports.Policy wired for
+// local:* selection execution on a, or nil if none.
+func PolicyFromApp(a *app.App) ports.Policy {
+	if a == nil {
+		return nil
+	}
+	wiredMu.RLock()
+	defer wiredMu.RUnlock()
+	if b := wired[a]; b != nil {
+		return b.policy
+	}
+	return nil
+}
+
+// TaintTrackerFromApp returns the sticky *taint.Tracker bound to the wired
+// local selection policy guard on a, or nil if none.
+func TaintTrackerFromApp(a *app.App) *taint.Tracker {
+	if a == nil {
+		return nil
+	}
+	wiredMu.RLock()
+	defer wiredMu.RUnlock()
+	if b := wired[a]; b != nil {
+		return b.taintTracker
+	}
+	return nil
+}
+
+// chainAuditRecorder persists pre-dispatch tool audit entries through
+// approvals.AuditChain.Append so every audit_events row carries a strictly
+// monotonic Crockford Base32 ULID and tamper-evident SHA-256 hash chain.
+type chainAuditRecorder struct {
+	chain *approvals.AuditChain
+	clock ports.Clock
+}
+
+func (r *chainAuditRecorder) Record(ctx context.Context, entry loop.AuditEntry) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	id := strings.TrimSpace(entry.ID)
-	if id == "" {
-		var raw [8]byte
-		if _, err := rand.Read(raw[:]); err == nil {
-			id = "aud_" + hex.EncodeToString(raw[:])
-		} else {
-			id = fmt.Sprintf("aud_%d", r.seq.Add(1))
+	if r == nil || r.chain == nil {
+		return "", fmt.Errorf("%w: audit chain is not configured", ErrUnavailable)
+	}
+	acct := strings.TrimSpace(entry.AccountID)
+	if acct == "" {
+		if a, ok := ports.AccountFromContext(ctx); ok {
+			acct = strings.TrimSpace(a)
 		}
 	}
+	if acct == "" {
+		return "", ports.ErrMissingAccount
+	}
+
 	at := entry.At
 	if at.IsZero() {
 		if r.clock != nil {
@@ -264,27 +355,131 @@ func (r *appAuditRecorder) Record(ctx context.Context, entry loop.AuditEntry) (s
 			at = ports.RealClock{}.Now().UTC()
 		}
 	}
-	acct := strings.TrimSpace(entry.AccountID)
-	if acct == "" {
-		if a, ok := ports.AccountFromContext(ctx); ok {
-			acct = a
-		}
+
+	actor := strings.TrimSpace(entry.Origin)
+	if actor == "" {
+		actor = "system"
 	}
-	rec := app.AuditEventRecord{
-		ID:        id,
+	action := strings.TrimSpace(entry.ToolName)
+	if action == "" {
+		action = "tool"
+	}
+	outcome := strings.TrimSpace(entry.Outcome)
+	if outcome == "" {
+		outcome = "recorded"
+	}
+
+	ev := approvals.AuditEvent{
+		// Always leave ID empty so AuditChain.Append generates a strictly
+		// monotonic Crockford Base32 ULID and cannot be poisoned by non-ULID IDs.
 		AccountID: acct,
 		At:        at,
-		Actor:     entry.Origin,
-		BotID:     entry.BotID,
-		RunID:     entry.RunID,
-		Action:    entry.ToolName,
-		Kind:      string(entry.Kind),
-		Target:    entry.CallID,
-		RuleID:    entry.Decision.RuleID,
-		Outcome:   entry.Outcome,
+		Actor:     actor,
+		BotID:     optionalStringPtr(entry.BotID),
+		RunID:     optionalStringPtr(entry.RunID),
+		Action:    action,
+		Kind:      optionalStringPtr(string(entry.Kind)),
+		Target:    optionalStringPtr(entry.CallID),
+		RuleID:    optionalStringPtr(entry.Decision.RuleID),
+		Outcome:   outcome,
 	}
-	if err := r.repo.Put(ports.WithAccount(ctx, acct), rec); err != nil {
+	persisted, err := r.chain.Append(ports.WithAccount(ctx, acct), ev)
+	if err != nil {
 		return "", err
 	}
-	return id, nil
+	return persisted.ID, nil
+}
+
+func optionalStringPtr(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+// sqliteRuleProvider implements policyengine.RuleProvider backed by the local
+// SQLite `policy_rules` table via approvals.PolicyRuleRepo.
+type sqliteRuleProvider struct {
+	repo ports.PolicyRuleRepo[approvals.PolicyRule]
+	env  *celgo.Env
+}
+
+func (p *sqliteRuleProvider) RulesFor(ctx context.Context, req ports.PolicyRequest) (*policycel.RuleSet, error) {
+	if p == nil || p.repo == nil {
+		return nil, nil
+	}
+	acct := strings.TrimSpace(req.AccountID)
+	if acct == "" {
+		if ctxAcct, ok := ports.AccountFromContext(ctx); ok {
+			acct = strings.TrimSpace(ctxAcct)
+		}
+	}
+	if acct == "" {
+		return nil, ports.ErrMissingAccount
+	}
+
+	specs, err := policycel.LoadFromRepo(
+		ports.WithAccount(ctx, acct),
+		p.repo,
+		extractApprovalsPolicyRule,
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	reqTarget := strings.TrimSpace(req.Target)
+	filtered := specs[:0]
+	for _, spec := range specs {
+		if !approvalRuleTargetMatches(spec, reqTarget) {
+			continue
+		}
+		filtered = append(filtered, spec)
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+	return policycel.CompileFailClosed(filtered, policycel.WithEnv(p.env))
+}
+
+func approvalRuleTargetMatches(spec policycel.RuleSpec, reqTarget string) bool {
+	if !strings.HasPrefix(spec.ID, "approval:") {
+		return true
+	}
+	const marker = "[target="
+	idx := strings.LastIndex(spec.Reason, marker)
+	if idx < 0 {
+		return true
+	}
+	rest := spec.Reason[idx+len(marker):]
+	end := strings.IndexByte(rest, ']')
+	if end < 0 {
+		return true
+	}
+	expected := strings.TrimSpace(rest[:end])
+	if expected == "" {
+		return true
+	}
+	return expected == reqTarget
+}
+
+func extractApprovalsPolicyRule(rec approvals.PolicyRule) policycel.PolicyRuleRecord {
+	var reason string
+	if rec.Reason != nil {
+		reason = *rec.Reason
+	}
+	return policycel.PolicyRuleRecord{
+		ID:                rec.ID,
+		AccountID:         rec.AccountID,
+		Scope:             rec.Scope,
+		RuleID:            rec.RuleID,
+		WhenCEL:           rec.WhenCEL,
+		Then:              rec.Then,
+		Reason:            reason,
+		GrantedOnKindCard: rec.GrantedOnKindCard,
+		Version:           rec.Version,
+	}
 }

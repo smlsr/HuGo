@@ -116,6 +116,9 @@ func FilterLocalCandidatesByPolicy(
 		if err != nil || parsed.Scope != modelselect.ProviderScopeLocal {
 			continue
 		}
+		if isReservedCloudEngine(parsed.Provider) {
+			continue
+		}
 		if !policy.AllowsLocalProvider(parsed.Provider) {
 			continue
 		}
@@ -136,7 +139,7 @@ func isLocalCatalogEligible(cat registry.EngineCatalog) bool {
 	}
 	// Cloud-managed HUGO Inference engines route through hugo-cloud (cloud:*),
 	// never as local:* candidates.
-	if cat.Kind == ports.KindHugo {
+	if cat.Kind == ports.KindHugo || isReservedCloudEngine(cat.EngineID) {
 		return false
 	}
 	return true

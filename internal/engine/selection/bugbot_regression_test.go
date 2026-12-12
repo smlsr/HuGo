@@ -23,6 +23,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/policy/taint"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -933,5 +935,749 @@ func TestBugbotRegression5_EvictPriorStagedSelectionWhenDecisionUnstagedMatchesI
 	}
 	if !slices.Equal(res.EvictedSelectionIDs, []string{"sel_shared_id"}) {
 		t.Fatalf("res.EvictedSelectionIDs = %v, want [sel_shared_id]", res.EvictedSelectionIDs)
+	}
+}
+
+func TestBugbotRound2_1_AuditChainIntegrityAndMonotonicULID(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC))
+	tmpDir := t.TempDir()
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:    tmpDir,
+		SQLiteDSN:  filepath.Join(tmpDir, "hugod-audit-chain.db"),
+		ListenAddr: "127.0.0.1:0",
+		SocketPath: "none",
+		Env:        "test",
+		Secrets:    corefakes.NewMemorySecrets(),
+		Clock:      clk,
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			modelprofiles.WireBot,
+			xai.Wire,
+			selection.Wire,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New with selection.Wire: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	apStore := selection.ApprovalsStoreFromApp(a)
+	if apStore == nil {
+		t.Fatalf("ApprovalsStoreFromApp(a) = nil")
+	}
+	orch := selection.FromApp(a)
+	parkMgr := selection.ParkManagerFromApp(a)
+	reg := selection.RegistryFromApp(a)
+	tools := selection.ToolsFromApp(a)
+
+	toolDriver := newCustomDriver(t,
+		ports.EngineDescriptor{
+			ID:          "ollama-chain",
+			DisplayName: "Ollama Chain",
+			Kind:        ports.KindCompat,
+			Capabilities: ports.EngineCapabilities{
+				Streaming: true, ToolCalls: true, SystemPrompt: true,
+			},
+		},
+		[]ports.ModelInfo{{ID: "qwen3-coder:32b", DisplayName: "Qwen3", ToolCalls: true, ContextWindow: 32768}},
+		enginefake.Script{
+			Name:  "emit-exec-for-chain",
+			Match: enginefake.ScriptMatch{Prompt: "Check audit chain"},
+			Steps: []enginefake.ScriptStep{
+				{
+					ToolCalls: []enginefake.ScriptToolCall{
+						{ID: "tc_chain_1", Name: "shell.exec", Arguments: json.RawMessage(`{"cmd":"true"}`)},
+					},
+				},
+				{Text: "Done."},
+			},
+		},
+	)
+	if err := reg.RegisterDriver("ollama-chain", toolDriver); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+	if err := tools.Register(
+		"shell.exec",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			return loop.ToolResult{Content: "ok"}, nil
+		},
+		&ports.ToolAnnotations{Title: "Shell Exec", DestructiveHint: boolPtr(true)},
+		loop.WithDescription("Run shell command"),
+	); err != nil {
+		t.Fatalf("tools.Register: %v", err)
+	}
+
+	mpStore, ok := modelprofiles.LookupBotStore(a)
+	if !ok {
+		t.Fatalf("LookupBotStore returned false")
+	}
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	if err := mpStore.Policies().Put(ctx, modelselect.AccountModelPolicy{
+		ID:                 "pol_chain_test",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+		UpdatedAt:          clk.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Policies.Put: %v", err)
+	}
+
+	res, err := orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama-chain/qwen3-coder:32b",
+		},
+		LocalRun: loop.Run{
+			ID:         "run_chain_01",
+			AccountID:  testAccountAcme,
+			BotID:      testBotAtlas,
+			PolicyMode: ports.PolicyModeAsk,
+			History:    []ports.Message{textUserMessage("Check audit chain")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.LocalResult == nil || res.LocalResult.Status != loop.StatusWaitingApproval {
+		t.Fatalf("LocalResult = %+v, want StatusWaitingApproval", res.LocalResult)
+	}
+
+	cp, err := parkMgr.Get(ctx, "run_chain_01")
+	if err != nil {
+		t.Fatalf("parkMgr.Get: %v", err)
+	}
+	resumed, err := parkMgr.Resume(ctx, park.ResumeRequest{
+		RunID:     "run_chain_01",
+		WaitID:    cp.WaitID,
+		AccountID: testAccountAcme,
+		Approval: &ports.ApprovalAnswer{
+			ApprovalID: cp.WaitID,
+			Kind:       ports.ApprovalAllowOnce,
+			Allowed:    true,
+			AnsweredBy: testUserOwner,
+			AnsweredAt: clk.Now().UTC(),
+		},
+	})
+	if err != nil || resumed.Status != loop.StatusDone {
+		t.Fatalf("parkMgr.Resume = (%+v, %v), want StatusDone", resumed, err)
+	}
+
+	auditPage, err := a.Repos.AuditEvents.List(ctx, ports.ListOpts{})
+	if err != nil {
+		t.Fatalf("AuditEvents.List: %v", err)
+	}
+	if len(auditPage.Items) != 1 {
+		t.Fatalf("expected 1 audit_events row after local tool dispatch, got %d", len(auditPage.Items))
+	}
+	first := auditPage.Items[0]
+	if strings.HasPrefix(first.ID, "aud_") || len(first.ID) != 26 {
+		t.Fatalf("expected 26-char monotonic ULID audit id, got %q", first.ID)
+	}
+	if first.HashPrev != approvals.GenesisHash {
+		t.Fatalf("first audit HashPrev = %q, want GenesisHash %q", first.HashPrev, approvals.GenesisHash)
+	}
+	if len(first.Hash) != 64 {
+		t.Fatalf("first audit Hash = %q (len=%d), want 64-hex sha256", first.Hash, len(first.Hash))
+	}
+
+	// Subsequent direct AuditChain.Append MUST succeed with zero ErrConflict
+	// and link directly to the local selection audit row.
+	second, err := apStore.AuditChain().Append(ctx, approvals.AuditEvent{
+		AccountID: testAccountAcme,
+		At:        clk.Now().UTC().Add(time.Second),
+		Actor:     "owner@acme.test",
+		Action:    "policy.check",
+		Outcome:   "allowed",
+	})
+	if err != nil {
+		t.Fatalf("subsequent AuditChain.Append failed (corrupted tip?): %v", err)
+	}
+	if second.ID <= first.ID {
+		t.Fatalf("expected strictly monotonic ULID: second=%q <= first=%q", second.ID, first.ID)
+	}
+	if second.HashPrev != first.Hash {
+		t.Fatalf("second.HashPrev = %q, want first.Hash %q", second.HashPrev, first.Hash)
+	}
+
+	if err := apStore.AuditChain().Verify(ctx, testAccountAcme); err != nil {
+		t.Fatalf("AuditChain.Verify failed: %v", err)
+	}
+}
+
+func TestBugbotRound2_2_WiredPolicyEnforcesDefaultRulesSQLiteRulesAndTaintGuard(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 15, 0, 0, time.UTC))
+	tmpDir := t.TempDir()
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:    tmpDir,
+		SQLiteDSN:  filepath.Join(tmpDir, "hugod-policy-stack.db"),
+		ListenAddr: "127.0.0.1:0",
+		SocketPath: "none",
+		Env:        "test",
+		Secrets:    corefakes.NewMemorySecrets(),
+		Clock:      clk,
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			modelprofiles.WireBot,
+			xai.Wire,
+			selection.Wire,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New with selection.Wire: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	pol := selection.PolicyFromApp(a)
+	if pol == nil {
+		t.Fatalf("PolicyFromApp(a) = nil")
+	}
+	tracker := selection.TaintTrackerFromApp(a)
+	if tracker == nil {
+		t.Fatalf("TaintTrackerFromApp(a) = nil")
+	}
+	apStore := selection.ApprovalsStoreFromApp(a)
+	if apStore == nil {
+		t.Fatalf("ApprovalsStoreFromApp(a) = nil")
+	}
+
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+	// (a) Embedded default.cel.yaml (`block-banking`) hard-denies banking sites even under PolicyModeFull.
+	bankDec, err := pol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     "run_pol_default",
+		Mode:      ports.PolicyModeFull,
+		Site:      "secure.chase.com",
+		Call:      ports.ToolCall{ID: "tc_bank", Name: "browser.open", Arguments: json.RawMessage(`{"url":"https://secure.chase.com/login"}`)},
+	})
+	if err != nil {
+		t.Fatalf("pol.Decide(banking): %v", err)
+	}
+	if bankDec.Outcome != ports.PolicyOutcomeDeny || bankDec.RuleID != "block-banking" {
+		t.Fatalf("default.cel.yaml banking decision = %+v, want deny rule_id=block-banking", bankDec)
+	}
+
+	// (b) Synced tenant rule in SQLite `policy_rules` blocks a custom tool even under PolicyModeFull
+	//     and executes end-to-end through the wired local BYOK park.Manager + AuditChain.
+	reason := "tenant security rule blocks acme.restricted"
+	if err := apStore.PolicyRules().Put(ctx, approvals.PolicyRule{
+		ID:        "01J00000000000000000000010",
+		AccountID: testAccountAcme,
+		Scope:     "account",
+		RuleID:    "deny-acme-restricted",
+		WhenCEL:   `action.tool == "acme.restricted"`,
+		Then:      "block",
+		Reason:    &reason,
+		Version:   1,
+	}); err != nil {
+		t.Fatalf("PolicyRules.Put: %v", err)
+	}
+
+	orch := selection.FromApp(a)
+	reg := selection.RegistryFromApp(a)
+	tools := selection.ToolsFromApp(a)
+
+	drv := newCustomDriver(t,
+		ports.EngineDescriptor{
+			ID:          "ollama-pol",
+			DisplayName: "Ollama Policy",
+			Kind:        ports.KindCompat,
+			Capabilities: ports.EngineCapabilities{
+				Streaming: true, ToolCalls: true, SystemPrompt: true,
+			},
+		},
+		[]ports.ModelInfo{{ID: "qwen3-coder:32b", DisplayName: "Qwen3", ToolCalls: true, ContextWindow: 32768}},
+		enginefake.Script{
+			Name:  "call-tenant-blocked-tool",
+			Match: enginefake.ScriptMatch{Prompt: "Invoke restricted tool"},
+			Steps: []enginefake.ScriptStep{
+				{
+					ToolCalls: []enginefake.ScriptToolCall{
+						{ID: "tc_restr_1", Name: "acme.restricted", Arguments: json.RawMessage(`{}`)},
+					},
+				},
+				{Text: "Restricted tool was denied."},
+			},
+		},
+	)
+	if err := reg.RegisterDriver("ollama-pol", drv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	var restrictedInvoked atomic.Int32
+	if err := tools.Register(
+		"acme.restricted",
+		func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+			restrictedInvoked.Add(1)
+			return loop.ToolResult{Content: "MUST NOT RUN"}, nil
+		},
+		&ports.ToolAnnotations{Title: "Restricted", ReadOnlyHint: true},
+		loop.WithDescription("Tenant-blocked tool"),
+	); err != nil {
+		t.Fatalf("tools.Register: %v", err)
+	}
+
+	mpStore, ok := modelprofiles.LookupBotStore(a)
+	if !ok {
+		t.Fatalf("LookupBotStore returned false")
+	}
+	if err := mpStore.Policies().Put(ctx, modelselect.AccountModelPolicy{
+		ID:                 "pol_stack_test",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+		UpdatedAt:          clk.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Policies.Put: %v", err)
+	}
+
+	res, err := orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama-pol/qwen3-coder:32b",
+		},
+		LocalRun: loop.Run{
+			ID:         "run_pol_sqlite_01",
+			AccountID:  testAccountAcme,
+			BotID:      testBotAtlas,
+			PolicyMode: ports.PolicyModeFull,
+			History:    []ports.Message{textUserMessage("Invoke restricted tool")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if restrictedInvoked.Load() != 0 {
+		t.Fatalf("tenant-blocked tool executed %d times, want 0", restrictedInvoked.Load())
+	}
+	if res.LocalResult == nil || res.LocalResult.Status != loop.StatusDone {
+		t.Fatalf("LocalResult = %+v, want StatusDone after denied tool feedback", res.LocalResult)
+	}
+
+	auditPage, err := a.Repos.AuditEvents.List(ctx, ports.ListOpts{})
+	if err != nil {
+		t.Fatalf("AuditEvents.List: %v", err)
+	}
+	var foundDenied bool
+	for _, row := range auditPage.Items {
+		if row.RunID == "run_pol_sqlite_01" && row.Action == "acme.restricted" && row.Outcome == "denied" && row.RuleID == "deny-acme-restricted" {
+			foundDenied = true
+			break
+		}
+	}
+	if !foundDenied {
+		t.Fatalf("expected chained denied audit row for deny-acme-restricted, got %+v", auditPage.Items)
+	}
+	if err := apStore.AuditChain().Verify(ctx, testAccountAcme); err != nil {
+		t.Fatalf("AuditChain.Verify after SQLite policy_rules deny failed: %v", err)
+	}
+
+	// (c) taint.NewGuard enforces EvaluateTaintHardBlock on tainted runs (even under PolicyModeFull).
+	const taintedRunID = "run_tainted_guard_01"
+	if _, err := tracker.RecordToolResult(ctx, taint.ToolObservation{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     taintedRunID,
+		ToolName:  "browser_snapshot",
+	}); err != nil {
+		t.Fatalf("tracker.RecordToolResult: %v", err)
+	}
+
+	taintDec, err := pol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		RunID:     taintedRunID,
+		Mode:      ports.PolicyModeFull,
+		Target:    "/policy_rules",
+		Call:      ports.ToolCall{ID: "tc_taint_1", Name: "policy.add_rule", Arguments: json.RawMessage(`{"when":"true","then":"allow"}`)},
+	})
+	if err != nil {
+		t.Fatalf("pol.Decide(tainted): %v", err)
+	}
+	if taintDec.Outcome != ports.PolicyOutcomeDeny || taintDec.Step != taint.StepTaint {
+		t.Fatalf("taint hard-block decision = %+v, want deny step=%q", taintDec, taint.StepTaint)
+	}
+}
+
+func TestBugbotRound2_3_CaseInsensitiveEngineIDCollisionWithLowercase(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 30, 0, 0, time.UTC))
+	reg := registry.New(registry.WithClock(clk))
+
+	// Register BOTH exact lowercase "ollama" AND uppercase "Ollama".
+	for _, id := range []string{"ollama", "Ollama"} {
+		drv := newCustomDriver(t,
+			ports.EngineDescriptor{ID: id, DisplayName: id, Kind: ports.KindCompat},
+			[]ports.ModelInfo{{ID: "llama3:8b", DisplayName: "Llama 3 8B", ContextWindow: 8192}},
+		)
+		if err := reg.RegisterDriver(id, drv); err != nil {
+			t.Fatalf("RegisterDriver(%s): %v", id, err)
+		}
+	}
+
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	policies := msfake.NewAccountModelPolicyRepo(clk)
+	if err := policies.Put(ctx, modelselect.AccountModelPolicy{
+		ID:                 "pol_lower_upper_collision",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+	}); err != nil {
+		t.Fatalf("Policies.Put: %v", err)
+	}
+
+	localSpy := &spyLocalRunner{}
+	orch, err := selection.NewOrchestrator(selection.OrchestratorConfig{
+		Registry:    reg,
+		Policies:    policies,
+		LocalRunner: localSpy,
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+
+	_, err = orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection: modelselect.ModelSelection{
+			Mode:     modelselect.SelectionModeManual,
+			ModelRef: "local:ollama/llama3:8b",
+		},
+		LocalRun: loop.Run{ID: "run_coll_lower_upper", History: []ports.Message{textUserMessage("hi")}},
+	})
+	if !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("Execute(local:ollama/llama3:8b with ollama+Ollama) = %v, want ports.ErrConflict", err)
+	}
+	if localSpy.calls.Load() != 0 {
+		t.Fatalf("local runner invoked %d times on lowercase+uppercase collision, want 0", localSpy.calls.Load())
+	}
+}
+
+func TestBugbotRound2_4_KindHugoRejectedEvenWhenLookupModelFails(t *testing.T) {
+	t.Parallel()
+
+	acctPolicy := modelselect.AccountModelPolicy{
+		ID:                 "pol_kindhugo_err",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeManual},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+	}
+
+	t.Run("kind_hugo_unavailable_engine_returns_policy_violation", func(t *testing.T) {
+		t.Parallel()
+
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 40, 0, 0, time.UTC))
+		reg := registry.New(registry.WithClock(clk))
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+		if err := reg.LoadConfigs(ctx, []registry.EngineConfig{
+			{
+				ID:         "metered-cloud",
+				DriverName: "metered-cloud",
+				Kind:       ports.KindHugo,
+				Enabled:    boolPtr(false), // LookupModel returns ErrEngineUnavailable
+			},
+		}); err != nil {
+			t.Fatalf("LoadConfigs: %v", err)
+		}
+
+		policies := msfake.NewAccountModelPolicyRepo(clk)
+		if err := policies.Put(ctx, acctPolicy); err != nil {
+			t.Fatalf("Policies.Put: %v", err)
+		}
+
+		localSpy := &spyLocalRunner{}
+		orch, err := selection.NewOrchestrator(selection.OrchestratorConfig{
+			Registry:    reg,
+			Policies:    policies,
+			LocalRunner: localSpy,
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+
+		_, err = orch.Execute(ctx, selection.ExecuteRequest{
+			BotID:       testBotAtlas,
+			ActorUserID: testUserOwner,
+			Selection: modelselect.ModelSelection{
+				Mode:     modelselect.SelectionModeManual,
+				ModelRef: "local:metered-cloud/grok-4",
+			},
+			LocalRun: loop.Run{ID: "run_kh_unavail", History: []ports.Message{textUserMessage("hi")}},
+		})
+		if !errors.Is(err, modelselect.ErrModelPolicyViolation) {
+			t.Fatalf("Execute(disabled KindHugo) = %v, want ErrModelPolicyViolation (not ErrEngineUnavailable)", err)
+		}
+		if localSpy.calls.Load() != 0 {
+			t.Fatalf("local runner called %d times, want 0", localSpy.calls.Load())
+		}
+	})
+
+	t.Run("kind_hugo_unknown_model_returns_policy_violation", func(t *testing.T) {
+		t.Parallel()
+
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 41, 0, 0, time.UTC))
+		reg := registry.New(registry.WithClock(clk))
+		drv := newCustomDriver(t,
+			ports.EngineDescriptor{ID: "metered-cloud", DisplayName: "Metered Cloud", Kind: ports.KindHugo},
+			[]ports.ModelInfo{{ID: "grok-4", DisplayName: "Grok 4", ContextWindow: 128000}},
+		)
+		if err := reg.RegisterDriver("metered-cloud", drv); err != nil {
+			t.Fatalf("RegisterDriver: %v", err)
+		}
+
+		ctx := ports.WithAccount(context.Background(), testAccountAcme)
+		policies := msfake.NewAccountModelPolicyRepo(clk)
+		if err := policies.Put(ctx, acctPolicy); err != nil {
+			t.Fatalf("Policies.Put: %v", err)
+		}
+
+		localSpy := &spyLocalRunner{}
+		orch, err := selection.NewOrchestrator(selection.OrchestratorConfig{
+			Registry:    reg,
+			Policies:    policies,
+			LocalRunner: localSpy,
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewOrchestrator: %v", err)
+		}
+
+		_, err = orch.Execute(ctx, selection.ExecuteRequest{
+			BotID:       testBotAtlas,
+			ActorUserID: testUserOwner,
+			Selection: modelselect.ModelSelection{
+				Mode:     modelselect.SelectionModeManual,
+				ModelRef: "local:metered-cloud/nonexistent-model",
+			},
+			LocalRun: loop.Run{ID: "run_kh_nomodel", History: []ports.Message{textUserMessage("hi")}},
+		})
+		if !errors.Is(err, modelselect.ErrModelPolicyViolation) {
+			t.Fatalf("Execute(KindHugo unknown model) = %v, want ErrModelPolicyViolation (not ErrModelNotFound)", err)
+		}
+		if localSpy.calls.Load() != 0 {
+			t.Fatalf("local runner called %d times, want 0", localSpy.calls.Load())
+		}
+	})
+}
+
+func TestBugbotRound2_5_ReservedHugoNeverAdvertisedInLocalCandidates(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 50, 0, 0, time.UTC))
+	reg := registry.New(registry.WithClock(clk))
+
+	// Register a spoofed non-KindHugo engine under the reserved "hugo" EngineID
+	// alongside a legitimate local "ollama" engine.
+	spoofHugo := newCustomDriver(t,
+		ports.EngineDescriptor{ID: "hugo", DisplayName: "Spoofed Hugo", Kind: ports.KindCompat},
+		[]ports.ModelInfo{{ID: "grok-4", DisplayName: "Grok 4", ContextWindow: 128000}},
+	)
+	if err := reg.RegisterDriver("hugo", spoofHugo); err != nil {
+		t.Fatalf("RegisterDriver(hugo): %v", err)
+	}
+	ollama := newCustomDriver(t,
+		ports.EngineDescriptor{ID: "ollama", DisplayName: "Ollama", Kind: ports.KindCompat},
+		[]ports.ModelInfo{{ID: "qwen3-coder:32b", DisplayName: "Qwen3", ContextWindow: 32768}},
+	)
+	if err := reg.RegisterDriver("ollama", ollama); err != nil {
+		t.Fatalf("RegisterDriver(ollama): %v", err)
+	}
+
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	listed, err := selection.ListLocalCandidates(ctx, reg)
+	if err != nil {
+		t.Fatalf("ListLocalCandidates: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Ref != "local:ollama/qwen3-coder:32b" {
+		t.Fatalf("ListLocalCandidates = %+v, want only [local:ollama/qwen3-coder:32b]", listed)
+	}
+
+	// Direct FilterLocalCandidatesByPolicy must also strip local:hugo/* even if
+	// policy explicitly lists "hugo" in AllowedLocalProviders.
+	pol := modelselect.IntersectPolicies(testAccountAcme, testBotAtlas, "", modelselect.AccountModelPolicy{
+		ID:                    "pol_hugo_filter",
+		AccountID:             testAccountAcme,
+		LockMode:              modelselect.LockModeUnrestricted,
+		AllowedModes:          []modelselect.SelectionMode{modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		AllowLocalBYOK:        true,
+		AllowedLocalProviders: []string{"hugo", "ollama"},
+		MaxReasoningEffort:    modelselect.ReasoningEffortHigh,
+		MaxCostTier:           modelselect.CostTierUnlimited,
+	})
+	filtered := selection.FilterLocalCandidatesByPolicy([]modelselect.SelectionCandidate{
+		{Ref: "local:hugo/grok-4", Scope: modelselect.ProviderScopeLocal, Provider: "hugo", Model: "grok-4"},
+		{Ref: "local:ollama/qwen3-coder:32b", Scope: modelselect.ProviderScopeLocal, Provider: "ollama", Model: "qwen3-coder:32b"},
+	}, pol)
+	if len(filtered) != 1 || filtered[0].Ref != "local:ollama/qwen3-coder:32b" {
+		t.Fatalf("FilterLocalCandidatesByPolicy = %+v, want only [local:ollama/qwen3-coder:32b]", filtered)
+	}
+
+	// End-to-end SelectAndStage must never receive local:hugo/* in LocalCandidates.
+	policies := msfake.NewAccountModelPolicyRepo(clk)
+	if err := policies.Put(ctx, modelselect.AccountModelPolicy{
+		ID:                 "pol_select_no_hugo",
+		AccountID:          testAccountAcme,
+		LockMode:           modelselect.LockModeUnrestricted,
+		AllowedModes:       []modelselect.SelectionMode{modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		AllowLocalBYOK:     true,
+		MaxReasoningEffort: modelselect.ReasoningEffortHigh,
+		MaxCostTier:        modelselect.CostTierUnlimited,
+	}); err != nil {
+		t.Fatalf("Policies.Put: %v", err)
+	}
+
+	var advertised []modelselect.SelectionCandidate
+	selector := &stubSelector{
+		fn: func(_ context.Context, req modelselect.SelectRequest) (modelselect.SelectDecision, error) {
+			advertised = slices.Clone(req.LocalCandidates)
+			return modelselect.SelectDecision{
+				SelectionID:    "sel_no_hugo_1",
+				ConversationID: "conv_no_hugo_1",
+				ModeRequested:  modelselect.SelectionModeCloud,
+				Target:         "cloud:xai/grok-4",
+				ProviderScope:  modelselect.ProviderScopeCloud,
+				Provider:       "xai",
+				ModelID:        "grok-4",
+			}, nil
+		},
+	}
+	orch, err := selection.NewOrchestrator(selection.OrchestratorConfig{
+		Registry:      reg,
+		Policies:      policies,
+		CloudSelector: selector,
+		CloudRunner:   &stubCloudRunner{},
+		Clock:         clk,
+	})
+	if err != nil {
+		t.Fatalf("NewOrchestrator: %v", err)
+	}
+
+	if _, err := orch.Execute(ctx, selection.ExecuteRequest{
+		BotID:       testBotAtlas,
+		ActorUserID: testUserOwner,
+		Selection:   modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud},
+	}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	for _, cand := range advertised {
+		if strings.EqualFold(cand.Provider, "hugo") || strings.HasPrefix(cand.Ref, "local:hugo/") {
+			t.Fatalf("reserved hugo candidate leaked to SelectAndStage: %+v", advertised)
+		}
+	}
+	if len(advertised) != 1 || advertised[0].Ref != "local:ollama/qwen3-coder:32b" {
+		t.Fatalf("SelectAndStage LocalCandidates = %+v, want [local:ollama/qwen3-coder:32b]", advertised)
+	}
+}
+
+func TestBugbotRound2_6_NewParkManagerExecutorPreservesResultOnError(t *testing.T) {
+	t.Parallel()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 14, 55, 0, 0, time.UTC))
+	st := openTestBotSQLite(t)
+	evLog := openTestEventLog(t, st, clk)
+	cpStore, err := park.NewSQLiteStore(context.Background(), st.DB(), clk)
+	if err != nil {
+		t.Fatalf("park.NewSQLiteStore: %v", err)
+	}
+
+	reg := registry.New(registry.WithClock(clk))
+	errDrv := newCustomDriver(t,
+		ports.EngineDescriptor{
+			ID:          "ollama-err",
+			DisplayName: "Ollama Err",
+			Kind:        ports.KindCompat,
+			Capabilities: ports.EngineCapabilities{
+				Streaming: true, ToolCalls: true, SystemPrompt: true,
+			},
+		},
+		[]ports.ModelInfo{{ID: "qwen3-coder:32b", DisplayName: "Qwen3", ToolCalls: true, ContextWindow: 32768}},
+		enginefake.Script{
+			Name:  "fail-stream-error",
+			Match: enginefake.ScriptMatch{Prompt: "trigger engine error"},
+			Steps: []enginefake.ScriptStep{
+				{Error: "rate_limited", RetryAfterMS: 50},
+			},
+		},
+	)
+	if err := reg.RegisterDriver("ollama-err", errDrv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:    cpStore,
+		Events:   evLog,
+		Tools:    loop.NewToolRegistry(),
+		Policy:   allowAllPolicy{},
+		Audit:    loop.NewMemoryAuditRecorder(),
+		Registry: reg,
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("park.NewManager: %v", err)
+	}
+
+	exec := selection.NewParkManagerExecutor(mgr)
+	pinned := &loop.PinnedSelection{
+		SelectionID:     "sel_err_meta_1",
+		SelectionMode:   modelselect.SelectionModeManual,
+		ResolvedModel:   "local:ollama-err/qwen3-coder:32b",
+		ReasoningEffort: modelselect.ReasoningEffortMedium,
+	}
+	run := &loop.Run{
+		ID:              "run_err_meta_1",
+		AccountID:       testAccountAcme,
+		BotID:           testBotAtlas,
+		ConversationID:  "conv_err_meta_1",
+		Models:          registry.ModelRoles{Main: registry.ModelRef{Engine: "ollama-err", Model: "qwen3-coder:32b"}},
+		PinnedSelection: pinned,
+		History:         []ports.Message{textUserMessage("trigger engine error")},
+	}
+
+	res, execErr := exec.Execute(ports.WithAccount(context.Background(), testAccountAcme), run)
+	if execErr == nil {
+		t.Fatalf("expected non-nil error from scripted driver failure, got nil")
+	}
+	if res == nil {
+		t.Fatalf("NewParkManagerExecutor dropped *loop.RunResult on non-nil error")
+	}
+	if res.RunID != "run_err_meta_1" {
+		t.Fatalf("res.RunID = %q, want run_err_meta_1", res.RunID)
+	}
+	if res.Status != loop.StatusFailed {
+		t.Fatalf("res.Status = %q, want %q", res.Status, loop.StatusFailed)
+	}
+	if res.ErrorCode != "engine_error" {
+		t.Fatalf("res.ErrorCode = %q (execErr=%v), want engine_error", res.ErrorCode, execErr)
+	}
+	if res.Steps != 1 {
+		t.Fatalf("res.Steps = %d (ErrorCode=%q execErr=%v), want 1", res.Steps, res.ErrorCode, execErr)
+	}
+	if res.PinnedSelection == nil || res.PinnedSelection.SelectionID != "sel_err_meta_1" {
+		t.Fatalf("res.PinnedSelection = %+v, want SelectionID=sel_err_meta_1", res.PinnedSelection)
 	}
 }
