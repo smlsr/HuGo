@@ -907,6 +907,9 @@ var sensitiveHostSuffixes = []string{
 // restricted browser/file schemes, password managers, banking portals, and health portals.
 func IsSensitiveBrowserURL(rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
+	for strings.HasPrefix(strings.ToLower(trimmed), "view-source:") {
+		trimmed = strings.TrimSpace(trimmed[len("view-source:"):])
+	}
 	if trimmed == "" {
 		return false
 	}
@@ -924,7 +927,11 @@ func IsSensitiveBrowserURL(rawURL string) bool {
 			return true
 		}
 	}
-	u, err := url.Parse(trimmed)
+	parseTarget := trimmed
+	if !strings.Contains(parseTarget, "://") {
+		parseTarget = "https://" + parseTarget
+	}
+	u, err := url.Parse(parseTarget)
 	if err != nil {
 		return false
 	}

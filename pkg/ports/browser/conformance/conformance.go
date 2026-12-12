@@ -53,6 +53,7 @@ func RunBackendSuite(t *testing.T, suite BackendSuite) {
 			req.LocalOptInEnabled = true
 			req.EndpointURL = "http://127.0.0.1:9222"
 			req.OriginAllowlist = []string{"https://portal.acme.test"}
+			req.TabAllowlist = []string{"tab-portal", "tab-1"}
 		}
 		return req
 	}
@@ -218,6 +219,27 @@ func RunBackendSuite(t *testing.T, suite BackendSuite) {
 		noOptIn.LocalOptInEnabled = false
 		if _, err := b.Open(ctx, noOptIn); !errors.Is(err, ports.ErrBrowserBackendDisabled) {
 			t.Fatalf("Open(LocalOptInEnabled=false) error = %v, want ErrBrowserBackendDisabled", err)
+		}
+
+		// Empty allowlists must fail closed (D-047): Tabs returns empty and Navigate returns ErrTabConsentRequired.
+		emptyAllowlists := defaultReq(b.Kind())
+		emptyAllowlists.OriginAllowlist = nil
+		emptyAllowlists.TabAllowlist = nil
+		sess, err := b.Open(ctx, emptyAllowlists)
+		if err != nil {
+			t.Fatalf("Open(empty allowlists) error = %v", err)
+		}
+		defer func() { _ = sess.Close() }()
+
+		tabs, err := sess.Tabs(ctx)
+		if err != nil {
+			t.Fatalf("Tabs(empty allowlists) error = %v", err)
+		}
+		if len(tabs) != 0 {
+			t.Fatalf("Tabs(empty allowlists) returned %d tabs (%+v), want 0 (fail-closed)", len(tabs), tabs)
+		}
+		if _, err := sess.Navigate(ctx, testURL, ports.BrowserNavigateOpts{}); !errors.Is(err, ports.ErrTabConsentRequired) {
+			t.Fatalf("Navigate(empty allowlists) error = %v, want ErrTabConsentRequired", err)
 		}
 	})
 

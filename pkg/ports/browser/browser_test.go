@@ -101,7 +101,18 @@ func TestLoopbackDevToolsAndSensitiveSiteHelpers(t *testing.T) {
 		}
 	}
 
-	for _, sensitive := range []string{"chrome://settings", "chrome-extension://abc/index.html", "file:///etc/hosts", "https://vault.bitwarden.com", "https://secure.chase.com/login", "https://mychart.hospital.org"} {
+	for _, sensitive := range []string{
+		"chrome://settings",
+		"chrome-extension://abc/index.html",
+		"file:///etc/hosts",
+		"https://vault.bitwarden.com",
+		"https://secure.chase.com/login",
+		"https://mychart.hospital.org",
+		"view-source:https://secure.chase.com/login",
+		"view-source:chrome://settings",
+		"CHASE.com",
+		"my.1password.com/vault",
+	} {
 		if !ports.IsSensitiveBrowserURL(sensitive) {
 			t.Errorf("IsSensitiveBrowserURL(%q) = false, want true", sensitive)
 		}

@@ -356,8 +356,10 @@ func (s *Session) Navigate(ctx context.Context, rawURL string, _ ports.BrowserNa
 		return ports.BrowserPageInfo{}, ports.ErrSiteBlocked
 	}
 	origin := extractOrigin(rawURL)
-	if s.kind == ports.BrowserBackendChromeDevToolsMCP && len(s.originAllowlist) > 0 && !originAllowed(origin, s.originAllowlist) {
-		return ports.BrowserPageInfo{}, ports.ErrTabConsentRequired
+	if s.kind == ports.BrowserBackendChromeDevToolsMCP {
+		if len(s.originAllowlist) == 0 || !originAllowed(origin, s.originAllowlist) {
+			return ports.BrowserPageInfo{}, ports.ErrTabConsentRequired
+		}
 	}
 
 	title := "Page " + origin
@@ -590,14 +592,14 @@ func (s *Session) Tabs(ctx context.Context) ([]ports.BrowserTab, error) {
 			continue
 		}
 		if s.kind == ports.BrowserBackendChromeDevToolsMCP {
-			if len(s.tabAllowlist) > 0 && !slices.Contains(s.tabAllowlist, tab.ID) {
+			if len(s.tabAllowlist) == 0 || !slices.Contains(s.tabAllowlist, tab.ID) {
 				continue
 			}
 			tabOrigin := tab.Origin
 			if tabOrigin == "" {
 				tabOrigin = extractOrigin(tab.URL)
 			}
-			if len(s.originAllowlist) > 0 && !originAllowed(tabOrigin, s.originAllowlist) {
+			if len(s.originAllowlist) == 0 || !originAllowed(tabOrigin, s.originAllowlist) {
 				continue
 			}
 		}
