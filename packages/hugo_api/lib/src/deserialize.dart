@@ -46,10 +46,14 @@ import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
+import 'package:hugo_api/src/model/run_usage_bucket.dart';
+import 'package:hugo_api/src/model/run_usage_item.dart';
+import 'package:hugo_api/src/model/run_usage_receipt.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
@@ -178,6 +182,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageBucket':
+          return RunUsageBucket.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageItem':
+          return RunUsageItem.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageReceipt':
+          return RunUsageReceipt.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
           return SearchRegistry200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInRequest':
@@ -186,6 +196,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UsageTokenCounts':
+          return UsageTokenCounts.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:

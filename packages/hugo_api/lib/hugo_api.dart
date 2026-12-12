@@ -93,9 +93,13 @@ export 'package:hugo_api/src/model/push_token.dart';
 export 'package:hugo_api/src/model/registry_plugin.dart';
 export 'package:hugo_api/src/model/routine.dart';
 export 'package:hugo_api/src/model/run.dart';
+export 'package:hugo_api/src/model/run_usage_bucket.dart';
+export 'package:hugo_api/src/model/run_usage_item.dart';
+export 'package:hugo_api/src/model/run_usage_receipt.dart';
 export 'package:hugo_api/src/model/search_registry200_response.dart';
 export 'package:hugo_api/src/model/sign_in_request.dart';
 export 'package:hugo_api/src/model/skill.dart';
 export 'package:hugo_api/src/model/teach_session.dart';
+export 'package:hugo_api/src/model/usage_token_counts.dart';
 export 'package:hugo_api/src/model/webhook_endpoint.dart';
 

@@ -587,7 +587,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get run */
+        /**
+         * Get run
+         * @description Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
+         */
         get: operations["getRun"];
         put?: never;
         post?: never;
@@ -606,7 +609,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel run */
+        /**
+         * Cancel run
+         * @description Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
+         */
         post: operations["cancelRun"];
         delete?: never;
         options?: never;
@@ -621,8 +627,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Stream run events */
+        /**
+         * Stream run events
+         * @description Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
+         */
         get: operations["streamRunEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{runId}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get run usage receipt
+         * @description Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+         */
+        get: operations["getRunUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2471,7 +2500,7 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description Projection of table `runs` (secret and tenant columns never returned). */
+        /** @description Projection of table `runs` (secret and tenant columns never returned), enriched with optional CR-010 model selection metadata and CR-012 usage summary. */
         Run: {
             id?: string;
             bot_id?: string;
@@ -2486,6 +2515,118 @@ export interface components {
             started_at?: string;
             /** Format: date-time */
             ended_at?: string;
+            /** @description CR-010 pre-flight model selection receipt ULID attached to the run. */
+            selection_id?: string;
+            /** @description CR-010 model selection mode requested for the run (cloud, profile, or manual). */
+            selection_mode?: string;
+            /** @description CR-010 model profile ULID when selection_mode is profile. */
+            profile_id?: string;
+            /** @description CR-010 canonical namespaced model ref resolved for the run (cloud:<provider>/<model> or local:<engine>/<model>). */
+            resolved_model?: string;
+            /** @description CR-010 resolved reasoning effort applied to the run (auto, none, low, medium, high, or max). */
+            reasoning_effort?: string;
+        };
+        /** @description Granular normalized token usage buckets for inference, router, and embedding calls (CR-012). */
+        UsageTokenCounts: {
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            uncached_input_tokens: number;
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            cache_write_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: int64 */
+            reasoning_tokens: number;
+            /** Format: int64 */
+            total_tokens: number;
+            /** Format: int64 */
+            embedding_tokens?: number;
+        };
+        /** @description Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012). */
+        RunUsageBucket: {
+            /** Format: int64 */
+            event_count: number;
+            tokens: components["schemas"]["UsageTokenCounts"];
+            /** Format: int64 */
+            seconds?: number;
+            /** Format: int64 */
+            bytes?: number;
+            /** Format: int64 */
+            provider_cost_micros: number;
+            /** Format: int64 */
+            markup_micros: number;
+            /** Format: int64 */
+            billed_cost_micros: number;
+            /** Format: int64 */
+            estimated_provider_cost_micros: number;
+        };
+        /** @description Itemized usage ledger record belonging to a run (secret and tenant columns never returned, CR-012). */
+        RunUsageItem: {
+            id: string;
+            /** Format: date-time */
+            at: string;
+            kind: string;
+            call_kind: string;
+            /** @description Billing attribution source (hugo_cloud, byok, local, or platform_included). */
+            hosted_by: string;
+            /** @description Canonical alias of hosted_by for run usage transparency. */
+            billing_mode: string;
+            provider: string;
+            model?: string;
+            model_ref?: string;
+            sku?: string;
+            unit_kind?: string;
+            /** Format: int64 */
+            quantity?: number;
+            bot_id?: string;
+            conversation_id?: string;
+            run_id?: string;
+            root_run_id?: string;
+            step_index?: number;
+            selection_id?: string;
+            tokens: components["schemas"]["UsageTokenCounts"];
+            /** Format: int64 */
+            audio_input_seconds?: number;
+            /** Format: int64 */
+            audio_output_seconds?: number;
+            image_count?: number;
+            /** Format: int64 */
+            seconds?: number;
+            /** Format: int64 */
+            bytes?: number;
+            latency_ms: number;
+            outcome: string;
+            /** Format: int64 */
+            provider_cost_micros: number;
+            /** Format: int64 */
+            markup_micros: number;
+            /** Format: int64 */
+            billed_cost_micros: number;
+            /** Format: int64 */
+            estimated_provider_cost_micros: number;
+            rate_card_version?: string;
+        };
+        /** @description Per-run itemized usage and cost receipt separating HUGO Cloud billed usage from BYOK, local, and platform-included events (CR-012). */
+        RunUsageReceipt: {
+            run_id: string;
+            cloud_billed: components["schemas"]["RunUsageBucket"];
+            byok: components["schemas"]["RunUsageBucket"];
+            local: components["schemas"]["RunUsageBucket"];
+            platform_included: components["schemas"]["RunUsageBucket"];
+            by_call_kind: {
+                [key: string]: components["schemas"]["RunUsageBucket"];
+            };
+            /** Format: int64 */
+            total_events: number;
+            total_tokens: components["schemas"]["UsageTokenCounts"];
+            /** Format: int64 */
+            total_billed_micros: number;
+            /** Format: int64 */
+            total_estimated_provider_micros: number;
+            items: components["schemas"]["RunUsageItem"][];
         };
         /** @description Projection of table `approvals` (secret and tenant columns never returned). */
         Approval: {
@@ -4590,6 +4731,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000051
+                 */
                 runId: string;
             };
             cookie?: never;
@@ -4604,7 +4749,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000051",
+                     *       "bot_id": "01J00000000000000000000021",
+                     *       "conversation_id": "01J00000000000000000000041",
+                     *       "origin": "user",
+                     *       "status": "done",
+                     *       "fence": 1,
+                     *       "selection_id": "01J00000000000000000000061",
+                     *       "selection_mode": "cloud",
+                     *       "resolved_model": "cloud:google/gemini-4-neon",
+                     *       "reasoning_effort": "medium",
+                     *       "usage": {
+                     *         "total_events": 2,
+                     *         "total_tokens": {
+                     *           "input_tokens": 1200,
+                     *           "uncached_input_tokens": 1000,
+                     *           "cache_read_tokens": 200,
+                     *           "cache_write_tokens": 0,
+                     *           "output_tokens": 350,
+                     *           "reasoning_tokens": 150,
+                     *           "total_tokens": 1700
+                     *         },
+                     *         "total_billed_micros": 4200,
+                     *         "total_estimated_provider_micros": 0
+                     *       },
+                     *       "started_at": "2026-04-01T12:00:00Z",
+                     *       "ended_at": "2026-04-01T12:00:04Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Run"];
                 };
             };
@@ -4626,20 +4800,29 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000051
+                 */
                 runId: string;
             };
             cookie?: never;
         };
+        /** @description Optional cancellation metadata object (`reason` string up to 500 characters, optional `force` boolean). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "reason": "cancelled_by_user"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Run cancelled synchronously or already cancelled. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -4647,7 +4830,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000051",
+                     *       "bot_id": "01J00000000000000000000021",
+                     *       "conversation_id": "01J00000000000000000000041",
+                     *       "origin": "user",
+                     *       "status": "cancelled",
+                     *       "fence": 1,
+                     *       "started_at": "2026-04-01T12:00:00Z",
+                     *       "ended_at": "2026-04-01T12:00:02Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Bot is offline; durable run.cancel command queued for delivery on reconnect. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Indicates the cancellation command was durably queued while the bot was offline. */
+                    "X-Hugo-Queued"?: string;
+                    /** @description Composite command identifier (`<device_id>:<cseq>`) of the enqueued run.cancel command. */
+                    "X-Hugo-Command-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000051",
+                     *       "bot_id": "01J00000000000000000000021",
+                     *       "conversation_id": "01J00000000000000000000041",
+                     *       "origin": "user",
+                     *       "status": "running",
+                     *       "fence": 1,
+                     *       "started_at": "2026-04-01T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Run"];
                 };
             };
@@ -4668,8 +4888,15 @@ export interface operations {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
             };
-            header?: never;
+            header?: {
+                /** @description Optional SSE resume sequence identifier; overrides the cursor query parameter when set. */
+                "Last-Event-ID"?: string;
+            };
             path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000051
+                 */
                 runId: string;
             };
             cookie?: never;
@@ -4684,8 +4911,207 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example id: 1
+                     *     event: run.started
+                     *     data: {"run_id":"01J00000000000000000000051","status":"running","selection_id":"01J00000000000000000000061","selection_mode":"cloud","resolved_model":"cloud:google/gemini-4-neon","reasoning_effort":"medium"}
+                     *
+                     *     id: 2
+                     *     event: run.finished
+                     *     data: {"run_id":"01J00000000000000000000051","status":"done"}
+                     */
+                    "text/event-stream": string;
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000051",
+                     *       "bot_id": "01J00000000000000000000021",
+                     *       "conversation_id": "01J00000000000000000000041",
+                     *       "origin": "user",
+                     *       "status": "done",
+                     *       "fence": 1,
+                     *       "selection_id": "01J00000000000000000000061",
+                     *       "selection_mode": "cloud",
+                     *       "resolved_model": "cloud:google/gemini-4-neon",
+                     *       "reasoning_effort": "medium",
+                     *       "started_at": "2026-04-01T12:00:00Z",
+                     *       "ended_at": "2026-04-01T12:00:04Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRunUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000051
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "run_id": "01J00000000000000000000051",
+                     *       "cloud_billed": {
+                     *         "event_count": 1,
+                     *         "tokens": {
+                     *           "input_tokens": 1200,
+                     *           "uncached_input_tokens": 1000,
+                     *           "cache_read_tokens": 200,
+                     *           "cache_write_tokens": 0,
+                     *           "output_tokens": 350,
+                     *           "reasoning_tokens": 150,
+                     *           "total_tokens": 1700
+                     *         },
+                     *         "provider_cost_micros": 3500,
+                     *         "markup_micros": 700,
+                     *         "billed_cost_micros": 4200,
+                     *         "estimated_provider_cost_micros": 0
+                     *       },
+                     *       "byok": {
+                     *         "event_count": 0,
+                     *         "tokens": {
+                     *           "input_tokens": 0,
+                     *           "uncached_input_tokens": 0,
+                     *           "cache_read_tokens": 0,
+                     *           "cache_write_tokens": 0,
+                     *           "output_tokens": 0,
+                     *           "reasoning_tokens": 0,
+                     *           "total_tokens": 0
+                     *         },
+                     *         "provider_cost_micros": 0,
+                     *         "markup_micros": 0,
+                     *         "billed_cost_micros": 0,
+                     *         "estimated_provider_cost_micros": 0
+                     *       },
+                     *       "local": {
+                     *         "event_count": 0,
+                     *         "tokens": {
+                     *           "input_tokens": 0,
+                     *           "uncached_input_tokens": 0,
+                     *           "cache_read_tokens": 0,
+                     *           "cache_write_tokens": 0,
+                     *           "output_tokens": 0,
+                     *           "reasoning_tokens": 0,
+                     *           "total_tokens": 0
+                     *         },
+                     *         "provider_cost_micros": 0,
+                     *         "markup_micros": 0,
+                     *         "billed_cost_micros": 0,
+                     *         "estimated_provider_cost_micros": 0
+                     *       },
+                     *       "platform_included": {
+                     *         "event_count": 1,
+                     *         "tokens": {
+                     *           "input_tokens": 120,
+                     *           "uncached_input_tokens": 120,
+                     *           "cache_read_tokens": 0,
+                     *           "cache_write_tokens": 0,
+                     *           "output_tokens": 20,
+                     *           "reasoning_tokens": 0,
+                     *           "total_tokens": 140
+                     *         },
+                     *         "provider_cost_micros": 0,
+                     *         "markup_micros": 0,
+                     *         "billed_cost_micros": 0,
+                     *         "estimated_provider_cost_micros": 0
+                     *       },
+                     *       "by_call_kind": {
+                     *         "turn": {
+                     *           "event_count": 1,
+                     *           "tokens": {
+                     *             "input_tokens": 1200,
+                     *             "uncached_input_tokens": 1000,
+                     *             "cache_read_tokens": 200,
+                     *             "cache_write_tokens": 0,
+                     *             "output_tokens": 350,
+                     *             "reasoning_tokens": 150,
+                     *             "total_tokens": 1700
+                     *           },
+                     *           "provider_cost_micros": 3500,
+                     *           "markup_micros": 700,
+                     *           "billed_cost_micros": 4200,
+                     *           "estimated_provider_cost_micros": 0
+                     *         }
+                     *       },
+                     *       "total_events": 2,
+                     *       "total_tokens": {
+                     *         "input_tokens": 1320,
+                     *         "uncached_input_tokens": 1120,
+                     *         "cache_read_tokens": 200,
+                     *         "cache_write_tokens": 0,
+                     *         "output_tokens": 370,
+                     *         "reasoning_tokens": 150,
+                     *         "total_tokens": 1840
+                     *       },
+                     *       "total_billed_micros": 4200,
+                     *       "total_estimated_provider_micros": 0,
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000071",
+                     *           "at": "2026-04-01T12:00:03Z",
+                     *           "kind": "llm",
+                     *           "call_kind": "turn",
+                     *           "hosted_by": "hugo_cloud",
+                     *           "billing_mode": "hugo_cloud",
+                     *           "provider": "google",
+                     *           "model": "gemini-4-neon",
+                     *           "model_ref": "cloud:google/gemini-4-neon",
+                     *           "sku": "google/gemini-4-neon",
+                     *           "unit_kind": "token",
+                     *           "quantity": 1700,
+                     *           "bot_id": "01J00000000000000000000021",
+                     *           "conversation_id": "01J00000000000000000000041",
+                     *           "run_id": "01J00000000000000000000051",
+                     *           "root_run_id": "01J00000000000000000000051",
+                     *           "step_index": 1,
+                     *           "selection_id": "01J00000000000000000000061",
+                     *           "tokens": {
+                     *             "input_tokens": 1200,
+                     *             "uncached_input_tokens": 1000,
+                     *             "cache_read_tokens": 200,
+                     *             "cache_write_tokens": 0,
+                     *             "output_tokens": 350,
+                     *             "reasoning_tokens": 150,
+                     *             "total_tokens": 1700
+                     *           },
+                     *           "latency_ms": 820,
+                     *           "outcome": "ok",
+                     *           "provider_cost_micros": 3500,
+                     *           "markup_micros": 700,
+                     *           "billed_cost_micros": 4200,
+                     *           "estimated_provider_cost_micros": 0,
+                     *           "rate_card_version": "2026-04-01"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RunUsageReceipt"];
                 };
             };
             400: components["responses"]["BadRequest"];

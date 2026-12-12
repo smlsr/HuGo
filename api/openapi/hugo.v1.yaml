@@ -114,6 +114,8 @@ paths:
     $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}~1cancel
   /api/v1/runs/{runId}/events:
     $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}~1events
+  /api/v1/runs/{runId}/usage:
+    $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}~1usage
   /api/v1/approvals:
     $ref: paths/approvals.yaml#/~1api~1v1~1approvals
   /api/v1/approvals/{approvalId}:
@@ -841,7 +843,7 @@ components:
           format: date-time
     Run:
       type: object
-      description: Projection of table `runs` (secret and tenant columns never returned).
+      description: Projection of table `runs` (secret and tenant columns never returned), enriched with optional CR-010 model selection metadata and CR-012 usage summary.
       properties:
         id:
           type: string
@@ -869,6 +871,238 @@ components:
         ended_at:
           type: string
           format: date-time
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: CR-010 pre-flight model selection receipt ULID attached to the run.
+        selection_mode:
+          type: string
+          description: CR-010 model selection mode requested for the run (cloud, profile, or manual).
+        profile_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: CR-010 model profile ULID when selection_mode is profile.
+        resolved_model:
+          type: string
+          description: CR-010 canonical namespaced model ref resolved for the run (cloud:<provider>/<model> or local:<engine>/<model>).
+        reasoning_effort:
+          type: string
+          description: CR-010 resolved reasoning effort applied to the run (auto, none, low, medium, high, or max).
+    UsageTokenCounts:
+      type: object
+      description: Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
+      required:
+      - input_tokens
+      - uncached_input_tokens
+      - cache_read_tokens
+      - cache_write_tokens
+      - output_tokens
+      - reasoning_tokens
+      - total_tokens
+      properties:
+        input_tokens:
+          type: integer
+          format: int64
+        uncached_input_tokens:
+          type: integer
+          format: int64
+        cache_read_tokens:
+          type: integer
+          format: int64
+        cache_write_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        reasoning_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        embedding_tokens:
+          type: integer
+          format: int64
+    RunUsageBucket:
+      type: object
+      description: Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+      required:
+      - event_count
+      - tokens
+      - provider_cost_micros
+      - markup_micros
+      - billed_cost_micros
+      - estimated_provider_cost_micros
+      properties:
+        event_count:
+          type: integer
+          format: int64
+        tokens:
+          $ref: '#/components/schemas/UsageTokenCounts'
+        seconds:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        provider_cost_micros:
+          type: integer
+          format: int64
+        markup_micros:
+          type: integer
+          format: int64
+        billed_cost_micros:
+          type: integer
+          format: int64
+        estimated_provider_cost_micros:
+          type: integer
+          format: int64
+    RunUsageItem:
+      type: object
+      description: Itemized usage ledger record belonging to a run (secret and tenant columns never returned, CR-012).
+      required:
+      - id
+      - at
+      - kind
+      - call_kind
+      - hosted_by
+      - billing_mode
+      - provider
+      - tokens
+      - latency_ms
+      - outcome
+      - provider_cost_micros
+      - markup_micros
+      - billed_cost_micros
+      - estimated_provider_cost_micros
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+        call_kind:
+          type: string
+        hosted_by:
+          type: string
+          description: Billing attribution source (hugo_cloud, byok, local, or platform_included).
+        billing_mode:
+          type: string
+          description: Canonical alias of hosted_by for run usage transparency.
+        provider:
+          type: string
+        model:
+          type: string
+        model_ref:
+          type: string
+        sku:
+          type: string
+        unit_kind:
+          type: string
+        quantity:
+          type: integer
+          format: int64
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        root_run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_index:
+          type: integer
+        selection_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        tokens:
+          $ref: '#/components/schemas/UsageTokenCounts'
+        audio_input_seconds:
+          type: integer
+          format: int64
+        audio_output_seconds:
+          type: integer
+          format: int64
+        image_count:
+          type: integer
+        seconds:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        latency_ms:
+          type: integer
+        outcome:
+          type: string
+        provider_cost_micros:
+          type: integer
+          format: int64
+        markup_micros:
+          type: integer
+          format: int64
+        billed_cost_micros:
+          type: integer
+          format: int64
+        estimated_provider_cost_micros:
+          type: integer
+          format: int64
+        rate_card_version:
+          type: string
+    RunUsageReceipt:
+      type: object
+      description: Per-run itemized usage and cost receipt separating HUGO Cloud billed usage from BYOK, local, and platform-included events (CR-012).
+      required:
+      - run_id
+      - cloud_billed
+      - byok
+      - local
+      - platform_included
+      - by_call_kind
+      - total_events
+      - total_tokens
+      - total_billed_micros
+      - total_estimated_provider_micros
+      - items
+      properties:
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        cloud_billed:
+          $ref: '#/components/schemas/RunUsageBucket'
+        byok:
+          $ref: '#/components/schemas/RunUsageBucket'
+        local:
+          $ref: '#/components/schemas/RunUsageBucket'
+        platform_included:
+          $ref: '#/components/schemas/RunUsageBucket'
+        by_call_kind:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/RunUsageBucket'
+        total_events:
+          type: integer
+          format: int64
+        total_tokens:
+          $ref: '#/components/schemas/UsageTokenCounts'
+        total_billed_micros:
+          type: integer
+          format: int64
+        total_estimated_provider_micros:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunUsageItem'
     Approval:
       type: object
       description: Projection of table `approvals` (secret and tenant columns never returned).

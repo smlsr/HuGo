@@ -375,7 +375,7 @@ type Routine struct {
 	Version       *int64  `json:"version,omitempty"`
 }
 
-// Run Projection of table `runs` (secret and tenant columns never returned).
+// Run Projection of table `runs` (secret and tenant columns never returned), enriched with optional CR-010 model selection metadata and CR-012 usage summary.
 type Run struct {
 	BotId          *string    `json:"bot_id,omitempty"`
 	ConversationId *string    `json:"conversation_id,omitempty"`
@@ -384,9 +384,104 @@ type Run struct {
 	Id             *string    `json:"id,omitempty"`
 	Origin         *string    `json:"origin,omitempty"`
 	ParentRun      *string    `json:"parent_run,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	Status         *string    `json:"status,omitempty"`
-	Usage          any        `json:"usage,omitempty"`
+
+	// ProfileId CR-010 model profile ULID when selection_mode is profile.
+	ProfileId *string `json:"profile_id,omitempty"`
+
+	// ReasoningEffort CR-010 resolved reasoning effort applied to the run (auto, none, low, medium, high, or max).
+	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
+
+	// ResolvedModel CR-010 canonical namespaced model ref resolved for the run (cloud:<provider>/<model> or local:<engine>/<model>).
+	ResolvedModel *string `json:"resolved_model,omitempty"`
+
+	// SelectionId CR-010 pre-flight model selection receipt ULID attached to the run.
+	SelectionId *string `json:"selection_id,omitempty"`
+
+	// SelectionMode CR-010 model selection mode requested for the run (cloud, profile, or manual).
+	SelectionMode *string    `json:"selection_mode,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	Status        *string    `json:"status,omitempty"`
+	Usage         any        `json:"usage,omitempty"`
+}
+
+// RunUsageBucket Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+type RunUsageBucket struct {
+	BilledCostMicros            int64  `json:"billed_cost_micros"`
+	Bytes                       *int64 `json:"bytes,omitempty"`
+	EstimatedProviderCostMicros int64  `json:"estimated_provider_cost_micros"`
+	EventCount                  int64  `json:"event_count"`
+	MarkupMicros                int64  `json:"markup_micros"`
+	ProviderCostMicros          int64  `json:"provider_cost_micros"`
+	Seconds                     *int64 `json:"seconds,omitempty"`
+
+	// Tokens Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
+	Tokens UsageTokenCounts `json:"tokens"`
+}
+
+// RunUsageItem Itemized usage ledger record belonging to a run (secret and tenant columns never returned, CR-012).
+type RunUsageItem struct {
+	At                 time.Time `json:"at"`
+	AudioInputSeconds  *int64    `json:"audio_input_seconds,omitempty"`
+	AudioOutputSeconds *int64    `json:"audio_output_seconds,omitempty"`
+	BilledCostMicros   int64     `json:"billed_cost_micros"`
+
+	// BillingMode Canonical alias of hosted_by for run usage transparency.
+	BillingMode                 string  `json:"billing_mode"`
+	BotId                       *string `json:"bot_id,omitempty"`
+	Bytes                       *int64  `json:"bytes,omitempty"`
+	CallKind                    string  `json:"call_kind"`
+	ConversationId              *string `json:"conversation_id,omitempty"`
+	EstimatedProviderCostMicros int64   `json:"estimated_provider_cost_micros"`
+
+	// HostedBy Billing attribution source (hugo_cloud, byok, local, or platform_included).
+	HostedBy           string  `json:"hosted_by"`
+	Id                 string  `json:"id"`
+	ImageCount         *int    `json:"image_count,omitempty"`
+	Kind               string  `json:"kind"`
+	LatencyMs          int     `json:"latency_ms"`
+	MarkupMicros       int64   `json:"markup_micros"`
+	Model              *string `json:"model,omitempty"`
+	ModelRef           *string `json:"model_ref,omitempty"`
+	Outcome            string  `json:"outcome"`
+	Provider           string  `json:"provider"`
+	ProviderCostMicros int64   `json:"provider_cost_micros"`
+	Quantity           *int64  `json:"quantity,omitempty"`
+	RateCardVersion    *string `json:"rate_card_version,omitempty"`
+	RootRunId          *string `json:"root_run_id,omitempty"`
+	RunId              *string `json:"run_id,omitempty"`
+	Seconds            *int64  `json:"seconds,omitempty"`
+	SelectionId        *string `json:"selection_id,omitempty"`
+	Sku                *string `json:"sku,omitempty"`
+	StepIndex          *int    `json:"step_index,omitempty"`
+
+	// Tokens Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
+	Tokens   UsageTokenCounts `json:"tokens"`
+	UnitKind *string          `json:"unit_kind,omitempty"`
+}
+
+// RunUsageReceipt Per-run itemized usage and cost receipt separating HUGO Cloud billed usage from BYOK, local, and platform-included events (CR-012).
+type RunUsageReceipt struct {
+	ByCallKind map[string]RunUsageBucket `json:"by_call_kind"`
+
+	// Byok Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+	Byok RunUsageBucket `json:"byok"`
+
+	// CloudBilled Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+	CloudBilled RunUsageBucket `json:"cloud_billed"`
+	Items       []RunUsageItem `json:"items"`
+
+	// Local Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+	Local RunUsageBucket `json:"local"`
+
+	// PlatformIncluded Rolled-up usage counters and micro-dollar costs for one hosted_by or call_kind slice of a run receipt (CR-012).
+	PlatformIncluded             RunUsageBucket `json:"platform_included"`
+	RunId                        string         `json:"run_id"`
+	TotalBilledMicros            int64          `json:"total_billed_micros"`
+	TotalEstimatedProviderMicros int64          `json:"total_estimated_provider_micros"`
+	TotalEvents                  int64          `json:"total_events"`
+
+	// TotalTokens Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
+	TotalTokens UsageTokenCounts `json:"total_tokens"`
 }
 
 // ScimResource ScimResource: fields are completed by the owning ticket before code (rule 18).
@@ -429,6 +524,18 @@ type TeachSession struct {
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	Status    *string    `json:"status,omitempty"`
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+}
+
+// UsageTokenCounts Granular normalized token usage buckets for inference, router, and embedding calls (CR-012).
+type UsageTokenCounts struct {
+	CacheReadTokens     int64  `json:"cache_read_tokens"`
+	CacheWriteTokens    int64  `json:"cache_write_tokens"`
+	EmbeddingTokens     *int64 `json:"embedding_tokens,omitempty"`
+	InputTokens         int64  `json:"input_tokens"`
+	OutputTokens        int64  `json:"output_tokens"`
+	ReasoningTokens     int64  `json:"reasoning_tokens"`
+	TotalTokens         int64  `json:"total_tokens"`
+	UncachedInputTokens int64  `json:"uncached_input_tokens"`
 }
 
 // WebhookEndpoint Projection of table `webhook_endpoints` (secret and tenant columns never returned).
@@ -1254,6 +1361,9 @@ type CancelRunParams struct {
 type StreamRunEventsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// LastEventID Optional SSE resume sequence identifier; overrides the cursor query parameter when set.
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
 }
 
 // ListSignInRequestsParams defines parameters for ListSignInRequests.
@@ -3075,10 +3185,14 @@ type ClientInterface interface {
 
 	// GetRun Get run
 	//
+	// Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
+	//
 	// Corresponds with GET /api/v1/runs/{runId} (the `GetRun` operationId).
 	GetRun(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CancelRunWithBody Cancel run
+	//
+	// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3087,6 +3201,8 @@ type ClientInterface interface {
 
 	// CancelRun Cancel run
 	//
+	// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/runs/{runId}/cancel (the `CancelRun` operationId).
@@ -3094,8 +3210,17 @@ type ClientInterface interface {
 
 	// StreamRunEvents Stream run events
 	//
+	// Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
+	//
 	// Corresponds with GET /api/v1/runs/{runId}/events (the `StreamRunEvents` operationId).
 	StreamRunEvents(ctx context.Context, runId string, params *StreamRunEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetRunUsage Get run usage receipt
+	//
+	// Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+	//
+	// Corresponds with GET /api/v1/runs/{runId}/usage (the `GetRunUsage` operationId).
+	GetRunUsage(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListSignInRequests List sign in requests
 	//
@@ -6749,6 +6874,8 @@ func (c *Client) RotateRoutineWebhook(ctx context.Context, routineId string, par
 
 // GetRun Get run
 //
+// Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
+//
 // Corresponds with GET /api/v1/runs/{runId} (the `GetRun` operationId).
 func (c *Client) GetRun(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetRunRequest(c.Server, runId)
@@ -6763,6 +6890,8 @@ func (c *Client) GetRun(ctx context.Context, runId string, reqEditors ...Request
 }
 
 // CancelRunWithBody Cancel run
+//
+// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6781,6 +6910,8 @@ func (c *Client) CancelRunWithBody(ctx context.Context, runId string, params *Ca
 
 // CancelRun Cancel run
 //
+// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/runs/{runId}/cancel (the `CancelRun` operationId).
@@ -6798,9 +6929,28 @@ func (c *Client) CancelRun(ctx context.Context, runId string, params *CancelRunP
 
 // StreamRunEvents Stream run events
 //
+// Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
+//
 // Corresponds with GET /api/v1/runs/{runId}/events (the `StreamRunEvents` operationId).
 func (c *Client) StreamRunEvents(ctx context.Context, runId string, params *StreamRunEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStreamRunEventsRequest(c.Server, runId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetRunUsage Get run usage receipt
+//
+// Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+//
+// Corresponds with GET /api/v1/runs/{runId}/usage (the `GetRunUsage` operationId).
+func (c *Client) GetRunUsage(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetRunUsageRequest(c.Server, runId)
 	if err != nil {
 		return nil, err
 	}
@@ -15005,6 +15155,55 @@ func NewStreamRunEventsRequest(server string, runId string, params *StreamRunEve
 		return nil, err
 	}
 
+	if params != nil {
+
+		if params.LastEventID != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Last-Event-ID", *params.LastEventID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Last-Event-ID", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetRunUsageRequest constructs an http.Request for the GetRunUsage method
+func NewGetRunUsageRequest(server string, runId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "runId", runId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/runs/" + pathParam0 + "/usage"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
 	return req, nil
 }
 
@@ -17902,12 +18101,16 @@ type ClientWithResponsesInterface interface {
 
 	// GetRunWithResponse Get run
 	//
+	// Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/runs/{runId} (the `GetRun` operationId).
 	GetRunWithResponse(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*GetRunResponse, error)
 
 	// CancelRunWithBodyWithResponse Cancel run
+	//
+	// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17916,6 +18119,8 @@ type ClientWithResponsesInterface interface {
 
 	// CancelRunWithResponse Cancel run
 	//
+	// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/runs/{runId}/cancel (the `CancelRun` operationId).
@@ -17923,10 +18128,21 @@ type ClientWithResponsesInterface interface {
 
 	// StreamRunEventsWithResponse Stream run events
 	//
+	// Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/runs/{runId}/events (the `StreamRunEvents` operationId).
 	StreamRunEventsWithResponse(ctx context.Context, runId string, params *StreamRunEventsParams, reqEditors ...RequestEditorFn) (*StreamRunEventsResponse, error)
+
+	// GetRunUsageWithResponse Get run usage receipt
+	//
+	// Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/runs/{runId}/usage (the `GetRunUsage` operationId).
+	GetRunUsageWithResponse(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*GetRunUsageResponse, error)
 
 	// ListSignInRequestsWithResponse List sign in requests
 	//
@@ -33380,11 +33596,21 @@ type CancelRunResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// CancelRunResponse202Headers the declared response headers of an HTTP 202 response for CancelRun
+type CancelRunResponse202Headers struct {
+	XHugoCommandId      *string
+	XHugoQueued         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type CancelRunResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Run
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *Run
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -33405,11 +33631,18 @@ type CancelRunResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *CancelRunResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *CancelRunResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CancelRunResponse) GetJSON200() *Run {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r CancelRunResponse) GetJSON202() *Run {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -33592,6 +33825,118 @@ func (r StreamRunEventsResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r StreamRunEventsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetRunUsageResponse200Headers the declared response headers of an HTTP 200 response for GetRunUsage
+type GetRunUsageResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetRunUsageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RunUsageReceipt
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetRunUsageResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetRunUsageResponse) GetJSON200() *RunUsageReceipt {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetRunUsageResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetRunUsageResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetRunUsageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetRunUsageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetRunUsageResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -39166,6 +39511,8 @@ func (c *ClientWithResponses) RotateRoutineWebhookWithResponse(ctx context.Conte
 
 // GetRunWithResponse Get run
 //
+// Fetch a single run from the cloud projection, enriched with optional CR-010 model selection metadata and CR-012 usage summary. Served from the cloud copy even when the bot is offline.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/runs/{runId} (the `GetRun` operationId).
@@ -39178,6 +39525,8 @@ func (c *ClientWithResponses) GetRunWithResponse(ctx context.Context, runId stri
 }
 
 // CancelRunWithBodyWithResponse Cancel run
+//
+// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39192,6 +39541,8 @@ func (c *ClientWithResponses) CancelRunWithBodyWithResponse(ctx context.Context,
 
 // CancelRunWithResponse Cancel run
 //
+// Cancel an active or parked run. Forwarded live over the tunnel when the bot is online (200 OK); when the bot is offline, enqueues a durable ordered run.cancel command and returns 202 Accepted. Cancelling an already-cancelled run is idempotent (200 OK); cancelling another terminal run returns 409 Conflict.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/runs/{runId}/cancel (the `CancelRun` operationId).
@@ -39205,6 +39556,8 @@ func (c *ClientWithResponses) CancelRunWithResponse(ctx context.Context, runId s
 
 // StreamRunEventsWithResponse Stream run events
 //
+// Stream Server-Sent Events for a run. Live runs forward to the active bot lease holder over the tunnel (returning 503 bot_offline when disconnected); terminal runs replay from the cloud synced event log even while the bot is offline. Initial run metadata carries CR-010 model selection fields when present.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/runs/{runId}/events (the `StreamRunEvents` operationId).
@@ -39214,6 +39567,21 @@ func (c *ClientWithResponses) StreamRunEventsWithResponse(ctx context.Context, r
 		return nil, err
 	}
 	return ParseStreamRunEventsResponse(rsp)
+}
+
+// GetRunUsageWithResponse Get run usage receipt
+//
+// Return the CR-012 per-run itemized usage and cost receipt from the cloud usage meter, separating HUGO Cloud billed usage from BYOK, local, and platform-included events across the run and its sub-runs.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/runs/{runId}/usage (the `GetRunUsage` operationId).
+func (c *ClientWithResponses) GetRunUsageWithResponse(ctx context.Context, runId string, reqEditors ...RequestEditorFn) (*GetRunUsageResponse, error) {
+	rsp, err := c.GetRunUsage(ctx, runId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetRunUsageResponse(rsp)
 }
 
 // ListSignInRequestsWithResponse List sign in requests
@@ -54415,6 +54783,13 @@ func ParseCancelRunResponse(rsp *http.Response) (*CancelRunResponse, error) {
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest Run
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -54498,6 +54873,37 @@ func ParseCancelRunResponse(rsp *http.Response) (*CancelRunResponse, error) {
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers CancelRunResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Command-Id"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Command-Id", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommandId = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Queued"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Queued", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoQueued = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -54587,11 +54993,123 @@ func ParseStreamRunEventsResponse(rsp *http.Response) (*StreamRunEventsResponse,
 		}
 		response.ApplicationproblemJSON503 = &dest
 
+	case rsp.StatusCode == 200:
+		// Content-type (text/event-stream) unsupported
+
 	}
 
 	switch {
 	case rsp.StatusCode == 200:
 		var headers StreamRunEventsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetRunUsageResponse parses an HTTP response from a GetRunUsageWithResponse call
+func ParseGetRunUsageResponse(rsp *http.Response) (*GetRunUsageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetRunUsageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RunUsageReceipt
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetRunUsageResponse200Headers
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -57768,6 +58286,9 @@ type ServerInterface interface {
 	// StreamRunEvents Stream run events
 	// (GET /api/v1/runs/{runId}/events)
 	StreamRunEvents(w http.ResponseWriter, r *http.Request, runId string, params StreamRunEventsParams)
+	// GetRunUsage Get run usage receipt
+	// (GET /api/v1/runs/{runId}/usage)
+	GetRunUsage(w http.ResponseWriter, r *http.Request, runId string)
 	// ListSignInRequests List sign in requests
 	// (GET /api/v1/sign-in-requests)
 	ListSignInRequests(w http.ResponseWriter, r *http.Request, params ListSignInRequestsParams)
@@ -58676,6 +59197,12 @@ func (_ Unimplemented) CancelRun(w http.ResponseWriter, r *http.Request, runId s
 // StreamRunEvents Stream run events
 // (GET /api/v1/runs/{runId}/events)
 func (_ Unimplemented) StreamRunEvents(w http.ResponseWriter, r *http.Request, runId string, params StreamRunEventsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetRunUsage Get run usage receipt
+// (GET /api/v1/runs/{runId}/usage)
+func (_ Unimplemented) GetRunUsage(w http.ResponseWriter, r *http.Request, runId string) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -64626,8 +65153,55 @@ func (siw *ServerInterfaceWrapper) StreamRunEvents(w http.ResponseWriter, r *htt
 		return
 	}
 
+	headers := r.Header
+
+	// ------------- Optional header parameter "Last-Event-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Last-Event-ID")]; found {
+		var LastEventID string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Last-Event-ID", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Last-Event-ID", valueList[0], &LastEventID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Last-Event-ID", Err: err})
+			return
+		}
+
+		params.LastEventID = &LastEventID
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StreamRunEvents(w, r, runId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetRunUsage operation middleware
+func (siw *ServerInterfaceWrapper) GetRunUsage(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "runId" -------------
+	var runId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "runId", chi.URLParam(r, "runId"), &runId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetRunUsage(w, r, runId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -65969,6 +66543,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/runs/{runId}/events", wrapper.StreamRunEvents)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/runs/{runId}/usage", wrapper.GetRunUsage)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/approvals", wrapper.ListApprovals)
@@ -92312,6 +92889,66 @@ func (response CancelRun200JSONResponse) VisitCancelRunResponse(w http.ResponseW
 	return err
 }
 
+type CancelRun202ResponseHeaders struct {
+	XHugoCommandId      *string
+	XHugoQueued         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelRun202JSONResponse struct {
+	Body    Run
+	Headers CancelRun202ResponseHeaders
+}
+
+func (response CancelRun202JSONResponse) VisitCancelRunResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommandId != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Command-Id", *response.Headers.XHugoCommandId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Command-Id: %w", err)
+			}
+			w.Header().Set("X-Hugo-Command-Id", v)
+		}
+	}
+	if response.Headers.XHugoQueued != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Queued", *response.Headers.XHugoQueued, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Queued: %w", err)
+			}
+			w.Header().Set("X-Hugo-Queued", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CancelRun400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -92505,6 +93142,68 @@ func (response StreamRunEvents200JSONResponse) VisitStreamRunEventsResponse(w ht
 	return err
 }
 
+type StreamRunEvents200TexteventStreamResponse struct {
+	Body          io.Reader
+	Headers       StreamRunEvents200ResponseHeaders
+	ContentLength int64
+}
+
+func (response StreamRunEvents200TexteventStreamResponse) VisitStreamRunEventsResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		// If w doesn't support flushing, fall back to io.Copy.
+		_, err := io.Copy(w, response.Body)
+		return err
+	}
+	// text/event-stream messages are typically small; use a
+	// modest buffer and flush after each chunk so clients see
+	// events immediately instead of waiting on OS buffering.
+	buf := make([]byte, 4096)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return writeErr
+			}
+			flusher.Flush()
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
 type StreamRunEvents400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -92638,6 +93337,198 @@ type StreamRunEvents503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response StreamRunEvents503ApplicationProblemPlusJSONResponse) VisitStreamRunEventsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsageRequestObject struct {
+	RunId string `json:"runId"`
+}
+
+type GetRunUsageResponseObject interface {
+	VisitGetRunUsageResponse(w http.ResponseWriter) error
+}
+
+type GetRunUsage200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetRunUsage200JSONResponse struct {
+	Body    RunUsageReceipt
+	Headers GetRunUsage200ResponseHeaders
+}
+
+func (response GetRunUsage200JSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage400ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage401ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage403ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage404ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage409ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage422ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage429ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage500ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetRunUsage503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetRunUsage503ApplicationProblemPlusJSONResponse) VisitGetRunUsageResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -97947,6 +98838,9 @@ type StrictServerInterface interface {
 	// StreamRunEvents Stream run events
 	// (GET /api/v1/runs/{runId}/events)
 	StreamRunEvents(ctx context.Context, request StreamRunEventsRequestObject) (StreamRunEventsResponseObject, error)
+	// GetRunUsage Get run usage receipt
+	// (GET /api/v1/runs/{runId}/usage)
+	GetRunUsage(ctx context.Context, request GetRunUsageRequestObject) (GetRunUsageResponseObject, error)
 	// ListSignInRequests List sign in requests
 	// (GET /api/v1/sign-in-requests)
 	ListSignInRequests(ctx context.Context, request ListSignInRequestsRequestObject) (ListSignInRequestsResponseObject, error)
@@ -102197,6 +103091,32 @@ func (sh *strictHandler) StreamRunEvents(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// GetRunUsage operation middleware
+func (sh *strictHandler) GetRunUsage(w http.ResponseWriter, r *http.Request, runId string) {
+	var request GetRunUsageRequestObject
+
+	request.RunId = runId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetRunUsage(ctx, request.(GetRunUsageRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetRunUsage")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetRunUsageResponseObject); ok {
+		if err := validResponse.VisitGetRunUsageResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListSignInRequests operation middleware
 func (sh *strictHandler) ListSignInRequests(w http.ResponseWriter, r *http.Request, params ListSignInRequestsParams) {
 	var request ListSignInRequestsRequestObject
@@ -102984,220 +103904,263 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"7L19c+K4tu//VlT8TtXp/h0ISfphz2Tq1r3pNN3Nnk5CkWT6zNnTNwh7Adoxkrcsk2an8t5vSbKNDbZx",
-	"gHRIWPPHNLFl2Xr4frS09HRXc8TYFxy4CmpHd7URUBek+dmlCrowpowzPtQXAmcEY6p/qakPtaMa4wqG",
-	"IGv39/XaHyADJri+60LgSOYr82ftXcOnUpGJvU/EgKgRkH7IPJeoEVUkADkB11yV8K8QAlWrL74rUFJ/",
-	"xr1+l08lHYOKvvMklIGQ+hfT7/tXCHJaq9c4HevnHHu3LMZ6re3C2BcKuDP9HaZJVDYzZnGlgjV0uHSk",
-	"Y/rjK/ChGtWODg5/qee85CsbM1X0mZ65mY7QhQENPVU7erdf17GzcTiuHR3u678Yt38d1BeL4r5ekxD4",
-	"ggdgsucDdbtRth7p0uYKuPlJfd9jDtXF1PSl6Hsw/q9/BrYI4Qcd+x7YJ1z7ggn1mHudKiJFVRjUjvbr",
-	"NcWUDqzflSrD6NNoX4TqqO9RflO7T6fwPyQMake1/685q4JNezdoduwH2fRkK1T6Jff12ongA48566XO",
-	"iSPJTdbJ7O4jpSl5w3299knIPnNd4GulaJDEkpukT6nbj5Sm2Su0wrgCyam3Zh2MIslNUvwKAlIaxT9S",
-	"uubec1+vnQn1SYTcXStxXKjrgYklN3VnQpH49iMlbPaK+7qhvyEWrJes7vFl6/pr+7R92fqYnzL9JuJF",
-	"r3q0xGXecl+vXXEaqpGQ7N9rJjAGoyPBBa4Y9YL8dGbe+GjpzLzFpnNCmUf78UevmMy+UNdiMPAYhwL2",
-	"C0WiAERIEvqBkkDHJEx9wOO1CRVero0UXVJURXbKynkxSaK5HlDmQYFkZ28jSbBHSv/iq+6TaI0VcOw4",
-	"IrRpzT7ZkeKf4KjYNNM5RXrUhg565FUAjgRFKHeJAk65Io7wwjEPCIcJSCJBhZKD+3qvVq/5UvggFbOW",
-	"hyOBKnCvqXntQMix/lVzqYKGYuNUdYitpHqNGTH6VGnG1o5q//cf+41fjxtf/v776VmncflH43++3x2+",
-	"v/+PvGetKXW3eMP3KL+2MS/cC7xwmG8URldEX+ePDnrss8g6rJKFPru+gekzy0KPBuo6DB74xsKMlzAR",
-	"Nw+MLHCEbxJfUAa+FBNrR1QqBRt8zWKgPLgFmZtEe+uBaUwe6k9XL6tV6oYLijKdeWvWkxvG8+Ukw1hp",
-	"q0UcYzRPqeF4TOU0954Swrt2qOet8fLc6ha6TLUmUJ2c+oFr0E+sW+ecuJ1arD6OEgW18QF1Qbfo6xTV",
-	"iAaj3I/QN659CZPcu49S7USoHFEEodCDIvqvW10VlUNQFduPD9Sj3DEfSV2X6eKlXidV6EqGsNjbNQ8d",
-	"kQEDzw0IlUC0beCBApf0p8ZvIm4540OimHMDivRhIEwoF8grnXpy8IupYItf5Il+xYrd90R/3cbM2lvX",
-	"9jPuNkO0YEQP373PBwb7N2QiYly9f1ur57mvFrNGVJV8X6wt9aiVuh4b+zJP1xOqaL7kdWUIFci16vFq",
-	"bYmpgz/NNmE8UDI0uZ/fQIxhLOT0OgPNvhAeUOOC0JnrBbbtKzMVHRhHvF+4O5k5OVeqVCcjyjlUNV4c",
-	"G3rNyvWoWe4Bda/XbUiKzUcRqsj3vPmiiGRTtSyi4Osq3bul06Cwiq4mwwlzYK0CWLvHoG2VCWymz6BR",
-	"yNwCazu+eW26ybk9jmGR1SSFB6XtRK4xChUb97g+nQiupPAe1sjPPfw4jf2J4Fo0ifujUq2fPbJmzV8X",
-	"EhEMf3or9yjmqk+lNoTWsjytk6lS3fxoEFGxzC1PnpnfojCnDZ4CAP50Do1US1WhrFrclOw4HpCtDpH0",
-	"k49DkE8egOqCL6RJ/nzT5l35+c0a9bxoePiUKmeUH6hPA/ijMKvqNTNiXHznYz6qNTjAuQH3ON+iG4rC",
-	"Lmy+jakTAO4FSKOSvMFwa2kWdTc5SJMKpmAcLPP4mgyP3tUVt7VZhaFS0unMdVyWcYF9vuxesNEvGgmp",
-	"vhRlYHDDPC/4EHLXKy3uQFGpCoutxE2khKJeefmE/rL7WssX4CyzPBf1LOFfIZPg1o7+EX/krASimpGu",
-	"k7Po6pGCFuUyn6ZMAharZKpUZzXue5GcU2W5IOnHkuRDRVdCdzMZ47RIhxAEdJj/DWPhhl6hBTqUdPxw",
-	"MZVX/FUr9Kq1MblXCN35+ppU0zgHkmyKyqA+q9Ozapt5S149a/MBSOAOnOoe+MMateyzj9OsnTr+Z6rg",
-	"lk4f9m2z5x7tu7Q6K/dRx45/bSZTrd1LlcPIT+KI8ZgWiA+4fq2b35qPgHpqtHEHcLFhFvK5bnVKW3Ts",
-	"e1k/QupLzXhT/nMilAVSV0LEriQlKQ9ik2hRvNJ7FPfFaY45fxyqEXDFHG16E4d6HkjCzKQENTUVwfbT",
-	"4/oQjfIS45f9oZIaoett73PrkjSpz5qTg+YYennjE+bpqBMz15+lXHDmUK/gjVdf2x/3cgfGokjjUdm5",
-	"BOZGpsOSV7A33CM96oyh97ooalU1Sv19hHqMBsS0rlq+f/92aQbGVY84HmXj3Je4LPA9Or2O62n2Zee+",
-	"BQsZhWPKGxKoa5QbPUX0U/nRijFlPC+fgz7j8dfbUOSV+cqjv8L9/TfOrJTM39AjQpLe/1+QRzC2o4NV",
-	"KhY0dGBCXVdCEOjokopsoyns4hXVlTAAabP+lZAkCE1ljyrwgIEktyPgJOQSAuFNInIVIuLhWR+V+EBI",
-	"cgt94nhMm765Lwkg0PLNrfxRlYqCpL//VS9gbu913SbElxAAV/nxh/3C0o4z5lVPZ1hUzvrnrJDzcyYK",
-	"U6kI9nLHR9PWAtPmQByl/eJ6UvIpOETKSyrx91yajYWcfmJeVSdF5OofMA+e2i81m0SU4+YpaAKjsdGl",
-	"5NfGn/tAR0puazHtgBwzUyGDxSxuDQZgK21UxXqvRP+fdQ3v1z3iUJ/2mafbEJ8yGRDqeeIWXCMUbd/Q",
-	"3HaH63tMzrUAthLUy9qapj/71p/V7vwswPplxXAhdAeBeCxQuqrbdzfi3M6UiS0ImFAvpClLMxhRCS4B",
-	"PhDSAak/oVKvflY7OpTJ3E795oE03/swAMmAIyqVbLbl8eOcuU4nNW5QgSCCuc51PJywrrfTtBRFcwxK",
-	"7eT1hm38fAM7CMKC8RMJLpPgqOtQssI5VnO1YbEt5ZVAQUypKbWEFLkzXwrrmp0VQyYg+7HNp9vyXp30",
-	"biVToH9Qd8y4/hEGRU2h6P+z8BU2I4i2MrT9r629IIhf1hdKxxyAN9D/pgdIqlRy/V4zfye3Gnc8WnVk",
-	"xvfouiMykPU0J5Wxaqcrt+p44ZDxNg8U9bzKSdHPBNfMPgXu2rNMAtsgG3t8GC18yR3bNq/b0LBl2PdY",
-	"MCrQXcCGnKpQwrW4yQfBw0YJOsJjzrQbVjaYfPPAtQzXNpiGknJtkQh+fcO4e+1Q+Qhsk0CDonHckvlc",
-	"xZ15DZ61e+L1mrbcrx3wqpZTNGV7wbXqFA0RJDM0c6qYMAtgqvkPU99cNFRofBdOYV4WTNOaI5q5G78j",
-	"5R80CcyFXBiMLsUNVCZdGIyulX7gmY1J+h5V+i35fqFgrRlbeXWtC0MWKDm1DK6YuzJ66Dqi8HpZnHlh",
-	"niMfprdCulFzow3douk9yzm76dwzc42q4tTOTHrqvufjWZazeV9FgyfgLZlJJ2EM474up7gHsviNElTB",
-	"hO51/aPdsLICQv70LoTEiFyzPrgP5NsAognJFZq+db5MSBYxqWgujLQFtvKqAfngicMlI27RqGFuzbpw",
-	"2LgLs7GB6uNF6ScfZ8TowvocH/hZ9qFH+iI25G2eWoBeQZHaWL5mPF5q/uTqfKL51Y9kPgdMwcOGoHNV",
-	"cMMqd/DslI+tcNMWzhtdZrmUdCQfrRUum4XG5jqLKU4XDlvmleMlUGeUwkaF4lT6kWsJjpAu48OntoHM",
-	"UqvCch0K6m18FNpU6HWXuW2ywQqU8P21Rwm+QX8kxE2Lu6anWbE63NqnriF67Jn10iJLfqO9CTNA6ISS",
-	"qemFM4JxvMonf/nwKByK6+DmOhmlOO60yc1sexlDFKASUntajJTyrb+DjT/Ye/EGPaXBZ0K3QT7F+fv3",
-	"b5fL33dvugYDkTN0wfjQAxJ5THXlkKEaGb+vLvAp+XL1+Zx8ubzsmNTNbAaiU99wPBG6prroP127JZAd",
-	"0aBjILp+2Dnoe+QzcP2HtkxoAB7j8BsBlykT2mMTbZX4UxJyFyShPmsKH7j+d682W5lvvua4007NYzqq",
-	"TQ6MpWqD145qb/YO9vZrdhTPFGA8RBWvjm/eRb/a7r3xjNmVgMnXtt3aUe0zqHjtfXbjon9EGwGZQcJk",
-	"H6AkxlrazWLNtuIdjL7P7flzuL9fssHB4sYGlbcgiJOSswXB+e+1enr7qP9ufNFFm5o/mBdx9EAzDnZf",
-	"r/13I9l7pJHZf6rs+exmVebz3tpMyHsqyaxmanck88jB8kfmd9h4u/9m+UOZzXDe7r9d/kSyqYx54Nfl",
-	"D6T3EHp7eLj8gdRuGOaRCu9I7wpzX6+9q5LFydY/5oE3lTJ4tmlHiqVGMwnC/vH9vj6D6j++axEkS8S1",
-	"7GKeat3ToVZcrC4ziPijQUOX2f5vDX4kOwvp62r072QgStvSWo1myCiOQaflRyNukc0GE9zs7/GjYbtI",
-	"taPacafdOD45Ob86u7yIZgPYaZhZQFyZEf7HZ0Q9P9tnr2vO7YJmqWK08UG409WBUtYVnW857+eTdI9o",
-	"Q7Qh2lJos8DYFN3MYPn6eLuvl5pHTesLDgrNpK8sUKdRmKdkYLSZZIWQdjvHtU2veIKOLvPUl8+t4Y5d",
-	"6JVm8xzPCnF+Gg+HH+raSTbMXDLDz7zsey6kEZAIyG0FpGYJGScw2ZzxZ+NcyfYTQQ702nzCFFjsoeWH",
-	"lh+CDcFWBjbLiwhtmzX8VkVbRbuveRcGICM/md04aBGHXRiLyU/BYU5c9vt+BlczSHu76Ev9aPdVqqHa",
-	"d1vtVg5bpfYlTiwr3a4wMwFfqnzRLEKzCEG5hQ4xCzUiLX62zDbSEeZbSKllGA0xASmZa4Xthzldxk6o",
-	"Uvv8nCfhsff4VJjMbNiErERWbjUrO6EiKeIQkSJIjMzMwrDVsZmsf6gIztbZZfvya+u0lQ/PgQd24KBo",
-	"moXZzuijXT7zs8RvVuyh6FH0Wz8ZwsiHuLE8Yq0nIp3XeeqspXKn+ENl3vl6fPnpvHuaI3GzqLV0iLBj",
-	"QiwYOzswqGdJgyN6CLBdHdHzI+1vL7qad/qfyMtd1H0zQq7SXbNxYV8NzTWk3c710XxLibVYt153LB92",
-	"PmvcwLTcSLPnpO2mmRadEYeGGqJrZw016jNyYwGQeOF9Zq6sMTPVnqdYiV5Xl18ax532760/SyZfnZiF",
-	"ZpFeH4qqHR8ZjCCHNEIabTONrMRjHm0HjnKMqebdDUyXzo2aiJtCWuX0Hk2UOJ0Jxbg905l0Dd5iMUYn",
-	"BS/p2sShdrNzEx2+jN0bZNgOd29mDJgxLL62+srilLgqzTPqdLrnfxx/LcBY8y7+uWx3gvi9laYQJXFu",
-	"6f4ESSYiShAlW79BwUx6zwQkTcqDW7vZTL5X5djc/xlMwbEuRCGi8CWg0DJjczSMGLVhHoYuU02721x5",
-	"F1EHbNlwO9lJTNKP3UQE2g53E7UOCMQgSJCmL69h3JnHq5Ls6mP7Mo9iP+LzCnMp1jK3nxXHqltFKToh",
-	"RhAj24wRq8NtBYkaNZ2REAE04k2jCjuFJyZc4RZ32I0rAVa8NzPSKk0rZM9q7MkOjxtZ5m0kF6pROVnM",
-	"KSxOI95mvpY92C0+jZANObjEHIve8NgEXGKJIeNzBOwhkaSvdVxx7O7r+ef2WePky/n5Rau7iCRPROdM",
-	"5JPoq7mNBEICIYG2gECxHFcHD/xwRpQPISCUE+bag8LMvuM0PoF5c2QRoSpFi76PbEG2YF/s5bl0YnVX",
-	"R9Vc78scT5t0vwLwBpXnKy0hk4SBhGBUjKauDXCR8BARhYhC8+fJzZ9IlylDZcM9sIgMxFpFK/S2Li6P",
-	"u5eNkw+L0AkC0XSo5/Wpc1PoSb4IxEkcBvWKen3mer0IBHFm9Xl1sbbdDomP4ieKyiGo38iCggNzqFIj",
-	"DIBoqcJmRGuOHitT7IUJgHJFub4AuQZRZV5dqyaGwLSc5+2PJzPdRoegUj6NG3ACP1hgBmlW12mfeR7j",
-	"w2afejQ6m7do5u6HKMjPkmr8PpQqdta3fm5tPxFHLP1IWasPmcYRVOi2t88+tbqNk27rY3tuM7tY384I",
-	"nJtSh6JdvXgSh8NeO7IKWfVS1yg7M5mvw6vsusiNAovxiWAOlE9+bceBdnHma8IcnPaKKNvVaa9sRoDt",
-	"NLzCgA6hFGJXJgQSDAmGBNtBgoWR/LcTX7fQHwlxUzbY6wCbwAcb/lsUHHuP2HtEp/RWjPkaeZJIz+Q2",
-	"EeiDeFNp+Dd+hy/FhLkgzYxcqkJZZSipBEWe6AfN0PcEdYNl/qsPnuhfmaDIoIcxyBN9BBBaTM/CfaWR",
-	"QMJY5gnJNCjWmCTXNxJYjqqLP89OGh++nn/I49RdMKKlG+AYoVXZqCIY0e3c9QZRgah4JqNyVmurAyLb",
-	"sVqTD2LJVg4fxI7u4fBB4OYNiKkd9gH1RWattflzdUyJ+YXWTEt3DFzlLbb+cH65dNtyLVDsTj3IRhLI",
-	"HmTPM+lNCbUOfOY6UavQZ85KarJxvGNMPpXa5j5SCamEVHpxVLLi3kIq3fWFWnJugj19IBdMOR4eEx8e",
-	"moDS2xbp2XqwrvTmZgWu1h0pdJ8+mra+YyuMrTCiIO0+XY8DG/FKUOWMFkFw5bt0C9tZ7EggwhBh24Iw",
-	"C4nt7Ug0HcEnIAOT/eVDQyeZkE/FvJcw1pTOSRx0QjLu7qCTM8eUmJDZ6ysbfM6c0Koi8+T87I9W9+L4",
-	"sn1+tnRgKqNmNAWfwhTMAhXJh+R7Dutfs9xYH31ZK3FD7CuyG2cHKuSz0e7kjr1j7B0jCZGE5cc9PLmP",
-	"rwhyQ0nLzr6yQwGfbSAcEEBeIC9+yoAAGcaSe9pxgTCHCZ3w0ZmApg+iDFH2zFHWCTeFskccHGA8UDJ0",
-	"krGBEuK100GRe8g95B5yr4R7LMuLbaTfGMZCTkvHRE9NkE/MAxwRXWdEdJaPOB6KYNzd8VCLHDKIgBJT",
-	"MSLRyh3c6PmKR5+etk7Pu38u42JTf2QhHLtA3ZSon7lzLI0n5AhyZJs5opWX5siTY6TAUfZNG26Pjgjs",
-	"MyLZkGwvg2yGGJtDW7bn+CgmUshdUTxF4oq7wurvxBzoighEBCICEYFlywm4K2ICOjE0tpSBvkcd43kr",
-	"HDm4MPMnOkk45B8OGyD4EHw54LuIZn74KVhs45iBFKFifMmRMd04EA4ZrD5kEGUijhcgEXd3vEDOSBLT",
-	"MLm0sptPzpRVxQ7snl9dts9aS9dJxYJFK+8prLwEl8g15NozWB0lE1qsBbasqbcy2YrMPQXUGTWjlJUc",
-	"DGEOGL/UgePDv5GCT0HBTBEgChGF293p1dQghjHxeespHprra8DQPl8RhZet45MvGQ46Ix3UW7JnSBxo",
-	"F7eUjxKPPVTE1w7v8DEjQLLCPb60+r4eM2VVgdfJl+Ozs9bX5Tt5RNHihs4P2nwjLgzkEfLoWZw7H6t8",
-	"LSDN7baxKpFyLKrmXfQr2ui5aO15Ia5yupJJjNs5wRYZggx5NivQNwSQjVk0ZdvTPj4j0OWEaEO0vZyt",
-	"ap+VedQcw7gfqadocXokwNMoJJIQSYgkRBIuWaMeIYCME2w8DxwGAR1C2UgkcDchogmMREQiIhGRiOXT",
-	"b7mbQmLMjW1Dohj7oYoEU3KOQRxqJwclo9TjqCSibJfPHZgxYLbxdnxtjfMGZuKqRLHz087VZatb4YyB",
-	"KGIcmnzYuQBxeSCVkErP4kyAROfrYWn+LICVuZRnXjXv4p+VjqIthldeRzOJGQ+lRXlu2aG0G5Nn9nja",
-	"tcyGwtkBP0F137Ehx4YcSbEwQWBTmNhg56J0ksD2NtDYVUHCIeG2cp7A8+uqNO2+qlWcw9W3dH40Hr4k",
-	"b/OJ4EoKXAqDzESns1zY3jm+4SjvQeR0IlWty87GyWX3a2V+NlNAKdz7Oc3RF9UDTUiGyEHkbP0+0Bnk",
-	"bB9xyraG/lkEwY4pgg/B9+K2id5y8i23tXwpHAiCiv3VThIa+6zYZ0WOIkc33Gf1U4B5vixt3vnMvW/e",
-	"MM8rniL/O/O8Oa4+MlVzIvMZmrFoxiJ+dxa/mkIL+H2O8JUQKCpVoy/FbQCymLtdGzBW6ocoPPb9EZoI",
-	"TYRmNaenQciMm/0EIs+Om4EjAXhh7//cBx7r88IG/YnjLAdWMlkWXNwy5YwYH5KOFEo4wgvIq2/QvxA6",
-	"H17/Rgb66wJCJRAXBoyDSxgnOhtoMOWO/gETXS32Jgd7Uzr2cOLtjgta1/KZmoO4nj8/MXsAfsmqbH0b",
-	"p+HhNDw0dZCMFZdka2Q8y1l4CuSY6c+oYtpcxoHRuEEJv2jjRs1q+rMzb27pDRRbN9/oDa4xQOMGjRsk",
-	"Y9U5HPRm61cY8AnIwOS/geHsz2XbNqeCVqRhOu5tnR6bShTiBfHyDBZpZmQ4I0xK1+ss1kzrofrpsifn",
-	"Z3+0uhfHl+3zs4cAJ7PzX+FssdM40CNjZ1cmimXLGGeJIUp3c5bYeMaV7eRovWQ31Adtg/qYTNz1zila",
-	"kIi9Z7Uhas5GqCtTb76Pumnz0YUJc5aYhx+jMLu4L6pNO5pxyLPdNePcRP8xz+IrK9tvbiKrpa62q8sv",
-	"jY+tP9onrcZJt/Uxj15Nj/GbJvV9KSYl4w3HNoCV9FfGb3Db1AeZYjELEVoIrW2GVqTziFvEs0pfh11Z",
-	"K+wx4OWLsqVHHeF5iC3E1uawhRBaDULZA4GE561DGT/se8xpSKCmdtd0IQFXus6DS/pTokYJxRzhAqHc",
-	"JS338N27g1+JL4UYEMZNoL7W8SZ5ZObLl0xM1beRSEgkJNJWEcnocpNIiqIa0YBwQRwJrgYU9cgU1G9E",
-	"UqVfYxJPfJCk3dkUhe7sjyWTJiIlVfHRx/Ft50QJRAL2rZ7LFAk3Ft22uoNm7GhKmIiyOahdc/+xMYKD",
-	"fEg/pN9LWEesabEZAGbP+tgQAbVxpuw4YFBmN7XS4X6WyjMvRa2j1rfe0oGsTGK5Zy6vbPSkYqk657x1",
-	"dtm+/No6bZ1dZofx7Qqy0pVzLR3kQkmg4xoubENJPdXCNlMnSBBXxERTkzXVNHmIjv5YUNAIqBfFHkko",
-	"K4cuqFDygPRD5rmEGTeImhqP7MS2PMSnOkPIQEjjkz3utMmQKrilJlid3I6A/8V71PP+l7aue+SVkMT8",
-	"edB7XdcZI6fEEXzAhqEElww8AEUCkNo02PuL/8Ub5BtTIxEqMoulTmwhuQFhvBFtCEVumRqZr+iNdBvq",
-	"eCJ0G9RnPRKAN/iLEyLFrdEr6X3S7+mCL6TqEeAT8IQPJgb9Jl+KvqaADyDjjwn24m/JfIgOqongeUTC",
-	"kAUKZslQVA5BBTp9TiglcOVN7VdS/TWH7/b3yTggPsiGDUoUG4MIVZ0EjA89GHhsONKdTzdMrJG6yX9K",
-	"3pFAR8J4YwxjoXOROiPYI92oO5O8XY2oIgPK9Afq9JKerSxHxBW3vKej0xH1oiI9IiGXQJ2RrvY98mog",
-	"pKPzYvYUDCV1we3VTUZc+UdkQL0AenUTDfW8yCw5pcoZxTdf/0aEb3tlOV8mJBnRCRAudByp+gDc9QXj",
-	"yiBXjJlS4JqC+AJUqj5QRehQq4i86smQc5Bu7zWhvg9URgMFTBJxy0kAjn69zT0J+j3ww/FCVxeXFGPS",
-	"U0JR7yIqbZ260E/9pZ/rjXWSwE0u61he9T42/njfe23rxwg46Vlh7VnH4rULijKvR1hAelFOERaxiIxE",
-	"oLhtVLhLQEohdaTxNGKTbgkudZT+TiEJ5YJPxyIMiEM9D6Stl5qHjdgrqQR5v0+ivrSpX2TMeKjA/HQ8",
-	"pmnU7pBXvbeHv5Lu8WXr+mv7tH3Z+mgSZGporwtKThvHAwXSpE1TZ96kNir6YhK76EjIssRmTIoBRv9G",
-	"PUsokJWPziVpuGSkPgg9LwoeochW8j1bElGN0fUryfrU02lcaUbED9fqM1vf+g2MV+RfIcjpzC1CPY3o",
-	"BQ9IXwgPKF/Xk2qeMCk7tsPkKTOtdUnmGP6/YySRVxpFMbOIvW2zjXpsyMF9XavXJtQLjYfICDhO5Jx0",
-	"48t9GkDSIant7x3s7dfqNdMo1I5qB7+8jf/6SJXOgMP9w/eNg8PGwcHlwd+O9veP9vf/p1avOSNwbsA9",
-	"VnNBfpkFGYraUW0oDvYO3+8dHOqeEQ1GtaPar+77t+/fOL/8rU8P3//y69vDX+Dd4eEv8OubX+Htu1+c",
-	"t28P3rz/5fB9rV6bU2jt6H29Nhau/i6PTXQHNsKEqaM3jOs0GITUTMBQl3nt43Hr9PxM12kphpKOa0e1",
-	"EyMbbRJHmVs7qul2xm24MGkc6OsjIdWXuS/W1+O2WdzorM/m5N7BL2/30qEnCyVgDApTy1KlsL//y8Kn",
-	"zJq82S2rxQ0V4QbKJ8rxSHW1es2jxgN4GtSO9lMlcNxpZ7K/41E1EHK8JNHFRSBVTt3729H+uyht2VIK",
-	"fd0UX4BTO6q9ebO/v1rB1bcw52+FvDELiVMZ/yaV8ZdXZ2etrw/K+1HYf7Z5X5Irb1O5cnHypfXx6mur",
-	"+6CM0arVEcjHpMNmE/rtvPv7A1OZRPnUSTQi4UPGfzQP9g7/tvduCW8O0+lufaiE+8Yt9LenNEGnFrKp",
-	"ep9K1efjy9a34z8zKTtuLyaqzwZSBOqxG7FNESJjqZsUz0z16M8HIkR3i42x9THq3TzA4rI9OhKPIyV2",
-	"a6oflWNyGXM0x+aKrlepBBUsqgVz6KDYHPpe3Z54slZ8bXGVYFD3xzdFwvhLdRc7861zlWKx6JcIJYo2",
-	"rqULWjjMauGgSsXXXZ+LuK6nq33Ho4yTnMpPXmW6TdETO9azWCIltNifocX+iK3UwYIyV2ilKg88phyc",
-	"+eOO5BX1AhF5Q8CNvD4LTj7jwSWCAxGSjIXxRmXbuWg4RNxyHcSVbKCskyE1rHlCnRE04r3TFxzNx94t",
-	"nQakx0UjUEJCjwSC+FL8YBAQDhOQ1rtJAkU9iPw9kZOtVjoJJR5QPRHjMctxcf/acEZUUkeBJJ64BenQ",
-	"wGy3NGaKmJpAtGKMy8qFyWsiBsZzFPmfGR8aJxLjgaLcgYpfg3Nbn3JkqcD/5kvR92D8XzlrbB2L+bSn",
-	"tKYVpSjzake12ZRQAj8cABfc37Sw5JTQga5ZB0EKDm8Pf63XzDCo7m0LQU4pn5Iow82Qa7Tqti9CddT3",
-	"KL+pVZZ9xyYiT/Ldxa8kr6r4iZdpuazCp7zIi+JrcwVDkISH4z5ILa0AHDOqowS5pUyRPgwscpScMj7M",
-	"lRezsaDaF9W+6rDoygr59LXVury+Ojv+47j99fjD11ZaJmlsW8+/JGFqiHUmkXf7b2YSiZpMcpUJ+kgi",
-	"+WSHEhY+jrwyrbkZrQol1AnjjheaGkGJoyuDZ4cZ4IdvGsdIVcRk5Q+1joZeRKW+L5vC/xlUplFPjZFH",
-	"Fx40gd9WI+LTIZBxGCii+2XEE8OhLqNQkVd/tLqN/cO3r2vV9pNon31qmKqdHT4X4iZo3sVDlNG0/aI5",
-	"tw6wCXyDvn6q0qzbWbw473aDM/KiImhFuYuT8nBF0qZXJEViJ7eJ2hOaaWRsYIGkD7KRTI34cnp8QgI2",
-	"5FSFEoitRxXWJHUvzxrfWh++nJ//nuEa431dvg1dB72lSGvb0C0TGNdEIooQRVuIokjTBCKZbhpIOlpt",
-	"Nk+YC3IGo7UoNACpv6fpjKgyueCB3UysEEknEqiCkxE1Jyfa4MikBzGpHWf7qXABjznE+dVbPr/aSp5o",
-	"RhAnLfqYcAlHHjTPOgxme9/MYqgw1bp99qnVbXS65//9ZwHOYNwHV3e7l4KsFYdEhiHDkGEvnWGQkvvW",
-	"0musJVW+d2pWfru5h+o8gnAvVSTbru6lmsCDjGMgbC3eMhwps826UUA0zdA0Q4C9dNNMztS+ZegaO34z",
-	"nppXiKxTx/+cTN9DXFXHVSrjEFWIqq1G1anjk9kk3RhTY8ePL67KqbHjX8dxVCDV6UmnEa87mSeV0K9p",
-	"OtTz+tS5KexFnjr++XGoRidxwJ+o9wuQEzwXFsfiNj8WpwVqBECcWb1O6fRhw3BGIESCyyQ48V4Tv5GF",
-	"0Tm7k0QjDMzsaVVlSO64026cnnQW1OtTGZTsK9jRt08dv0MDhf0iBA/aGS/SzjAyJ2PHJ34k9MoMKz1i",
-	"QpsZQaSB1RllY1hy9msstt30TadYg25pRNjOntTq+CRIMLAqwzIbsq2IsHqpp3kmVzSp0KRCHr1cL/OM",
-	"SNtpVDXv7I9opYsLHihYxNZHc70EWzmLXeKIf8ZSlwx83i4uqLLf7+LWrTuuSlsPtkiV9cK9zX+C2L5j",
-	"u43tNhJiYd3qRvCwoV6E3chkng9Xvku3uT3GHgmSDcm2XWSzzHhOPZJobLnKIZ7x8DKSEEmIJEQSlpLQ",
-	"Hi86jsfut5+DCoISAF5CoNAURAAiABGA1QCoifGsDEElhLd0AsClCfSE/MOZBDiTAOH4YmYSqIgnT+kB",
-	"rIjG5p3+577pC485dtVImDedM4w52bEBHxOWOVHpj0SbE21OxOoOzjENZ1QlfoyfrbE7YemRmWoEc1Px",
-	"7Wl9/xlkz9GkjmITIAo45YpQxxEhV3/xaNdY8qoXhH1zFGEA8pqZMxft/81GXvqHywLfo9NrTU1zJKON",
-	"wwT+iyd/Bl44jG4r85jQaovPNYyKRT/0Ojp1s8UHQjqzHb6CEZXgkhMa9BknYO9K8qoXZfcRuRP9fx6Z",
-	"AyHqOl1HRLdp973X9phKYt9ov+Dor3B//40z+1bzN/TMWYZWofM5FxAZ7WXWe7t/QBif6Pp/7Ugw+Um9",
-	"oPdbHFS/kbqu1KniQ0K5UCOQUS7/ZxDnczrGt4QLdT3Qku1FJ7pwE03oMmUODjVnCerodG5E53XqTP+N",
-	"TFjA+h6QfqhIyH2Q0amDqa9JvekNGcQ06RWcq3gKtbWPDhS3HOSxY+vqTFnHmazV90lX9IViTkDMI5kz",
-	"PJLyqR3V9g/+vp/338F+rV5LVzPdCdDvNVfVsifT9Ve3Q/obzHfpe6bKmPgcdVQaTbRZpU32/9Hv3zOO",
-	"sHqt9OP3zcF9Se23p9JfB8y93j84fPP23fu//fIr7TsuDOK/dfiwb5fIyaPSeCPRlr/+AWc6nEKVlnuV",
-	"sxbMcaRjcBmV80cu2EqcUAvPW0ArBq2YB0wPySyQgdX7hLpdnTNYCvcrP766/NJonX067560unOmS9O0",
-	"T+b7g0pmTCCkbio83dMVA9LTzbxp4O97xKE+7TNPWzM+ZdKcgy1uo5OK1Qj+ym3KZwczZ82fyEJ4VWoi",
-	"vK7/xUG3UOntRwM6htg06V1MuQNuZL/Inj1m2pdCgaMCgw8pQmUO9NbmRnTSHwkDIGrEAuLTqSeoOUZ5",
-	"xFxz8I3LAnMKQLp1v2qbzxc8+M0mlUQeUkItYiMbKYjON05aecK4Cz5w15xovDdvbC01qIqMhmknVbJr",
-	"2w8TBre5BkRUwgtFr4vc2BP2ydXsiAe0+Jl6/I9czUTvNU7WvNu+L8XEQCH3fl8UPhqpMb+HYW9+r2Yo",
-	"vH2QBZAp459vDMSNjq3HQ0m5CtAiQIsALYIHWART4mdAvU3WwVjIadN29QtH0D6DujAhTk3wn7c5h3nd",
-	"J+YBOjBR6Nsv9MhjNo5VMtO5ubD66JB9vqrzsnV63v3TTA8vGOWZEzOuMUUkIZJe5pjKBpE0N6iyEpNS",
-	"podgrtOIDxApn71zzlynk4TcxR080jmAU2+QZ7s79UZjg/gpGMRE0zcexDPqjhlPeKYfv/ZTEluKNd2p",
-	"6nTP/2h/bHUbx532sm09MhpGq+shVlcWf8gp5NQz2NwjQ6rtAlWhGda8i3/Gh9uWrTAuJ1rODL9Z5DjP",
-	"D/GIeNzllcbPHo9Hy9fdISARkAhIBOQK6++eBx59Lxwyvux0uEBRzwO3EwXeRQeeTXuUFejBQ7Lt8ulw",
-	"EQ+InwAhplt8ZeWhUhtB1WGJzterz+2zizykNaPPLDbwIjFbZaND70EG2RwOkVvIrW3mVlRRI2Ctyaus",
-	"QbY5YN3pPmTpPr1XnJUzK6dHav7BPXpRitviPYrr8BaJsXib3rm+z+Mo7ju22thqIypyp2TOdza2s69h",
-	"m+5maDzjxT0O6znfwsYb+y1IQCTg1g61bWe3RXjMiXyphb5juxFRN/RgR93GSfrRZ4wM212fsd0RiMgI",
-	"BAnHYoasbsPZrYaqcuz8a/uk3booW1yzDrJ23LhKwQ6phFTa9rU1m4TSnHW1IpVyzKsKu4MjsZBYSKyd",
-	"mFW03cgKg1FTiRuwE4rygdWFIQsUyE4YjC51WETWw5CV5BsSC4m11cSKpU40GIiKxJ4wKwxGa6xfztk/",
-	"pZhWVxdfikjVvDP/Vjoht4RZudthm3hx8B0VuWUH5G6dHqUhhZwunY98AVQ6o24UfCddynHiO4kHH93K",
-	"iLLdO+XNkIDIGQpikCWXVnYqJzFU4Fnn6+dGt/W5fXHZ/XNhecU811Jz/IpmHM3J+3lPOJpnFUIFobLt",
-	"M45izS6Oum8/WJoTK4jyQflYlX/EgZ9oKhJaY2iNIThfziB/Qs7JDCzPkJ3Nu+jXfVPCRNxAmTNb35/j",
-	"6aPhNCeaSfJKnCOKRiuydzfd7BpCC/RdF77Z4cFHoG/Y91gwKoZrxwbA9bnIMGTYi5+OZbS+oT53dmTi",
-	"0dAVKadgz1CPsnEnDoj4Qnwhvl7ujqFa7MRPqf05mF66JmdOxs07oSyVJtQ+ah+1X3RC1KbE/9hOr5n2",
-	"75Lfbfe+eQPTEnPm2HUTFOhsqLQZ5ix6dFAhIZGQO0rIY9ed4ZHcwHRb7SMRKsYhaN5FvypNCu3asJWI",
-	"mMSLk0JRnls2KVQm9TjRZqSHdXwvUaQVJ4Z2z68u22et0i2ZHl9vP296VJw72IIjIrZ+XtRm+JDt3qyO",
-	"h9KDTba2Td6dPgqiDdH2jLZY2i7rZ0mnpClDXjIpKeSR+s7ELSIQEYgIRASWTiAKecw/wg0yngkDl0xz",
-	"t2G7YcUZ7o9FwRcxzX1Wiji/HRG5o/PbI0bKMDu1/em6wcsYeQv9kRA3pesNbehvUcgX4FWLktLiri8Y",
-	"R7ggXJ6Pd43cJjqM8aL//Dls6V6eNb61Pnw5P/+9MlqOpFCle553zf2fRhnslCIcEY4vqXNq+LFRPq7c",
-	"QS0EZMg1HMN4F6lCWyustjjQxLSlQ5YhTjhCZjwHgyrMLCMJ1zkoRseVxQPTuhkDV7n9s6u5oxLSfGg6",
-	"lDtQcizlibn/eKhACwkJh4R77gtODCTWhdycIbRJysFEp7p4Hz8lgY67IW/ZcE+Fup/um0cMIYZe0CZ8",
-	"RsYaQwRiIW+HyRWwIW8w3ogMl/KRwgs25G3ejYPu4q6imSzAYT7k2e4O82l0EMaJnPEgZpq+xfjqVNPP",
-	"X1c/du+i/fmsfVbKteZd9Kt619JKvZrJFceNPcwNmnZzrEUoIhSfQV8zwuJ6NJzbM/5xcThgvHSDqU/m",
-	"PuIQcYg4RBxWxaGlxjPEoaI30BATkCWnCdIbOJ+ARCYiE5GJyMTKZxPSGyAaLVuKxRvmeUtcgDbITrr+",
-	"dNLR5Yfo2mGXX6z+BFr2wuqOvlhTlYj1e/vrV7uoPd9tJ4EqsDLFfUQfZEbZYkAGIYO22sNmBG4ptB6E",
-	"5iynVSi0YDc12dgXsuQM+ra5j3xCPiGfXiSfrMC3lk935t9Km/UVQCrHrxXFiRv1oQy3bKO+7ZBh8QZ9",
-	"j6ux79g2Y9uMUMisddkAETbivQhzT3FSW9noYh8DOYYc26YToJ5BB6MpYcKWH7BsJNdNgj4d+XB4Coen",
-	"EIsvY3iKyBRQntTSKwWk8Lw+dW7KNoSxIdAqRKsQ8Yf4W7L7i4XFMzANFQQlY2SXEGA/GImHxEPiLZlK",
-	"CcEWdoQVUGfUjJKgqWd/ae65kg5U2a5Xl/rZjyZUJfbFUW/nsIBJzUVUlkgTpMnWjw4Y7RI3EmCMFHN1",
-	"9Y6jfbwiUC5bxydfqvIkoJOS7UQv6AR+ClDQnEIOIgdfzEY1dAIbA2HWtHpEEirhl5BQCT8jQmQhshBZ",
-	"iCxcvmmX8CMWBgk6toWGIed2B5vc3uS5D/zSBpnT9oGtnlndXdwy5YwYH5KOFEo4wgvIq2/QvxD6I17/",
-	"RgYaYAGhEogLA8bBJYwT/S00mHJH/7D7mu1NDvamdOz93DmYKIXVpJCp7rrOEBVXmqSe2wvzFZ3xVEU3",
-	"Z5Y7DQnUNA01XTzAlW4wwCX9KVEjIC338N27g1+JCxPmAHFG1POAD4EwHjAXTJikypER5W4wojdQW66Q",
-	"y6uzxperD1YfgcPGzclh87MUoV+yr6bDxl9ZoKJgP8236rBxFwIRSgfPu8MG8MkaQIeNPwCVIHNaPYeN",
-	"iccCRYaxNhLvqsPGD2ryqDs2S9wj36p+vEqLd3X5pXFx0j5tfO6eX3VKFnzqb7VrwoyOcVEVwghh9OJg",
-	"5NhVn8NI4k9Oo0Uzo3nHyhdV6XTYVSkFoMpxQTBcU4Xy2wL52Tq9PfLT2lHOKF9kHX1r2zSGFgVaFIi0",
-	"LUKaAch2GhRXQaSNUreFDYWyRlmjrOe8FmEkjSdT9dVFq1vJZ6FFjC4LJBGS6KW6LEKr8KdG0YJ98QB/",
-	"RT6k0F2B0ttud8WWSK9ebMd/BvVY4vqO7TG2xwiFGRSGoLaHCMvcl1vW5GLnAmGGMNs67+W29C3M58tJ",
-	"jKmsZDzhUI8Eijo3tXotlF7tqDZSyg+Oms1ROBR7JoCCQO2NwfAmSs9dzDj91WZfluhvwVwn/Xf04cnf",
-	"OprZX9RxRMhVkLnmsxuYZi7ZOWmZS32RfcoRXKfRVKbMDXN8ayZ6X4oJ9TIXo0Nf0/GNdO5mQ0kRKsaz",
-	"3xGtaExdiWeOpj5t7Iemnci56CgvE509ZCKdYY4/9+eQKrg1W8ckV30vHLK5dMOQBUpOs5k/FtkrfU/0",
-	"M48xPgBpqmc6FPM8Q7VUjnHFlD3HNpu9octU5tOExxyWzbSREDeZC34YZLJsBNTL1ivfo2ogZKYuRXMf",
-	"77/f/78AAAD//w==",
+	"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",
+	"2vg+/vj24/8PAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

@@ -202,6 +202,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**updateRoutine**](doc/RoutinesApi.md#updateroutine) | **PATCH** /api/v1/routines/{routineId} | Update routine
 [*RunsApi*](doc/RunsApi.md) | [**cancelRun**](doc/RunsApi.md#cancelrun) | **POST** /api/v1/runs/{runId}/cancel | Cancel run
 [*RunsApi*](doc/RunsApi.md) | [**getRun**](doc/RunsApi.md#getrun) | **GET** /api/v1/runs/{runId} | Get run
+[*RunsApi*](doc/RunsApi.md) | [**getRunUsage**](doc/RunsApi.md#getrunusage) | **GET** /api/v1/runs/{runId}/usage | Get run usage receipt
 [*RunsApi*](doc/RunsApi.md) | [**streamRunEvents**](doc/RunsApi.md#streamrunevents) | **GET** /api/v1/runs/{runId}/events | Stream run events
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateGroup**](doc/ScimApi.md#scimcreategroup) | **POST** /scim/v2/Groups | Scim create group
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateUser**](doc/ScimApi.md#scimcreateuser) | **POST** /scim/v2/Users | Scim create user
@@ -282,10 +283,14 @@ Class | Method | HTTP request | Description
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
+ - [RunUsageBucket](doc/RunUsageBucket.md)
+ - [RunUsageItem](doc/RunUsageItem.md)
+ - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 
