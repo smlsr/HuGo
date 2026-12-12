@@ -11,6 +11,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/vault"
 )
 
 // App aliases internal/cloud/app.App so wire.go registrations use the
@@ -50,4 +51,5 @@ func init() {
 	register(corestore.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
+	register(vault.WireCloud)
 }
