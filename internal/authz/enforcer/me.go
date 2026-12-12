@@ -1,0 +1,334 @@
+package enforcer
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+// MeHandler implements the OpenAPI `getMe` (`GET /api/v1/me`) and
+// `getMyPermissions` (`GET /api/v1/me/permissions`) operations using the
+// generated `gen.Me` and `gen.MyPermissions` response types and the shared
+// Casbin Enforcer.
+type MeHandler struct {
+	enforcer *Enforcer
+	logger   *slog.Logger
+}
+
+// NewMeHandler constructs a MeHandler backed by enf.
+func NewMeHandler(enf *Enforcer, logger *slog.Logger) *MeHandler {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &MeHandler{
+		enforcer: enf,
+		logger:   logger,
+	}
+}
+
+// GetMe handles `GET /api/v1/me`, returning the authenticated caller's identity
+// and active tenant account context as the generated `gen.Me` response type.
+func (h *MeHandler) GetMe(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, ErrUnauthenticated)
+		return
+	}
+
+	payload := gen.Me{
+		Id:        principal.UserID,
+		UserId:    principal.UserID,
+		Sub:       principal.Subject,
+		Email:     openapi_types.Email(principal.Email),
+		AccountId: principal.AccountID,
+		Acct:      principal.AccountID,
+		Domain:    principal.Domain(),
+	}
+	if principal.DisplayName != "" {
+		dn := principal.DisplayName
+		name := principal.DisplayName
+		payload.DisplayName = &dn
+		payload.Name = &name
+	}
+	if principal.AccountSlug != "" {
+		slug := principal.AccountSlug
+		payload.AccountSlug = &slug
+	}
+	if principal.SessionID != "" {
+		sid := principal.SessionID
+		payload.SessionId = &sid
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	_ = httpx.WriteJSON(w, http.StatusOK, payload)
+}
+
+// GetMyPermissions handles `GET /api/v1/me/permissions`, returning all `(obj,
+// act)` capability pairs allowed for the caller in their active tenant domain
+// as the generated `gen.MyPermissions` response type, evaluated by the same
+// Casbin Enforcer that enforces every protected route.
+func (h *MeHandler) GetMyPermissions(w http.ResponseWriter, r *http.Request) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, ErrUnauthenticated)
+		return
+	}
+	if h == nil || h.enforcer == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return
+	}
+
+	perms, err := h.enforcer.AllowedPermissions(r.Context(), principal.Subject, principal.Domain())
+	if err != nil {
+		h.logger.LogAttrs(r.Context(), slog.LevelError, "auth.auth_enforcer",
+			slog.String("account_id", principal.AccountID),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "permissions_eval_error"),
+		)
+		httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to evaluate permissions"))
+		return
+	}
+
+	items := make([]gen.PermissionPair, 0, len(perms))
+	for _, p := range perms {
+		items = append(items, gen.PermissionPair{
+			Obj: p.Obj,
+			Act: p.Act,
+		})
+	}
+
+	payload := gen.MyPermissions{
+		Sub:         principal.Subject,
+		AccountId:   principal.AccountID,
+		Domain:      principal.Domain(),
+		Permissions: items,
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	_ = httpx.WriteJSON(w, http.StatusOK, payload)
+}
+
+// meServer wraps a base gen.ServerInterface to serve GetMe and
+// GetMyPermissions while delegating every other OpenAPI operation to base.
+type meServer struct {
+	gen.ServerInterface
+	handler *MeHandler
+
+	base gen.ServerInterface
+	app  *app.App
+	once sync.Once
+}
+
+// WrapServer composes h onto base so GetMe and GetMyPermissions are served by h
+// while every other operation delegates to base (defaulting to
+// gen.Unimplemented{}).
+func WrapServer(base gen.ServerInterface, h *MeHandler) gen.ServerInterface {
+	s := newMeServer(base, h, nil)
+	s.resolve()
+	return s
+}
+
+func newMeServer(base gen.ServerInterface, h *MeHandler, a *app.App) *meServer {
+	if prev, ok := base.(*meServer); ok {
+		base = prev.base
+		if a == nil {
+			a = prev.app
+		}
+	}
+	return &meServer{handler: h, base: base, app: a}
+}
+
+func (s *meServer) resolve() {
+	s.once.Do(func() {
+		switch {
+		case s.base != nil:
+			s.ServerInterface = s.base
+		case s.app != nil && s.app.StrictServer != nil:
+			s.ServerInterface = gen.NewStrictHandlerWithOptions(s.app.StrictServer, s.app.StrictMiddlewares, gen.StrictHTTPServerOptions{
+				RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+				},
+				ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.FromError(w, r, err)
+				},
+			})
+		default:
+			s.ServerInterface = gen.Unimplemented{}
+		}
+	})
+}
+
+func (s *meServer) resolveMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.resolve()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *meServer) GetMe(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetMe(w, r)
+}
+
+func (s *meServer) GetMyPermissions(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetMyPermissions(w, r)
+}
+
+// WireApp wires the Casbin Enforcer, PostgreSQL LISTEN/NOTIFY watcher, OpenAPI
+// `x-authz` authorization middleware, and `GET /api/v1/me` +
+// `GET /api/v1/me/permissions` handlers into hugo-cloud's API App from
+// `cmd/hugo-cloud/wire.go` whenever `core.store` is registered.
+func WireApp(a *app.App) {
+	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
+		return
+	}
+
+	rawStore, ok := a.Repos.Lookup("core.store")
+	if !ok {
+		return
+	}
+	store, ok := rawStore.(*corestore.Store)
+	if !ok || store == nil || store.DB() == nil {
+		return
+	}
+
+	var decisions telemetry.Int64Counter
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		decisions = a.Telemetry.Instruments.AuthzDecisions
+	}
+
+	pgDSN := ""
+	if store.Dialect() == corestore.DialectPostgres {
+		pgDSN = strings.TrimSpace(a.Config.DatabaseURL)
+	}
+
+	enf, err := New(Config{
+		DB:               store.DB(),
+		PostgresDSN:      pgDSN,
+		Logger:           a.Logger,
+		DecisionsCounter: decisions,
+		Clock:            a.Clock,
+		LazyLoad:         true,
+	})
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.LogAttrs(context.Background(), slog.LevelError, "auth.auth_enforcer",
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_enforcer_failed"),
+			)
+		}
+		return
+	}
+
+	a.Enforcer = enf
+	a.Repos.Register("authz.enforcer", enf)
+	a.AddRoleRunner(app.RoleAPI, enf.RunWatcher)
+	a.AddCloser(enf.Close)
+
+	signingKey := resolveAppSessionSigningKey(context.Background(), a)
+	var authn Authenticator
+	jwtAuthn, err := NewJWTAuthenticator(JWTAuthenticatorConfig{
+		SigningKey:     signingKey,
+		Env:            a.Config.Env,
+		ExpectedIssuer: a.Config.BaseURL,
+		Store:          store,
+		Clock:          a.Clock,
+	})
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.LogAttrs(context.Background(), slog.LevelError, "auth.auth_enforcer",
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_authenticator_failed"),
+			)
+		}
+		// Fail closed on every non-public route rather than leaving API routes unprotected.
+		authn = AuthenticatorFunc(func(context.Context, *http.Request) (Principal, error) {
+			return Principal{}, ErrUnauthenticated
+		})
+	} else {
+		authn = jwtAuthn
+	}
+
+	var auditor AuditRecorder
+	if appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
+		auditor = NewAuditChainAdapter(appStore.AuditChain())
+	}
+
+	mw, err := NewMiddleware(MiddlewareConfig{
+		Enforcer:      enf,
+		Authenticator: authn,
+		Spec:          a.PlannedSpec,
+		AccountLookup: coreAccountLookup{accounts: store.Accounts()},
+		Auditor:       auditor,
+		Logger:        a.Logger,
+		Clock:         a.Clock,
+	})
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.LogAttrs(context.Background(), slog.LevelError, "auth.auth_enforcer",
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_middleware_failed"),
+			)
+		}
+		return
+	}
+
+	handler := NewMeHandler(enf, a.Logger)
+	srv := newMeServer(a.Server, handler, a)
+	if a.Server != nil {
+		srv.resolve()
+	} else {
+		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
+	}
+	a.Server = srv
+	a.APIMiddlewares = append(a.APIMiddlewares, mw.Handler)
+}
+
+func resolveAppSessionSigningKey(ctx context.Context, a *app.App) string {
+	if a == nil || a.Secrets == nil {
+		return ""
+	}
+	if val, err := a.Secrets.Get(ctx, "env:SESSION_SIGNING_KEY"); err == nil {
+		trimmed := strings.TrimSpace(val)
+		if trimmed != "" && trimmed != "__GENERATE_HEX32__" {
+			if strings.HasPrefix(strings.ToLower(trimmed), string(ports.SecretSchemeGSM)+":") {
+				if gsmVal, gsmErr := a.Secrets.Get(ctx, trimmed); gsmErr == nil && strings.TrimSpace(gsmVal) != "" {
+					return strings.TrimSpace(gsmVal)
+				}
+			} else {
+				return trimmed
+			}
+		}
+	}
+	for _, key := range []string{"SESSION_SIGNING_KEY", "hugo-session-signing-key"} {
+		if id, ok := a.Config.SecretIDs[key]; ok && strings.TrimSpace(id) != "" {
+			ref := strings.TrimSpace(id)
+			if !strings.HasPrefix(strings.ToLower(ref), string(ports.SecretSchemeGSM)+":") {
+				ref = string(ports.SecretSchemeGSM) + ":" + ref
+			}
+			if gsmVal, err := a.Secrets.Get(ctx, ref); err == nil && strings.TrimSpace(gsmVal) != "" {
+				return strings.TrimSpace(gsmVal)
+			}
+		}
+	}
+	return ""
+}

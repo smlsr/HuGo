@@ -33,8 +33,11 @@ import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
+import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
+import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
@@ -149,10 +152,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListUsage200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'McpServer':
           return McpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Me':
+          return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MyPermissions':
+          return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':
           return OidcProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PermissionPair':
+          return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
           return Plan.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PluginInstall':

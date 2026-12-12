@@ -81,6 +81,67 @@ void main() {
       expect(decoded.code, equals('not_implemented'));
     });
 
+    test('Me and MyPermissions round-trip typed JSON through MeApi', () async {
+      final mePayload = <String, Object?>{
+        'id': '01J00000000000000000000001',
+        'user_id': '01J00000000000000000000001',
+        'sub': 'user:01J00000000000000000000001',
+        'email': 'owner@acme.test',
+        'display_name': 'Owner Acme',
+        'account_id': '01J00000000000000000000010',
+        'account_slug': 'acme',
+        'acct': '01J00000000000000000000010',
+        'domain': 'acct:01J00000000000000000000010',
+        'session_id': 'sid_123',
+      };
+      final permsPayload = <String, Object?>{
+        'sub': 'user:01J00000000000000000000001',
+        'account_id': '01J00000000000000000000010',
+        'domain': 'acct:01J00000000000000000000010',
+        'permissions': <Object?>[
+          <String, Object?>{'obj': 'bot', 'act': 'read'},
+          <String, Object?>{'obj': 'self', 'act': 'read'},
+        ],
+      };
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+        ..httpClientAdapter = _MockAdapter((options) {
+          expect(options.method, equals('GET'));
+          if (options.path == '/api/v1/me') {
+            return ResponseBody.fromString(
+              jsonEncode(mePayload),
+              200,
+              headers: <String, List<String>>{
+                Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+              },
+            );
+          }
+          expect(options.path, equals('/api/v1/me/permissions'));
+          return ResponseBody.fromString(
+            jsonEncode(permsPayload),
+            200,
+            headers: <String, List<String>>{
+              Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+            },
+          );
+        });
+
+      final api = HugoApi(dio: dio);
+      final meResp = await api.getMeApi().getMe();
+      expect(meResp.statusCode, equals(200));
+      expect(meResp.data, isA<Me>());
+      expect(meResp.data!.email, equals('owner@acme.test'));
+      expect(meResp.data!.accountId, equals('01J00000000000000000000010'));
+      expect(meResp.data!.accountSlug, equals('acme'));
+
+      final permsResp = await api.getMeApi().getMyPermissions();
+      expect(permsResp.statusCode, equals(200));
+      expect(permsResp.data, isA<MyPermissions>());
+      expect(permsResp.data!.permissions, hasLength(2));
+      expect(permsResp.data!.permissions.first.obj, equals('bot'));
+      expect(permsResp.data!.permissions.first.act, equals('read'));
+    });
+
     test('untyped type: object API responses deserialize nested objects, arrays, primitives, and nulls', () async {
       final payload = <String, Object?>{
         'id': 'usr_acme_owner',
@@ -106,7 +167,7 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
         ..httpClientAdapter = _MockAdapter((options) {
           expect(options.method, equals('GET'));
-          expect(options.path, equals('/api/v1/me'));
+          expect(options.path, equals('/api/v1/entitlements'));
           return ResponseBody.fromString(
             jsonEncode(payload),
             200,
@@ -117,7 +178,7 @@ void main() {
         });
 
       final api = HugoApi(dio: dio);
-      final response = await api.getMeApi().getMe();
+      final response = await api.getEntitlementsApi().getEntitlements();
 
       expect(response.statusCode, equals(200));
       expect(response.data, isA<Map<String, Object?>>());

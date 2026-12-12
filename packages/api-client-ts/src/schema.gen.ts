@@ -113,7 +113,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get me */
+        /**
+         * Get me
+         * @description Returns the authenticated caller's identity and active tenant account
+         *     context (`sub`, `user_id`, `id`, `email`, `display_name`, `account_id`,
+         *     `account_slug`, `acct`, `domain`, and `session_id`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: read}`)
+         *       in domain `acct:<account_id>`.
+         *     - Unauthenticated callers receive `401 invalid_credentials`; callers
+         *       addressing another tenant's account receive `404 not_found` with an
+         *       audit row omitting the target name; visible but unpermitted callers
+         *       receive `403 forbidden`.
+         */
         get: operations["getMe"];
         put?: never;
         post?: never;
@@ -130,7 +142,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get my permissions */
+        /**
+         * Get my permissions
+         * @description Returns the sorted list of `{obj, act}` capability pairs allowed for the
+         *     authenticated caller in their active tenant domain (`acct:<account_id>`),
+         *     evaluated by the same Casbin `SyncedEnforcer` that protects API routes.
+         *
+         *     - Clients use this payload to hide or disable unpermitted UI actions; the
+         *       server always enforces every operation independently.
+         *     - Enforced by `x-authz: {obj: self, act: read}`.
+         */
         get: operations["getMyPermissions"];
         put?: never;
         post?: never;
@@ -2341,9 +2362,51 @@ export interface components {
         ScimResource: {
             [key: string]: unknown;
         };
-        /** @description Me: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`. */
         Me: {
-            [key: string]: unknown;
+            /** @description Canonical user ULID (or subject identifier when unresolved). */
+            id: string;
+            /** @description Canonical user ULID. */
+            user_id: string;
+            /** @description Casbin subject (`user:<user_id>`). */
+            sub: string;
+            /**
+             * Format: email
+             * @description Authenticated caller e-mail address.
+             */
+            email: string;
+            /** @description Optional human-readable display name. */
+            display_name?: string;
+            /** @description Optional human-readable display name alias for web clients. */
+            name?: string;
+            /** @description Canonical active tenant account ULID. */
+            account_id: string;
+            /** @description Active tenant account slug (e.g. `acme`). */
+            account_slug?: string;
+            /** @description Active tenant account ULID alias matching JWT `acct` claim. */
+            acct: string;
+            /** @description Casbin tenant domain (`acct:<account_id>` or `*`). */
+            domain: string;
+            /** @description Active session identifier (`sid`), when present. */
+            session_id?: string;
+        };
+        /** @description One Casbin `(obj, act)` capability pair permitted for the authenticated caller. */
+        PermissionPair: {
+            /** @description Casbin object resource class (e.g. `bot`, `self`, `conversation`). */
+            obj: string;
+            /** @description Casbin action verb (e.g. `read`, `write`, `admin`, `use`). */
+            act: string;
+        };
+        /** @description Effective Casbin `(obj, act)` capability pairs allowed for the authenticated caller in their active tenant domain, returned by `GET /api/v1/me/permissions`. */
+        MyPermissions: {
+            /** @description Casbin subject (`user:<user_id>`). */
+            sub: string;
+            /** @description Canonical active tenant account ULID. */
+            account_id: string;
+            /** @description Casbin tenant domain (`acct:<account_id>` or `*`). */
+            domain: string;
+            /** @description Sorted list of Casbin-allowed `(obj, act)` pairs evaluated by the shared enforcer. */
+            permissions: components["schemas"]["PermissionPair"][];
         };
         /** @description Projection of table `accounts` (secret and tenant columns never returned). */
         Account: {
@@ -3056,11 +3119,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache caller identity. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Me"];
                 };
             };
@@ -3088,12 +3154,15 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache authorization grants. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Me"];
+                    "application/json": components["schemas"]["MyPermissions"];
                 };
             };
             400: components["responses"]["BadRequest"];

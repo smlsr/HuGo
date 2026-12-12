@@ -4,8 +4,19 @@
     tags:
     - me
     summary: Get me
+    description: |
+      Returns the authenticated caller's identity and active tenant account
+      context (`sub`, `user_id`, `id`, `email`, `display_name`, `account_id`,
+      `account_slug`, `acct`, `domain`, and `session_id`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: read}`)
+        in domain `acct:<account_id>`.
+      - Unauthenticated callers receive `401 invalid_credentials`; callers
+        addressing another tenant's account receive `404 not_found` with an
+        audit row omitting the target name; visible but unpermitted callers
+        receive `403 forbidden`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-ENFORCER
     security:
     - session: []
@@ -19,13 +30,34 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache caller identity.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Me'
-            example: {}
+            examples:
+              ownerAcme:
+                summary: Authenticated Acme Robotics owner
+                value:
+                  id: 01J00000000000000000000001
+                  user_id: 01J00000000000000000000001
+                  sub: user:01J00000000000000000000001
+                  email: owner@acme.test
+                  display_name: Owner Acme
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  acct: 01J00000000000000000000010
+                  domain: acct:01J00000000000000000000010
+                  session_id: dev_sid_0123456789abcdef01234567
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -50,8 +82,16 @@
     tags:
     - me
     summary: Get my permissions
+    description: |
+      Returns the sorted list of `{obj, act}` capability pairs allowed for the
+      authenticated caller in their active tenant domain (`acct:<account_id>`),
+      evaluated by the same Casbin `SyncedEnforcer` that protects API routes.
+
+      - Clients use this payload to hide or disable unpermitted UI actions; the
+        server always enforces every operation independently.
+      - Enforced by `x-authz: {obj: self, act: read}`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-ENFORCER
     security:
     - session: []
@@ -65,13 +105,38 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache authorization grants.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Me'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/MyPermissions'
+            examples:
+              viewerAcme:
+                summary: Allowed capability pairs for Acme viewer
+                value:
+                  sub: user:01J00000000000000000000004
+                  account_id: 01J00000000000000000000010
+                  domain: acct:01J00000000000000000000010
+                  permissions:
+                  - obj: account
+                    act: read
+                  - obj: approval
+                    act: read
+                  - obj: bot
+                    act: read
+                  - obj: self
+                    act: read
+                  - obj: self
+                    act: write
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

@@ -130,8 +130,11 @@ class AuthRepository {
   Future<Map<String, Object?>> getMe() async {
     try {
       final resp = await _meApi.getMe();
-      final data = resp.data ?? const <String, Object?>{};
-      final accountId = data['account_id'] as String?;
+      final me = resp.data;
+      final data = me == null
+          ? const <String, Object?>{}
+          : Map<String, Object?>.from(me.toJson());
+      final accountId = me?.accountId;
       if (accountId != null && accountId.isNotEmpty) {
         onAccountChanged?.call(accountId);
       }
@@ -144,7 +147,10 @@ class AuthRepository {
   Future<Map<String, Object?>> getMyPermissions() async {
     try {
       final resp = await _meApi.getMyPermissions();
-      return resp.data ?? const <String, Object?>{};
+      final perms = resp.data;
+      return perms == null
+          ? const <String, Object?>{}
+          : Map<String, Object?>.from(perms.toJson());
     } on DioException catch (err) {
       throw HugoApiException.fromDio(err);
     }
