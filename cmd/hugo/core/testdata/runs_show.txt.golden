@@ -1,0 +1,8 @@
+ID:            01JFR0000000000000000RUN01
+Bot ID:        01JFA0000000000000000ATLAS
+Conversation:  01JFC000000000000000CONV01
+Status:        running
+Origin:        cli
+Fence:         4
+Started At:    2026-12-10T12:00:00Z
+Ended At:      2026-12-10T12:00:05Z
