@@ -49,7 +49,7 @@ import 'package:hugo_api/hugo_api.dart';
 
 
 final api = HugoApi().getAccountsApi();
-final String accountId = accountId_example; // String | 
+final String accountId = 01J00000000000000000000001; // String | Target tenant account ULID (or slug resolved to the caller's account).
 
 try {
     final response = await api.getAccount(accountId);

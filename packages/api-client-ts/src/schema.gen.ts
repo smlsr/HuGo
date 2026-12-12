@@ -220,14 +220,20 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get account */
+        /**
+         * Get account
+         * @description Returns the caller's tenant account metadata from the cloud store (works while bot devices are offline).
+         */
         get: operations["getAccount"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Update account */
+        /**
+         * Update account
+         * @description Updates mutable account metadata (`name`, `slug`) in the cloud store and enqueues `account.updated` commands to paired devices.
+         */
         patch: operations["updateAccount"];
         trace?: never;
     };
@@ -238,10 +244,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List members */
+        /**
+         * List members
+         * @description Lists members of the caller's tenant account with opaque cursor pagination and RFC 8288 Link headers.
+         */
         get: operations["listMembers"];
         put?: never;
-        /** Invite member */
+        /**
+         * Invite member
+         * @description Invites an existing or new user by email into the caller's tenant account with a canonical role (`owner`, `admin`, `member`, `viewer`, `approver`), creates the membership and grant, syncs Casbin `g` policy, and enqueues a `member.invited` command.
+         */
         post: operations["inviteMember"];
         delete?: never;
         options?: never;
@@ -259,11 +271,17 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove member */
+        /**
+         * Remove member
+         * @description Removes a member and their account-scoped grants from the caller's tenant account, removes Casbin `g` assignments, and enqueues a `member.removed` command. Refuses removing the last owner with 409 conflict.
+         */
         delete: operations["removeMember"];
         options?: never;
         head?: never;
-        /** Update member role */
+        /**
+         * Update member role
+         * @description Updates an existing tenant member's account-scoped role grant, atomically syncs Casbin `g` policy, and enqueues a `member.role_updated` command.
+         */
         patch: operations["updateMemberRole"];
         trace?: never;
     };
@@ -2408,12 +2426,24 @@ export interface components {
             /** @description Sorted list of Casbin-allowed `(obj, act)` pairs evaluated by the shared enforcer. */
             permissions: components["schemas"]["PermissionPair"][];
         };
-        /** @description Projection of table `accounts` (secret and tenant columns never returned). */
+        /** @description Projection of table `accounts` and account membership entries (secret and tenant columns never returned). */
         Account: {
             id?: string;
             name?: string;
             slug?: string;
             plan_id?: string;
+            user_id?: string;
+            membership_id?: string;
+            /** Format: email */
+            email?: string;
+            display_name?: string;
+            /** @enum {string} */
+            role?: "owner" | "admin" | "member" | "viewer" | "approver";
+            roles?: ("owner" | "admin" | "member" | "viewer" | "approver")[];
+            /** @enum {string} */
+            status?: "active" | "invited" | "disabled";
+            /** @enum {string} */
+            auth_type?: "local" | "oidc" | "scim";
             /** Format: date-time */
             created_at?: string;
         };
@@ -3350,6 +3380,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Target tenant account ULID (or slug resolved to the caller's account).
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
             };
             cookie?: never;
@@ -3364,7 +3398,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "Acme Robotics",
+                     *       "slug": "acme",
+                     *       "plan_id": "pro",
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Account"];
                 };
             };
@@ -3386,13 +3428,23 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Target tenant account ULID.
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
             };
             cookie?: never;
         };
+        /** @description Partial account update payload supporting `name` (1-128 chars) and `slug` (lowercase DNS slug, 2-64 chars). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "Acme Robotics Inc.",
+                 *       "slug": "acme"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3407,7 +3459,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000001",
+                     *       "name": "Acme Robotics Inc.",
+                     *       "slug": "acme",
+                     *       "plan_id": "pro",
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Account"];
                 };
             };
@@ -3430,6 +3490,10 @@ export interface operations {
             };
             header?: never;
             path: {
+                /**
+                 * @description Target tenant account ULID.
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
             };
             cookie?: never;
@@ -3446,7 +3510,23 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000010",
+                     *           "user_id": "01J00000000000000000000010",
+                     *           "membership_id": "01J00000000000000000000100",
+                     *           "name": "Owner Acme",
+                     *           "display_name": "Owner Acme",
+                     *           "email": "owner@acme.test",
+                     *           "role": "owner",
+                     *           "roles": [
+                     *             "owner"
+                     *           ],
+                     *           "status": "active",
+                     *           "auth_type": "oidc",
+                     *           "created_at": "2026-01-01T00:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -3473,13 +3553,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Target tenant account ULID.
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
             };
             cookie?: never;
         };
+        /** @description Member invitation payload (`email` required, `role` required from `owner|admin|member|viewer|approver`, optional `display_name` and `auth_type`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "email": "new.member@acme.test",
+                 *       "display_name": "New Member",
+                 *       "role": "member"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3494,7 +3585,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000020",
+                     *       "user_id": "01J00000000000000000000020",
+                     *       "membership_id": "01J00000000000000000000200",
+                     *       "name": "New Member",
+                     *       "display_name": "New Member",
+                     *       "email": "new.member@acme.test",
+                     *       "role": "member",
+                     *       "roles": [
+                     *         "member"
+                     *       ],
+                     *       "status": "invited",
+                     *       "auth_type": "oidc",
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Account"];
                 };
             };
@@ -3516,7 +3623,15 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Target tenant account ULID.
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
+                /**
+                 * @description Target member user ULID.
+                 * @example 01J00000000000000000000020
+                 */
                 userId: string;
             };
             cookie?: never;
@@ -3526,6 +3641,8 @@ export interface operations {
             /** @description Deleted */
             204: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -3548,14 +3665,27 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Target tenant account ULID.
+                 * @example 01J00000000000000000000001
+                 */
                 accountId: string;
+                /**
+                 * @description Target member user ULID.
+                 * @example 01J00000000000000000000020
+                 */
                 userId: string;
             };
             cookie?: never;
         };
+        /** @description Member role update payload (`role` required from `owner|admin|member|viewer|approver`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "role": "admin"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3570,7 +3700,23 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000020",
+                     *       "user_id": "01J00000000000000000000020",
+                     *       "membership_id": "01J00000000000000000000200",
+                     *       "name": "New Member",
+                     *       "display_name": "New Member",
+                     *       "email": "new.member@acme.test",
+                     *       "role": "admin",
+                     *       "roles": [
+                     *         "admin"
+                     *       ],
+                     *       "status": "active",
+                     *       "auth_type": "oidc",
+                     *       "created_at": "2026-01-01T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Account"];
                 };
             };
