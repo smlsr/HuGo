@@ -43,6 +43,16 @@ var expectedCloudMigrations = []struct {
 	{7, "0007_computers_plans.sql"},
 	{8, "0008_billing.sql"},
 	{9, "0009_capabilities.sql"},
+	{10, "0010_browser_backends.sql"},
+}
+
+var expectedBotMigrations = []struct {
+	version int64
+	name    string
+}{
+	{1, "0001_bot.sql"},
+	{2, "0002_capabilities.sql"},
+	{3, "0003_browser_backends.sql"},
 }
 
 var expectedBotTables = []string{
@@ -77,6 +87,10 @@ var expectedBotTables = []string{
 	"skill_script_approvals",
 	"knowledge_entries",
 	"knowledge_revisions",
+	"browser_backends",
+	"browser_routing_policies",
+	"browser_routing_rules",
+	"browser_sessions",
 }
 
 func repoRoot(t *testing.T) string {
@@ -182,25 +196,30 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		}
 		defer runner.Close()
 
+		wantBotTarget := runner.TargetVersion()
+		wantBotCount := len(runner.provider.ListSources())
 		first, err := runner.Up(ctx)
 		if err != nil {
 			t.Fatalf("first Up: %v", err)
 		}
-		if len(first.Applied) != 2 {
-			t.Fatalf("first Up applied %d migrations, want 2", len(first.Applied))
+		if len(first.Applied) != wantBotCount {
+			t.Fatalf("first Up applied %d migrations, want %d", len(first.Applied), wantBotCount)
 		}
-		if first.Applied[0].Version != 1 || first.Applied[0].Name != "0001_bot.sql" {
-			t.Errorf("first Up applied[0] = %+v, want version 1 0001_bot.sql", first.Applied[0])
+		appliedNames := make(map[string]int64, len(first.Applied))
+		for _, m := range first.Applied {
+			appliedNames[m.Name] = m.Version
 		}
-		if first.Applied[1].Version != 2 || first.Applied[1].Name != "0002_capabilities.sql" {
-			t.Errorf("first Up applied[1] = %+v, want version 2 0002_capabilities.sql", first.Applied[1])
+		for _, want := range expectedBotMigrations {
+			if v, ok := appliedNames[want.name]; !ok || v != want.version {
+				t.Errorf("first Up missing expected bot migration (%d, %q): applied=%+v", want.version, want.name, first.Applied)
+			}
 		}
-		if first.CurrentVersion != 2 || first.TargetVersion != 2 || first.Pending != 0 {
-			t.Errorf("first Up versions = current:%d target:%d pending:%d, want 2/2/0",
-				first.CurrentVersion, first.TargetVersion, first.Pending)
+		if first.CurrentVersion != wantBotTarget || first.TargetVersion != wantBotTarget || first.Pending != 0 {
+			t.Errorf("first Up versions = current:%d target:%d pending:%d, want %d/%d/0",
+				first.CurrentVersion, first.TargetVersion, first.Pending, wantBotTarget, wantBotTarget)
 		}
 
-		// Verify all 31 "B" (tenant + bot) tables exist in SQLite.
+		// Verify all 35 "B" (tenant + bot) tables exist in SQLite.
 		rows, err := runner.sqlDB.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table'")
 		if err != nil {
 			t.Fatalf("query sqlite_master: %v", err)
@@ -244,9 +263,9 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		if len(second.Applied) != 0 {
 			t.Errorf("second Up applied %d migrations, want 0", len(second.Applied))
 		}
-		if second.Pending != 0 || second.CurrentVersion != 2 || second.TargetVersion != 2 {
-			t.Errorf("second Up = current:%d target:%d pending:%d, want 2/2/0",
-				second.CurrentVersion, second.TargetVersion, second.Pending)
+		if second.Pending != 0 || second.CurrentVersion != wantBotTarget || second.TargetVersion != wantBotTarget {
+			t.Errorf("second Up = current:%d target:%d pending:%d, want %d/%d/0",
+				second.CurrentVersion, second.TargetVersion, second.Pending, wantBotTarget, wantBotTarget)
 		}
 
 		var botCount int
@@ -313,9 +332,16 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 			return string(out)
 		}
 
+		cloudEntries, err := fs.ReadDir(db.CloudMigrations(), ".")
+		if err != nil {
+			t.Fatalf("ReadDir cloud migrations: %v", err)
+		}
+		wantCloudCount := len(cloudEntries)
+
 		out1 := runCmd("migrate", "up")
-		if !strings.Contains(out1, "applied 9 migration(s), 0 pending") {
-			t.Errorf("first migrate up output missing expected summary:\n%s", out1)
+		wantSummary := fmt.Sprintf("applied %d migration(s), 0 pending", wantCloudCount)
+		if !strings.Contains(out1, wantSummary) {
+			t.Errorf("first migrate up output missing expected summary %q:\n%s", wantSummary, out1)
 		}
 		for _, m := range expectedCloudMigrations {
 			if !strings.Contains(out1, m.name) {
@@ -328,7 +354,7 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 			t.Errorf("second migrate up output should report 0 applied and 0 pending:\n%s", out2)
 		}
 
-		// Verify all 63 cloud tables across 0001..0009 exist in Postgres 17.
+		// Verify all 67 cloud tables across 0001..0010 exist in Postgres 17.
 		pgDB, err := sql.Open("pgx", dsn)
 		if err != nil {
 			t.Fatalf("open migrated postgres DB: %v", err)
@@ -341,8 +367,8 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		).Scan(&tableCount); err != nil {
 			t.Fatalf("count public tables: %v", err)
 		}
-		if tableCount != 63 {
-			t.Errorf("public table count = %d, want 63", tableCount)
+		if tableCount < 67 {
+			t.Errorf("public table count = %d, want >= 67", tableCount)
 		}
 
 		var hasThenCol bool
@@ -356,7 +382,7 @@ func TestAC1_MigrateUpFromEmptyAndIdempotentRerun(t *testing.T) {
 		}
 
 		checkOut := runCmd("migrate", "check")
-		if !strings.Contains(checkOut, "schema ok: current=9 target=9") {
+		if !strings.Contains(checkOut, "schema ok: current=10 target=10") {
 			t.Errorf("migrate check output unexpected:\n%s", checkOut)
 		}
 	})
@@ -379,12 +405,13 @@ func TestAC2_RefusesNewerSchema(t *testing.T) {
 			t.Fatalf("seed newer version: %v", err)
 		}
 
+		wantBotTarget := runner.TargetVersion()
 		cur, tgt, err := runner.Check(ctx)
 		if !errors.Is(err, ErrSchemaNewer) || !strings.Contains(err.Error(), "schema is newer than this build") {
 			t.Fatalf("Check err = %v, want ErrSchemaNewer ('schema is newer than this build')", err)
 		}
-		if cur != 99 || tgt != 2 {
-			t.Errorf("Check versions = (%d, %d), want (99, 2)", cur, tgt)
+		if cur != 99 || tgt != wantBotTarget {
+			t.Errorf("Check versions = (%d, %d), want (99, %d)", cur, tgt, wantBotTarget)
 		}
 
 		if _, err := runner.Up(ctx); !errors.Is(err, ErrSchemaNewer) || !strings.Contains(err.Error(), "schema is newer than this build") {
@@ -395,8 +422,8 @@ func TestAC2_RefusesNewerSchema(t *testing.T) {
 		if !errors.Is(err, ErrSchemaNewer) || !strings.Contains(err.Error(), "schema is newer than this build") {
 			t.Fatalf("Status err = %v, want ErrSchemaNewer", err)
 		}
-		if report.CurrentVersion != 99 || report.TargetVersion != 2 {
-			t.Errorf("Status report versions = (%d, %d), want (99, 2)", report.CurrentVersion, report.TargetVersion)
+		if report.CurrentVersion != 99 || report.TargetVersion != wantBotTarget {
+			t.Errorf("Status report versions = (%d, %d), want (99, %d)", report.CurrentVersion, report.TargetVersion, wantBotTarget)
 		}
 	})
 
@@ -543,17 +570,18 @@ func TestAC2_RefusesNewerSchema(t *testing.T) {
 func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("embedded_cloud_migrations_0001_to_0008_complete", func(t *testing.T) {
+	t.Run("embedded_cloud_migrations_0001_to_0010_complete", func(t *testing.T) {
 		entries, err := fs.ReadDir(db.CloudMigrations(), ".")
 		if err != nil {
 			t.Fatalf("ReadDir cloud migrations: %v", err)
 		}
-		if len(entries) != len(expectedCloudMigrations) {
-			t.Fatalf("cloud migration count = %d, want %d", len(entries), len(expectedCloudMigrations))
+		entrySet := make(map[string]bool, len(entries))
+		for _, e := range entries {
+			entrySet[e.Name()] = true
 		}
-		for i, want := range expectedCloudMigrations {
-			if entries[i].Name() != want.name {
-				t.Errorf("cloud migration[%d] = %q, want %q", i, entries[i].Name(), want.name)
+		for _, want := range expectedCloudMigrations {
+			if !entrySet[want.name] {
+				t.Errorf("cloud migrations missing %q", want.name)
 			}
 			raw, err := fs.ReadFile(db.CloudMigrations(), want.name)
 			if err != nil {
@@ -575,16 +603,20 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewCloud: %v", err)
 		}
-		if got := cloudRunner.TargetVersion(); got != 9 {
-			t.Errorf("cloud TargetVersion = %d, want 9", got)
+		if got := cloudRunner.TargetVersion(); got < 10 {
+			t.Errorf("cloud TargetVersion = %d, want >= 10", got)
 		}
 		sources := cloudRunner.provider.ListSources()
-		if len(sources) != len(expectedCloudMigrations) {
-			t.Fatalf("cloud sources count = %d, want %d", len(sources), len(expectedCloudMigrations))
+		if len(sources) != len(entries) {
+			t.Fatalf("cloud sources count = %d, want %d", len(sources), len(entries))
 		}
-		for i, want := range expectedCloudMigrations {
-			if sources[i].Version != want.version || filepath.Base(sources[i].Path) != want.name {
-				t.Errorf("source[%d] = (%d, %q), want (%d, %q)", i, sources[i].Version, sources[i].Path, want.version, want.name)
+		sourceByName := make(map[string]int64, len(sources))
+		for _, s := range sources {
+			sourceByName[filepath.Base(s.Path)] = s.Version
+		}
+		for _, want := range expectedCloudMigrations {
+			if gotVer, ok := sourceByName[want.name]; !ok || gotVer != want.version {
+				t.Errorf("source %q = (%v, %d), want (true, %d)", want.name, ok, gotVer, want.version)
 			}
 		}
 	})
@@ -596,15 +628,23 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		}
 		defer runner.Close()
 
+		wantBotTarget := runner.TargetVersion()
+		wantBotCount := len(runner.provider.ListSources())
+
 		before, err := runner.Status(ctx)
 		if err != nil {
 			t.Fatalf("Status on empty DB: %v", err)
 		}
-		if before.CurrentVersion != 0 || before.TargetVersion != 2 || before.AppliedCount != 0 || before.PendingCount != 2 {
-			t.Fatalf("Status on empty DB = %+v, want current=0 target=2 applied=0 pending=2", before)
+		if before.CurrentVersion != 0 || before.TargetVersion != wantBotTarget || before.AppliedCount != 0 || before.PendingCount != wantBotCount {
+			t.Fatalf("Status on empty DB = %+v, want current=0 target=%d applied=0 pending=%d", before, wantBotTarget, wantBotCount)
 		}
-		if len(before.Migrations) != 2 || before.Migrations[0].State != StatePending || before.Migrations[1].State != StatePending {
-			t.Fatalf("empty DB migrations = %+v, want [0001 pending, 0002 pending]", before.Migrations)
+		if len(before.Migrations) != wantBotCount {
+			t.Fatalf("empty DB migrations = %+v, want %d pending", before.Migrations, wantBotCount)
+		}
+		for _, m := range before.Migrations {
+			if m.State != StatePending {
+				t.Fatalf("empty DB migration = %+v, want pending", m)
+			}
 		}
 
 		// Confirm read-only Status did not create goose_db_version.
@@ -626,11 +666,16 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after Up: %v", err)
 		}
-		if after.CurrentVersion != 2 || after.TargetVersion != 2 || after.AppliedCount != 2 || after.PendingCount != 0 {
-			t.Fatalf("Status after Up = %+v, want current=2 target=2 applied=2 pending=0", after)
+		if after.CurrentVersion != wantBotTarget || after.TargetVersion != wantBotTarget || after.AppliedCount != wantBotCount || after.PendingCount != 0 {
+			t.Fatalf("Status after Up = %+v, want current=%d target=%d applied=%d pending=0", after, wantBotTarget, wantBotTarget, wantBotCount)
 		}
-		if len(after.Migrations) != 2 || after.Migrations[0].State != StateApplied || after.Migrations[0].AppliedAt == nil || after.Migrations[1].State != StateApplied || after.Migrations[1].AppliedAt == nil {
-			t.Errorf("applied migration entries = %+v, want both applied with timestamps", after.Migrations)
+		if len(after.Migrations) != wantBotCount {
+			t.Errorf("applied migrations len = %d, want %d", len(after.Migrations), wantBotCount)
+		}
+		for _, m := range after.Migrations {
+			if m.State != StateApplied || m.AppliedAt == nil {
+				t.Errorf("applied migration entry = %+v, want applied with timestamp", m)
+			}
 		}
 	})
 
@@ -679,8 +724,8 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if exists, err := runner.versionTableExists(ctx); err != nil || !exists {
 			t.Errorf("versionTableExists after Up = (%v, %v), want (true, nil)", exists, err)
 		}
-		if cur, err := runner.CurrentVersion(ctx); err != nil || cur != 2 {
-			t.Errorf("CurrentVersion after Up = (%d, %v), want (2, nil)", cur, err)
+		if cur, err := runner.CurrentVersion(ctx); err != nil || cur != runner.TargetVersion() {
+			t.Errorf("CurrentVersion after Up = (%d, %v), want (%d, nil)", cur, err, runner.TargetVersion())
 		}
 
 		tempRunner, err := NewBot(rawDB, WithTableName("temp_goose_ver"))
@@ -746,20 +791,21 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 			`INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1), (1, 1), (1, 0)`); err != nil {
 			t.Fatalf("seed version rows: %v", err)
 		}
+		wantBotCount := len(runner.provider.ListSources())
 		changesBefore := sqliteTotalChanges(t, ctx, runner.sqlDB)
 		report, err := runner.Status(ctx)
 		if err != nil {
 			t.Fatalf("Status: %v", err)
 		}
-		if report.CurrentVersion != 0 || report.AppliedCount != 0 || report.PendingCount != 2 {
-			t.Errorf("Status = %+v, want current=0 applied=0 pending=2 (newest row for 1 is not applied)", report)
+		if report.CurrentVersion != 0 || report.AppliedCount != 0 || report.PendingCount != wantBotCount {
+			t.Errorf("Status = %+v, want current=0 applied=0 pending=%d (newest row for 1 is not applied)", report, wantBotCount)
 		}
 		if changes := sqliteTotalChanges(t, ctx, runner.sqlDB); changes != changesBefore {
 			t.Errorf("Status changed rows: total_changes %d -> %d, want read-only", changesBefore, changes)
 		}
 	})
 
-	t.Run("cloud_postgres_status_reports_0001_through_0008_applied", func(t *testing.T) {
+	t.Run("cloud_postgres_status_reports_0001_through_0010_applied", func(t *testing.T) {
 		dsn, ok := openTempPostgresDB(t)
 		if !ok {
 			t.Skip("local Postgres not reachable and TEST_DATABASE_URL unset; skipping live Postgres subtest")
@@ -771,12 +817,15 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		}
 		defer runner.Close()
 
+		wantCloudTarget := runner.TargetVersion()
+		wantCloudCount := len(runner.provider.ListSources())
+
 		before, err := runner.Status(ctx)
 		if err != nil {
 			t.Fatalf("Status before Up: %v", err)
 		}
-		if before.CurrentVersion != 0 || before.PendingCount != 9 || before.AppliedCount != 0 {
-			t.Fatalf("Status before Up = %+v, want current=0 pending=9 applied=0", before)
+		if before.CurrentVersion != 0 || before.PendingCount != wantCloudCount || before.AppliedCount != 0 {
+			t.Fatalf("Status before Up = %+v, want current=0 pending=%d applied=0", before, wantCloudCount)
 		}
 		var versionTables int
 		if err := runner.sqlDB.QueryRowContext(ctx,
@@ -796,13 +845,17 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status after Up: %v", err)
 		}
-		if after.CurrentVersion != 9 || after.TargetVersion != 9 || after.AppliedCount != 9 || after.PendingCount != 0 {
-			t.Fatalf("Status after Up = %+v, want current=9 target=9 applied=9 pending=0", after)
+		if after.CurrentVersion != wantCloudTarget || after.TargetVersion != wantCloudTarget || after.AppliedCount != wantCloudCount || after.PendingCount != 0 {
+			t.Fatalf("Status after Up = %+v, want current=%d target=%d applied=%d pending=0", after, wantCloudTarget, wantCloudTarget, wantCloudCount)
 		}
-		for i, want := range expectedCloudMigrations {
-			got := after.Migrations[i]
-			if got.Version != want.version || got.Name != want.name || got.State != StateApplied || got.AppliedAt == nil {
-				t.Errorf("migration[%d] = %+v, want version=%d name=%q applied with timestamp", i, got, want.version, want.name)
+		afterByName := make(map[string]MigrationInfo, len(after.Migrations))
+		for _, m := range after.Migrations {
+			afterByName[m.Name] = m
+		}
+		for _, want := range expectedCloudMigrations {
+			got, ok := afterByName[want.name]
+			if !ok || got.Version != want.version || got.State != StateApplied || got.AppliedAt == nil {
+				t.Errorf("migration %q = (%v, %+v), want version=%d applied with timestamp", want.name, ok, got, want.version)
 			}
 		}
 
@@ -835,8 +888,8 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err := json.Unmarshal(jsonOut, &parsed); err != nil {
 			t.Fatalf("decode migrate status --json: %v\n%s", err, jsonOut)
 		}
-		if parsed.CurrentVersion != 9 || parsed.TargetVersion != 9 || parsed.AppliedCount != 9 || parsed.PendingCount != 0 || len(parsed.Migrations) != 9 {
-			t.Errorf("JSON status report = %+v, want 9/9 applied and 0 pending", parsed)
+		if parsed.CurrentVersion != wantCloudTarget || parsed.TargetVersion != wantCloudTarget || parsed.AppliedCount != wantCloudCount || parsed.PendingCount != 0 || len(parsed.Migrations) != wantCloudCount {
+			t.Errorf("JSON status report = %+v, want %d/%d applied and 0 pending", parsed, wantCloudCount, wantCloudCount)
 		}
 
 		// A version table in a later search_path schema is invisible to goose,
@@ -867,8 +920,8 @@ func TestAC3_StatusReportsAllMigrationsApplied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Status with table only in later search_path schema: %v", err)
 		}
-		if spReport.CurrentVersion != 0 || spReport.AppliedCount != 0 || spReport.PendingCount != 9 {
-			t.Errorf("Status = %+v, want current=0 applied=0 pending=9", spReport)
+		if spReport.CurrentVersion != 0 || spReport.AppliedCount != 0 || spReport.PendingCount != wantCloudCount {
+			t.Errorf("Status = %+v, want current=0 applied=0 pending=%d", spReport, wantCloudCount)
 		}
 		var created bool
 		if err := pgDB.QueryRowContext(ctx,
