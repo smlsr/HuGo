@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/seed"
@@ -46,4 +47,5 @@ func init() {
 	register(fleet.WireApp)
 	register(mcpskills.WireCloud)
 	register(corestore.WireApp)
+	register(authzload.WireApp)
 }

@@ -40,7 +40,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 
 ## 5. Casbin
 
-- Model: `config/casbin/model.conf` (RBAC with domains, deny overrides, `keyMatch2`). Policy rows `p` only from `config/casbin/policy.csv` (pack baseline `HUGO/spec/casbin/`), loaded into `casbin_rule` by migration and `make seed`.
+- Model: `config/casbin/model.conf` (RBAC with domains, deny overrides, `keyMatch2`). Policy rows `p` only from `config/casbin/policy.csv` (pack baseline `HUGO/spec/casbin/`, embedded via `config/casbin/embed.go`), loaded idempotently into `casbin_rule` by `internal/authz/load` (`LoadDefault`, `LoadSQL`, `LoadGORM`, `LoadCoreStore`, `WireApp` registering `authz.policy_loader` in `cmd/hugo-cloud/wire.go`), validating every role against §2's canonical role list and replacing only `p` rows so `g` assignments remain untouched.
 - Role assignments `g, user:<id>, role:<role>, acct:<id>` are derived from `grants` in the same transaction as the grant (AUTH-GRANT-SYNC); Postgres LISTEN/NOTIFY watcher reloads every replica.
 - Every OpenAPI operation declares `x-authz: {obj, act}` or is public with `security: []` and `x-public-reason`; the `openapi-sync` gate enforces it (AUTH-XAUTHZ-LINT).
 - The UI hides actions using `GET /api/v1/me/permissions`; the server always enforces.
@@ -91,6 +91,11 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `member` | `read` | allow | allow | allow | allow | deny | deny | listMembers |
 | `memory` | `read` | allow | allow | allow | allow | deny | deny | listMemoryFiles, readMemoryFile, getSharedMemory |
 | `memory` | `write` | allow | allow | allow | deny | deny | deny | writeMemoryFile, undoMemoryChange, putSharedMemory |
+| `model_policy` | `admin` | allow | allow | deny | deny | deny | deny | putAccountModelPolicy, deleteAccountModelPolicyOverride |
+| `model_policy` | `read` | allow | allow | allow | allow | deny | deny | getAccountModelPolicy, getEffectiveModelPolicy |
+| `model_profile` | `admin` | allow | allow | deny | deny | deny | deny | createAccountModelProfile, updateLockedModelProfile, deleteLockedModelProfile |
+| `model_profile` | `read` | allow | allow | allow | allow | deny | deny | listModelProfiles, getModelProfile, listSelectableModels, testModelProfile |
+| `model_profile` | `write` | allow | allow | allow | deny | deny | deny | createModelProfile, updateModelProfile, deleteModelProfile |
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
 | `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan |
 | `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
