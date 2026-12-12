@@ -24,8 +24,9 @@
 | `175-browser-backends` | `acme` org Browser MCP backends (`playwright-mcp` stateless enabled, `playwright-persistent-mcp` local profile enabled, `chrome-devtools-mcp` disabled by default with example allowlist, `browserbase-mcp` and `kernel-mcp` enabled pointing at `hugo-fakes` `/fake/browser-mcp/*`); org default `auto` routing policy; `atlas` bot override; three ordered domain rules (public research → `cloud_stateless`, `*.corp.acme.test` → `local_only` + `queue_and_notify` + `locked: true`, `*.strict-partner.test` → `cloud_stealth` preferring `["browserbase-mcp", "kernel-mcp"]`) (`CR-007`, `D-046`) | SEED-BOTS |
 | `210-devices`, `220-computers` | one host and one companion device; companions `Atlas box` and `Research box` (one below the plan limit) | SEED-OPS |
 | `230-approvals`, `240-audit` | two open cards (send, pay), five answered; fifty audit rows with a valid chain | SEED-OPS |
-| `250-billing`, `260-registry` | price list, funded acme balance, zero globex balance, thirty days of usage; publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |
+| `250-billing`, `260-registry` | price list (including `CR-010` `aliases`, `cost_tier`, `supports_reasoning_effort`, and `router_eligible` metadata), funded acme balance, zero globex balance, thirty days of usage; publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |
 | `255-xai-models` | first-class xAI Grok `price_list` rows (`xai/grok-4`, `xai/grok-4-fast-reasoning`, `xai/grok-4-fast-non-reasoning`, `xai/grok-code-fast-1`, `xai/grok-3`, `xai/grok-3-mini`, `xai/grok-2-vision-1212`) with USD-per-MTok micro pricing and enabled flags (CR-008 / D-050) | CAP-ENG-GROK |
+| `185-model-profiles` | `CR-010` natural-language `model_profiles` for `acme` (`Adaptive NEON` account default, `Tiered Haiku / NEON / Opus` account shared, `Atlas Deep Coding` bot `atlas`), `acme` `curated` `account_model_policies` (all 3 modes + custom profile text + local BYOK enabled), `globex` `cloud_auto_only` Auto Lockdown policy (zero user choice, preserving `Q6` keyless cloud chat), and `atlas` `default_selection` (`depends_on: [020-accounts, 030-users, 110-bots]`) | CAP-MDL-SEED |
 
 ### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
 
@@ -38,7 +39,7 @@ Added alongside `CAP-DB-SCHEMA`, `SEED-BOTS`, and `SEED-OPS` so every CR-003 cap
 | `165-knowledge` | active `global_knowledge` (`acme` brand & reporting rules), `agent_knowledge` (`atlas` preferences), `task_knowledge` (`morning-brief` lessons), plus one `proposed` `global_knowledge` entry awaiting admin approval and revision history | SEED-BOTS (amended) |
 | `225-credentials` | one fixture encrypted login credential (`acme-crm-demo`, `kind: login`, `site_patterns: ["https://crm.acme.localtest.me/*"]`, `username_hint: "demo@acme.test"`, granted to `atlas`, envelope-encrypted with local dev `KMS_KEY_DATA` — zero plaintext passwords in YAML or logs) | SEED-OPS (amended) |
 
-Edge cases cited by ACs: zero balance (globex) for 402; plan limit for `companion_limit`; multi-account token for the chooser; revoked plugin version; an open pay card.
+Edge cases cited by ACs: zero balance (globex) for 402; plan limit for `companion_limit`; multi-account token for the chooser; revoked plugin version; an open pay card; `globex` `cloud_auto_only` Auto Lockdown for `403 model_policy_violation` and read-only `CLOUD (Managed)` UI.
 
 Seed-sync: a PR that adds or alters an entity, table, field, enum, role, screen, report or flow updates the manifests and this page in the same PR. Coverage is checked by `scripts/gates/seed_coverage.py` (G-SEED).
 

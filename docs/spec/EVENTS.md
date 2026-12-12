@@ -74,3 +74,11 @@ Added to `api/asyncapi/events.v1.yaml` and regenerated via `make gen` by their o
 - `mfa.challenge.detected`, `mfa.totp.injected`, `mfa.otp.matched`, `mfa.hitl.requested`, `mfa.hitl.submitted`, `mfa.attempt_cap_reached` (`CAP-MFA-BROKER`): publisher `bot` or `cloud`; emitted across the 4-layer MFA/2FA/Passkey broker lifecycle (strictly metadata; zero OTP/TOTP digits or secret values).
 - `storage.cache.evicted`, `storage.cache.cleared`, `storage.policy.updated` (`CAP-STORAGE-CORE`): publisher `bot` or `cloud`; emitted when local cache eviction, safe clear, or storage tier policy updates occur; min data `device_id`, `category`, `freed_bytes`, `remaining_bytes`, `protected_auth_profiles_untouched`.
 - `integration.discovered`, `integration.consent.decided`, `integration.policy.updated`, `integration.route.forced_browser` (`CAP-MCP-DISCOVERY`): publisher `bot` or `cloud`; emitted on multi-protocol discovery, admin consent decision, domain policy change, or explicit `force_browser` routing; min data `domain`, `protocol`, `connector_id`, `routing_mode`, `decision`.
+
+## Planned model selection & profile events (`CR-010`, `D-065`..`D-068`)
+
+The following events are reserved by `CR-010` and will be added to `api/asyncapi/events.v1.yaml` and promoted into the generated event table above when `CAP-MDL-API` executes `make gen` (never carrying prompt content, secrets, or BYOK keys):
+
+- `model.selection.resolved` (publisher: cloud or bot; when: Step 1 `select` or turn start resolves a `cloud:*` or `local:*` model; min data: `selection_id`, `conversation_id`, `bot_id`, `mode_requested`, `profile_id`, `resolved_target`, `provider_scope`, `reasoning_effort`, `decision_source`; subscribers: clients, telemetry).
+- `model.profile.changed` (publisher: cloud; when: a `model_profiles` record is created, updated, or deleted; min data: `profile_id`, `scope`, `bot_id`, `version`, `op`; subscribers: sync, clients).
+- `model.policy.changed` (publisher: cloud; when: an `account_model_policies` row or override is created, updated, or deleted; min data: `policy_id`, `lock_mode`, `bot_id`, `role_name`, `version`; subscribers: sync, paired `hugod` daemons, clients).

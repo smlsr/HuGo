@@ -50,18 +50,28 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S03 Chat
 
-- Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT
-- Job: Talk to a bot with streaming text, tool-activity rows and inline cards.
-- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`
+- Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT, UIF-FL-CHAT (Flutter composer model selector slot)
+- Job: Talk to a bot with streaming text, tool-activity rows, inline model selection (`CLOUD` / `PROFILE` / `MANUAL` `cloud:*` & `local:*`) and inline cards.
+- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`, `listSelectableModels`, `listModelProfiles`, `createModelProfile`, `getEffectiveModelPolicy`, `selectRunModel`, `createConversationRun`, `evictStagedSelection`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `composer-send` | posts the message and shows a streaming reply |
+| `composer-send` | posts the message (via 1-RTT or F22 two-step `selectRunModel` → `selection_id` / local BYOK) and shows a streaming reply with resolved model label |
 | `run-cancel` | stops the run |
 | `activity-row` | expands tool detail |
 | `conv-new` | starts a new conversation |
 | `attach-file` | uploads and attaches |
+| `model-selector-pill` | opens the inline model selection popover (or shows read-only `CLOUD (Managed)` lock tooltip when `lock_mode = cloud_auto_only`) |
+| `model-mode-cloud` | sets active selection to `CLOUD` auto routing |
+| `model-mode-profile` | opens saved profiles and inline custom profile text editor (hidden/disabled when policy disallows `profile`) |
+| `model-mode-manual` | opens searchable `cloud:<model>` and `local:<model>` picker filtered by `account_model_policies` |
+| `model-profile-pick` | selects a saved `model_profiles` entry (`profile_id` sent on the wire) |
+| `model-profile-custom-input` | enters ad-hoc natural-language routing text (`profile_text`, hidden when `allow_custom_profile_text = false`) |
+| `model-profile-save-inline` | saves the current ad-hoc profile text as a reusable profile via `createModelProfile` |
+| `model-manual-pick` | selects a permitted `cloud:<provider>/<model>` or `local:<engine>/<model>` entry |
+| `model-effort-pick` | sets optional `reasoning_effort` within policy `max_reasoning_effort` |
+| `model-manage-profiles` | navigates to `S38` (`/models/profiles`) |
 
 ## S04 Approval and question cards
 
@@ -88,6 +98,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `panel-tab` | switches section |
 | `bot-model-pick` | saves the model role (shows provider badges including `xAI` / Grok; filters `computer` role to vision-capable models such as `grok-4`, `grok-4-fast-*`, `grok-2-vision-1212`) |
+| `bot-selection-default` | saves the bot's default model selection (`CLOUD` / `PROFILE` / `MANUAL`, disabled under Auto Lockdown) |
 | `bot-mode-pick` | saves the approval mode |
 | `bot-placement-pick` | saves placement |
 | `bot-browser-routing` | opens bot browser backend & routing override (`S34`) |
@@ -258,8 +269,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S17 Models and inference
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
-- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, and see the HUGO Inference catalog and balance.
-- Binds to: `listInferenceModels`, `getBalance`, `listApiKeys`, `createApiKey`, `revokeApiKey`
+- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
+- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listApiKeys`, `createApiKey`, `revokeApiKey`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -267,6 +278,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `engine-add-key` | engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible providers) |
 | `apikey-create` | key shown once |
 | `apikey-revoke` | key listed revoked |
+| `models-profiles-tab` | opens `S38` (`/models/profiles`) |
 
 ## S18 Memory
 
@@ -546,6 +558,26 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`owner`/`admin`, `policy.Decide` + audit) |
 | `integration-consent-force-browser-<domain>` | denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP) |
 | `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`) |
+
+## S38 Model Profiles & Governance (`CR-010`, `D-068`, `D-069`)
+
+- Route: `/models/profiles` and `/portal/model-governance` · Clients: FW · Tickets: CAP-MDL-FL, CAP-MDL-WEB
+- Job: Create, edit, delete, and dry-run test natural-language routing profiles (`user`, `bot`, `account` scopes), and (for `owner`/`admin` holding `model_policy:admin`) configure account/bot/role model selection governance including `cloud_auto_only` Auto Lockdown, `profile_locked`, and `curated` allowlists.
+- Binds to: `listModelProfiles`, `createModelProfile`, `getModelProfile`, `updateModelProfile`, `deleteModelProfile`, `testModelProfile`, `listSelectableModels`, `getAccountModelPolicy`, `getEffectiveModelPolicy`, `putAccountModelPolicy`, `deleteAccountModelPolicyOverride`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `profile-new` | opens the natural-language profile editor |
+| `profile-scope-pick` | switches scope (`user`, `bot`, or `account` when `model_profile:admin` is granted) |
+| `profile-save` | saves profile with optimistic version and updates the profile list |
+| `profile-delete` | deletes the profile after confirm (or surfaces `409` if referenced by an active locked policy) |
+| `profile-test-run` | runs `testModelProfile` against a sample prompt and shows resolved `cloud:`/`local:` target, effort, complexity, and short rationale |
+| `policy-lock-mode-pick` | selects `unrestricted`, `curated`, `profile_locked`, or `cloud_auto_only` (Auto Lockdown; hidden without `model_policy:admin`) |
+| `policy-locked-profile-pick` | chooses the mandatory `locked_profile_id` when `lock_mode = profile_locked` |
+| `policy-allow-local-toggle` | toggles `allow_local_byok` |
+| `policy-allow-custom-toggle` | toggles `allow_custom_profile_text` |
+| `policy-save` | saves `account_model_policies` via `putAccountModelPolicy` and updates effective status banner |
 
 ## Additive Clickables on Existing Screens (planned — `CR-009`)
 
