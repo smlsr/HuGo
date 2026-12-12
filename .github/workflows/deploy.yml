@@ -1,0 +1,291 @@
+# On-demand cloud deployment workflow: deploys an already-built HUGO release by
+# build number, short commit hash, 5-part version, or `latest` using immutable
+# @sha256: digests via `make deploy ENV=<env> REL=<rel>`.
+#
+# Strictly workflow_dispatch only — never triggered by push or pull_request.
+# Untrusted inputs are passed exclusively via job/step env: blocks (never
+# interpolated inline inside `run:` shell scripts).
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Target deployment environment"
+        required: true
+        type: choice
+        default: "dev"
+        options:
+          - dev
+          - ci
+          - qa
+          - staging
+          - uat
+          - prod
+      rel:
+        description: "Release selector: build number, short hash, 5-part version, or latest"
+        required: true
+        type: string
+        default: "latest"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ inputs.env }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy release to environment
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env }}
+    env:
+      DEPLOY_ENV: ${{ inputs.env }}
+      DEPLOY_REL: ${{ inputs.rel }}
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      GCP_RELEASES_BUCKET: ${{ vars.GCP_RELEASES_BUCKET }}
+      USE_GKE_GCLOUD_AUTH_PLUGIN: "True"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # resolve.sh checks a short hash against every local commit.
+          fetch-depth: 0
+
+      - name: Validate dispatch inputs and GCP Workload Identity configuration
+        run: |
+          set -euo pipefail
+          case "${DEPLOY_ENV}" in
+            dev|ci|qa|staging|uat|prod) ;;
+            *)
+              echo "error: unsupported deploy environment '${DEPLOY_ENV}'" >&2
+              exit 2
+              ;;
+          esac
+
+          if [ "${DEPLOY_REL}" != "latest" ] \
+            && [[ ! "${DEPLOY_REL}" =~ ^[0-9]+$ ]] \
+            && [[ ! "${DEPLOY_REL}" =~ ^[0-9a-fA-F]{7,40}$ ]] \
+            && [[ ! "${DEPLOY_REL}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid REL '${DEPLOY_REL}' (expected build number, 7-40 char commit hash, 5-part version, or latest)" >&2
+            exit 2
+          fi
+
+          missing=()
+          for v in GCP_PROJECT_ID GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_RELEASES_BUCKET; do
+            if [ -z "${!v:-}" ]; then
+              missing+=("$v")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "error: missing GitHub Actions variables: ${missing[*]}" >&2
+            echo "hint: run install/gcp/bootstrap.sh and configure repo/environment vars (no static keys)" >&2
+            exit 1
+          fi
+
+      - name: Authenticate to GCP via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: "gke-gcloud-auth-plugin,kubectl"
+
+      - name: Resolve release selector before any change to GCP
+        run: |
+          set -euo pipefail
+          installer_sa="$(printf 'hugo-installer@%s.iam.gserviceaccount.com' "${GCP_PROJECT_ID}" | tr '[:upper:]' '[:lower:]')"
+          active_sa="$(printf '%s' "${GCP_SERVICE_ACCOUNT}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          resolve_args=(--rel "${DEPLOY_REL}" --bucket "${GCP_RELEASES_BUCKET}" --print-version)
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            resolved="$(PROJECT="${GCP_PROJECT_ID}" bash scripts/deploy/resolve.sh "${resolve_args[@]}" --no-impersonate)"
+          else
+            resolved="$(PROJECT="${GCP_PROJECT_ID}" IMPERSONATE_SA="${installer_sa}" bash scripts/deploy/resolve.sh "${resolve_args[@]}")"
+          fi
+          if [[ ! "${resolved}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: REL ${DEPLOY_REL} resolved to an invalid version" >&2
+            exit 1
+          fi
+          echo "REL ${DEPLOY_REL} resolves to ${resolved}"
+          # The deploy step installs exactly this version, even if `latest` moves meanwhile.
+          echo "RESOLVED_REL=${resolved}" >> "${GITHUB_ENV}"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Set up kubeconform
+        env:
+          KUBECONFORM_VERSION: "v0.8.0"
+        run: |
+          set -euo pipefail
+          if command -v kubeconform >/dev/null 2>&1; then
+            exit 0
+          fi
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            -o "${tmp_dir}/kubeconform.tar.gz"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/CHECKSUMS" \
+            -o "${tmp_dir}/CHECKSUMS"
+          (
+            cd "${tmp_dir}"
+            grep "kubeconform-linux-amd64.tar.gz" CHECKSUMS | sed 's/kubeconform-linux-amd64.tar.gz/kubeconform.tar.gz/' | sha256sum -c -
+          )
+          tar -xzf "${tmp_dir}/kubeconform.tar.gz" -C "${tmp_dir}" kubeconform
+          sudo install -m 0755 "${tmp_dir}/kubeconform" /usr/local/bin/kubeconform
+          kubeconform -v
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies and Playwright Chromium
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter playwright exec playwright install --with-deps chromium
+
+      - name: Configure GKE kubeconfig
+        run: |
+          set -euo pipefail
+          installer_sa="$(printf 'hugo-installer@%s.iam.gserviceaccount.com' "${GCP_PROJECT_ID}" | tr '[:upper:]' '[:lower:]')"
+          active_sa="$(printf '%s' "${GCP_SERVICE_ACCOUNT}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            gcloud container clusters get-credentials "hugo-${DEPLOY_ENV}-gke" \
+              --project "${GCP_PROJECT_ID}" \
+              --region "${GCP_REGION}"
+          else
+            make --no-print-directory kube \
+              ENV="${DEPLOY_ENV}" \
+              PROJECT="${GCP_PROJECT_ID}" \
+              REGION="${GCP_REGION}"
+          fi
+
+      - name: Initialize Terraform backend
+        run: |
+          set -euo pipefail
+          installer_sa="$(printf 'hugo-installer@%s.iam.gserviceaccount.com' "${GCP_PROJECT_ID}" | tr '[:upper:]' '[:lower:]')"
+          active_sa="$(printf '%s' "${GCP_SERVICE_ACCOUNT}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            TF_VAR_project_id="${GCP_PROJECT_ID}" \
+            TF_VAR_region="${GCP_REGION}" \
+              terraform -chdir="deploy/terraform/envs/${DEPLOY_ENV}" init -input=false -reconfigure \
+                -backend-config="bucket=${GCP_PROJECT_ID}-hugo-tfstate" \
+                -backend-config="prefix=hugo/${DEPLOY_ENV}"
+          else
+            make --no-print-directory tf-init \
+              ENV="${DEPLOY_ENV}" \
+              PROJECT="${GCP_PROJECT_ID}" \
+              REGION="${GCP_REGION}"
+          fi
+
+      - name: Render Vertex AI Bifrost configuration
+        run: |
+          set -euo pipefail
+          installer_sa="$(printf 'hugo-installer@%s.iam.gserviceaccount.com' "${GCP_PROJECT_ID}" | tr '[:upper:]' '[:lower:]')"
+          active_sa="$(printf '%s' "${GCP_SERVICE_ACCOUNT}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          # Regions and quota project come from the env's Terraform output vertex_bifrost_env, read
+          # as the installer SA like every other Terraform call in this job.
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            vertex_env="$(terraform -chdir="deploy/terraform/envs/${DEPLOY_ENV}" output -json vertex_bifrost_env 2>/dev/null || true)"
+          else
+            vertex_env="$(GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="${installer_sa}" \
+              terraform -chdir="deploy/terraform/envs/${DEPLOY_ENV}" output -json vertex_bifrost_env 2>/dev/null || true)"
+          fi
+          vertex_regions=""
+          vertex_quota=""
+          {
+            IFS= read -r vertex_regions || true
+            IFS= read -r vertex_quota || true
+          } < <(printf '%s' "${vertex_env}" | python3 -c '
+          import json, re, sys
+          try:
+              doc = json.load(sys.stdin)
+          except Exception:
+              doc = {}
+          doc = doc if isinstance(doc, dict) else {}
+          regions = str(doc.get("VERTEX_REGIONS") or "").strip()
+          quota = str(doc.get("VERTEX_QUOTA_PROJECT_ID") or "").strip()
+          print(regions if re.fullmatch(r"[a-z0-9-]+(,[a-z0-9-]+)*", regions) else "")
+          print(quota if re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", quota) else "")
+          ' 2>/dev/null || true)
+          export VERTEX_REGIONS="${vertex_regions:-${GCP_REGION}}"
+          export VERTEX_QUOTA_PROJECT_ID="${vertex_quota:-${GCP_PROJECT_ID}}"
+          echo "Vertex regions ${VERTEX_REGIONS}, quota project ${VERTEX_QUOTA_PROJECT_ID}"
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            VERTEX_USE_IMPERSONATION=0 \
+              make --no-print-directory vertex \
+                ENV="${DEPLOY_ENV}" \
+                PROJECT="${GCP_PROJECT_ID}" \
+                REGION="${GCP_REGION}"
+          else
+            make --no-print-directory vertex \
+              ENV="${DEPLOY_ENV}" \
+              PROJECT="${GCP_PROJECT_ID}" \
+              REGION="${GCP_REGION}"
+          fi
+
+      - name: Deploy release by digest, verify tier-parity, and run smoke suite
+        run: |
+          set -euo pipefail
+          installer_sa="$(printf 'hugo-installer@%s.iam.gserviceaccount.com' "${GCP_PROJECT_ID}" | tr '[:upper:]' '[:lower:]')"
+          active_sa="$(printf '%s' "${GCP_SERVICE_ACCOUNT}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "${active_sa}" = "${installer_sa}" ]; then
+            unset CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT GOOGLE_IMPERSONATE_SERVICE_ACCOUNT
+            NO_IMPERSONATE=1 \
+              make --no-print-directory deploy \
+                ENV="${DEPLOY_ENV}" \
+                REL="${RESOLVED_REL}" \
+                PROJECT="${GCP_PROJECT_ID}" \
+                REGION="${GCP_REGION}" \
+                RELEASE_BUCKET="${GCP_RELEASES_BUCKET}" \
+                BIFROST_CONFIG="deploy/bifrost/config.rendered.json"
+          else
+            make --no-print-directory deploy \
+              ENV="${DEPLOY_ENV}" \
+              REL="${RESOLVED_REL}" \
+              PROJECT="${GCP_PROJECT_ID}" \
+              REGION="${GCP_REGION}" \
+              RELEASE_BUCKET="${GCP_RELEASES_BUCKET}" \
+              BIFROST_CONFIG="deploy/bifrost/config.rendered.json"
+          fi
+
+      - name: Upload smoke verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-verify-${{ inputs.env }}-${{ github.run_id }}
+          path: verification/
+          if-no-files-found: ignore
+          retention-days: 14
