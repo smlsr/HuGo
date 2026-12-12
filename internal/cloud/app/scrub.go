@@ -469,7 +469,7 @@ func scrubPEMBlocks(s string) string {
 			pos = begin + end[1]
 			continue
 		}
-		if d, ok := enclosingString(s, 0, begin); ok {
+		if d, ok := enclosingString(s, 0, begin, textSpan{}); ok {
 			stop := enclosingClose(s, begin, d, len(s))
 			if stop == len(s) {
 				if i := strings.IndexByte(s[begin:], '}'); i >= 0 {
@@ -502,7 +502,7 @@ func pemOpensBlock(line string) bool {
 	if ends := pemEndRe.FindAllStringIndex(line, -1); ends != nil && ends[len(ends)-1][0] > last[0] {
 		return false
 	}
-	d, ok := enclosingString(line, 0, last[0])
+	d, ok := enclosingString(line, 0, last[0], textSpan{})
 	if !ok {
 		return true
 	}
@@ -546,7 +546,7 @@ func scrubURLs(s string) string {
 		}
 		limit, depth := len(s), 0
 		lineStart := strings.LastIndexByte(s[:start], '\n') + 1
-		if d, ok := enclosingString(s, lineStart, start); ok {
+		if d, ok := enclosingString(s, lineStart, start, textSpan{}); ok {
 			limit, depth = enclosingClose(s, schemeEnd, d, len(s)), d
 		}
 		end, ambiguous := urlTokenEnd(s, limit, start, schemeEnd, depth)
@@ -606,12 +606,14 @@ func urlTokenEnd(s string, limit, start, schemeEnd, depth int) (end int, ambiguo
 // the container's last '@' ends the URL, and ',', ';', '&', ')', ']' (unless
 // it closes a bracket opened in the URL) and '}' are part of it. Before that
 // '@', a stop or separator followed by a field whose value holds the '@'
-// (neighbourField) ends the URL, and cut reports it. Any other stop there
-// runs the URL on past the '@': as plain userinfo when the text before the
-// stop is unfinished "user:pass" userinfo and the text up to the '@' holds
-// no '=' or ':' of a neighbouring field; else ambiguousAt records the stop,
-// since either stopping or keeping the host after the '@' could show a
-// secret.
+// (neighbourField) ends the URL, and cut reports it. A field may start at
+// an escape's own backslashes, so the field is read from there. Any other
+// stop there runs the URL on toward the '@', and every later stop before it
+// is checked the same way: as plain userinfo when the text before the stop
+// is unfinished "user:pass" userinfo and the text up to the '@' holds no
+// '=' or ':' of a neighbouring field; else ambiguousAt records the first
+// such stop, since either stopping or keeping the host after the '@' could
+// show a secret.
 func scanURLToken(s string, limit, start, schemeEnd, depth int) (end, ambiguousAt int, cut bool) {
 	bound := limit
 	if ws := strings.IndexAny(s[schemeEnd:limit], scrubSpace); ws >= 0 {
@@ -638,17 +640,17 @@ func scanURLToken(s string, limit, start, schemeEnd, depth int) (end, ambiguousA
 			i++
 			continue
 		}
-		if valueEnd, ok := neighbourField(s, start, schemeEnd+i+max(n, 1), bound); ok && valueEnd > schemeEnd+lastAt {
+		from := schemeEnd + i
+		if w[i] != '\\' {
+			from += max(n, 1)
+		}
+		if valueEnd, ok := neighbourField(s, replacedSpan(s, start, schemeEnd, schemeEnd+i), from, bound); ok && valueEnd > schemeEnd+lastAt {
 			return schemeEnd + i, ambiguousAt, true
 		}
-		if n == 0 {
-			i++
-			continue
-		}
-		if !unfinishedUserinfo(w[:i], w[i:lastAt]) {
+		if n > 0 && ambiguousAt < 0 && !unfinishedUserinfo(w[:i], w[i:lastAt]) {
 			ambiguousAt = schemeEnd + i
 		}
-		i = lastAt + 1
+		i += max(n, 1)
 	}
 	return bound, ambiguousAt, false
 }
@@ -688,12 +690,13 @@ func urlStopLen(w string, i, depth int, quoted bool) int {
 // neighbourField reports whether s[from:], past separators and backslash
 // runs within the URL's container (which ends at bound, before any
 // whitespace), opens a secret field whose value the assignment scrubber
-// redacts, and returns where that value ends. A run before 'n', 'r' or 't'
+// redacts, and returns where that value ends. opaque is the URL text that
+// scrubURLs replaces if the URL ends at from (replacedSpan). A run before 'n', 'r' or 't'
 // is an escape or literal backslashes depending on its escape depth
 // (urlStopLen), but scrubAssignments finds keys anywhere, so both readings
 // are tried: the key at the letter ("\\token=", "\\napi_key=") and past it
 // ("\npassword=" at depth 0, `\\n"password":`). Any other run is skipped.
-func neighbourField(s string, urlStart, from, bound int) (valueEnd int, ok bool) {
+func neighbourField(s string, opaque textSpan, from, bound int) (valueEnd int, ok bool) {
 	at := from
 	for at < bound {
 		if strings.IndexByte(",;&)]}>`", s[at]) >= 0 {
@@ -705,21 +708,21 @@ func neighbourField(s string, urlStart, from, bound int) (valueEnd int, ok bool)
 		}
 		j := skipBackslashes(s, at, bound)
 		if j < bound && strings.IndexByte("nrt", s[j]) >= 0 {
-			if valueEnd, ok := fieldValueAt(s, urlStart, j, bound); ok {
+			if valueEnd, ok := fieldValueAt(s, opaque, j, bound); ok {
 				return valueEnd, true
 			}
 			j++
 		}
 		at = j
 	}
-	return fieldValueAt(s, urlStart, at, bound)
+	return fieldValueAt(s, opaque, at, bound)
 }
 
 // fieldValueAt reports whether a secret field the assignment scrubber
 // redacts starts at s[at:bound], flag dashes included (a "--key=value" flag
-// is that assignment), and returns where its value ends. The URL text from
-// urlStart is opaque to the value (assignmentValue).
-func fieldValueAt(s string, urlStart, at, bound int) (valueEnd int, ok bool) {
+// is that assignment), and returns where its value ends. The URL text in
+// opaque pairs no quotes with the value's (assignmentValue).
+func fieldValueAt(s string, opaque textSpan, at, bound int) (valueEnd int, ok bool) {
 	if strings.HasPrefix(s[at:bound], "--") {
 		at += 2
 	}
@@ -731,38 +734,62 @@ func fieldValueAt(s string, urlStart, at, bound int) (valueEnd int, ok bool) {
 		return 0, false
 	}
 	shiftIndexes(loc, at)
-	_, valueEnd, _, _, ok = assignmentValue(s, loc, urlStart)
+	_, valueEnd, _, _, ok = assignmentValue(s, loc, opaque)
 	return valueEnd, ok
 }
 
 // swallowedField returns where the URL token s[from:end] must end instead:
 // before the first secret field that starts in it and whose value lies
 // outside it, with the backslashes and separators before that field left to
-// it. That is a secret flag, whose value always follows whitespace, or a
-// secret key (assignmentValue) whose value starts at or past end, or is
-// quoted or JSON and runs past end; the key's quote, whitespace and ':' or
-// '=' may lie past end too. Every key in the token is checked, including one
-// inside another key's value, since the assignment scrubber never sees the
-// token's text, and the URL text from urlStart is opaque to each value.
+// it. That is a secret flag whose dashes start a word (not "my--token")
+// and whose value scrubFlags redacts (flagValue), which always follows
+// whitespace, or a secret key (assignmentValue) whose value starts at or
+// past end, or is quoted or JSON and runs past end. The key's whitespace
+// and ':' or '=' may lie past end too, and so may its closing quote when
+// the key opened with the same quote: an unquoted key never pairs with the
+// quote that closes the URL's container. Every key in the token is checked,
+// including one inside another key's value, since the assignment scrubber
+// never sees the token's text, and the URL text that scrubURLs replaces
+// when cut before the key (replacedSpan) pairs no quotes with its value.
 func swallowedField(s string, urlStart, from, end int) (int, bool) {
 	window := fieldWindowEnd(s, end)
 	for i := from; i < end; {
 		key := scrubAssignKeyRe.FindStringIndex(s[i:window])
 		if flag := scrubFlagNameRe.FindStringIndex(s[i:window]); flag != nil && i+flag[0] < end && (key == nil || flag[0] <= key[0]) {
-			return fieldCut(s, from, i+flag[0]), true
+			f := i + flag[0]
+			if f == from || !isWordByte(s[f-1]) {
+				if _, _, ok := flagValue(s, f, i+flag[1]); ok {
+					return fieldCut(s, from, f), true
+				}
+			}
+			i += flag[1]
+			continue
 		}
 		if key == nil || i+key[0] >= end {
 			return 0, false
 		}
 		loc := scrubAssignKeyAtRe.FindStringSubmatchIndex(s[i+key[0]:])
 		shiftIndexes(loc, i+key[0])
-		v, valueEnd, _, _, ok := assignmentValue(s, loc, urlStart)
+		if loc[6] < loc[7] && loc[6] >= end && (loc[2] == loc[3] || s[loc[3]-1] != s[loc[7]-1]) {
+			i = loc[5]
+			continue
+		}
+		cut := fieldCut(s, from, loc[0])
+		v, valueEnd, _, _, ok := assignmentValue(s, loc, replacedSpan(s, urlStart, from, cut))
 		if ok && (v >= end || valueEnd > end && delimitedValue(s, v)) {
-			return fieldCut(s, from, loc[0]), true
+			return cut, true
 		}
 		i = loc[1]
 	}
 	return 0, false
+}
+
+// replacedSpan returns the text that scrubURLs replaces when the URL that
+// starts at urlStart, with its scheme ending at schemeEnd, ends at cut: all
+// of it but the suffix that peelURLSuffix leaves in place.
+func replacedSpan(s string, urlStart, schemeEnd, cut int) textSpan {
+	inner, _ := peelURLSuffix(s[schemeEnd:cut])
+	return textSpan{urlStart, schemeEnd + len(inner)}
 }
 
 // fieldWindowEnd returns the end of the text past a URL token's end that a

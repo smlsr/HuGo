@@ -243,12 +243,12 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"user:0", "abc"}, []string{`https://[REDACTED] token=REDACTED`}},
 		{"v14_16_highest_port_is_a_host", `https://db.internal:65535 token=abc`,
 			[]string{"abc"}, []string{`https://db.internal:65535 token=REDACTED`}},
-		{"v14_17_unclosed_bracket_never_crosses_string_closer", `msg="token=[unclosed" a="b" password="s]ecretTail" end`,
-			[]string{"unclosed", "ecretTail"}, []string{`msg="token=[REDACTED]" a="b" password="REDACTED" end`}},
-		{"v14_17_unclosed_brace_never_crosses_string_closer", `msg="token={unclosed" a="b" password="s}ecretTail" end`,
-			[]string{"unclosed", "ecretTail"}, []string{`msg="token=[REDACTED]" a="b" password="REDACTED" end`}},
-		{"v14_17_unclosed_bracket_never_crosses_escaped_closer", `msg=\"token=[unclosed\" a=\"b\" password=\"s]ecretTail\" end`,
-			[]string{"unclosed", "ecretTail"}, []string{`msg=\"token=[REDACTED]\" a=\"b\" password=\"REDACTED\" end`}},
+		{"v14_17_bracket_balancing_in_later_string_redacts_both_readings", `msg="token=[unclosed" a="b" password="s]ecretTail" end`,
+			[]string{"unclosed", "ecretTail"}, []string{`msg="token=[REDACTED]" end`}},
+		{"v14_17_brace_balancing_in_later_string_redacts_both_readings", `msg="token={unclosed" a="b" password="s}ecretTail" end`,
+			[]string{"unclosed", "ecretTail"}, []string{`msg="token=[REDACTED]" end`}},
+		{"v14_17_bracket_balancing_past_escaped_closer_redacts_both_readings", `msg=\"token=[unclosed\" a=\"b\" password=\"s]ecretTail\" end`,
+			[]string{"unclosed", "ecretTail"}, []string{`msg=\"token=[REDACTED]\" end`}},
 		{"v14_17_value_after_unmatched_quote_starting_with_space", `err: "detail api_key=" Sec Tok" end`,
 			[]string{"Sec", "Tok"}, []string{`err: "detail api_key="REDACTED" end`}},
 		{"v14_17_value_after_unmatched_quote_starting_with_comma", `err: "detail api_key=",SecTok" end`,
@@ -293,12 +293,57 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"Sec@", "corp.io"}, []string{`\"postgres://[REDACTED];\\\\npassword:REDACTED\" end`}},
 		{"v14_17_quoted_key_past_literal_escape_letter", `<postgres://u:p,\\n"password":"Sec@corp.io"> end`,
 			[]string{"Sec@", "corp.io"}, []string{`<postgres://[REDACTED],\\n"password":"REDACTED"> end`}},
-		{"v14_17_ambiguous_closer_stops_before_next_flag", `x="token=" --api-key SecretVal end`,
-			[]string{"SecretVal"}, []string{`x="token="REDACTED--api-key REDACTED end`}},
+		{"v14_17_closer_without_own_closer_leaves_value_empty", `x="token=" --api-key SecretVal end`,
+			[]string{"SecretVal"}, []string{`x="token=" --api-key REDACTED end`}},
 		{"v14_17_unmatched_url_quote_never_poisons_field", `'https://u:pa"ss@h.io/cb?token=" Sec Tail"' end`,
 			[]string{"Sec", "Tail"}, []string{`'https://u:REDACTED@h.io/cb?token="REDACTED"' end`}},
 		{"v14_17_unmatched_url_quote_never_poisons_comma_value", `'https://u:pa"ss@h.io/cb?token=",Sec Tail"' end`,
 			[]string{"Sec", "Tail"}, []string{`'https://u:REDACTED@h.io/cb?token="REDACTED"' end`}},
+		{"v14_18_empty_value_at_line_end_in_open_string", `"api_key=`, nil, []string{`"api_key=`}},
+		{"v14_18_empty_value_at_input_end_after_quote", `x="token=`, nil, []string{`x="token=`}},
+		{"v14_18_flag_value_at_input_end_in_open_string", `"--api-key `, nil, []string{`"--api-key `}},
+		{"v14_18_empty_value_at_line_end_before_newline", "x=\"token=\nnext", nil, []string{"x=\"token=\nnext"}},
+		{"v14_18_gsm_at_input_end_in_open_string", `msg="gsm:`, nil, []string{`msg="gsm:REDACTED`}},
+		{"v14_18_inner_error_label_stays_in_value", `x="api_key="Sec1 my-token: Sec2" end`,
+			[]string{"Sec1", "Sec2"}, []string{`x="api_key="REDACTED" end`}},
+		{"v14_18_inner_flag_placeholder_stays_in_value", `x="api_key="Sec1 --token value Sec2" end`,
+			[]string{"Sec1", "Sec2"}, []string{`x="api_key="REDACTED" end`}},
+		{"v14_18_inner_field_ending_before_closer_stays_in_value", `x="api_key="Sec1 token=Sec2 Sec3" end`,
+			[]string{"Sec1", "Sec2", "Sec3"}, []string{`x="api_key="REDACTED" end`}},
+		{"v14_18_escaped_closer_value_starts_after_whole_quote", `x=\"api_key=\"token=Sec Tail\" end`,
+			[]string{"Sec", "Tail"}, []string{`x=\"api_key=\"REDACTED\" end`}},
+		{"v14_18_inner_key_search_starts_after_whole_quote", `x=\"token=\"token=\"Sec\" end`,
+			[]string{"Sec"}, []string{`x=\"token=\"REDACTEDtoken=\"REDACTED\" end`}},
+		{"v14_18_gsm_never_takes_enclosing_closer", `msg="gsm:" next="a b" token="Sec Tail" end`,
+			[]string{"Sec", "Tail"}, []string{`msg="gsm:REDACTED" next="a b" token="REDACTED" end`}},
+		{"v14_18_gsm_never_takes_enclosing_closer_before_field", `msg="gsm:" token="Sec Tail" end`,
+			[]string{"Sec", "Tail"}, []string{`msg="gsm:REDACTED" token="REDACTED" end`}},
+		{"v14_18_unescaped_json_with_text_before_closer", `msg="token={"k":"JsonA JsonB"} end" next="keep_me"`,
+			[]string{"JsonA", "JsonB"}, []string{`msg="token=[REDACTED]" next="keep_me"`}},
+		{"v14_18_unescaped_array_with_text_before_closer", `msg="token=[ "JsonA JsonB" ] tail" next="keep_me"`,
+			[]string{"JsonA", "JsonB"}, []string{`msg="token=[REDACTED]" next="keep_me"`}},
+		{"v14_18_peeled_url_quote_pairs_with_field", `'https://h.io/a",token="Sec Tail@c.io"' end`,
+			[]string{"Sec", "Tail"}, []string{`'https://h.io/a",token="REDACTED"' end`}},
+		{"v14_18_quote_left_by_url_cut_pairs_with_field", `dial https://u",token="SecTail@h.io end`,
+			[]string{"SecTail"}, []string{`dial https://[REDACTED] end`}},
+		{"v14_18_quote_replaced_with_url_pairs_with_nothing", `dial https://u:p"x@h.io,token="Sec@h.io end`,
+			[]string{"Sec"}, []string{`dial https://[REDACTED],token="REDACTED`}},
+		{"v14_18_url_closer_never_quotes_key", `"https://x.io?x=token"=1`,
+			nil, []string{`"https://x.io?REDACTED"=1`}},
+		{"v14_18_url_closer_never_quotes_label_key", `"https://x.io/secret": ok`,
+			nil, []string{`"https://x.io/secret": ok`}},
+		{"v14_18_flag_dashes_inside_word_stay_in_url", `https://x.io?q=my--token next`,
+			nil, []string{`https://x.io?REDACTED next`}},
+		{"v14_18_flag_placeholder_stays_in_url", `https://h.io/x,--api-key value end`,
+			nil, []string{`https://h.io/REDACTED value end`}},
+		{"v14_18_later_stop_before_at_checks_field", `postgres://u:p\nq\n,password:Sec@corp.io end`,
+			[]string{"Sec", "corp.io"}, []string{`postgres://[REDACTED]\n,password:REDACTED end`}},
+		{"v14_18_later_separator_before_at_checks_field", `postgres://u@a\nb;token:Sec@corp.io end`,
+			[]string{"Sec", "corp.io"}, []string{`postgres://[REDACTED];token:REDACTED end`}},
+		{"v14_18_first_ambiguous_stop_marks_cut_url", `dial https://u:pw"@PwTail.iotoken="x@h.io end`,
+			[]string{"PwTail"}, []string{`dial https://[REDACTED].iotoken="REDACTED`}},
+		{"v14_18_key_at_escape_letter_of_stop", `\"https://u:p\\token=sec@host/x\" end`,
+			[]string{"sec", "host"}, []string{`\"https://[REDACTED]\\token=REDACTED\" end`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -505,9 +550,10 @@ func TestURLFieldCutCartesianProduct(t *testing.T) {
 // string that encloses its key: an unclosed {...} or [...] value whose
 // string closes before a later quoted secret holding a closing bracket, and
 // a quote at the value's start that the pairing of the line cannot tell
-// from that string's closer, followed by any delimiter and by a later secret
-// field. Neither may show any part of a secret value, at escape depths 0
-// to 2.
+// from that string's closer, followed by any delimiter, by a later secret
+// field, or by text inside the value that looks like a field the scrubbers
+// leave alone or that ends early. Neither may show any part of a secret
+// value, at escape depths 0 to 2, and no prefix of any line may panic.
 func TestValueBoundQuotePairing(t *testing.T) {
 	quotes := []string{`"`, `\"`, `\\\"`}
 	keys := []string{"token", "api_key", "secret"}
@@ -522,6 +568,9 @@ func TestValueBoundQuotePairing(t *testing.T) {
 					"x="+q+key+"="+q+lead+"password="+q+"SEC_VAL"+q+" end",
 					"x="+q+key+"="+q+lead+" token = SEC_VAL end")
 			}
+			for _, inner := range []string{" my-token: SEC_TAIL", " --token value SEC_TAIL", " token=SEC_VAL SEC_TAIL", " --api-key SEC_VAL SEC_TAIL"} {
+				inputs = append(inputs, "x="+q+key+"="+q+"SEC_VAL"+inner+q+" end")
+			}
 		}
 	}
 	for _, in := range inputs {
@@ -530,6 +579,9 @@ func TestValueBoundQuotePairing(t *testing.T) {
 			if strings.Contains(got, leak) {
 				t.Errorf("leaked %q\n in: %q\nout: %q", leak, in, got)
 			}
+		}
+		for i := range in {
+			ScrubText(in[:i])
 		}
 	}
 }
