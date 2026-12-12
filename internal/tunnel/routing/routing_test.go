@@ -22,6 +22,11 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -31,6 +36,7 @@ import (
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	"github.com/hugo-ai/hugo/internal/tunnel/routing"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/conformance"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
 )
@@ -707,6 +713,16 @@ func (f *fakeEvalBackend) Eval(_ context.Context, script string, keys []string, 
 		delete(f.items, key)
 	}
 	switch {
+	case strings.Contains(script, "'NX'"):
+		if _, exists := f.items[key]; exists {
+			return int64(0), nil
+		}
+		ms, _ := strconv.ParseInt(args[1], 10, 64)
+		f.items[key] = struct {
+			val       string
+			expiresAt time.Time
+		}{val: args[0], expiresAt: now.Add(time.Duration(ms) * time.Millisecond)}
+		return int64(1), nil
 	case strings.Contains(script, "redis.call('SET'"):
 		ms, _ := strconv.ParseInt(args[1], 10, 64)
 		f.items[key] = struct {
@@ -925,4 +941,935 @@ func TestAC3_AuthTenantIsolationCASLoopGuardAndRedisStore(t *testing.T) {
 			t.Fatalf("missing %s registration", routing.RepoNameHopper)
 		}
 	})
+}
+
+// --- Round 1 Bugbot Regression Tests (Findings 1-9) ---
+
+// Finding 1: Wired Hopper has LocalForwarder fallback, SetLocalForwarder, and mounted hop route on RoleHub.
+func TestBugbot_1_WiredHopperLocalForwarderAndMountedHopRoute(t *testing.T) {
+	secStore := fakes.NewMemorySecrets(map[string]string{
+		"env:HOSTNAME":                 "hub-wired-1",
+		"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+		"env:HUGO_TUNNEL_HOP_SECRET":   "wired-hop-secret-32-bytes-long!!",
+	})
+	a, err := app.New(
+		context.Background(),
+		app.Config{
+			Role:     app.RoleHub,
+			RedisURL: "redis://127.0.0.1:6379/0",
+		},
+		app.WithSecrets(secStore),
+		app.WithTelemetryOptions(
+			telemetry.WithEndpoint("http://127.0.0.1:1"),
+			telemetry.WithDisableRetry(),
+			telemetry.WithExportTimeout(50*time.Millisecond),
+			telemetry.WithLogWriter(io.Discard),
+			telemetry.WithWarningWriter(io.Discard),
+			telemetry.WithSetGlobal(false),
+		),
+		app.WithRegistrations(tunnelhub.WireApp, routing.WireApp),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	if a.HubHopHandler == nil {
+		t.Fatalf("expected WireApp on RoleHub to attach a.HubHopHandler")
+	}
+
+	// Verify /internal/tunnel/hop is mounted on RoleHub's Chi router (unauthenticated -> 401, not 404).
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, routing.InternalHopPath, nil)
+	a.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET %s on RoleHub router status = %d, want 401 (route must be mounted)", routing.InternalHopPath, rec.Code)
+	}
+
+	// Verify wired Hopper + SetLocalForwarder dispatch through RoleHub's mounted route.
+	rawHopper, ok := a.Repos.Lookup(routing.RepoNameHopper)
+	if !ok {
+		t.Fatalf("missing hopper repo registration")
+	}
+	hopper, ok := rawHopper.(*routing.Hopper)
+	if !ok || hopper == nil {
+		t.Fatalf("unexpected hopper type %T", rawHopper)
+	}
+
+	var calledDevice string
+	customFwd := forwarderFunc(func(w http.ResponseWriter, r *http.Request, deviceID string) error {
+		calledDevice = deviceID
+		w.Header().Set("X-Local-Fwd", "custom")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "via-custom-local:"+r.URL.RequestURI())
+		return nil
+	})
+	hopper.SetLocalForwarder(customFwd)
+
+	// Send an authenticated hop from a peer Hopper directly into RoleHub's Chi router.
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC))
+	routerSrv := httptest.NewServer(a.Router)
+	defer routerSrv.Close()
+
+	peerStore := routing.NewMemoryStore(clk)
+	regTarget, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       peerStore,
+		ReplicaID:   "hub:hub-wired-1",
+		ReplicaAddr: routerSrv.URL,
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(target): %v", err)
+	}
+	if err := regTarget.Register(context.Background(), tunnelhub.SessionInfo{
+		ID:        "ts_wired",
+		DeviceID:  "dev_wired",
+		AccountID: "acc_acme",
+	}); err != nil {
+		t.Fatalf("Register(target): %v", err)
+	}
+
+	regPeer, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       peerStore,
+		ReplicaID:   "api:peer-1",
+		ReplicaAddr: "http://127.0.0.1:9999",
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(peer): %v", err)
+	}
+	// Use real clock on peer so the wired app's RealClock accepts the HMAC timestamp.
+	peerHopper, err := routing.NewHopper(routing.HopConfig{
+		Registry:     regPeer,
+		SharedSecret: []byte("wired-hop-secret-32-bytes-long!!"),
+	})
+	if err != nil {
+		t.Fatalf("NewHopper(peer): %v", err)
+	}
+
+	fwdRec := httptest.NewRecorder()
+	fwdReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/ping?k=1", strings.NewReader("hi"))
+	fwdReq = fwdReq.WithContext(ports.WithAccount(fwdReq.Context(), "acc_acme"))
+	if err := peerHopper.Forward(fwdRec, fwdReq, "dev_wired"); err != nil {
+		t.Fatalf("peerHopper.Forward -> wired RoleHub router failed: %v", err)
+	}
+	if fwdRec.Code != http.StatusOK || calledDevice != "dev_wired" || fwdRec.Body.String() != "via-custom-local:/api/v1/bots/bot_atlas/ping?k=1" {
+		t.Fatalf("unexpected wired hop response: status=%d device=%q body=%q", fwdRec.Code, calledDevice, fwdRec.Body.String())
+	}
+
+	// Clearing custom LocalForwarder restores the hub fallback (which returns ErrBotOffline when dev_wired has no hub session).
+	hopper.SetLocalForwarder(nil)
+	fwdRec2 := httptest.NewRecorder()
+	fwdReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	fwdReq2 = fwdReq2.WithContext(ports.WithAccount(fwdReq2.Context(), "acc_acme"))
+	if err := peerHopper.Forward(fwdRec2, fwdReq2, "dev_wired"); !errors.Is(err, ports.ErrBotOffline) {
+		t.Fatalf("after clearing custom LocalForwarder, err = %v, want ErrBotOffline (from hub fallback)", err)
+	}
+}
+
+type forwarderFunc func(w http.ResponseWriter, r *http.Request, deviceID string) error
+
+func (f forwarderFunc) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	return f(w, r, deviceID)
+}
+
+// Finding 2: gsm: secret references are expanded via a.Secrets / Config.SecretIDs and fail closed.
+func TestBugbot_2_HopSecretGSMExpansionAndFailClosed(t *testing.T) {
+	newTestApp := func(t *testing.T, cfg app.Config, secrets ports.Secrets) *app.App {
+		t.Helper()
+		a, err := app.New(
+			context.Background(),
+			cfg,
+			app.WithSecrets(secrets),
+			app.WithTelemetryOptions(
+				telemetry.WithEndpoint("http://127.0.0.1:1"),
+				telemetry.WithDisableRetry(),
+				telemetry.WithExportTimeout(50*time.Millisecond),
+				telemetry.WithLogWriter(io.Discard),
+				telemetry.WithWarningWriter(io.Discard),
+				telemetry.WithSetGlobal(false),
+			),
+			app.WithRegistrations(routing.WireApp),
+		)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(context.Background()) })
+		return a
+	}
+
+	t.Run("expands_explicit_gsm_env_ref_and_never_uses_literal_gsm", func(t *testing.T) {
+		secStore := fakes.NewMemorySecrets(map[string]string{
+			"env:HOSTNAME":                 "hub-gsm-1",
+			"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+			"env:HUGO_TUNNEL_HOP_SECRET":   "gsm:hugo-hop-secret",
+			"gsm:hugo-hop-secret":          "expanded-real-hmac-key-999",
+		})
+		a := newTestApp(t, app.Config{
+			Role:     app.RoleHub,
+			Env:      "local",
+			RedisURL: "redis://127.0.0.1:6379/0",
+		}, secStore)
+
+		rawHopper, ok := a.Repos.Lookup(routing.RepoNameHopper)
+		if !ok {
+			t.Fatalf("expected Hopper registered after expanding gsm: secret ref")
+		}
+		hopper := rawHopper.(*routing.Hopper)
+		hopper.SetLocalForwarder(forwarderFunc(func(w http.ResponseWriter, _ *http.Request, _ string) error {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "ok-gsm")
+			return nil
+		}))
+
+		srv := httptest.NewServer(a.Router)
+		defer srv.Close()
+
+		store := routing.NewMemoryStore(ports.RealClock{})
+		regTarget, _ := routing.NewRegistry(routing.RegistryConfig{Store: store, ReplicaID: "hub:hub-gsm-1", ReplicaAddr: srv.URL})
+		_ = regTarget.Register(context.Background(), tunnelhub.SessionInfo{ID: "ts1", DeviceID: "dev1", AccountID: "acc_acme"})
+		regPeer, _ := routing.NewRegistry(routing.RegistryConfig{Store: store, ReplicaID: "api:peer", ReplicaAddr: "http://127.0.0.1:9"})
+
+		// Expanded secret succeeds.
+		goodPeer, err := routing.NewHopper(routing.HopConfig{Registry: regPeer, SharedSecret: []byte("expanded-real-hmac-key-999")})
+		if err != nil {
+			t.Fatalf("NewHopper(good): %v", err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/ok", nil)
+		req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+		if err := goodPeer.Forward(rec, req, "dev1"); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("expanded gsm secret hop = status %d err=%v, want 200", rec.Code, err)
+		}
+
+		// Direct NewHopper with unexpanded gsm: literal is rejected.
+		if _, err := routing.NewHopper(routing.HopConfig{Registry: regPeer, SharedSecret: []byte("gsm:hugo-hop-secret")}); !errors.Is(err, ports.ErrInvalidSecretRef) {
+			t.Fatalf("NewHopper(gsm:...) err = %v, want ErrInvalidSecretRef", err)
+		}
+	})
+
+	t.Run("expands_config_secret_ids_in_non_local_env", func(t *testing.T) {
+		secStore := fakes.NewMemorySecrets(map[string]string{
+			"env:HOSTNAME":                 "hub-gsm-2",
+			"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+			"gsm:hugo-dev-hop-secret":      "secret-from-secret-ids-map",
+		})
+		a := newTestApp(t, app.Config{
+			Role:     app.RoleHub,
+			Env:      "dev",
+			RedisURL: "redis://127.0.0.1:6379/0",
+			SecretIDs: map[string]string{
+				"HUGO_TUNNEL_HOP_SECRET": "hugo-dev-hop-secret",
+			},
+		}, secStore)
+
+		if _, ok := a.Repos.Lookup(routing.RepoNameHopper); !ok {
+			t.Fatalf("expected Hopper registered via Config.SecretIDs in non-local env")
+		}
+	})
+
+	t.Run("fails_closed_on_unresolvable_bare_or_nested_gsm_ref", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			secrets map[string]string
+		}{
+			{
+				name: "missing_gsm_entry",
+				secrets: map[string]string{
+					"env:HOSTNAME":                 "hub-fail-1",
+					"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+					"env:HUGO_TUNNEL_HOP_SECRET":   "gsm:does-not-exist",
+				},
+			},
+			{
+				name: "bare_gsm_prefix",
+				secrets: map[string]string{
+					"env:HOSTNAME":                 "hub-fail-2",
+					"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+					"env:HUGO_TUNNEL_HOP_SECRET":   "GSM:   ",
+				},
+			},
+			{
+				name: "nested_gsm_ref",
+				secrets: map[string]string{
+					"env:HOSTNAME":                 "hub-fail-3",
+					"env:HUGO_TUNNEL_REPLICA_ADDR": "http://127.0.0.1:8080",
+					"env:HUGO_TUNNEL_HOP_SECRET":   "gsm:outer",
+					"gsm:outer":                    "gsm:inner",
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a := newTestApp(t, app.Config{
+					Role:     app.RoleHub,
+					Env:      "dev",
+					RedisURL: "redis://127.0.0.1:6379/0",
+				}, fakes.NewMemorySecrets(tc.secrets))
+				if _, ok := a.Repos.Lookup(routing.RepoNameHopper); ok {
+					t.Fatalf("Hopper must NOT be registered when gsm secret ref cannot be expanded (%s)", tc.name)
+				}
+				if a.HubHopHandler != nil {
+					t.Fatalf("HubHopHandler must remain nil on invalid gsm secret (%s)", tc.name)
+				}
+			})
+		}
+	})
+}
+
+// Finding 3: Role-scoped default ReplicaID (no api/hub collision) and IPv6/loopback ReplicaAddr.
+func TestBugbot_3_RoleScopedReplicaIDAndReplicaAddr(t *testing.T) {
+	wireAndGetRegistry := func(t *testing.T, cfg app.Config, env map[string]string) *routing.Registry {
+		t.Helper()
+		a, err := app.New(
+			context.Background(),
+			cfg,
+			app.WithSecrets(fakes.NewMemorySecrets(env)),
+			app.WithTelemetryOptions(
+				telemetry.WithEndpoint("http://127.0.0.1:1"),
+				telemetry.WithDisableRetry(),
+				telemetry.WithExportTimeout(50*time.Millisecond),
+				telemetry.WithLogWriter(io.Discard),
+				telemetry.WithWarningWriter(io.Discard),
+				telemetry.WithSetGlobal(false),
+			),
+			app.WithRegistrations(routing.WireApp),
+		)
+		if err != nil {
+			t.Fatalf("app.New(%s): %v", cfg.Role, err)
+		}
+		t.Cleanup(func() { _ = a.Close(context.Background()) })
+		raw, ok := a.Repos.Lookup(routing.RepoNameRegistry)
+		if !ok {
+			t.Fatalf("missing registry for role %s", cfg.Role)
+		}
+		return raw.(*routing.Registry)
+	}
+
+	t.Run("co_located_api_and_hub_same_hostname_have_distinct_replica_ids", func(t *testing.T) {
+		sharedEnv := map[string]string{
+			"env:HOSTNAME": "devbox-shared",
+		}
+		apiReg := wireAndGetRegistry(t, app.Config{
+			Role:       app.RoleAPI,
+			ListenAddr: ":8080",
+			RedisURL:   "redis://127.0.0.1:6379/0",
+		}, sharedEnv)
+		hubReg := wireAndGetRegistry(t, app.Config{
+			Role:       app.RoleHub,
+			ListenAddr: ":8081",
+			RedisURL:   "redis://127.0.0.1:6379/0",
+		}, sharedEnv)
+
+		if apiReg.ReplicaID() != "api:devbox-shared" {
+			t.Fatalf("api ReplicaID = %q, want api:devbox-shared", apiReg.ReplicaID())
+		}
+		if hubReg.ReplicaID() != "hub:devbox-shared" {
+			t.Fatalf("hub ReplicaID = %q, want hub:devbox-shared", hubReg.ReplicaID())
+		}
+		if apiReg.ReplicaID() == hubReg.ReplicaID() {
+			t.Fatalf("co-located API and Hub must never collide on ReplicaID")
+		}
+	})
+
+	t.Run("ipv6_pod_ip_bracketed_and_loopback_fallbacks", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			listenAddr string
+			env        map[string]string
+			wantAddr   string
+		}{
+			{
+				name:       "ipv6_pod_ip",
+				listenAddr: ":9090",
+				env:        map[string]string{"env:HOSTNAME": "pod-v6", "env:POD_IP": "fd00::12"},
+				wantAddr:   "http://[fd00::12]:9090",
+			},
+			{
+				name:       "ipv4_pod_ip",
+				listenAddr: ":8080",
+				env:        map[string]string{"env:HOSTNAME": "pod-v4", "env:POD_IP": "10.24.0.7"},
+				wantAddr:   "http://10.24.0.7:8080",
+			},
+			{
+				name:       "loopback_ipv4_fallback",
+				listenAddr: ":8085",
+				env:        map[string]string{"env:HOSTNAME": "local-hub"},
+				wantAddr:   "http://127.0.0.1:8085",
+			},
+			{
+				name:       "loopback_ipv6_wildcard_fallback",
+				listenAddr: "[::]:8086",
+				env:        map[string]string{"env:HOSTNAME": "local-hub-v6"},
+				wantAddr:   "http://[::1]:8086",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reg := wireAndGetRegistry(t, app.Config{
+					Role:       app.RoleHub,
+					ListenAddr: tc.listenAddr,
+					RedisURL:   "redis://127.0.0.1:6379/0",
+				}, tc.env)
+				if reg.ReplicaAddr() != tc.wantAddr {
+					t.Fatalf("ReplicaAddr = %q, want %q", reg.ReplicaAddr(), tc.wantAddr)
+				}
+			})
+		}
+	})
+}
+
+type flakyStore struct {
+	mu       sync.Mutex
+	inner    *routing.MemoryStore
+	failSets bool
+}
+
+func (f *flakyStore) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	f.mu.Lock()
+	fail := f.failSets
+	f.mu.Unlock()
+	if fail {
+		return errors.New("redis temporarily unavailable")
+	}
+	return f.inner.Set(ctx, key, value, ttl)
+}
+
+func (f *flakyStore) SetIfAbsent(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	f.mu.Lock()
+	fail := f.failSets
+	f.mu.Unlock()
+	if fail {
+		return false, errors.New("redis temporarily unavailable")
+	}
+	return f.inner.SetIfAbsent(ctx, key, value, ttl)
+}
+
+func (f *flakyStore) Get(ctx context.Context, key string) (string, bool, error) {
+	return f.inner.Get(ctx, key)
+}
+
+func (f *flakyStore) CompareAndRefresh(ctx context.Context, key, expected string, ttl time.Duration) (bool, error) {
+	return f.inner.CompareAndRefresh(ctx, key, expected, ttl)
+}
+
+func (f *flakyStore) CompareAndDelete(ctx context.Context, key, expected string) (bool, error) {
+	return f.inner.CompareAndDelete(ctx, key, expected)
+}
+
+func (f *flakyStore) Ping(ctx context.Context) error { return f.inner.Ping(ctx) }
+func (f *flakyStore) Close() error                   { return f.inner.Close() }
+
+// Finding 4: Concurrent Register/Unregister serialization and Redis outage self-healing.
+func TestBugbot_4_RegisterUnregisterRaceAndRedisOutageSelfHeal(t *testing.T) {
+	t.Run("concurrent_register_unregister_never_resurrects_session", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 10, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		reg, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       store,
+			ReplicaID:   "hub:race-1",
+			ReplicaAddr: "http://127.0.0.1:8080",
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry: %v", err)
+		}
+
+		const count = 64
+		var wg sync.WaitGroup
+		for i := range count {
+			info := tunnelhub.SessionInfo{
+				ID:        "ts_race_" + strconv.Itoa(i),
+				DeviceID:  "dev_race_" + strconv.Itoa(i),
+				AccountID: "acc_acme",
+			}
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_ = reg.Register(context.Background(), info)
+			}()
+			go func() {
+				defer wg.Done()
+				_ = reg.Unregister(context.Background(), info)
+			}()
+		}
+		wg.Wait()
+
+		// Because every session was unregistered, zero stale routes may remain
+		// regardless of whether Register or Unregister ran first.
+		if got := reg.HeldCount(); got != 0 {
+			t.Fatalf("HeldCount after paired Register/Unregister = %d, want 0", got)
+		}
+		for i := range count {
+			dev := "dev_race_" + strconv.Itoa(i)
+			if _, err := reg.Lookup(context.Background(), dev); !errors.Is(err, ports.ErrNotFound) {
+				t.Fatalf("Lookup(%s) = %v, want ErrNotFound (resurrected session!)", dev, err)
+			}
+		}
+	})
+
+	t.Run("redis_outage_and_restart_self_heals_without_clobbering_peer", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 20, 0, 0, time.UTC))
+		mem := routing.NewMemoryStore(clk)
+		flaky := &flakyStore{inner: mem, failSets: true}
+
+		regA, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       flaky,
+			ReplicaID:   "hub:a",
+			ReplicaAddr: "http://10.0.0.1:8080",
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry(A): %v", err)
+		}
+		regB, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       mem,
+			ReplicaID:   "hub:b",
+			ReplicaAddr: "http://10.0.0.2:8080",
+			Clock:       clk,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry(B): %v", err)
+		}
+
+		// Connect during transient Redis outage: Register returns error but tracks session in held.
+		infoA := tunnelhub.SessionInfo{ID: "ts_a1", DeviceID: "dev_heal", AccountID: "acc_acme"}
+		if err := regA.Register(context.Background(), infoA); err == nil {
+			t.Fatalf("expected initial Register during outage to return error")
+		}
+		if regA.HeldCount() != 1 {
+			t.Fatalf("HeldCount = %d, want 1 (live session must be retained for healing)", regA.HeldCount())
+		}
+
+		// Redis recovers: RefreshHeld heals the missing key atomically via SetIfAbsent.
+		flaky.mu.Lock()
+		flaky.failSets = false
+		flaky.mu.Unlock()
+		if err := regA.RefreshHeld(context.Background()); err != nil {
+			t.Fatalf("RefreshHeld(heal after connect outage): %v", err)
+		}
+		if route, err := regB.Lookup(context.Background(), "dev_heal"); err != nil || route.ReplicaID != "hub:a" {
+			t.Fatalf("Lookup after heal = %+v err=%v, want hub:a", route, err)
+		}
+
+		// Simulate Redis restart (all keys flushed while session is still live on A).
+		mem.Flush()
+		if err := regA.RefreshHeld(context.Background()); err != nil {
+			t.Fatalf("RefreshHeld(heal after Redis flush): %v", err)
+		}
+		if route, err := regB.Lookup(context.Background(), "dev_heal"); err != nil || route.ReplicaID != "hub:a" {
+			t.Fatalf("Lookup after Redis restart heal = %+v err=%v, want hub:a", route, err)
+		}
+
+		// Simulate Redis restart followed by device reconnecting to B BEFORE A refreshes:
+		// A's RefreshHeld must NOT clobber B's newer route and must prune its stale held entry.
+		mem.Flush()
+		if err := regB.Register(context.Background(), tunnelhub.SessionInfo{
+			ID:        "ts_b2",
+			DeviceID:  "dev_heal",
+			AccountID: "acc_acme",
+		}); err != nil {
+			t.Fatalf("regB.Register: %v", err)
+		}
+		if err := regA.RefreshHeld(context.Background()); err != nil {
+			t.Fatalf("regA.RefreshHeld(after B took over): %v", err)
+		}
+		route, err := regA.Lookup(context.Background(), "dev_heal")
+		if err != nil || route.ReplicaID != "hub:b" || route.SessionID != "ts_b2" {
+			t.Fatalf("route = %+v err=%v, want hub:b/ts_b2 (A must not clobber B)", route, err)
+		}
+		if regA.HeldCount() != 0 {
+			t.Fatalf("regA.HeldCount = %d, want 0 after losing ownership to B", regA.HeldCount())
+		}
+	})
+
+	t.Run("redis_store_set_if_absent_nx_semantics", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 25, 0, 0, time.UTC))
+		rs, err := routing.NewRedisStore(newFakeEvalBackend(clk))
+		if err != nil {
+			t.Fatalf("NewRedisStore: %v", err)
+		}
+		defer func() { _ = rs.Close() }()
+
+		ok1, err := rs.SetIfAbsent(context.Background(), "k1", "v1", 30*time.Second)
+		if err != nil || !ok1 {
+			t.Fatalf("first SetIfAbsent = (%v, %v), want (true, nil)", ok1, err)
+		}
+		ok2, err := rs.SetIfAbsent(context.Background(), "k1", "v2", 30*time.Second)
+		if err != nil || ok2 {
+			t.Fatalf("second SetIfAbsent = (%v, %v), want (false, nil)", ok2, err)
+		}
+	})
+}
+
+// Finding 5: WebSocket 101 Switching Protocols upgrade works end-to-end across replica hops.
+func TestBugbot_5_WebSocketUpgradeAcrossReplicas(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 30, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-ws-upgrade-secret-32b")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+	td := newTestDevice(t, lookup, "acc_acme", "dev_ws_01", []string{"bot_atlas"})
+	botHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for {
+			typ, data, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if err := c.Write(r.Context(), typ, append([]byte("echo:"), data...)); err != nil {
+				return
+			}
+		}
+	})
+	connectBotToReplica(t, hubA, td, botHandler)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(hubB.server.URL, "http") + "/forward/" + td.id + "/ws/echo"
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"X-Test-Account": []string{"acc_acme"}},
+	})
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("websocket.Dial across replica hop failed (status=%d): %v", status, err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	for _, msg := range []string{"hello-hop-1", "hello-hop-2"} {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatalf("ws.Write(%q): %v", msg, err)
+		}
+		typ, got, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws.Read(%q): %v", msg, err)
+		}
+		if typ != websocket.MessageText || string(got) != "echo:"+msg {
+			t.Fatalf("ws echo = (%v, %q), want (Text, %q)", typ, string(got), "echo:"+msg)
+		}
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+}
+
+type writeHeaderSpy struct {
+	mu           sync.Mutex
+	header       http.Header
+	statusCodes  []int
+	buf          bytes.Buffer
+	firstChunkCh chan struct{}
+	signaled     bool
+}
+
+func newWriteHeaderSpy() *writeHeaderSpy {
+	return &writeHeaderSpy{
+		header:       make(http.Header),
+		firstChunkCh: make(chan struct{}),
+	}
+}
+
+func (s *writeHeaderSpy) Header() http.Header { return s.header }
+
+func (s *writeHeaderSpy) WriteHeader(code int) {
+	s.mu.Lock()
+	s.statusCodes = append(s.statusCodes, code)
+	s.mu.Unlock()
+}
+
+func (s *writeHeaderSpy) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	if len(s.statusCodes) == 0 {
+		s.statusCodes = append(s.statusCodes, http.StatusOK)
+	}
+	n, err := s.buf.Write(p)
+	if !s.signaled && s.buf.Len() > 0 {
+		s.signaled = true
+		close(s.firstChunkCh)
+	}
+	s.mu.Unlock()
+	return n, err
+}
+
+func (s *writeHeaderSpy) Flush() {}
+
+// Finding 6: Post-header context cancellation must not return an error that double-writes headers.
+func TestBugbot_6_PostHeaderCancelDoesNotDoubleWriteHeader(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 40, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-cancel-secret-32bytes")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+	td := newTestDevice(t, lookup, "acc_acme", "dev_cancel_01", []string{"bot_atlas"})
+	connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: first\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	}))
+
+	reqCtx, cancel := context.WithCancel(ports.WithAccount(context.Background(), "acc_acme"))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_atlas/events", nil).WithContext(reqCtx)
+	spy := newWriteHeaderSpy()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- hubB.hopper.Forward(spy, req, td.id)
+	}()
+
+	select {
+	case <-spy.firstChunkCh:
+		cancel()
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for first streamed chunk")
+	}
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("Hopper.Forward after committed headers returned err = %v, want nil", err)
+	}
+
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.statusCodes) != 1 || spy.statusCodes[0] != http.StatusOK {
+		t.Fatalf("WriteHeader calls = %v, want single [200]", spy.statusCodes)
+	}
+	if strings.Contains(spy.buf.String(), `"status":`) || strings.Contains(spy.buf.String(), "upstream") {
+		t.Fatalf("unexpected Problem JSON appended to committed stream: %q", spy.buf.String())
+	}
+}
+
+// Finding 7: Forwarder contract invalid inputs return ErrInvalidInput + conformance.RunForwarderSuite.
+func TestBugbot_7_ForwarderInvalidInputsAndConformanceSuite(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 50, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-conformance-secret32!")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+	td := newTestDevice(t, lookup, "acc_acme", "dev_conf_01", []string{"bot_atlas"})
+	connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Conformance", "pass")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "conformance-ok")
+	}))
+
+	// Direct invalid input checks before any network hop.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	if err := hubB.hopper.Forward(nil, req, td.id); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Forward(nil w) = %v, want ErrInvalidInput", err)
+	}
+	if err := hubB.hopper.Forward(rec, nil, td.id); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Forward(nil r) = %v, want ErrInvalidInput", err)
+	}
+	if err := hubB.hopper.Forward(rec, req, ""); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Forward(empty deviceID) = %v, want ErrInvalidInput", err)
+	}
+	if err := hubB.hopper.Forward(rec, req, "   "); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("Forward(blank deviceID) = %v, want ErrInvalidInput", err)
+	}
+
+	// Full ports.Forwarder conformance suite across replica hop.
+	conformance.RunForwarderSuite(t, func(t *testing.T) conformance.ForwarderFixture {
+		return conformance.ForwarderFixture{
+			Forwarder:       hubB.hopper,
+			OnlineDeviceID:  td.id,
+			OfflineDeviceID: "dev_offline_none",
+			ExpectedBody:    "conformance-ok",
+			ExpectedHeader:  "X-Conformance",
+			ExpectedValue:   "pass",
+		}
+	})
+}
+
+// Finding 8: Zero-length GET/HEAD/DELETE behind BodyLimit do not emit Transfer-Encoding: chunked.
+func TestBugbot_8_ZeroLengthRequestsDoNotSendChunkedEncoding(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	secret := []byte("tun-routing-chunked-secret-32byte")
+
+	var (
+		mu      sync.Mutex
+		gotTE   []string
+		gotCL   int64
+		gotBody string
+		gotMeth string
+	)
+	hopInspect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		gotMeth = r.Method
+		gotTE = append([]string(nil), r.TransferEncoding...)
+		gotCL = r.ContentLength
+		gotBody = string(body)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hopInspect.Close()
+
+	regTarget, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "hub:inspect",
+		ReplicaAddr: hopInspect.URL,
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(target): %v", err)
+	}
+	if err := regTarget.Register(context.Background(), tunnelhub.SessionInfo{
+		ID:        "ts_te",
+		DeviceID:  "dev_te",
+		AccountID: "acc_acme",
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	regOrigin, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "api:origin",
+		ReplicaAddr: "http://127.0.0.1:9",
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(origin): %v", err)
+	}
+	hopper, err := routing.NewHopper(routing.HopConfig{
+		Registry:     regOrigin,
+		SharedSecret: secret,
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatalf("NewHopper: %v", err)
+	}
+
+	// Wrap hopper in httpx.BodyLimit (which wraps r.Body in http.MaxBytesReader != http.NoBody).
+	handler := httpx.BodyLimit(1024)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(ports.WithAccount(r.Context(), "acc_acme"))
+		hopper.ForwardHTTP(w, r, "dev_te")
+	}))
+	frontSrv := httptest.NewServer(handler)
+	defer frontSrv.Close()
+
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodDelete} {
+		req, err := http.NewRequest(method, frontSrv.URL+"/api/v1/bots/bot_atlas", nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", method, err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do(%s): %v", method, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", method, resp.StatusCode)
+		}
+		mu.Lock()
+		if gotMeth != method || len(gotTE) != 0 || gotCL != 0 {
+			t.Fatalf("%s hop received TransferEncoding=%v ContentLength=%d, want none/0", method, gotTE, gotCL)
+		}
+		mu.Unlock()
+	}
+
+	// Non-empty POST body must still be forwarded intact.
+	postResp, err := http.Post(frontSrv.URL+"/api/v1/bots/bot_atlas/runs", "application/json", strings.NewReader(`{"hello":"world"}`))
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	_ = postResp.Body.Close()
+	mu.Lock()
+	if gotBody != `{"hello":"world"}` {
+		t.Fatalf("POST hop body = %q, want %q", gotBody, `{"hello":"world"}`)
+	}
+	mu.Unlock()
+}
+
+// Finding 9: TraceContext and Baggage propagate across hops even when global OTel propagator is no-op.
+func TestBugbot_9_TraceContextPropagatesWithoutGlobalPropagator(t *testing.T) {
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	t.Cleanup(func() { otel.SetTextMapPropagator(prevProp) })
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 19, 10, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	lookup := newMemoryDeviceLookup()
+	verifier := authdevices.NewVerifier(lookup, nil)
+	secret := []byte("tun-routing-trace-secret-32bytes!")
+
+	hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+	hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+	td := newTestDevice(t, lookup, "acc_acme", "dev_trace_01", []string{"bot_atlas"})
+	var (
+		mu             sync.Mutex
+		gotTraceparent string
+		gotBaggage     string
+	)
+	connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotTraceparent = r.Header.Get("Traceparent")
+		gotBaggage = r.Header.Get("Baggage")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tp := sdktrace.NewTracerProvider()
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	ctx, span := tp.Tracer("test").Start(context.Background(), "caller-span")
+	wantTraceID := span.SpanContext().TraceID().String()
+	m, err := baggage.NewMember("tenant", "acme")
+	if err != nil {
+		t.Fatalf("baggage.NewMember: %v", err)
+	}
+	bag, err := baggage.New(m)
+	if err != nil {
+		t.Fatalf("baggage.New: %v", err)
+	}
+	ctx = baggage.ContextWithBaggage(ctx, bag)
+	ctx = ports.WithAccount(ctx, "acc_acme")
+	defer span.End()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_atlas", nil).WithContext(ctx)
+	if err := hubB.hopper.Forward(rec, req, td.id); err != nil {
+		t.Fatalf("Forward: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(gotTraceparent, wantTraceID) {
+		t.Fatalf("bot Traceparent = %q, want traceID %q", gotTraceparent, wantTraceID)
+	}
+	if !strings.Contains(gotBaggage, "tenant=acme") {
+		t.Fatalf("bot Baggage = %q, want tenant=acme", gotBaggage)
+	}
+	// Also verify the span context parsed via standard TraceContext matches wantTraceID.
+	extracted := (propagation.TraceContext{}).Extract(context.Background(), propagation.HeaderCarrier{"Traceparent": []string{gotTraceparent}})
+	if got := trace.SpanContextFromContext(extracted).TraceID().String(); got != wantTraceID {
+		t.Fatalf("extracted TraceID = %q, want %q", got, wantTraceID)
+	}
 }

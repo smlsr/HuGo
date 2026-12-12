@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/internal/tunnel/hub"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -77,6 +80,11 @@ const (
 	streamBufSize  = 32 << 10
 )
 
+var defaultHopPropagator = propagation.NewCompositeTextMapPropagator(
+	propagation.TraceContext{},
+	propagation.Baggage{},
+)
+
 // HopConfig configures a Hopper for multi-replica request forwarding.
 type HopConfig struct {
 	// Registry resolves device_id -> holding replica address in Redis (required).
@@ -86,6 +94,10 @@ type HopConfig struct {
 	// When a device is not held locally, LocalForwarder.Forward must return
 	// ports.ErrBotOffline without writing to w.
 	LocalForwarder ports.Forwarder
+
+	// LocalForwarderLookup optionally resolves a local ports.Forwarder lazily
+	// (for example, from app.Repos) when LocalForwarder is not set explicitly.
+	LocalForwarderLookup func() ports.Forwarder
 
 	// SharedSecret authenticates internal hops between replicas using
 	// HMAC-SHA256 (required, non-empty).
@@ -117,22 +129,32 @@ type HopConfig struct {
 
 	// TracerProvider optionally enables OpenTelemetry spans.
 	TracerProvider trace.TracerProvider
+
+	// Propagator optionally overrides W3C trace/baggage propagation across hops.
+	// When nil, uses otel.GetTextMapPropagator() if active, falling back to a
+	// composite TraceContext + Baggage propagator so traceparent never drops
+	// when telemetry.WithSetGlobal(false) is used.
+	Propagator propagation.TextMapPropagator
 }
 
 // Hopper routes forwarded requests either to this replica's LocalForwarder or
 // across an authenticated internal HTTP hop to the holding replica, preserving
-// chunked / SSE streaming without buffering. It also serves incoming internal
-// hop requests on InternalHopPath.
+// chunked / SSE streaming and HTTP/1.1 101 WebSocket upgrades without
+// buffering. It also serves incoming internal hop requests on InternalHopPath.
 type Hopper struct {
-	registry       *Registry
-	localForwarder ports.Forwarder
-	secret         []byte
-	client         *http.Client
-	maxSkew        time.Duration
-	maxHops        int
-	clock          ports.Clock
-	logger         *slog.Logger
-	tracer         trace.Tracer
+	registry   *Registry
+	secret     []byte
+	client     *http.Client
+	maxSkew    time.Duration
+	maxHops    int
+	clock      ports.Clock
+	logger     *slog.Logger
+	tracer     trace.Tracer
+	propagator propagation.TextMapPropagator
+
+	localMu              sync.RWMutex
+	localForwarder       ports.Forwarder
+	localForwarderLookup func() ports.Forwarder
 }
 
 var _ ports.Forwarder = (*Hopper)(nil)
@@ -144,6 +166,9 @@ func NewHopper(cfg HopConfig) (*Hopper, error) {
 	}
 	if len(cfg.SharedSecret) == 0 {
 		return nil, fmt.Errorf("%w: tunnel/routing: shared secret is required for authenticated hops", ports.ErrInvalidInput)
+	}
+	if hasGSMSchemePrefix(strings.TrimSpace(string(cfg.SharedSecret))) {
+		return nil, fmt.Errorf("%w: tunnel/routing: unexpanded gsm secret reference cannot be used as hop shared secret", ports.ErrInvalidSecretRef)
 	}
 	dialTimeout := cfg.DialTimeout
 	if dialTimeout <= 0 {
@@ -201,21 +226,126 @@ func NewHopper(cfg HopConfig) (*Hopper, error) {
 	copy(secretCopy, cfg.SharedSecret)
 
 	return &Hopper{
-		registry:       cfg.Registry,
-		localForwarder: cfg.LocalForwarder,
-		secret:         secretCopy,
+		registry:             cfg.Registry,
+		localForwarder:       cfg.LocalForwarder,
+		localForwarderLookup: cfg.LocalForwarderLookup,
+		secret:               secretCopy,
 		client: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		},
-		maxSkew: maxSkew,
-		maxHops: maxHops,
-		clock:   clk,
-		logger:  logger,
-		tracer:  tracer,
+		maxSkew:    maxSkew,
+		maxHops:    maxHops,
+		clock:      clk,
+		logger:     logger,
+		tracer:     tracer,
+		propagator: cfg.Propagator,
 	}, nil
+}
+
+// SetLocalForwarder installs or replaces the local ports.Forwarder used when a
+// target device session is held on this replica. Safe for concurrent use.
+func (h *Hopper) SetLocalForwarder(fwd ports.Forwarder) {
+	h.localMu.Lock()
+	h.localForwarder = fwd
+	h.localMu.Unlock()
+}
+
+func (h *Hopper) resolveLocalForwarder() ports.Forwarder {
+	h.localMu.RLock()
+	fwd := h.localForwarder
+	lookup := h.localForwarderLookup
+	h.localMu.RUnlock()
+	if fwd != nil {
+		return fwd
+	}
+	if lookup != nil {
+		return lookup()
+	}
+	return nil
+}
+
+func (h *Hopper) textMapPropagator() propagation.TextMapPropagator {
+	if h.propagator != nil {
+		return h.propagator
+	}
+	if gp := otel.GetTextMapPropagator(); gp != nil && len(gp.Fields()) > 0 {
+		return gp
+	}
+	return defaultHopPropagator
+}
+
+// NewHubLocalForwarder returns a ports.Forwarder that proxies HTTP requests
+// (including SSE streams and HTTP/1.1 101 WebSocket upgrades) directly over a
+// locally held *hub.Hub yamux session, returning ports.ErrBotOffline without
+// writing to w when deviceID is not held locally.
+func NewHubLocalForwarder(h *hub.Hub) ports.Forwarder {
+	return &hubLocalForwarder{hub: h}
+}
+
+type hubLocalForwarder struct {
+	hub *hub.Hub
+}
+
+func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	if w == nil || r == nil || strings.TrimSpace(deviceID) == "" {
+		return fmt.Errorf("%w: tunnel/routing: response writer, request, and device_id are required", ports.ErrInvalidInput)
+	}
+	if f.hub == nil {
+		return ports.ErrBotOffline
+	}
+	deviceID = strings.TrimSpace(deviceID)
+
+	var (
+		sess *hub.Session
+		err  error
+	)
+	if acct, ok := ports.AccountFromContext(r.Context()); ok && strings.TrimSpace(acct) != "" {
+		sess, err = f.hub.Sessions().GetForAccount(acct, deviceID)
+		if err != nil {
+			return ports.ErrBotOffline
+		}
+	} else {
+		var found bool
+		sess, found = f.hub.Sessions().Get(deviceID)
+		if !found {
+			return ports.ErrBotOffline
+		}
+	}
+	if sess == nil || sess.IsClosed() {
+		return ports.ErrBotOffline
+	}
+
+	outReq := r
+	if isZeroLengthMethodWithoutBody(r) {
+		cloned := r.Clone(r.Context())
+		cloned.Body = http.NoBody
+		cloned.ContentLength = 0
+		outReq = cloned
+	}
+
+	proxy := &httputil.ReverseProxy{
+		Director: func(out *http.Request) {
+			out.URL.Scheme = "http"
+			out.URL.Host = "hugod.tunnel"
+		},
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return sess.OpenStream(ctx)
+			},
+			ForceAttemptHTTP2:  false,
+			DisableKeepAlives:  true,
+			DisableCompression: true,
+		},
+		FlushInterval: -1,
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
+			httpx.ErrorContext(rw, req.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		},
+	}
+	proxy.ServeHTTP(w, outReq)
+	return nil
 }
 
 type ctxKeyHopCount struct{}
@@ -234,27 +364,26 @@ func hopCountFromCtx(ctx context.Context) int {
 	return 0
 }
 
-// Forward implements ports.Forwarder. If deviceID is held locally, it forwards
-// directly via LocalForwarder. Otherwise it looks up the holding replica in
-// Redis and hops the request over an authenticated internal HTTP request while
-// streaming the response back chunk-by-chunk.
+// Forward implements ports.Forwarder. Invalid arguments (nil w, nil r, or empty
+// deviceID) return ports.ErrInvalidInput before any local or network dispatch.
+// If deviceID is held locally, it forwards directly via LocalForwarder.
+// Otherwise it looks up the holding replica in Redis and hops the request over
+// an authenticated internal HTTP request while streaming the response back
+// chunk-by-chunk (or hijacking bidirectional 101 WebSocket upgrades).
 //
 // When no live holder exists (missing/expired TTL, dead peer, or loop limit),
 // Forward returns ports.ErrBotOffline without writing to w, matching the
 // ports.Forwarder contract.
 func (h *Hopper) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
-	if r == nil {
-		return fmt.Errorf("%w: tunnel/routing: request is required", ports.ErrInvalidInput)
+	deviceID = strings.TrimSpace(deviceID)
+	if w == nil || r == nil || deviceID == "" {
+		return fmt.Errorf("%w: tunnel/routing: response writer, request, and device_id are required", ports.ErrInvalidInput)
 	}
 	ctx := r.Context()
-	deviceID = strings.TrimSpace(deviceID)
-	if deviceID == "" {
-		return ports.ErrBotOffline
-	}
 
 	// 1. Try local session first (zero hop).
-	if h.localForwarder != nil {
-		err := h.localForwarder.Forward(w, r, deviceID)
+	if localFwd := h.resolveLocalForwarder(); localFwd != nil {
+		err := localFwd.Forward(w, r, deviceID)
 		if err == nil {
 			return nil
 		}
@@ -320,7 +449,7 @@ func (h *Hopper) ForwardHTTP(w http.ResponseWriter, r *http.Request, deviceID st
 // (never hopping a second time when MaxHops == 1).
 func (h *Hopper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(r.Header))
+	ctx = h.textMapPropagator().Extract(ctx, propagation.HeaderCarrier(r.Header))
 	if h.tracer != nil {
 		var span trace.Span
 		ctx, span = h.tracer.Start(ctx, "tunnel.routing.serve_hop")
@@ -339,7 +468,8 @@ func (h *Hopper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.localForwarder == nil {
+	localFwd := h.resolveLocalForwarder()
+	if localFwd == nil {
 		w.Header().Set(HeaderHopResult, hopResultBotOffline)
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 		return
@@ -356,7 +486,7 @@ func (h *Hopper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.localForwarder.Forward(w, restored, deviceID); err != nil {
+	if err := localFwd.Forward(w, restored, deviceID); err != nil {
 		if errors.Is(err, ports.ErrBotOffline) {
 			h.logEvent(ctx, slog.LevelInfo, accountID, "bot_offline", "local_session_missing")
 			w.Header().Set(HeaderHopResult, hopResultBotOffline)
@@ -384,14 +514,27 @@ func (h *Hopper) hopToReplica(w http.ResponseWriter, r *http.Request, route Rout
 		targetURI = "/"
 	}
 
-	outReq, err := http.NewRequestWithContext(ctx, r.Method, hopURL, r.Body)
+	var outBody io.Reader = r.Body
+	if isZeroLengthMethodWithoutBody(r) {
+		outBody = nil
+	}
+
+	outReq, err := http.NewRequestWithContext(ctx, r.Method, hopURL, outBody)
 	if err != nil {
 		return fmt.Errorf("tunnel/routing: build hop request: %w", err)
 	}
-	if r.ContentLength >= 0 {
+	if outBody == nil {
+		outReq.ContentLength = 0
+	} else if r.ContentLength >= 0 {
 		outReq.ContentLength = r.ContentLength
 	}
+
+	reqUpgrade := upgradeType(r.Header)
 	copyHeadersForHop(outReq.Header, r.Header)
+	if reqUpgrade != "" {
+		outReq.Header.Set("Connection", "Upgrade")
+		outReq.Header.Set("Upgrade", reqUpgrade)
+	}
 
 	hopCountStr := strconv.Itoa(nextHopCount)
 	authToken := h.signHopAuth(r.Method, targetURI, route.DeviceID, accountID, hopCountStr)
@@ -405,7 +548,7 @@ func (h *Hopper) hopToReplica(w http.ResponseWriter, r *http.Request, route Rout
 	outReq.Header.Set(HeaderHopCount, hopCountStr)
 	outReq.Header.Set(HeaderHopTargetURI, targetURI)
 
-	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(outReq.Header))
+	h.textMapPropagator().Inject(ctx, propagation.HeaderCarrier(outReq.Header))
 
 	resp, err := h.client.Do(outReq)
 	if err != nil {
@@ -423,25 +566,105 @@ func (h *Hopper) hopToReplica(w http.ResponseWriter, r *http.Request, route Rout
 		return ports.ErrBotOffline
 	}
 
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return h.handleUpgradeHop(ctx, w, resp, reqUpgrade, accountID)
+	}
+
 	copyResponseHeaders(w.Header(), resp.Header)
 	announceTrailers(w.Header(), resp.Trailer)
 	w.WriteHeader(resp.StatusCode)
+	// Headers are now committed: flush immediately and never return a post-commit
+	// error that could cause callers (e.g. ForwardHTTP) to write a second status
+	// or append Problem JSON onto an active stream.
+	rc := http.NewResponseController(w)
+	flushWriter(rc, w)
 
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
-
-	if err := streamCopyWithFlush(w, resp.Body, flusher); err != nil {
+	if err := streamCopyWithFlush(w, resp.Body, rc); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			h.logEvent(ctx, slog.LevelInfo, accountID, "hop_stream_canceled", "client_context_done")
+		} else {
+			h.logEvent(ctx, slog.LevelWarn, accountID, "hop_stream_error", "body_copy_failed")
 		}
-		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_stream_error", "body_copy_failed")
-		return nil // response headers/body already committed to client
+		return nil
 	}
 
 	copyTrailers(w.Header(), resp.Trailer)
 	h.logEvent(ctx, slog.LevelInfo, accountID, "hopped", "stream_complete")
+	return nil
+}
+
+func (h *Hopper) handleUpgradeHop(ctx context.Context, w http.ResponseWriter, resp *http.Response, reqUpgrade, accountID string) error {
+	respUpgrade := upgradeType(resp.Header)
+	if respUpgrade == "" || (reqUpgrade != "" && !strings.EqualFold(reqUpgrade, respUpgrade)) {
+		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_rejected", "upgrade_protocol_mismatch")
+		return ports.ErrUpstreamUnavailable
+	}
+	backConn, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_rejected", "non_writable_upgrade_body")
+		return ports.ErrUpstreamUnavailable
+	}
+	defer func() { _ = backConn.Close() }()
+
+	copyResponseHeaders(w.Header(), resp.Header)
+	w.Header().Set("Connection", "Upgrade")
+	w.Header().Set("Upgrade", respUpgrade)
+
+	rc := http.NewResponseController(w)
+	clientConn, clientBRW, err := rc.Hijack()
+	if err != nil {
+		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_failed", "hijack_failed")
+		return ports.ErrUpstreamUnavailable
+	}
+	defer func() { _ = clientConn.Close() }()
+
+	// Write raw HTTP/1.1 101 Switching Protocols response directly to the
+	// hijacked connection before splicing bidirectional traffic.
+	var statusBuf strings.Builder
+	statusBuf.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	if _, err := io.WriteString(clientBRW, statusBuf.String()); err != nil {
+		return nil
+	}
+	if err := w.Header().Write(clientBRW); err != nil {
+		return nil
+	}
+	if _, err := io.WriteString(clientBRW, "\r\n"); err != nil {
+		return nil
+	}
+	if err := clientBRW.Flush(); err != nil {
+		return nil
+	}
+
+	// Bidirectional splice: preserve any buffered client bytes in clientBRW.
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(backConn, clientBRW)
+		if cw, ok := backConn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(clientConn, backConn)
+		if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}()
+
+	select {
+	case <-done:
+		_ = backConn.Close()
+		_ = clientConn.Close()
+		<-done
+	case <-ctx.Done():
+		_ = backConn.Close()
+		_ = clientConn.Close()
+		<-done
+		<-done
+	}
+
+	h.logEvent(ctx, slog.LevelInfo, accountID, "hopped_upgrade", "upgrade_complete")
 	return nil
 }
 
@@ -522,7 +745,43 @@ func restoreHoppedRequest(ctx context.Context, r *http.Request, targetURI string
 	return out, nil
 }
 
-func streamCopyWithFlush(dst io.Writer, src io.Reader, flusher http.Flusher) error {
+func isZeroLengthMethodWithoutBody(r *http.Request) bool {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	if r.ContentLength != 0 {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodDelete, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+func upgradeType(h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if _, ok := connectionHeaderTokens(h)["Upgrade"]; !ok {
+		return ""
+	}
+	return strings.TrimSpace(h.Get("Upgrade"))
+}
+
+func flushWriter(rc *http.ResponseController, w http.ResponseWriter) {
+	if rc != nil {
+		if err := rc.Flush(); err == nil {
+			return
+		}
+	}
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func streamCopyWithFlush(dst http.ResponseWriter, src io.Reader, rc *http.ResponseController) error {
 	buf := make([]byte, streamBufSize)
 	for {
 		n, readErr := src.Read(buf)
@@ -530,9 +789,7 @@ func streamCopyWithFlush(dst io.Writer, src io.Reader, flusher http.Flusher) err
 			if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
 				return writeErr
 			}
-			if flusher != nil {
-				flusher.Flush()
-			}
+			flushWriter(rc, dst)
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {

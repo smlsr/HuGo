@@ -1,7 +1,8 @@
 // Package routing implements multi-replica tunnel routing over Redis
 // (TUN-ROUTING): mapping device_id -> holding hub replica address in Redis
 // with a 30 s TTL refreshed by the holder, and forwarding requests across
-// replicas over an authenticated internal HTTP hop with streaming preserved.
+// replicas over an authenticated internal HTTP hop with streaming and
+// WebSocket upgrade passthrough preserved.
 package routing
 
 import (
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -46,11 +48,17 @@ const (
 
 	// RepoNameHopper is the App.Repos registration key for *Hopper.
 	RepoNameHopper = "tunnel.routing.hopper"
+
+	// RepoNameLocalForwarder is the optional App.Repos registration key for an
+	// overridden local tunnel forwarder (e.g. TUN-FORWARD) consulted by RoleHub.
+	RepoNameLocalForwarder = "tunnel.forward.local"
+
+	maxUnregisteredTombstones = 4096
 )
 
-// Redis Lua scripts for atomic route writes, compare-and-refresh, and
-// compare-and-delete so a stale holder never clobbers a newer session on
-// another replica.
+// Redis Lua scripts for atomic route writes, conditional set-if-absent,
+// compare-and-refresh, and compare-and-delete so a stale holder never clobbers
+// a newer session on another replica.
 const (
 	setRouteLuaScript = `
 local ttl = tonumber(ARGV[2])
@@ -59,6 +67,16 @@ if not ttl or ttl <= 0 then
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
 return 1
+`
+	setIfAbsentLuaScript = `
+local ttl = tonumber(ARGV[2])
+if not ttl or ttl <= 0 then
+  return redis.error_reply("ERR invalid ttl")
+end
+if redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl, 'NX') then
+  return 1
+end
+return 0
 `
 	getRouteLuaScript = `
 return redis.call('GET', KEYS[1])
@@ -95,6 +113,7 @@ type Route struct {
 // in-memory MemoryStore driven by a deterministic ports.Clock.
 type Store interface {
 	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	SetIfAbsent(ctx context.Context, key, value string, ttl time.Duration) (bool, error)
 	Get(ctx context.Context, key string) (string, bool, error)
 	CompareAndRefresh(ctx context.Context, key, expectedValue string, ttl time.Duration) (bool, error)
 	CompareAndDelete(ctx context.Context, key, expectedValue string) (bool, error)
@@ -135,6 +154,24 @@ func (s *RedisStore) Set(ctx context.Context, key, value string, ttl time.Durati
 	}
 	_, err := s.backend.Eval(ctx, setRouteLuaScript, []string{key}, value, strconv.FormatInt(ms, 10))
 	return err
+}
+
+// SetIfAbsent atomically writes key=value with millisecond TTL only when key
+// does not exist (SET ... PX ... NX). Returns true if the key was set.
+func (s *RedisStore) SetIfAbsent(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	ms := ttlMilliseconds(ttl)
+	if ms <= 0 {
+		return false, fmt.Errorf("%w: tunnel/routing: ttl must be positive", ports.ErrInvalidInput)
+	}
+	reply, err := s.backend.Eval(ctx, setIfAbsentLuaScript, []string{key}, value, strconv.FormatInt(ms, 10))
+	if err != nil {
+		return false, err
+	}
+	n, ok := reply.(int64)
+	if !ok {
+		return false, errors.New("tunnel/routing: unexpected redis SET NX response type")
+	}
+	return n == 1, nil
 }
 
 // Get retrieves key's value if present and unexpired.
@@ -246,6 +283,36 @@ func (m *MemoryStore) Set(ctx context.Context, key, value string, ttl time.Durat
 	return nil
 }
 
+// SetIfAbsent stores key=value expiring at clock.Now() + ttl only when key is
+// absent or already expired.
+func (m *MemoryStore) SetIfAbsent(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	if ttl <= 0 {
+		return false, fmt.Errorf("%w: tunnel/routing: ttl must be positive", ports.ErrInvalidInput)
+	}
+	now := m.clock.Now().UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false, errors.New("tunnel/routing: memory store closed")
+	}
+	if it, ok := m.items[key]; ok {
+		if now.Before(it.expiresAt) {
+			return false, nil
+		}
+		delete(m.items, key)
+	}
+	m.items[key] = memoryItem{
+		value:     value,
+		expiresAt: now.Add(ttl),
+	}
+	return true, nil
+}
+
 // Get returns key's value if present and not expired according to m.clock.
 func (m *MemoryStore) Get(ctx context.Context, key string) (string, bool, error) {
 	if ctx != nil {
@@ -330,6 +397,15 @@ func (m *MemoryStore) CompareAndDelete(ctx context.Context, key, expectedValue s
 	return true, nil
 }
 
+// Flush removes all stored items (simulating a Redis restart in tests).
+func (m *MemoryStore) Flush() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.closed {
+		m.items = make(map[string]memoryItem)
+	}
+}
+
 // Ping succeeds while the store is open.
 func (m *MemoryStore) Ping(ctx context.Context) error {
 	if ctx != nil {
@@ -387,8 +463,9 @@ type RegistryConfig struct {
 }
 
 type heldRoute struct {
-	route   Route
-	encoded string
+	route      Route
+	encoded    string
+	hubManaged bool
 }
 
 // Registry maintains device_id -> replica address routes in Redis with a 30 s
@@ -405,8 +482,12 @@ type Registry struct {
 	logger          *slog.Logger
 	tracer          trace.Tracer
 
-	mu   sync.RWMutex
-	held map[string]heldRoute
+	mu            sync.RWMutex
+	held          map[string]heldRoute
+	unregistered  map[string]uint64
+	unregSeq      uint64
+	devLocks      map[string]*sync.Mutex
+	livenessCheck func(deviceID, sessionID string) bool
 }
 
 // NewRegistry constructs a Registry from cfg.
@@ -481,6 +562,8 @@ func NewRegistry(cfg RegistryConfig) (*Registry, error) {
 		logger:          logger,
 		tracer:          tracer,
 		held:            make(map[string]heldRoute),
+		unregistered:    make(map[string]uint64),
+		devLocks:        make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -496,9 +579,59 @@ func (r *Registry) TTL() time.Duration { return r.ttl }
 // RefreshInterval returns the holder refresh interval.
 func (r *Registry) RefreshInterval() time.Duration { return r.refreshInterval }
 
+func (r *Registry) deviceLock(deviceID string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lm, ok := r.devLocks[deviceID]
+	if !ok {
+		lm = &sync.Mutex{}
+		r.devLocks[deviceID] = lm
+	}
+	return lm
+}
+
+func (r *Registry) isSessionAlive(deviceID, sessionID string) bool {
+	r.mu.RLock()
+	fn := r.livenessCheck
+	r.mu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	return fn(deviceID, sessionID)
+}
+
+func (r *Registry) isUnregisteredLocked(sessionID string) bool {
+	_, ok := r.unregistered[sessionID]
+	return ok
+}
+
+func (r *Registry) markUnregisteredLocked(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	r.unregSeq++
+	r.unregistered[sessionID] = r.unregSeq
+	if len(r.unregistered) > maxUnregisteredTombstones {
+		cutoff := r.unregSeq - maxUnregisteredTombstones/2
+		for sid, seq := range r.unregistered {
+			if seq < cutoff {
+				delete(r.unregistered, sid)
+			}
+		}
+	}
+}
+
 // Register records device_id -> this replica's address in Redis with r.ttl and
 // tracks it locally so Run / RefreshHeld keeps the TTL alive while held.
+// Per-device transitions are serialized so concurrent Register/Unregister/
+// AttachHub calls never resurrect a disconnected session, and a transient
+// Redis write error still tracks the live session for automatic healing on the
+// next RefreshHeld tick.
 func (r *Registry) Register(ctx context.Context, info hub.SessionInfo) error {
+	return r.registerSession(ctx, info, false)
+}
+
+func (r *Registry) registerSession(ctx context.Context, info hub.SessionInfo, hubManaged bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -530,14 +663,36 @@ func (r *Registry) Register(ctx context.Context, info hub.SessionInfo) error {
 	}
 	encoded := string(raw)
 
+	dl := r.deviceLock(deviceID)
+	dl.Lock()
+	defer dl.Unlock()
+
+	// Refuse to resurrect a session that has already been unregistered or (for
+	// hub-managed sessions) is no longer active on the attached Hub.
+	r.mu.Lock()
+	if r.isUnregisteredLocked(sessionID) {
+		r.mu.Unlock()
+		return nil
+	}
+	r.mu.Unlock()
+	if hubManaged && !r.isSessionAlive(deviceID, sessionID) {
+		return nil
+	}
+
+	// Track the live session locally before writing Redis so a transient Redis
+	// outage during connect is automatically healed on the next RefreshHeld tick.
+	r.mu.Lock()
+	if r.isUnregisteredLocked(sessionID) {
+		r.mu.Unlock()
+		return nil
+	}
+	r.held[deviceID] = heldRoute{route: route, encoded: encoded, hubManaged: hubManaged}
+	r.mu.Unlock()
+
 	if err := r.store.Set(ctx, r.key(deviceID), encoded, r.ttl); err != nil {
 		r.logEvent(ctx, slog.LevelWarn, accountID, "register_failed", "store_error")
 		return err
 	}
-
-	r.mu.Lock()
-	r.held[deviceID] = heldRoute{route: route, encoded: encoded}
-	r.mu.Unlock()
 
 	r.logEvent(ctx, slog.LevelInfo, accountID, "registered", "route_set")
 	return nil
@@ -560,16 +715,20 @@ func (r *Registry) Unregister(ctx context.Context, info hub.SessionInfo) error {
 		return nil
 	}
 
+	dl := r.deviceLock(deviceID)
+	dl.Lock()
+	defer dl.Unlock()
+
 	var encoded string
 	r.mu.Lock()
+	r.markUnregisteredLocked(sessionID)
 	if cur, ok := r.held[deviceID]; ok && cur.route.SessionID == sessionID {
 		encoded = cur.encoded
 		delete(r.held, deviceID)
 	}
 	r.mu.Unlock()
 
-	if encoded == "" {
-		// Build the canonical payload in case Register was not cached locally.
+	if encoded == "" && r.replicaAddr != "" {
 		route := Route{
 			DeviceID:  deviceID,
 			AccountID: strings.TrimSpace(info.AccountID),
@@ -650,43 +809,102 @@ func (r *Registry) LookupForAccount(ctx context.Context, accountID, deviceID str
 }
 
 // RefreshHeld refreshes the Redis TTL for every session currently held by this
-// replica. If another replica has superseded a device's route, that stale entry
-// is pruned from this replica's held set.
+// replica. If Redis lost the key (for example, after a transient Redis restart
+// or connect-time outage) while the session is still live locally, RefreshHeld
+// heals the route atomically with SetIfAbsent so live sessions are never
+// permanently stranded while never clobbering another replica's newer route.
 func (r *Registry) RefreshHeld(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	r.mu.RLock()
-	snapshot := make([]heldRoute, 0, len(r.held))
-	for _, hr := range r.held {
-		snapshot = append(snapshot, hr)
+	deviceIDs := make([]string, 0, len(r.held))
+	for devID := range r.held {
+		deviceIDs = append(deviceIDs, devID)
 	}
 	r.mu.RUnlock()
 
 	var firstErr error
-	for _, hr := range snapshot {
+	for _, devID := range deviceIDs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ok, err := r.store.CompareAndRefresh(ctx, r.key(hr.route.DeviceID), hr.encoded, r.ttl)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			r.logEvent(ctx, slog.LevelWarn, hr.route.AccountID, "refresh_failed", "store_error")
-			continue
-		}
-		if !ok {
-			// Either another replica took over the device or the key expired
-			// during an outage. Drop from held only if session_id still matches.
-			r.mu.Lock()
-			if cur, exists := r.held[hr.route.DeviceID]; exists && cur.route.SessionID == hr.route.SessionID {
-				delete(r.held, hr.route.DeviceID)
-			}
-			r.mu.Unlock()
+		if err := r.refreshOne(ctx, devID); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return firstErr
+}
+
+func (r *Registry) refreshOne(ctx context.Context, deviceID string) error {
+	dl := r.deviceLock(deviceID)
+	dl.Lock()
+	defer dl.Unlock()
+
+	r.mu.RLock()
+	hr, ok := r.held[deviceID]
+	r.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+
+	key := r.key(deviceID)
+	if hr.hubManaged && !r.isSessionAlive(hr.route.DeviceID, hr.route.SessionID) {
+		r.mu.Lock()
+		if cur, exists := r.held[deviceID]; exists && cur.route.SessionID == hr.route.SessionID {
+			delete(r.held, deviceID)
+		}
+		r.mu.Unlock()
+		_, _ = r.store.CompareAndDelete(ctx, key, hr.encoded)
+		return nil
+	}
+
+	refreshed, err := r.store.CompareAndRefresh(ctx, key, hr.encoded, r.ttl)
+	if err != nil {
+		r.logEvent(ctx, slog.LevelWarn, hr.route.AccountID, "refresh_failed", "store_error")
+		return err
+	}
+	if refreshed {
+		return nil
+	}
+
+	// CompareAndRefresh returned false: either the key disappeared (Redis
+	// restart / outage) or another replica/session now owns the key.
+	curVal, exists, getErr := r.store.Get(ctx, key)
+	if getErr != nil {
+		r.logEvent(ctx, slog.LevelWarn, hr.route.AccountID, "refresh_failed", "store_error")
+		return getErr
+	}
+	if !exists {
+		// Key is missing while session is still live locally: heal atomically
+		// with SetIfAbsent so we never overwrite a racing newer replica.
+		healed, setErr := r.store.SetIfAbsent(ctx, key, hr.encoded, r.ttl)
+		if setErr != nil {
+			r.logEvent(ctx, slog.LevelWarn, hr.route.AccountID, "refresh_failed", "store_error")
+			return setErr
+		}
+		if healed {
+			r.logEvent(ctx, slog.LevelInfo, hr.route.AccountID, "re_registered", "route_healed")
+			return nil
+		}
+		// Another replica won the key right between Get and SetIfAbsent.
+		r.mu.Lock()
+		if cur, still := r.held[deviceID]; still && cur.route.SessionID == hr.route.SessionID {
+			delete(r.held, deviceID)
+		}
+		r.mu.Unlock()
+		return nil
+	}
+
+	if curVal != hr.encoded {
+		// Another replica (or newer session) legitimately holds this device.
+		r.mu.Lock()
+		if cur, still := r.held[deviceID]; still && cur.route.SessionID == hr.route.SessionID {
+			delete(r.held, deviceID)
+		}
+		r.mu.Unlock()
+	}
+	return nil
 }
 
 // Run periodically refreshes the TTL of all locally held routes until ctx is
@@ -718,14 +936,22 @@ func (r *Registry) HeldCount() int {
 
 // AttachHub connects this Registry to h's session lifecycle hooks so every
 // authenticated tunnel session automatically registers and unregisters its
-// Redis route, and registers any sessions already active on h.
+// Redis route, and reconciles any sessions already active on h without
+// resurrecting disconnected sessions.
 func (r *Registry) AttachHub(h *hub.Hub) {
 	if h == nil {
 		return
 	}
+	r.mu.Lock()
+	r.livenessCheck = func(deviceID, sessionID string) bool {
+		sess, ok := h.Sessions().Get(deviceID)
+		return ok && sess != nil && sess.ID() == sessionID && !sess.IsClosed()
+	}
+	r.mu.Unlock()
+
 	h.SetSessionHooks(
 		func(ctx context.Context, info hub.SessionInfo) {
-			_ = r.Register(ctx, info)
+			_ = r.registerSession(ctx, info, true)
 		},
 		func(ctx context.Context, info hub.SessionInfo) {
 			_ = r.Unregister(ctx, info)
@@ -733,7 +959,7 @@ func (r *Registry) AttachHub(h *hub.Hub) {
 	)
 	bgCtx := context.Background()
 	for _, info := range h.Sessions().ListAll() {
-		_ = r.Register(bgCtx, info)
+		_ = r.registerSession(bgCtx, info, true)
 	}
 }
 
@@ -812,16 +1038,8 @@ func WireApp(a *app.App) {
 	}
 
 	wireCtx := context.Background()
-	replicaID := routingConfigValue(wireCtx, a.Secrets, "HOSTNAME")
-	if replicaID == "" {
-		replicaID = a.Config.ServiceName
-	}
-	replicaAddr := routingConfigValue(wireCtx, a.Secrets, "HUGO_TUNNEL_REPLICA_ADDR")
-	if replicaAddr == "" && a.Config.Role == app.RoleHub {
-		if podIP := routingConfigValue(wireCtx, a.Secrets, "POD_IP"); podIP != "" {
-			replicaAddr = "http://" + podIP + ":8080"
-		}
-	}
+	replicaID := resolveReplicaID(wireCtx, a)
+	replicaAddr := resolveReplicaAddr(wireCtx, a)
 
 	var tracerProvider trace.TracerProvider
 	if a.Telemetry != nil {
@@ -847,10 +1065,12 @@ func WireApp(a *app.App) {
 		a.Repos.Register(RepoNameRegistry, reg)
 	}
 
+	var attachedHub *hub.Hub
 	if a.Config.Role == app.RoleHub {
 		if a.Repos != nil {
 			if rawHub, ok := a.Repos.Lookup(hub.RepoNameHub); ok {
 				if h, ok := rawHub.(*hub.Hub); ok && h != nil {
+					attachedHub = h
 					reg.AttachHub(h)
 				}
 			}
@@ -858,16 +1078,56 @@ func WireApp(a *app.App) {
 		a.AddRoleRunner(app.RoleHub, reg.Run)
 	}
 
-	if hopSecret := routingConfigValue(wireCtx, a.Secrets, "HUGO_TUNNEL_HOP_SECRET"); hopSecret != "" {
+	hopSecret, secretErr := resolveHopSecret(wireCtx, a)
+	if secretErr != nil {
+		logWireEvent(a, slog.LevelWarn, "wire_hop_skipped", "invalid_hop_secret")
+	} else if hopSecret != "" {
+		var localLookup func() ports.Forwarder
+		if a.Config.Role == app.RoleHub {
+			var fallbackLocal ports.Forwarder
+			if attachedHub != nil {
+				fallbackLocal = NewHubLocalForwarder(attachedHub)
+			}
+			localLookup = func() ports.Forwarder {
+				if a.Repos != nil {
+					if raw, ok := a.Repos.Lookup(RepoNameLocalForwarder); ok {
+						if f, ok := raw.(ports.Forwarder); ok && f != nil {
+							return f
+						}
+					}
+				}
+				if fallbackLocal != nil {
+					return fallbackLocal
+				}
+				if a.Repos != nil {
+					if rawHub, ok := a.Repos.Lookup(hub.RepoNameHub); ok {
+						if h, ok := rawHub.(*hub.Hub); ok && h != nil {
+							return NewHubLocalForwarder(h)
+						}
+					}
+				}
+				return nil
+			}
+		}
+
 		hopper, err := NewHopper(HopConfig{
-			Registry:       reg,
-			SharedSecret:   []byte(hopSecret),
-			Clock:          a.Clock,
-			Logger:         a.Logger,
-			TracerProvider: tracerProvider,
+			Registry:             reg,
+			LocalForwarderLookup: localLookup,
+			SharedSecret:         []byte(hopSecret),
+			Clock:                a.Clock,
+			Logger:               a.Logger,
+			TracerProvider:       tracerProvider,
 		})
-		if err == nil && a.Repos != nil {
-			a.Repos.Register(RepoNameHopper, hopper)
+		if err == nil {
+			if a.Repos != nil {
+				a.Repos.Register(RepoNameHopper, hopper)
+			}
+			if a.Config.Role == app.RoleHub {
+				a.HubHopHandler = hopper
+				if a.Router != nil {
+					a.Router.Handle(InternalHopPath, hopper)
+				}
+			}
 		}
 	}
 
@@ -876,6 +1136,139 @@ func WireApp(a *app.App) {
 		span.SetAttributes(attribute.String("role", string(a.Config.Role)))
 		span.End()
 	}
+}
+
+func resolveReplicaID(ctx context.Context, a *app.App) string {
+	if explicit := routingConfigValue(ctx, a.Secrets, "HUGO_TUNNEL_REPLICA_ID"); explicit != "" {
+		return explicit
+	}
+	host := routingConfigValue(ctx, a.Secrets, "HOSTNAME")
+	if host == "" {
+		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+			host = strings.TrimSpace(h)
+		} else {
+			host = a.Config.ServiceName
+		}
+	}
+	// Scope by process role so co-located RoleAPI and RoleHub replicas sharing a
+	// hostname never collide and misclassify live hub routes as stale_self_route.
+	return fmt.Sprintf("%s:%s", a.Config.Role, host)
+}
+
+func resolveReplicaAddr(ctx context.Context, a *app.App) string {
+	if explicit := routingConfigValue(ctx, a.Secrets, "HUGO_TUNNEL_REPLICA_ADDR"); explicit != "" {
+		return explicit
+	}
+	if a.Config.Role != app.RoleHub {
+		return ""
+	}
+	listenHost, listenPort := parseListenHostPort(a.Config.ListenAddr)
+	if podIP := routingConfigValue(ctx, a.Secrets, "POD_IP"); podIP != "" {
+		cleanIP := strings.Trim(strings.TrimSpace(podIP), "[]")
+		return "http://" + net.JoinHostPort(cleanIP, listenPort)
+	}
+	host := listenHost
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "http://" + net.JoinHostPort(host, listenPort)
+}
+
+func parseListenHostPort(listenAddr string) (host, port string) {
+	raw := strings.TrimSpace(listenAddr)
+	port = "8080"
+	if raw == "" {
+		return "", port
+	}
+	if h, p, err := net.SplitHostPort(raw); err == nil {
+		host = strings.TrimSpace(h)
+		p = strings.TrimSpace(p)
+		if p != "" && p != "0" {
+			port = p
+		}
+		return host, port
+	}
+	return strings.Trim(raw, "[]"), port
+}
+
+var hopSecretAliases = []string{
+	"HUGO_TUNNEL_HOP_SECRET",
+	"hugo_tunnel_hop_secret",
+	"hugo-tunnel-hop-secret",
+}
+
+// resolveHopSecret resolves HUGO_TUNNEL_HOP_SECRET from env or Secret Manager
+// (expanding gsm:<id> references and HUGO_SECRET_IDS_JSON mappings through
+// a.Secrets). It fails closed whenever a gsm: reference cannot be expanded so
+// a literal "gsm:..." string is never used as an HMAC key.
+func resolveHopSecret(ctx context.Context, a *app.App) (string, error) {
+	raw := routingConfigValue(ctx, a.Secrets, "HUGO_TUNNEL_HOP_SECRET")
+	if raw != "" {
+		if hasGSMSchemePrefix(raw) {
+			return expandGSMRef(ctx, a.Secrets, raw)
+		}
+		return raw, nil
+	}
+
+	if a == nil || a.Secrets == nil || len(a.Config.SecretIDs) == 0 || strings.EqualFold(strings.TrimSpace(a.Config.Env), "local") {
+		return "", nil
+	}
+	secretID, ok := lookupHopSecretID(a.Config.SecretIDs)
+	if !ok {
+		return "", nil
+	}
+	ref := secretID
+	if !hasGSMSchemePrefix(ref) {
+		ref = string(ports.SecretSchemeGSM) + ":" + ref
+	}
+	return expandGSMRef(ctx, a.Secrets, ref)
+}
+
+func hasGSMSchemePrefix(val string) bool {
+	prefix := string(ports.SecretSchemeGSM) + ":"
+	return len(val) >= len(prefix) && strings.EqualFold(val[:len(prefix)], prefix)
+}
+
+func expandGSMRef(ctx context.Context, store ports.Secrets, raw string) (string, error) {
+	if store == nil {
+		return "", ports.ErrInvalidSecretRef
+	}
+	prefix := string(ports.SecretSchemeGSM) + ":"
+	id := strings.TrimSpace(strings.TrimSpace(raw)[len(prefix):])
+	if id == "" {
+		return "", ports.ErrInvalidSecretRef
+	}
+	resolved, err := store.Get(ctx, prefix+id)
+	if err != nil {
+		return "", err
+	}
+	resolved = strings.TrimSpace(resolved)
+	if resolved == "" || hasGSMSchemePrefix(resolved) {
+		return "", ports.ErrInvalidSecretRef
+	}
+	return resolved, nil
+}
+
+func lookupHopSecretID(secretIDs map[string]string) (string, bool) {
+	for _, alias := range hopSecretAliases {
+		if v, ok := secretIDs[alias]; ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), true
+		}
+	}
+	for k, v := range secretIDs {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		for _, alias := range hopSecretAliases {
+			if strings.EqualFold(strings.TrimSpace(k), alias) {
+				return strings.TrimSpace(v), true
+			}
+		}
+	}
+	return "", false
 }
 
 func routingConfigValue(ctx context.Context, secrets ports.Secrets, key string) string {
