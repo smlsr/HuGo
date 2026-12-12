@@ -12,6 +12,7 @@ import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
+import 'package:hugo_api/src/model/bot_grant.dart';
 import 'package:hugo_api/src/model/bot_skill_attachment.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
@@ -44,6 +45,7 @@ import 'package:hugo_api/src/model/entitlements.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/inference_model.dart';
 import 'package:hugo_api/src/model/kill_computer_process_request.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
@@ -77,6 +79,7 @@ import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/member_allocation.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/model_selection.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/oidc_provider_create_request.dart';
@@ -207,6 +210,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotGrant':
+          return BotGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BotSkillAttachment':
           return BotSkillAttachment.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CancelAssignmentRequest':
@@ -277,6 +282,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'InferenceModel':
+          return InferenceModel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'KillComputerProcessRequest':
           return KillComputerProcessRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
@@ -343,6 +350,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return MemberAllocation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelSelection':
+          return ModelSelection.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':

@@ -701,10 +701,45 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List bots */
+        /**
+         * List bots
+         * @description Returns a deterministically ordered, cursor-paginated page of active
+         *     (non-deleted) bots owned by the caller's active tenant account, served
+         *     from the cloud store copy (available when paired devices are offline per
+         *     `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+         *     when additional pages exist.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Supports optional exact-match filters via query parameters (`placement`,
+         *       `approval_mode`, `name`, `computer_id`, `memory_on`).
+         */
         get: operations["listBots"];
         put?: never;
-        /** Create bot */
+        /**
+         * Create bot
+         * @description Creates a new bot in the caller's tenant account, validates optional
+         *     `default_selection` (`cloud | profile | manual`) against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+         *     and enqueues an ordered `bot.create` command for the target device so
+         *     writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+         *
+         *     Accepted JSON fields:
+         *     - `name` (string, required, 1..128 chars)
+         *     - `id` (optional 26-char Crockford ULID)
+         *     - `avatar` (optional string)
+         *     - `instructions` (optional string, standing SOUL.md instructions)
+         *     - `models` (optional JSON object mapping roles to engine/model specs)
+         *     - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+         *     - `computer_id` (optional 26-char ULID)
+         *     - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+         *     - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+         *     - `memory_on` (optional boolean; default `true`)
+         *     - `device_id` (optional target device ULID for initial command routing)
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["createBot"];
         delete?: never;
         options?: never;
@@ -721,7 +756,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Import bot */
+        /**
+         * Import bot
+         * @description Imports a bot definition (flat template or `{bot, grants}` envelope) into
+         *     the caller's tenant account, excluding any credentials or cross-tenant
+         *     identifiers, validates optional `default_selection` against org policy,
+         *     atomically persists the bot and its non-secret `bot_grants`, and enqueues
+         *     an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         post: operations["importBot"];
         delete?: never;
         options?: never;
@@ -736,15 +781,44 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot */
+        /**
+         * Get bot
+         * @description Fetches one active bot by ULID (or unique tenant-scoped name) from the
+         *     cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+         *     with no existence leak.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         */
         get: operations["getBot"];
         put?: never;
         post?: never;
-        /** Delete bot */
+        /**
+         * Delete bot
+         * @description Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+         *     `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+         *       `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+         *     - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         delete: operations["deleteBot"];
         options?: never;
         head?: never;
-        /** Update bot */
+        /**
+         * Update bot
+         * @description Partially updates a bot in the caller's tenant account, enforcing
+         *     optimistic concurrency when `version` / `base_version` is supplied
+         *     (`409 conflict`), validating optional `default_selection` against
+         *     `account_model_policies` (`403 model_policy_violation` on policy denial;
+         *     `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+         *     enqueueing an ordered `bot.update` command for device sync
+         *     (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         *     - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+         */
         patch: operations["updateBot"];
         trace?: never;
     };
@@ -756,7 +830,16 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put bot instructions */
+        /**
+         * Put bot instructions
+         * @description Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+         *     or `content`), optionally checks `version`/`base_version` for optimistic
+         *     concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+         *     `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotInstructions"];
         post?: never;
         delete?: never;
@@ -772,9 +855,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get bot grants */
+        /**
+         * Get bot grants
+         * @description Returns the bot projection with its current non-secret `grants` array from
+         *     `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         get: operations["getBotGrants"];
-        /** Put bot grants */
+        /**
+         * Put bot grants
+         * @description Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+         *     `version`, and enqueues an ordered `bot.grants.put` command for device
+         *     sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+         *     `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         put: operations["putBotGrants"];
         post?: never;
         delete?: never;
@@ -791,7 +890,17 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set bot placement */
+        /**
+         * Set bot placement
+         * @description Updates a bot's execution placement (`host`, `companion`,
+         *     `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+         *     optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+         *     ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+         *     F5).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+         *     - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+         */
         put: operations["setBotPlacement"];
         post?: never;
         delete?: never;
@@ -809,7 +918,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Export bot */
+        /**
+         * Export bot
+         * @description Exports a portable, secret-free bot definition (including standing
+         *     instructions, model role mappings, `default_selection`, non-secret
+         *     capability grants, and `exported_at` timestamp; credentials, API keys,
+         *     connections, and tenant IDs are strictly excluded) from the cloud copy.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+         *     - Cross-tenant `botId` returns `404 not_found`.
+         */
         post: operations["exportBot"];
         delete?: never;
         options?: never;
@@ -4027,6 +4145,36 @@ export interface components {
             expires_at?: string;
             device?: components["schemas"]["Device"];
         };
+        /** @description Non-secret capability grant attached to a bot (`bot_grants`). */
+        BotGrant: {
+            /** @description Unique grant ULID. */
+            id?: string;
+            /** @description Owning bot ULID. */
+            bot_id?: string;
+            /** @description Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`). */
+            kind: string;
+            /** @description Non-secret grant target reference within `kind`. */
+            ref: string;
+        };
+        /** @description Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`). */
+        ModelSelection: {
+            /**
+             * @description Routing mode (`cloud`, `profile`, or `manual`).
+             * @enum {string}
+             */
+            mode: "cloud" | "profile" | "manual";
+            /** @description Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`). */
+            profile_id?: string;
+            /** @description Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`). */
+            profile_text?: string;
+            /** @description Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`). */
+            model_ref?: string;
+            /**
+             * @description Adaptive or explicit reasoning effort depth ceiling.
+             * @enum {string}
+             */
+            reasoning_effort?: "auto" | "none" | "low" | "medium" | "high" | "max";
+        };
         /** @description Projection of table `bots` (secret and tenant columns never returned). */
         Bot: {
             id?: string;
@@ -4034,10 +4182,23 @@ export interface components {
             avatar?: string;
             instructions?: string;
             models?: unknown;
+            default_selection?: components["schemas"]["ModelSelection"];
             computer_id?: string;
             placement?: string;
             approval_mode?: string;
             memory_on?: boolean;
+            /** @description Attached non-secret capability grants returned by grants and export operations. */
+            grants?: components["schemas"]["BotGrant"][];
+            /**
+             * Format: int64
+             * @description Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+             */
+            command_cseq?: number;
+            /**
+             * Format: date-time
+             * @description UTC export timestamp populated on `exportBot` responses.
+             */
+            exported_at?: string;
             /** Format: int64 */
             version?: number;
             /** Format: date-time */
@@ -5811,24 +5972,6 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Staged inference selection expired or already consumed */
-        Gone: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                /**
-                 * @example {
-                 *       "type": "about:blank",
-                 *       "title": "Gone",
-                 *       "status": 410,
-                 *       "code": "stage_expired",
-                 *       "detail": "staged prompt expired"
-                 *     }
-                 */
-                "application/problem+json": components["schemas"]["Problem"];
-            };
-        };
         /** @description Upstream inference gateway unavailable */
         BadGateway: {
             headers: {
@@ -7479,6 +7622,16 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Optional exact-match filter on bot placement. */
+                placement?: "host" | "companion" | "host_with_failover" | "local" | "cloud" | "hybrid";
+                /** @description Optional exact-match filter on bot approval mode. */
+                approval_mode?: "ask" | "auto" | "full" | "safe" | "normal" | "ask_all" | "full_auto";
+                /** @description Optional exact-match filter on bot name. */
+                name?: string;
+                /** @description Optional exact-match filter on target computer ULID. */
+                computer_id?: string;
+                /** @description Optional exact-match filter on whether bot memory is enabled. */
+                memory_on?: boolean;
             };
             header?: never;
             path?: never;
@@ -7490,13 +7643,38 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`). */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "name": "atlas",
+                     *           "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *           "models": {
+                     *             "main": {
+                     *               "engine": "hugo",
+                     *               "model": "hugo/smart"
+                     *             }
+                     *           },
+                     *           "default_selection": {
+                     *             "mode": "cloud",
+                     *             "reasoning_effort": "auto"
+                     *           },
+                     *           "placement": "host_with_failover",
+                     *           "approval_mode": "auto",
+                     *           "memory_on": true,
+                     *           "version": 1,
+                     *           "created_at": "2026-12-12T00:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -7525,9 +7703,22 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Bot configuration fields; see operation description for validation rules. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "sales-ops",
+                 *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                 *       "placement": "host_with_failover",
+                 *       "approval_mode": "auto",
+                 *       "memory_on": true,
+                 *       "default_selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7538,11 +7729,30 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000105",
+                     *       "name": "sales-ops",
+                     *       "instructions": "Keep the CRM accurate and prepare the weekly pipeline review.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 1,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7566,9 +7776,30 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Flat bot export template or `{bot, grants}` bundle (secrets excluded). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "bot": {
+                 *         "name": "research-ops",
+                 *         "instructions": "Gather cited research summaries without external side effects.",
+                 *         "placement": "host_with_failover",
+                 *         "approval_mode": "ask",
+                 *         "memory_on": true
+                 *       },
+                 *       "grants": [
+                 *         {
+                 *           "kind": "skill",
+                 *           "ref": "export-leads"
+                 *         },
+                 *         {
+                 *           "kind": "builtin",
+                 *           "ref": "browser"
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7579,11 +7810,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000106",
+                     *       "name": "research-ops",
+                     *       "instructions": "Gather cited research summaries without external side effects.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "ask",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000201",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "skill",
+                     *           "ref": "export-leads"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000202",
+                     *           "bot_id": "01J00000000000000000000106",
+                     *           "kind": "builtin",
+                     *           "ref": "browser"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 2,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7603,6 +7863,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7613,11 +7874,34 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "version": 1,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7639,6 +7923,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7670,13 +7955,26 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Partial bot update payload (`name`, `avatar`, `instructions`, `models`, `default_selection`, `computer_id`, `placement`, `approval_mode`, `memory_on`, optional `version`/`base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "atlas-ops",
+                 *       "approval_mode": "auto",
+                 *       "default_selection": {
+                 *         "mode": "manual",
+                 *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                 *         "reasoning_effort": "medium"
+                 *       },
+                 *       "base_version": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7687,11 +7985,31 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas-ops",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "default_selection": {
+                     *         "mode": "manual",
+                     *         "model_ref": "cloud:anthropic/claude-sonnet-4-5",
+                     *         "reasoning_effort": "medium"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 3,
+                     *       "version": 2,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7713,13 +8031,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Standing instructions payload (`instructions` string; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "instructions": "You are Atlas. Always confirm before external sends.",
+                 *       "base_version": 2
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7730,11 +8055,26 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas. Always confirm before external sends.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 4,
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7754,6 +8094,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
@@ -7764,11 +8105,33 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000210",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "version": 3,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7790,13 +8153,29 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Full replacement grant set (`grants` array of `{kind, ref}` or category map; optional `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "grants": [
+                 *         {
+                 *           "kind": "mcp",
+                 *           "ref": "acme-crm"
+                 *         },
+                 *         {
+                 *           "kind": "delegate",
+                 *           "ref": "scout"
+                 *         }
+                 *       ],
+                 *       "base_version": 3
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7807,11 +8186,40 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         },
+                     *         {
+                     *           "id": "01J00000000000000000000212",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "delegate",
+                     *           "ref": "scout"
+                     *         }
+                     *       ],
+                     *       "command_cseq": 5,
+                     *       "version": 4,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7833,13 +8241,21 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Placement update (`placement` required; optional `computer_id`, `device_id`, `base_version`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "placement": "host_with_failover",
+                 *       "computer_id": "01J00000000000000000000301",
+                 *       "base_version": 4
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7850,11 +8266,27 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {},
+                     *       "computer_id": "01J00000000000000000000301",
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "command_cseq": 6,
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };
@@ -7876,13 +8308,19 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID (or unique tenant-scoped bot name). */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Optional export options (`include_grants` boolean, default `true`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "include_grants": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7893,11 +8331,43 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "name": "atlas",
+                     *       "instructions": "You are Atlas, Acme Robotics' primary operations assistant.",
+                     *       "models": {
+                     *         "main": {
+                     *           "engine": "hugo",
+                     *           "model": "hugo/smart"
+                     *         }
+                     *       },
+                     *       "default_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "placement": "host_with_failover",
+                     *       "approval_mode": "auto",
+                     *       "memory_on": true,
+                     *       "grants": [
+                     *         {
+                     *           "id": "01J00000000000000000000211",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "mcp",
+                     *           "ref": "acme-crm"
+                     *         }
+                     *       ],
+                     *       "exported_at": "2026-12-12T00:05:00Z",
+                     *       "version": 5,
+                     *       "created_at": "2026-12-12T00:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Bot"];
                 };
             };

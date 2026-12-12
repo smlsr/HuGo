@@ -558,18 +558,6 @@ components:
             status: 402
             code: insufficient_credit
             detail: insufficient credit balance
-    Gone:
-      description: Staged inference selection expired or already consumed
-      content:
-        application/problem+json:
-          schema:
-            $ref: '#/components/schemas/Problem'
-          example:
-            type: about:blank
-            title: Gone
-            status: 410
-            code: stage_expired
-            detail: staged prompt expired
     BadGateway:
       description: Upstream inference gateway unavailable
       content:
