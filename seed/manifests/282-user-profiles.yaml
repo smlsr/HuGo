@@ -1,0 +1,81 @@
+# Seeded user profile metadata for S44 User Profile, Linked Auth & Active Tokens (CR-017 / CAP-USER-PROFILE).
+# Natural key: [email]. Upserts mutable profile fields alongside canonical non-null user columns so the
+# manifest runs idempotently both standalone and after 030-users.yaml (`rowsChanged: 0` on second run).
+version: 1
+name: 282-user-profiles
+entity: users
+natural_key:
+  - email
+records:
+  - id: 01J00000000000000000000001
+    email: owner@acme.test
+    display_name: Acme Owner
+    auth_type: sso
+    idp: fake
+    idp_subject: fake-sub-owner-acme
+    status: active
+    avatar_url: https://hugo.localtest.me/assets/avatars/owner-acme.png
+    locale: en-US
+    timezone: America/New_York
+    bio: Platform owner at Acme Robotics
+    job_title: Founder
+    notification_preferences:
+      reauth_alerts: true
+      approval_alerts: true
+      system_alerts: true
+    created_at: '2026-12-01T00:00:00Z'
+    updated_at: '2026-12-12T12:00:00Z'
+  - id: 01J00000000000000000000002
+    email: admin@acme.test
+    display_name: Acme Admin
+    auth_type: sso
+    idp: fake
+    idp_subject: fake-sub-admin-acme
+    status: active
+    avatar_url: https://hugo.localtest.me/assets/avatars/admin-acme.png
+    locale: en-US
+    timezone: America/Chicago
+    bio: Workspace administrator for Acme Robotics
+    job_title: VP Engineering
+    notification_preferences:
+      reauth_alerts: true
+      approval_alerts: true
+      system_alerts: true
+    created_at: '2026-12-01T00:00:00Z'
+    updated_at: '2026-12-12T12:00:00Z'
+  - id: 01J00000000000000000000003
+    email: member@acme.test
+    display_name: Acme Member
+    auth_type: sso
+    idp: fake
+    idp_subject: fake-sub-member-acme
+    status: active
+    avatar_url: https://hugo.localtest.me/assets/avatars/member-acme.png
+    locale: en-GB
+    timezone: Europe/London
+    bio: Automation engineer at Acme Robotics
+    job_title: Staff Engineer
+    notification_preferences:
+      reauth_alerts: true
+      approval_alerts: true
+      system_alerts: false
+    created_at: '2026-12-01T00:00:00Z'
+    updated_at: '2026-12-12T12:00:00Z'
+  - id: 01J00000000000000000000006
+    email: owner@globex.test
+    display_name: Globex Owner
+    auth_type: sso
+    idp: fake
+    idp_subject: fake-sub-owner-globex
+    status: active
+    avatar_url: https://hugo.localtest.me/assets/avatars/owner-globex.png
+    locale: en-US
+    timezone: America/Los_Angeles
+    bio: Workspace owner at Globex Corporation
+    job_title: Managing Director
+    notification_preferences:
+      reauth_alerts: true
+      approval_alerts: true
+      system_alerts: true
+    created_at: '2026-12-01T00:00:00Z'
+    updated_at: '2026-12-12T12:00:00Z'

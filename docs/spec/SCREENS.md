@@ -680,16 +680,21 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
+| `profile-email-readonly` | displays canonical verified login e-mail as strictly read-only (`PATCH` mutation returns `422 /email`) |
 | `profile-display-name` | edits user display name |
 | `profile-avatar-url` | edits HTTPS avatar image URL with preview and validation |
 | `profile-locale` | selects BCP-47 locale |
 | `profile-timezone` | selects IANA timezone |
 | `profile-bio` | edits short user bio |
 | `profile-job-title` | edits job title / role description |
-| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp |
-| `profile-token-revoke` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list |
+| `profile-save` | persists changes via `updateMyProfile` and displays visible confirmation with updated timestamp (hidden without `self:write`) |
+| `profile-auth-methods` | lists sanitized linked OIDC/SSO auth methods from `listMyAuthMethods` |
+| `profile-tokens-list` | lists active sessions and class-scoped tokens from `listMyTokens` |
+| `profile-token-revoke-<id>` | revokes the selected active session/app/companion token via `revokeMyToken` and removes it from the active list (hidden without `self:write`) |
 | `profile-device-revoke` | revokes the selected linked device via `revokeDevice` after confirmation (hidden without `device:admin`) |
-| `profile-reauth-approve` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and shows status `Approved` |
+| `profile-reauth-list` | lists pending companion and subagent re-auth prompts |
+| `profile-reauth-approve-<id>` | approves a pending headless companion or subagent re-auth request via `approveReauthRequest` and removes it from the pending list (hidden without `self:write`) |
+| `profile-reauth-deny-<id>` | denies a pending headless companion or subagent re-auth request via `approveReauthRequest` and removes it from the pending list (hidden without `self:write`) |
 
 ## S45 Token Lifetime Policies & Re-Auth Governance (`CR-017`)
 

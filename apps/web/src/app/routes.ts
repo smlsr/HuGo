@@ -30,7 +30,8 @@ export type ScreenId =
   | 'S27'
   | 'S28'
   | 'S29'
-  | 'S30';
+  | 'S30'
+  | 'S44';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -408,6 +409,14 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     title: 'Account and settings',
     description: 'Profile, notifications, theme, sign out, and push registration.',
     testId: 'screen-settings',
+    requiredPermissions: [{ obj: 'self', act: 'read' }],
+  },
+  {
+    id: 'S44',
+    path: '/settings/profile',
+    title: 'User Profile & Active Tokens',
+    description: 'Edit profile metadata, inspect linked OIDC auth methods, revoke active tokens, and answer re-auth prompts.',
+    testId: 'screen-settings-profile',
     requiredPermissions: [{ obj: 'self', act: 'read' }],
   },
   {

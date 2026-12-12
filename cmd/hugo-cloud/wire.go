@@ -22,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
@@ -106,4 +107,5 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(profileapi.WireApp)
 }
