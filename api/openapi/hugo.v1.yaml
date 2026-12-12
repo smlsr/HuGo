@@ -647,8 +647,86 @@ components:
       additionalProperties: true
     Me:
       type: object
-      description: 'Me: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`.
+      required:
+        - id
+        - user_id
+        - sub
+        - email
+        - account_id
+        - acct
+        - domain
+      properties:
+        id:
+          type: string
+          description: Canonical user ULID (or subject identifier when unresolved).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        sub:
+          type: string
+          description: Casbin subject (`user:<user_id>`).
+        email:
+          type: string
+          format: email
+          description: Authenticated caller e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+        name:
+          type: string
+          description: Optional human-readable display name alias for web clients.
+        account_id:
+          type: string
+          description: Canonical active tenant account ULID.
+        account_slug:
+          type: string
+          description: Active tenant account slug (e.g. `acme`).
+        acct:
+          type: string
+          description: Active tenant account ULID alias matching JWT `acct` claim.
+        domain:
+          type: string
+          description: Casbin tenant domain (`acct:<account_id>` or `*`).
+        session_id:
+          type: string
+          description: Active session identifier (`sid`), when present.
+    PermissionPair:
+      type: object
+      description: One Casbin `(obj, act)` capability pair permitted for the authenticated caller.
+      required:
+        - obj
+        - act
+      properties:
+        obj:
+          type: string
+          description: Casbin object resource class (e.g. `bot`, `self`, `conversation`).
+        act:
+          type: string
+          description: Casbin action verb (e.g. `read`, `write`, `admin`, `use`).
+    MyPermissions:
+      type: object
+      description: Effective Casbin `(obj, act)` capability pairs allowed for the authenticated caller in their active tenant domain, returned by `GET /api/v1/me/permissions`.
+      required:
+        - sub
+        - account_id
+        - domain
+        - permissions
+      properties:
+        sub:
+          type: string
+          description: Casbin subject (`user:<user_id>`).
+        account_id:
+          type: string
+          description: Canonical active tenant account ULID.
+        domain:
+          type: string
+          description: Casbin tenant domain (`acct:<account_id>` or `*`).
+        permissions:
+          type: array
+          description: Sorted list of Casbin-allowed `(obj, act)` pairs evaluated by the shared enforcer.
+          items:
+            $ref: '#/components/schemas/PermissionPair'
     Account:
       type: object
       description: Projection of table `accounts` (secret and tenant columns never returned).

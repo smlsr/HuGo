@@ -157,7 +157,7 @@ function collectPermissionsFromValue(value: unknown, out: Set<string>): void {
  * `"<obj>:<act>"` capability strings.
  */
 export function parsePermissions(
-  payload: components['schemas']['Me'] | undefined,
+  payload: components['schemas']['MyPermissions'] | Record<string, unknown> | undefined,
 ): ReadonlySet<string> {
   const out = new Set<string>();
   if (!payload || typeof payload !== 'object') {

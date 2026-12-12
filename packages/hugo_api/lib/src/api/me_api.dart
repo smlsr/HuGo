@@ -9,6 +9,8 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/me.dart';
+import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/problem.dart';
 
 class MeApi {
@@ -18,7 +20,7 @@ class MeApi {
   const MeApi(this._dio);
 
   /// Get me
-  /// 
+  /// Returns the authenticated caller&#39;s identity and active tenant account context (&#x60;sub&#x60;, &#x60;user_id&#x60;, &#x60;id&#x60;, &#x60;email&#x60;, &#x60;display_name&#x60;, &#x60;account_id&#x60;, &#x60;account_slug&#x60;, &#x60;acct&#x60;, &#x60;domain&#x60;, and &#x60;session_id&#x60;).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: self, act: read}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - Unauthenticated callers receive &#x60;401 invalid_credentials&#x60;; callers   addressing another tenant&#39;s account receive &#x60;404 not_found&#x60; with an   audit row omitting the target name; visible but unpermitted callers   receive &#x60;403 forbidden&#x60;. 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -28,9 +30,9 @@ class MeApi {
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [Me] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> getMe({ 
+  Future<Response<Me>> getMe({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -69,11 +71,11 @@ class MeApi {
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    Me? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<Me, Me>(rawData, 'Me', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -85,7 +87,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<Me>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -98,7 +100,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   }
 
   /// Get my permissions
-  /// 
+  /// Returns the sorted list of &#x60;{obj, act}&#x60; capability pairs allowed for the authenticated caller in their active tenant domain (&#x60;acct:&lt;account_id&gt;&#x60;), evaluated by the same Casbin &#x60;SyncedEnforcer&#x60; that protects API routes.  - Clients use this payload to hide or disable unpermitted UI actions; the   server always enforces every operation independently. - Enforced by &#x60;x-authz: {obj: self, act: read}&#x60;. 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -108,9 +110,9 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [MyPermissions] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> getMyPermissions({ 
+  Future<Response<MyPermissions>> getMyPermissions({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -149,11 +151,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    MyPermissions? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<MyPermissions, MyPermissions>(rawData, 'MyPermissions', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -165,7 +167,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<MyPermissions>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
