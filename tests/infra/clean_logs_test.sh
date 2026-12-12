@@ -142,6 +142,9 @@ assert report["summary"]["total"] == 2 and report["summary"]["passed"] == 2 and 
 clean_case = [c for c in report["cases"] if c["id"] == "clean-logs"][0]
 assert clean_case["status"] == "pass" and "error" not in clean_case, clean_case
 assert "STATUS: PASS" in html_doc and "<code>clean-logs</code>" in html_doc and 'id="failures"' not in html_doc, html_doc
+assert '<div class="label">Failed</div><div class="value">0</div>' in html_doc, html_doc
+assert '<div class="label">Skipped</div><div class="value">0</div>' in html_doc, html_doc
+assert '<div class="label">Playwright</div><div class="value">0</div>' in html_doc, html_doc
 PY
   then
     fail_test "$tname" "clean local summary/compose/report assertions failed"

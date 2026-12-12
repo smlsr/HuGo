@@ -415,11 +415,17 @@ def _parse_allowlist_yaml_stdlib(text: str, path: Path) -> list[object]:
                 current = None
                 continue
             if body.startswith("- ") or body == "-":
-                if seen_list_section or seen_version or section_empty_explicit:
-                    raise RuntimeError(f"cannot mix mapping keys and root list in {path} line {lineno}")
-                saw_top_level_list = True
-                in_entries = True
-                entry_dash_indent = 0
+                if in_entries:
+                    if entry_dash_indent is None:
+                        entry_dash_indent = 0
+                    elif entry_dash_indent != 0:
+                        raise RuntimeError(f"inconsistent list indentation in allowlist YAML {path} line {lineno}")
+                else:
+                    if seen_list_section or seen_version or section_empty_explicit:
+                        raise RuntimeError(f"cannot mix mapping keys and root list in {path} line {lineno}")
+                    saw_top_level_list = True
+                    in_entries = True
+                    entry_dash_indent = 0
                 if body == "-":
                     current = {}
                     entries.append(current)
@@ -1400,7 +1406,7 @@ def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
 
 def render_verify_report_html(doc: Mapping[str, object]) -> str:
     """Render verification/report.html matching tests/harness/report/report.go."""
-    esc = lambda val: html.escape(str(val or ""), quote=True)
+    esc = lambda val: html.escape("" if val is None else str(val), quote=True)
     passed = bool(doc.get("passed"))
     status_label = "PASS" if passed else "FAIL"
     version = esc(doc.get("version"))
@@ -1505,6 +1511,10 @@ def render_verify_report_html(doc: Mapping[str, object]) -> str:
             "        </tr>"
         )
 
+    def count_str(key: str) -> str:
+        val = summary.get(key)
+        return esc(0 if val is None else val)
+
     badge_top = "badge-pass" if passed else "badge-fail"
     return (
         "<!DOCTYPE html>\n"
@@ -1548,13 +1558,13 @@ def render_verify_report_html(doc: Mapping[str, object]) -> str:
         f'    <span class="badge {badge_top}">STATUS: {status_label}</span>\n'
         "  </div>\n\n"
         '  <div class="cards">\n'
-        f'    <div class="card"><div class="label">Total</div><div class="value">{esc(summary.get("total", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">Passed</div><div class="value">{esc(summary.get("passed", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">Failed</div><div class="value">{esc(summary.get("failed", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">Skipped</div><div class="value">{esc(summary.get("skipped", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">Playwright</div><div class="value">{esc(summary.get("playwright", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">API</div><div class="value">{esc(summary.get("api", 0))}</div></div>\n'
-        f'    <div class="card"><div class="label">Data</div><div class="value">{esc(summary.get("data", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Total</div><div class="value">{count_str("total")}</div></div>\n'
+        f'    <div class="card"><div class="label">Passed</div><div class="value">{count_str("passed")}</div></div>\n'
+        f'    <div class="card"><div class="label">Failed</div><div class="value">{count_str("failed")}</div></div>\n'
+        f'    <div class="card"><div class="label">Skipped</div><div class="value">{count_str("skipped")}</div></div>\n'
+        f'    <div class="card"><div class="label">Playwright</div><div class="value">{count_str("playwright")}</div></div>\n'
+        f'    <div class="card"><div class="label">API</div><div class="value">{count_str("api")}</div></div>\n'
+        f'    <div class="card"><div class="label">Data</div><div class="value">{count_str("data")}</div></div>\n'
         "  </div>\n"
         f"{failure_section}\n"
         '  <div class="section" id="cases">\n'
@@ -2081,6 +2091,10 @@ def run_selftest() -> int:
         assert pass_case["status"] == "pass" and "error" not in pass_case
         pass_html = html_path.read_text(encoding="utf-8")
         assert "STATUS: PASS" in pass_html and "<code>clean-logs</code>" in pass_html and 'id="failures"' not in pass_html
+        assert '<div class="label">Total</div><div class="value">2</div>' in pass_html
+        assert '<div class="label">Failed</div><div class="value">0</div>' in pass_html
+        assert '<div class="label">Skipped</div><div class="value">0</div>' in pass_html
+        assert '<div class="label">Playwright</div><div class="value">0</div>' in pass_html
 
         assert patch_verify_report(rep_path, "unexpected <script>ERROR</script> Bearer secret_token_123\r\nline2", duration_ms=42)
         patched = json.loads(rep_path.read_text(encoding="utf-8"))
@@ -2145,6 +2159,25 @@ def run_selftest() -> int:
 
         assert read_allowlist([], files=[empty_yaml_allow, empty_json_allow], env={}) == []
         assert _parse_allowlist_yaml_stdlib("version: 1\nentries: []\n", empty_yaml_allow) == []
+        indentless_yaml = tmp / "indentless.yaml"
+        indentless_text = (
+            "version: 1\n"
+            "entries:\n"
+            "- id: indentless-1\n"
+            "  source: '^docker:hugo-cloud-api$'\n"
+            "  pattern: '^cache warming$'\n"
+            "- id: indentless-2\n"
+            "  pattern: '^second warning$'\n"
+        )
+        indentless_yaml.write_text(indentless_text, encoding="utf-8")
+        indentless_stdlib_rules = _entries_to_rules(
+            _parse_allowlist_yaml_stdlib(indentless_text, indentless_yaml), str(indentless_yaml)
+        )
+        indentless_rules = read_allowlist([], files=[indentless_yaml], env={})
+        assert len(indentless_stdlib_rules) == 2 and len(indentless_rules) == 2
+        assert unexpected_findings([warn_rec, err_rec], indentless_stdlib_rules) == [err_rec]
+        indentless_trailing_ver = "rules:\n- pattern: '^cache warming$'\nversion: 1\n"
+        assert len(_parse_allowlist_yaml_stdlib(indentless_trailing_ver, indentless_yaml)) == 1
         multi_rules = read_allowlist([], files=[json_allow, txt_allow], env={})
         assert len(multi_rules) == 2
 
@@ -2158,6 +2191,9 @@ def run_selftest() -> int:
             ("missing-entries.yaml", "version: 1\n"),
             ("unknown-top-key.yaml", "version: 1\npatterns:\n  - 'ok'\n"),
             ("null-entries.yaml", "version: 1\nentries:\n"),
+            ("mixed-root-list-version.yaml", "version: 1\n- pattern: 'ok'\n"),
+            ("mixed-empty-and-list.yaml", "entries: []\n- pattern: 'ok'\n"),
+            ("mixed-indent-items.yaml", "entries:\n  - pattern: 'a'\n- pattern: 'b'\n"),
             ("garbage-top.yaml", "not valid yaml key\n"),
         ]
         for fname, content in bad_files:
