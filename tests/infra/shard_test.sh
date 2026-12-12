@@ -180,7 +180,8 @@ assert jobs["fast-required"]["runs-on"] == "ubuntu-slim"
 assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
 
 # Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push),
-# and draft PRs skip plan, segment, AND fast-required so unverified drafts never receive a passing check.
+# and draft PRs skip plan/segment (0 segment VMs) while running fast-required on ubuntu-slim with
+# exit 1 (failure, never skipped) so branch protection never treats an unverified draft as passing.
 def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, plan_res="success", has_segs="true"):
     s = str(expr).strip()
     if s.startswith("${{") and s.endswith("}}"):
@@ -211,10 +212,14 @@ assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") 
 assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(plan_if, event_name="pull_request", draft=True) is False, "draft PR must skip plan"
-assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is False, "draft PR must skip fast-required instead of posting a passing check"
+assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment"
+assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is True, "draft PR must run fast-required on ubuntu-slim and fail closed (not skipped)"
 assert _eval_fast_if(req_if, event_name="pull_request", draft=False) is True, "ready PR must run fast-required"
 req_step_run = "\n".join(str(s.get("run", "")) for s in jobs["fast-required"]["steps"])
-assert "draft PRs must skip fast-required" in req_step_run, "fast-required step must fail closed if invoked on a draft PR"
+assert "Draft PR: segment VMs deferred until ready_for_review or Integration Train" in req_step_run, (
+    "fast-required step must emit clear deferred notice and exit 1 on draft PRs"
+)
+assert "exit 1" in req_step_run, "fast-required step must exit 1 on draft PRs"
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
@@ -698,10 +703,16 @@ assert (seg_wf.get("permissions") or {}).get("pull-requests") == "read", "_segme
 assert fast_wf["jobs"]["plan"]["runs-on"] == "ubuntu-slim", "plan must run on ubuntu-slim"
 assert fast_wf["jobs"]["fast-required"]["runs-on"] == "ubuntu-slim", "fast-required must run on ubuntu-slim"
 
-# CR-004: fast.yml cancels superseded PR and main push runs while never cancelling merge_group runs.
+# CR-004 + CR-013: fast.yml cancels superseded PR and main push runs while never cancelling
+# merge_group runs, and isolates draft vs ready PRs into distinct concurrency groups so an
+# out-of-order draft synchronize event can never cancel a ready_for_review run.
 fast_conc = fast_wf.get("concurrency") or {}
 assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_group' }}", (
     f"fast.yml cancel-in-progress mismatch: got {fast_conc.get('cancel-in-progress')!r}"
+)
+conc_group = str(fast_conc.get("group", ""))
+assert "github.event.pull_request.draft == true" in conc_group and "'draft'" in conc_group and "'ready'" in conc_group, (
+    f"fast.yml concurrency.group must isolate draft vs ready PR runs: got {conc_group!r}"
 )
 
 steps = seg_wf["jobs"]["run"]["steps"]

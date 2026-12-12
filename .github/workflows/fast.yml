@@ -1,9 +1,11 @@
 # Cloud CI fast path: consolidated <=4-lane required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
 # Runs build version, affected-segment planning, HUGO_SKIP_CI notice, and `spec` inline in a single
 # fast `plan` job, then fans out affected non-spec segments into AT MOST 4 toolchain-coherent runner
-# lanes via `_segment.yml`. Draft pull requests skip `plan`, `segment`, and `fast-required` (0 billed
-# minutes and no unverified green check) and run full verification upon `ready_for_review`. `push` to
-# `main` is gated behind `vars.HUGO_MAIN_CI_ENABLED == 'true'` (zero billed minutes on routine PR merges).
+# lanes via `_segment.yml`. Draft pull requests skip `plan` and `segment` (0 segment runner VMs)
+# while `fast-required` runs on `ubuntu-slim` in ~2s and exits non-zero (`failure`, not `skipped`)
+# so branch protection never treats an unverified draft as green; full verification triggers on
+# `ready_for_review` in an isolated concurrency group. `push` to `main` is gated behind
+# `vars.HUGO_MAIN_CI_ENABLED == 'true'` (zero billed minutes on routine PR merges).
 # `fast-required` is the ONLY required status check.
 name: fast
 
@@ -40,7 +42,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: fast-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: fast-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
@@ -349,7 +351,7 @@ jobs:
     needs:
       - plan
       - segment
-    if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true') && !(github.event_name == 'pull_request' && github.event.pull_request.draft == true)
+    if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -378,7 +380,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${IS_DRAFT_PR:-false}" = "true" ]; then
-            echo "fast-required FAILED: draft PRs must skip fast-required rather than passing unverified" >&2
+            echo "::notice title=Draft PR (segment VMs deferred)::Draft PR: segment VMs deferred until ready_for_review or Integration Train"
+            echo "Draft PR: segment VMs deferred until ready_for_review or Integration Train" >&2
             exit 1
           fi
 
