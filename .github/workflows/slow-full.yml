@@ -94,65 +94,38 @@ jobs:
           SEGMENTS_JSON="$(bash scripts/ci/affected.sh --all --json)"
           python3 - "$BASE_REF" "$SEGMENTS_JSON" "$GITHUB_OUTPUT" <<'PYEOF'
           import json
+          import subprocess
           import sys
 
           base_ref, segs_json, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
           segments = json.loads(segs_json)
 
-          def parse_kinds_fallback(path):
-              kinds = {}
-              cur = None
-              in_segs = False
-              with open(path, "r", encoding="utf-8") as fh:
-                  for raw in fh:
-                      line = raw.rstrip("\r\n")
-                      s = line.strip()
-                      if not s or s.startswith("#"):
-                          continue
-                      indent = len(line) - len(line.lstrip(" "))
-                      if indent == 0:
-                          in_segs = s.startswith("segments:")
-                          cur = None
-                      elif in_segs and indent == 2 and s.endswith(":"):
-                          cur = s[:-1].strip()
-                      elif in_segs and indent == 4 and cur and s.startswith("kind:"):
-                          kinds[cur] = s.split(":", 1)[1].strip().strip('"').strip("'")
-              return kinds
-
-          try:
-              import yaml  # type: ignore
-              cfg = yaml.safe_load(open("scripts/ci/segments.yaml", encoding="utf-8"))
-              kinds = {name: (data or {}).get("kind", "infra") for name, data in (cfg.get("segments") or {}).items()}
-          except ModuleNotFoundError:
-              kinds = parse_kinds_fallback("scripts/ci/segments.yaml")
-
-          matrix = []
-          for seg in segments:
-              kind = kinds.get(seg, "infra")
-              if kind == "go":
-                  total_shards = 8
-              elif seg == "web" or kind == "infra":
-                  total_shards = 4
-              else:
-                  total_shards = 1
-              for shard in range(1, total_shards + 1):
-                  matrix.append({
-                      "segment": seg,
-                      "kind": kind,
-                      "shard": shard,
-                      "total_shards": total_shards,
-                  })
+          plan_res = subprocess.run(
+              [
+                  sys.executable,
+                  "scripts/ci/plan.py",
+                  "--segments-json",
+                  segs_json,
+                  "--max-lanes",
+                  "4",
+              ],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+              check=True,
+          )
+          matrix = json.loads(plan_res.stdout)
 
           with open(out_path, "a", encoding="utf-8") as out:
               out.write(f"base_ref={base_ref}\n")
               out.write(f"segments={json.dumps(segments)}\n")
-              out.write(f"matrix={json.dumps(matrix)}\n")
+              out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
 
-          print(f"[slow-full:plan-all] base_ref={base_ref} segments={len(segments)} jobs={len(matrix)}")
+          print(f"[slow-full:plan-all] base_ref={base_ref} segments={len(segments)} lanes={len(matrix)}")
           PYEOF
 
   segment:
-    name: Segment
+    name: Lane
     needs:
       - version
       - plan-all
@@ -160,13 +133,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan-all.outputs.matrix != '' && needs.plan-all.outputs.matrix || '[{"segment":"spec","kind":"spec","shard":1,"total_shards":1}]') }}
+        include: ${{ fromJSON(needs.plan-all.outputs.matrix != '' && needs.plan-all.outputs.matrix || '[{"lane":"noop","lane_slug":"noop","segments_json":"[]","segments_csv":",","kinds_csv":",","timeout_minutes":5}]') }}
     uses: ./.github/workflows/_segment.yml
     with:
-      segment: ${{ matrix.segment }}
-      kind: ${{ matrix.kind }}
-      shard: ${{ matrix.shard }}
-      total_shards: ${{ matrix.total_shards }}
+      lane: ${{ matrix.lane }}
+      lane_slug: ${{ matrix.lane_slug }}
+      segments_json: ${{ matrix.segments_json }}
+      segments_csv: ${{ matrix.segments_csv }}
+      kinds_csv: ${{ matrix.kinds_csv }}
+      timeout_minutes: ${{ matrix.timeout_minutes }}
       base_ref: ${{ needs.plan-all.outputs.base_ref }}
       version: ${{ needs.version.outputs.version }}
       base_version: ${{ needs.version.outputs.base_version }}

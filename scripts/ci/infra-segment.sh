@@ -40,7 +40,7 @@ if not isinstance(seg_cfg, dict):
     raise SystemExit("scripts/ci/segments.yaml must be a YAML mapping")
 
 triggers = seg_cfg.get("all_triggers") or []
-for req_trig in ("scripts/ci/segments.yaml", "go.mod", "make/**"):
+for req_trig in ("scripts/ci/segments.yaml", "make/**"):
     if req_trig not in triggers:
         raise SystemExit(f"scripts/ci/segments.yaml missing all_triggers entry: {req_trig}")
 
@@ -51,6 +51,10 @@ for name in required_segments:
     s = segs[name]
     if not s.get("paths"):
         raise SystemExit(f"segment {name} missing paths")
+    if s.get("kind") == "go":
+        for req_go in ("go.mod", "go.sum"):
+            if req_go not in s["paths"]:
+                raise SystemExit(f"go segment {name} missing required path {req_go}")
     cmds = s.get("commands") or {}
     for ph in ("lint", "unit", "contract"):
         if not cmds.get(ph):

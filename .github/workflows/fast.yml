@@ -1,6 +1,8 @@
-# Cloud CI fast path: segmented, sharded required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
-# Runs affected segments only (Go tests in 8 shards by package hash, web and infra tests in 4 shards)
-# under a 10-minute budget. `fast-required` is the ONLY required status check.
+# Cloud CI fast path: consolidated <=4-lane required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
+# Runs build version, affected-segment planning, HUGO_SKIP_CI notice, and `spec` inline in a single
+# fast `plan` job, then fans out affected non-spec segments into AT MOST 4 toolchain-coherent runner
+# lanes via `_segment.yml`. `push` to `main` is gated behind `vars.HUGO_MAIN_CI_ENABLED == 'true'`
+# (zero billed minutes on routine PR merges). `fast-required` is the ONLY required status check.
 name: fast
 
 on:
@@ -35,17 +37,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
-  # Computed once per run (VERSIONING.md V8.10); every downstream job consumes these outputs.
-  version:
-    name: Compute 5-part build version
+  # Single lightweight setup job: computes 5-part version once (VERSIONING.md V8.10),
+  # resolves affected segments into <=4 combined runner lanes, emits HUGO_SKIP_CI notices,
+  # and runs the lightweight `spec` segment inline to avoid extra 1-minute runner VMs.
+  plan:
+    name: Plan, version, and spec
+    if: github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
     outputs:
       version: ${{ steps.buildinfo.outputs.version }}
       base_version: ${{ steps.buildinfo.outputs.base_version }}
       build_number: ${{ steps.buildinfo.outputs.build_number }}
       commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
       build_date: ${{ steps.buildinfo.outputs.build_date }}
+      base_ref: ${{ steps.plan.outputs.base_ref }}
+      segments: ${{ steps.plan.outputs.segments }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_segments: ${{ steps.plan.outputs.has_segments }}
+      run_spec: ${{ steps.plan.outputs.run_spec }}
+      changed_go_dirs: ${{ steps.plan.outputs.changed_go_dirs }}
+      local_ci_skipped: ${{ steps.plan.outputs.local_ci_skipped }}
+      skip_ci_reason: ${{ steps.plan.outputs.skip_ci_reason }}
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      GITHUB_BASE_REF: ${{ github.base_ref }}
+      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      EVENT_BEFORE: ${{ github.event.before }}
+      WORKFLOW_ALL: ${{ inputs.all }}
+      INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
+      PR_BODY: ${{ github.event.pull_request.body }}
+      PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,34 +91,6 @@ jobs:
             exit 1
           fi
           echo "[fast:version] version=$ver"
-
-  plan:
-    name: Plan affected segments and shards
-    needs:
-      - version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      base_ref: ${{ steps.plan.outputs.base_ref }}
-      segments: ${{ steps.plan.outputs.segments }}
-      matrix: ${{ steps.plan.outputs.matrix }}
-      has_segments: ${{ steps.plan.outputs.has_segments }}
-      local_ci_skipped: ${{ steps.plan.outputs.local_ci_skipped }}
-      skip_ci_reason: ${{ steps.plan.outputs.skip_ci_reason }}
-    env:
-      EVENT_NAME: ${{ github.event_name }}
-      GITHUB_BASE_REF: ${{ github.base_ref }}
-      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-      EVENT_BEFORE: ${{ github.event.before }}
-      WORKFLOW_ALL: ${{ inputs.all }}
-      INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
-      PR_BODY: ${{ github.event.pull_request.body }}
-      PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI
         id: plan
@@ -136,50 +135,25 @@ jobs:
 
           base_ref, segs_json, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
           segments = json.loads(segs_json)
+          run_spec = "spec" in segments
 
-          def parse_kinds_fallback(path):
-              kinds = {}
-              cur = None
-              in_segs = False
-              with open(path, "r", encoding="utf-8") as fh:
-                  for raw in fh:
-                      line = raw.rstrip("\r\n")
-                      s = line.strip()
-                      if not s or s.startswith("#"):
-                          continue
-                      indent = len(line) - len(line.lstrip(" "))
-                      if indent == 0:
-                          in_segs = s.startswith("segments:")
-                          cur = None
-                      elif in_segs and indent == 2 and s.endswith(":"):
-                          cur = s[:-1].strip()
-                      elif in_segs and indent == 4 and cur and s.startswith("kind:"):
-                          kinds[cur] = s.split(":", 1)[1].strip().strip('"').strip("'")
-              return kinds
-
-          try:
-              import yaml  # type: ignore
-              cfg = yaml.safe_load(open("scripts/ci/segments.yaml", encoding="utf-8"))
-              kinds = {name: (data or {}).get("kind", "infra") for name, data in (cfg.get("segments") or {}).items()}
-          except ModuleNotFoundError:
-              kinds = parse_kinds_fallback("scripts/ci/segments.yaml")
-
-          matrix = []
-          for seg in segments:
-              kind = kinds.get(seg, "infra")
-              if kind == "go":
-                  total_shards = 8
-              elif seg == "web" or kind == "infra":
-                  total_shards = 4
-              else:
-                  total_shards = 1
-              for shard in range(1, total_shards + 1):
-                  matrix.append({
-                      "segment": seg,
-                      "kind": kind,
-                      "shard": shard,
-                      "total_shards": total_shards,
-                  })
+          # Pack non-spec segments into <=4 combined toolchain-coherent runner lanes via scripts/ci/plan.py.
+          plan_res = subprocess.run(
+              [
+                  sys.executable,
+                  "scripts/ci/plan.py",
+                  "--segments-json",
+                  segs_json,
+                  "--max-lanes",
+                  "4",
+                  "--exclude-spec",
+              ],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+              check=True,
+          )
+          matrix = json.loads(plan_res.stdout)
 
           # Detect HUGO_SKIP_CI=1 signals (env/dispatch input, commit messages, PR body, or PR labels).
           skip_reasons = []
@@ -214,33 +188,41 @@ jobs:
           local_ci_skipped = "true" if skip_reasons else "false"
           skip_reason = ", ".join(skip_reasons)
 
+          # Compute changed Go package directories once (using plan's full history) so Go lanes
+          # can use shallow fetch-depth: 1 and scope `go test -race` to changed + reverse-dependent packages on PRs.
+          go_diff = subprocess.run(
+              ["git", "diff", "--no-renames", "--name-only", f"{base_ref}...HEAD", "--", "*.go", "go.mod", "go.sum"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          diff_paths = [p.strip() for p in (go_diff.stdout.splitlines() if go_diff.returncode == 0 else []) if p.strip()]
+          if any(p in ("go.mod", "go.sum") for p in diff_paths):
+              changed_go_dirs = ["*"]
+          else:
+              changed_go_dirs = sorted({os.path.dirname(p) or "." for p in diff_paths})
+
           with open(out_path, "a", encoding="utf-8") as out:
               out.write(f"base_ref={base_ref}\n")
               out.write(f"segments={json.dumps(segments)}\n")
-              out.write(f"matrix={json.dumps(matrix)}\n")
+              out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
               out.write(f"has_segments={'true' if matrix else 'false'}\n")
+              out.write(f"run_spec={'true' if run_spec else 'false'}\n")
+              out.write(f"changed_go_dirs={json.dumps(changed_go_dirs, separators=(',', ':'))}\n")
               out.write(f"local_ci_skipped={local_ci_skipped}\n")
               out.write(f"skip_ci_reason={skip_reason}\n")
 
-          print(f"[fast:plan] base_ref={base_ref} segments={segments} jobs={len(matrix)} local_ci_skipped={local_ci_skipped}")
+          lane_names = [m["lane"] for m in matrix]
+          print(
+              f"[fast:plan] base_ref={base_ref} segments={segments} lanes={len(matrix)} ({lane_names}) "
+              f"inline_spec={run_spec} changed_go_dirs={len(changed_go_dirs)} local_ci_skipped={local_ci_skipped}"
+          )
           PYEOF
 
-  skip-ci-notice:
-    name: Report skipped local CI (HUGO_SKIP_CI=1)
-    needs:
-      - plan
-    if: needs.plan.outputs.local_ci_skipped == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: write
-    env:
-      SKIP_REASON: ${{ needs.plan.outputs.skip_ci_reason }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-    steps:
       - name: Emit local CI skip notice
+        if: steps.plan.outputs.local_ci_skipped == 'true'
+        env:
+          SKIP_REASON: ${{ steps.plan.outputs.skip_ci_reason }}
         run: |
           set -euo pipefail
           echo "::notice title=Local CI skipped (HUGO_SKIP_CI=1)::Local CI (make ci-local) was skipped on push (${SKIP_REASON:-HUGO_SKIP_CI=1}). Cloud CI fast path is running all affected segments."
@@ -251,8 +233,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post or update PR notice comment
-        if: github.event_name == 'pull_request' && env.IS_FORK != 'true' && env.PR_NUMBER != ''
+        if: steps.plan.outputs.local_ci_skipped == 'true' && github.event_name == 'pull_request' && env.IS_FORK != 'true' && env.PR_NUMBER != ''
         uses: actions/github-script@v7
+        env:
+          SKIP_REASON: ${{ steps.plan.outputs.skip_ci_reason }}
         with:
           script: |
             const marker = '<!-- hugo-skip-ci-notice -->';
@@ -287,49 +271,66 @@ jobs:
               });
             }
 
+      - name: Run spec segment inline (lint, spec-sync, contract)
+        if: steps.plan.outputs.run_spec == 'true'
+        env:
+          CI_BASE: ${{ steps.plan.outputs.base_ref }}
+          BASE_REF: ${{ steps.plan.outputs.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
+        run: |
+          set -euo pipefail
+          echo "::group::[spec] (inline in plan job)"
+          bash scripts/ci/spec-segment.sh lint
+          bash scripts/ci/spec-segment.sh unit
+          bash scripts/ci/spec-segment.sh contract
+          echo "::endgroup::"
+
   segment:
-    name: Segment
+    name: Lane
     needs:
-      - version
       - plan
-    if: needs.plan.outputs.has_segments == 'true'
+    if: needs.plan.result == 'success' && needs.plan.outputs.has_segments == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix || '[]') }}
+        include: ${{ fromJSON(needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix || '[{"lane":"noop","lane_slug":"noop","segments_json":"[]","segments_csv":",","kinds_csv":",","timeout_minutes":5}]') }}
     uses: ./.github/workflows/_segment.yml
     with:
-      segment: ${{ matrix.segment }}
-      kind: ${{ matrix.kind }}
-      shard: ${{ matrix.shard }}
-      total_shards: ${{ matrix.total_shards }}
+      lane: ${{ matrix.lane }}
+      lane_slug: ${{ matrix.lane_slug }}
+      segments_json: ${{ matrix.segments_json }}
+      segments_csv: ${{ matrix.segments_csv }}
+      kinds_csv: ${{ matrix.kinds_csv }}
+      timeout_minutes: ${{ matrix.timeout_minutes }}
+      changed_go_dirs: ${{ needs.plan.outputs.changed_go_dirs }}
       base_ref: ${{ needs.plan.outputs.base_ref }}
-      version: ${{ needs.version.outputs.version }}
-      base_version: ${{ needs.version.outputs.base_version }}
-      build_number: ${{ needs.version.outputs.build_number }}
-      commit_hash: ${{ needs.version.outputs.commit_hash }}
-      build_date: ${{ needs.version.outputs.build_date }}
+      version: ${{ needs.plan.outputs.version }}
+      base_version: ${{ needs.plan.outputs.base_version }}
+      build_number: ${{ needs.plan.outputs.build_number }}
+      commit_hash: ${{ needs.plan.outputs.commit_hash }}
+      build_date: ${{ needs.plan.outputs.build_date }}
       pr_body: ${{ github.event.pull_request.body || '' }}
 
   # The single required status check referenced in .github/merge-queue.yml.
   fast-required:
     name: fast-required
     needs:
-      - version
       - plan
       - segment
-      - skip-ci-notice
-    if: always()
+    if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      VERSION_RESULT: ${{ needs.version.result }}
       PLAN_RESULT: ${{ needs.plan.result }}
       SEGMENT_RESULT: ${{ needs.segment.result }}
-      SKIP_NOTICE_RESULT: ${{ needs.skip-ci-notice.result }}
       HAS_SEGMENTS: ${{ needs.plan.outputs.has_segments }}
       LOCAL_CI_SKIPPED: ${{ needs.plan.outputs.local_ci_skipped }}
-      BUILD_VERSION: ${{ needs.version.outputs.version }}
+      BUILD_VERSION: ${{ needs.plan.outputs.version }}
       SEGMENTS_JSON: ${{ needs.plan.outputs.segments }}
     steps:
       - name: Verify fast-path gate
@@ -340,34 +341,24 @@ jobs:
             echo ""
             echo "| Job | Result |"
             echo "| --- | --- |"
-            echo "| version | ${VERSION_RESULT} |"
-            echo "| plan | ${PLAN_RESULT} |"
-            echo "| segment | ${SEGMENT_RESULT} |"
-            echo "| skip-ci-notice | ${SKIP_NOTICE_RESULT} |"
+            echo "| plan (version + spec) | ${PLAN_RESULT} |"
+            echo "| segment (<=4 lanes) | ${SEGMENT_RESULT} |"
             echo ""
             echo "- Affected segments: \`${SEGMENTS_JSON:-[]}\`"
             echo "- Local CI skipped (\`HUGO_SKIP_CI=1\`): \`${LOCAL_CI_SKIPPED:-false}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$VERSION_RESULT" != "success" ]; then
-            echo "fast-required FAILED: version job result=${VERSION_RESULT}" >&2
-            exit 1
-          fi
           if [ "$PLAN_RESULT" != "success" ]; then
             echo "fast-required FAILED: plan job result=${PLAN_RESULT}" >&2
             exit 1
           fi
           if [ "$HAS_SEGMENTS" = "true" ]; then
             if [ "$SEGMENT_RESULT" != "success" ]; then
-              echo "fast-required FAILED: segment matrix result=${SEGMENT_RESULT}" >&2
+              echo "fast-required FAILED: segment lanes result=${SEGMENT_RESULT}" >&2
               exit 1
             fi
           elif [ "$SEGMENT_RESULT" != "skipped" ] && [ "$SEGMENT_RESULT" != "success" ]; then
             echo "fast-required FAILED: unexpected segment result=${SEGMENT_RESULT}" >&2
-            exit 1
-          fi
-          if [ "$LOCAL_CI_SKIPPED" = "true" ] && [ "$SKIP_NOTICE_RESULT" != "success" ]; then
-            echo "fast-required FAILED: skip-ci-notice result=${SKIP_NOTICE_RESULT}" >&2
             exit 1
           fi
           echo "[fast-required] PASS (version=${BUILD_VERSION:-unknown}, segments=${SEGMENTS_JSON:-[]})"

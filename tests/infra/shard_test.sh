@@ -21,7 +21,8 @@ make_temp_repo() {
   mkdir -p "$dir/scripts/ci"
   cp "${REPO_ROOT}/scripts/ci/segments.yaml" "$dir/scripts/ci/segments.yaml"
   cp "${REPO_ROOT}/scripts/ci/affected.sh" "$dir/scripts/ci/affected.sh"
-  chmod +x "$dir/scripts/ci/affected.sh"
+  cp "${REPO_ROOT}/scripts/ci/plan.py" "$dir/scripts/ci/plan.py"
+  chmod +x "$dir/scripts/ci/affected.sh" "$dir/scripts/ci/plan.py"
   mkdir -p "$dir/internal/mcp" "$dir/docs/spec" "$dir/api/openapi" "$dir/HUGO/tickets"
   printf 'package mcp\n' > "$dir/internal/mcp/base.go"
   printf '# Domain Flows\n' > "$dir/docs/spec/DOMAIN-FLOWS.md"
@@ -149,43 +150,58 @@ for line in open(out_path, encoding="utf-8"):
 
 segments = json.loads(kv["segments"])
 assert segments == ["go-bot", "spec"], f"expected ['go-bot', 'spec'], got {segments}"
+assert kv["run_spec"] == "true", f"expected inline spec execution, got {kv.get('run_spec')!r}"
+assert json.loads(kv["changed_go_dirs"]) == ["internal/mcp"], f"unexpected changed_go_dirs: {kv.get('changed_go_dirs')!r}"
 
 matrix = json.loads(kv["matrix"])
-seg_counts = {}
-for entry in matrix:
-    seg_counts[entry["segment"]] = seg_counts.get(entry["segment"], 0) + 1
-assert seg_counts == {"go-bot": 8, "spec": 1}, f"unexpected shard counts: {seg_counts}"
-assert sorted(e["shard"] for e in matrix if e["segment"] == "go-bot") == list(range(1, 9))
-assert all(e["total_shards"] == 8 and e["kind"] == "go" for e in matrix if e["segment"] == "go-bot")
-assert all(e["total_shards"] == 1 and e["kind"] == "spec" for e in matrix if e["segment"] == "spec")
+assert len(matrix) == 2, f"mcp-only PR must adaptively scale to 2 go-bot shards (not 8+1), got {len(matrix)}: {matrix}"
+lane_entries = [e for lane in matrix for e in json.loads(lane["segments_json"])]
+assert sorted(e["shard"] for e in lane_entries) == [1, 2]
+assert all(e["segment"] == "go-bot" and e["kind"] == "go" and e["total_shards"] == 2 for e in lane_entries)
+assert all(lane["kinds_csv"] == ",go," and lane["segments_csv"] == ",go-bot," and lane["timeout_minutes"] < 10 for lane in matrix)
 assert kv["has_segments"] == "true"
 
 fast = yaml.safe_load(open(fast_path, encoding="utf-8"))
 jobs = fast["jobs"]
-assert "version" in jobs and "plan" in jobs and "segment" in jobs and "fast-required" in jobs
-assert "version" in jobs["plan"]["needs"]
-assert "version" in jobs["segment"]["needs"] and "plan" in jobs["segment"]["needs"]
+assert set(jobs.keys()) == {"plan", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 assert jobs["fast-required"]["name"] == "fast-required"
-assert jobs["fast-required"]["if"] == "always()"
-assert set(jobs["fast-required"]["needs"]) == {"version", "plan", "segment", "skip-ci-notice"}
+assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
+
+# Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push).
+def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", plan_res="success", has_segs="true"):
+    s = str(expr).strip()
+    if s.startswith("${{") and s.endswith("}}"):
+        s = s[3:-2].strip()
+    s = s.replace("always()", "True")
+    s = s.replace("github.event_name", repr(event_name))
+    s = s.replace("vars.HUGO_MAIN_CI_ENABLED", repr(main_ci))
+    s = s.replace("needs.plan.result", repr(plan_res))
+    s = s.replace("needs.plan.outputs.has_segments", repr(has_segs))
+    s = s.replace("&&", " and ").replace("||", " or ")
+    return bool(eval(s, {"__builtins__": {}}, {}))
+
+plan_if = jobs["plan"].get("if", "")
+req_if = jobs["fast-required"].get("if", "")
+seg_if = jobs["segment"].get("if", "")
+assert "vars.HUGO_MAIN_CI_ENABLED == 'true'" in plan_if, f"plan job must gate push behind HUGO_MAIN_CI_ENABLED: {plan_if!r}"
+assert "always()" in req_if and "vars.HUGO_MAIN_CI_ENABLED == 'true'" in req_if, f"fast-required must keep always() and gate push: {req_if!r}"
+for ev in ("pull_request", "merge_group", "workflow_dispatch"):
+    assert _eval_fast_if(plan_if, event_name=ev) is True
+    assert _eval_fast_if(req_if, event_name=ev) is True
+assert _eval_fast_if(plan_if, event_name="push", main_ci="") is False, "push to main must skip plan when HUGO_MAIN_CI_ENABLED unset"
+assert _eval_fast_if(req_if, event_name="push", main_ci="") is False, "push to main must skip fast-required when HUGO_MAIN_CI_ENABLED unset"
+assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") is False, "segment must skip when plan is skipped"
+assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
+assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
         assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
-seg_timeout = str(seg_wf["jobs"]["run"]["timeout-minutes"]).strip()
-assert seg_timeout.startswith("${{") and seg_timeout.endswith("}}"), f"unexpected _segment.yml timeout-minutes: {seg_timeout!r}"
-inner = seg_timeout[3:-2].strip()
-def _eval_timeout(kind_val):
-    py_expr = inner.replace("&&", " and ").replace("||", " or ").replace("inputs.kind", repr(kind_val))
-    return int(eval(py_expr, {"__builtins__": {}}, {}))
-for k in ("go", "node", "flutter", "contract", "spec"):
-    t_val = _eval_timeout(k)
-    assert t_val < 10, f"_segment.yml timeout for kind={k} must be < 10m, got {t_val}"
-infra_t = _eval_timeout("infra")
-assert 10 <= infra_t <= 15, f"_segment.yml timeout for kind=infra expected 10..15m headroom (CR-001), got {infra_t}"
+assert str(seg_wf["jobs"]["run"]["timeout-minutes"]).strip() == "${{ inputs.timeout_minutes }}"
 
 mq = yaml.safe_load(open(mq_path, encoding="utf-8"))
 assert mq["merge_queue"]["max_entries_to_build"] == 10
@@ -193,7 +209,18 @@ assert mq["merge_queue"]["max_entries_to_merge"] == 10
 assert mq["required_status_checks"]["contexts"] == ["fast-required"]
 PYEOF
 
-  # Also verify an infra-only PR expands infra into 4 shards and spec into 1 shard (CR-001).
+  # Also verify:
+  #  - docs-only PR (spec only) runs spec inline in `plan` with 0 downstream runner lanes
+  #  - infra-only PR splits infra into 2 shards (<=4 lanes) with spec inline
+  #  - all-10-segments PR packs into AT MOST 4 combined runner lanes covering every non-spec segment
+  local docs_segs_json docs_out="${repo}/github_output_docs.txt"
+  docs_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files docs/spec/DOMAIN-FLOWS.md)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$docs_segs_json" "$docs_out" >/dev/null
+  )
+
   local infra_segs_json infra_out_file="${repo}/github_output_infra.txt"
   infra_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files scripts/ci/infra-segment.sh)"
   (
@@ -201,21 +228,80 @@ PYEOF
     HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
       python3 "$py_script" "origin/main" "$infra_segs_json" "$infra_out_file" >/dev/null
   )
-  python3 - "$infra_out_file" <<'PYEOF'
+
+  local all_segs_json all_out_file="${repo}/github_output_all.txt"
+  all_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --all --json)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$all_segs_json" "$all_out_file" >/dev/null
+  )
+
+  local flutter_segs_json flutter_out="${repo}/github_output_flutter.txt"
+  flutter_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files apps/hugo_app/lib/main.dart)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$flutter_segs_json" "$flutter_out" >/dev/null
+  )
+
+  local gomod_segs_json gomod_out="${repo}/github_output_gomod.txt"
+  gomod_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files go.mod)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$gomod_segs_json" "$gomod_out" >/dev/null
+  )
+
+  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" <<'PYEOF'
 import json, sys
-kv = {}
-for line in open(sys.argv[1], encoding="utf-8"):
-    if "=" in line:
-        k, v = line.rstrip("\n").split("=", 1)
-        kv[k] = v
-assert json.loads(kv["segments"]) == ["infra", "spec"]
-matrix = json.loads(kv["matrix"])
-counts = {}
-for entry in matrix:
-    counts[entry["segment"]] = counts.get(entry["segment"], 0) + 1
-assert counts == {"infra": 4, "spec": 1}, f"expected infra=4, spec=1 shards, got {counts}"
-assert sorted(e["shard"] for e in matrix if e["segment"] == "infra") == [1, 2, 3, 4]
-assert all(e["total_shards"] == 4 and e["kind"] == "infra" for e in matrix if e["segment"] == "infra")
+
+def load_kv(path):
+    kv = {}
+    for line in open(path, encoding="utf-8"):
+        if "=" in line:
+            k, v = line.rstrip("\n").split("=", 1)
+            kv[k] = v
+    return kv
+
+docs_kv = load_kv(sys.argv[1])
+assert json.loads(docs_kv["segments"]) == ["spec"]
+assert docs_kv["run_spec"] == "true"
+assert docs_kv["has_segments"] == "false"
+assert json.loads(docs_kv["matrix"]) == []
+
+infra_kv = load_kv(sys.argv[2])
+assert json.loads(infra_kv["segments"]) == ["infra", "spec"]
+assert infra_kv["run_spec"] == "true"
+infra_matrix = json.loads(infra_kv["matrix"])
+assert len(infra_matrix) == 2, f"expected 2 infra shards, got {len(infra_matrix)}: {infra_matrix}"
+infra_entries = [e for lane in infra_matrix for e in json.loads(lane["segments_json"])]
+assert sorted(e["shard"] for e in infra_entries) == [1, 2]
+assert all(e["segment"] == "infra" and e["total_shards"] == 2 and e["kind"] == "infra" for e in infra_entries)
+assert all(10 <= lane["timeout_minutes"] <= 15 for lane in infra_matrix)
+
+all_kv = load_kv(sys.argv[3])
+all_segs = json.loads(all_kv["segments"])
+assert len(all_segs) == 10 and all_kv["run_spec"] == "true"
+all_matrix = json.loads(all_kv["matrix"])
+assert 1 <= len(all_matrix) <= 4, f"all-10-segments PR must cap at <=4 runner lanes, got {len(all_matrix)}: {all_matrix}"
+covered = []
+for lane in all_matrix:
+    assert lane["lane_slug"] and "/" not in lane["lane_slug"] and " " not in lane["lane_slug"]
+    for e in json.loads(lane["segments_json"]):
+        covered.append(e["segment"])
+assert sorted(covered) == sorted(s for s in all_segs if s != "spec"), (
+    f"4-lane plan must cover every non-spec segment exactly once: got {sorted(covered)}"
+)
+
+flutter_kv = load_kv(sys.argv[4])
+flutter_matrix = json.loads(flutter_kv["matrix"])
+assert len(flutter_matrix) == 1 and flutter_matrix[0]["lane"] == "flutter", f"unexpected flutter matrix: {flutter_matrix}"
+
+gomod_kv = load_kv(sys.argv[5])
+gomod_matrix = json.loads(gomod_kv["matrix"])
+assert len(gomod_matrix) == 2, f"go.mod must pack into 2 pure-Go lanes, got {gomod_matrix}"
+assert all(lane["kinds_csv"] == ",go," for lane in gomod_matrix), f"go.mod lanes must be pure Go: {gomod_matrix}"
 PYEOF
 }
 
@@ -352,15 +438,18 @@ test_AC3_hugo_skip_ci_posts_local_ci_skipped_notice() {
   (cd "$repo" && HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" python3 "$py_script" "origin/main" "$segs_json" "$out_file" >/dev/null)
   assert_contains "local_ci_skipped=true" "$(cat "$out_file")" "AC3 commit trailer HUGO_SKIP_CI=1"
 
-  # 6. Verify skip-ci-notice job structure in fast.yml.
+  # 6. Verify inline HUGO_SKIP_CI notice steps in fast.yml's `plan` job (no separate VM).
   python3 - "$FAST_YML" <<'PYEOF'
 import sys, yaml
 
 fast = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-job = fast["jobs"]["skip-ci-notice"]
-assert job["if"] == "needs.plan.outputs.local_ci_skipped == 'true'"
+job = fast["jobs"]["plan"]
 assert job["permissions"]["pull-requests"] == "write"
-runs = "\n".join(str(s.get("run", "")) + "\n" + str((s.get("with") or {}).get("script", "")) for s in job["steps"])
+emit_step = next(s for s in job["steps"] if s.get("name") == "Emit local CI skip notice")
+comment_step = next(s for s in job["steps"] if s.get("name") == "Post or update PR notice comment")
+assert emit_step["if"] == "steps.plan.outputs.local_ci_skipped == 'true'"
+assert "steps.plan.outputs.local_ci_skipped == 'true'" in comment_step["if"]
+runs = str(emit_step.get("run", "")) + "\n" + str((comment_step.get("with") or {}).get("script", ""))
 assert "::notice title=Local CI skipped (HUGO_SKIP_CI=1)" in runs
 assert "<!-- hugo-skip-ci-notice -->" in runs
 assert "GITHUB_STEP_SUMMARY" in runs
@@ -574,52 +663,72 @@ steps = seg_wf["jobs"]["run"]["steps"]
 node_idx, node_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up Node.js 22")
 pnpm_idx, pnpm_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up pnpm")
 store_idx, store_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Ensure pnpm store directory exists")
-expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'"
-expected_node_cache = "${{ inputs.kind == 'node' && 'pnpm' || '' }}"
-assert pnpm_step.get("if") == expected_pnpm_cond, (
-    f"Set up pnpm condition mismatch: got {pnpm_step.get('if')!r}, expected {expected_pnpm_cond!r}"
-)
 assert pnpm_idx < store_idx < node_idx, (
     f"Ensure pnpm store directory exists must run between Set up pnpm ({pnpm_idx}) and Set up Node.js 22 ({node_idx}), got {store_idx}"
 )
-assert store_step.get("if") == expected_pnpm_cond, (
-    f"Ensure pnpm store directory exists condition mismatch: got {store_step.get('if')!r}, expected {expected_pnpm_cond!r}"
+assert store_step.get("if") == pnpm_step.get("if"), (
+    f"Ensure pnpm store directory exists condition mismatch: got {store_step.get('if')!r}, expected {pnpm_step.get('if')!r}"
 )
 assert 'mkdir -p "$(pnpm store path --silent)"' in str(store_step.get("run", "")), (
     f"Ensure pnpm store directory exists missing mkdir guard: {store_step.get('run')!r}"
 )
-assert node_step["with"].get("cache") == expected_node_cache, (
-    f"setup-node cache mismatch: got {node_step['with'].get('cache')!r}, expected {expected_node_cache!r}"
-)
-def _eval_gh_cond(expr, kind, segment):
+
+def _eval_gh_cond(expr, kinds_csv, segs_csv, kind="", segment=""):
     py = (
         expr.replace("&&", " and ")
         .replace("||", " or ")
+        .replace("!(", "not (")
+        .replace("inputs.kinds_csv", repr(kinds_csv))
+        .replace("inputs.segments_csv", repr(segs_csv))
         .replace("inputs.kind", repr(kind))
         .replace("inputs.segment", repr(segment))
     )
-    return eval(py, {"__builtins__": {}}, {})
+    return eval(py, {"__builtins__": {}, "contains": lambda hay, needle: needle in hay}, {})
 
 pnpm_if_expr = str(pnpm_step.get("if", ""))
 node_cache_expr = str(node_step["with"].get("cache", ""))
+flutter_step = next(s for s in steps if s.get("name") == "Set up Flutter and Dart SDK")
+openapi_step = next(s for s in steps if s.get("name") == "Restore OpenAPI codegen tools cache")
+checkout_step = next(s for s in steps if s.get("name") == "Checkout repository")
+fetch_depth_expr = str((checkout_step.get("with") or {}).get("fetch-depth", ""))
+assert fetch_depth_expr.startswith("${{") and fetch_depth_expr.endswith("}}")
+fetch_depth_inner = fetch_depth_expr[3:-2].strip()
+
 assert node_cache_expr.startswith("${{") and node_cache_expr.endswith("}}")
 node_cache_inner = node_cache_expr[3:-2].strip()
-for seg_name, seg_kind, want_pnpm, want_cache in (
-    ("web", "node", True, True),
-    ("extension", "node", True, True),
-    ("openapi", "contract", True, False),
-    ("go-core", "go", True, False),
-    ("infra", "infra", False, False),
-    ("go-bot", "go", False, False),
-    ("flutter", "flutter", False, False),
-    ("spec", "spec", False, False),
+for lane_desc, kinds_csv, segs_csv, want_pnpm, want_cache, want_flutter, want_openapi, want_depth in (
+    ("clients", ",node,flutter,", ",web,extension,flutter,", True, True, True, False, 1),
+    ("web", ",node,", ",web,", True, True, False, False, 1),
+    ("extension", ",node,", ",extension,", True, True, False, False, 1),
+    ("openapi", ",contract,", ",openapi,", True, False, True, True, 0),
+    ("go-core", ",go,", ",go-core,", False, False, False, False, 1),
+    ("go", ",go,", ",go-core,go-cloud,go-bot,go-box,", False, False, False, False, 1),
+    ("infra", ",infra,", ",infra,", False, False, False, False, 1),
+    ("go-bot", ",go,", ",go-bot,", False, False, False, False, 1),
+    ("flutter", ",flutter,", ",flutter,", False, False, True, False, 1),
+    ("spec", ",spec,", ",spec,", False, False, False, False, 0),
 ):
-    got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, seg_kind, seg_name))
-    got_cache = _eval_gh_cond(node_cache_inner, seg_kind, seg_name)
-    assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {seg_name} ({seg_kind}): got {got_pnpm}"
+    got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, kinds_csv, segs_csv))
+    got_cache = _eval_gh_cond(node_cache_inner, kinds_csv, segs_csv)
+    got_flutter = bool(_eval_gh_cond(str(flutter_step.get("if", "")), kinds_csv, segs_csv))
+    got_openapi = bool(_eval_gh_cond(str(openapi_step.get("if", "")), kinds_csv, segs_csv))
+    got_depth = int(_eval_gh_cond(fetch_depth_inner, kinds_csv, segs_csv))
+    assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {lane_desc}: got {got_pnpm}"
     assert got_cache == ("pnpm" if want_cache else ""), (
-        f"setup-node cache eval mismatch for {seg_name} ({seg_kind}): got {got_cache!r}"
+        f"setup-node cache eval mismatch for {lane_desc}: got {got_cache!r}"
     )
+    assert got_flutter is want_flutter, f"Flutter eval mismatch for {lane_desc}: got {got_flutter}"
+    assert got_openapi is want_openapi, f"OpenAPI eval mismatch for {lane_desc}: got {got_openapi}"
+    assert got_depth == want_depth, f"fetch-depth mismatch for {lane_desc}: got {got_depth}, want {want_depth}"
+
+segs_cfg = yaml.safe_load(open("scripts/ci/segments.yaml", encoding="utf-8"))["segments"]
+go_core_cmds = " ".join((segs_cfg["go-core"]["commands"] or {}).values())
+assert "tests/contract" not in go_core_cmds, (
+    f"go-core must stay pure Go (no tests/contract redocly dependency): {go_core_cmds}"
+)
+assert "tests/contract/**" in (segs_cfg["openapi"]["paths"] or []), (
+    "openapi segment must own tests/contract/**"
+)
 
 job_env = seg_wf["jobs"]["run"].get("env") or {}
 assert "BASE_REF" not in job_env and "CI_BASE" not in job_env, (
@@ -692,6 +801,36 @@ fast_doc = open(doc_path, encoding="utf-8").read()
 for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "CR-004", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
     assert token in fast_doc, f"docs/ci/FAST-PATH.md missing reference to {token}"
 PYEOF
+
+  # 7. Verify scoped `-race` partitioning via scripts/ci/go-race-split.py on real repo packages.
+  local race_pkgs_in="${tmp_dir}/race_in.pkgs"
+  local race_out="${tmp_dir}/race.pkgs"
+  local std_out="${tmp_dir}/std.pkgs"
+  (cd "$REPO_ROOT" && go list ./internal/buildinfo/... ./cmd/hugo-healthshim/... ./pkg/ports/...) > "$race_pkgs_in"
+
+  # On pull_request touching internal/buildinfo: buildinfo + reverse-dependent cmd/hugo-healthshim get -race;
+  # untouched pkg/ports stays in standard go test.
+  (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-dirs-json '["internal/buildinfo"]' \
+    --shard-pkgs-file "$race_pkgs_in" \
+    --race-out "$race_out" \
+    --std-out "$std_out")
+  assert_contains "internal/buildinfo" "$(cat "$race_out")" "AC4 pull_request changed pkg gets -race"
+  assert_contains "cmd/hugo-healthshim" "$(cat "$race_out")" "AC4 pull_request reverse-dependent gets -race"
+  assert_contains "pkg/ports" "$(cat "$std_out")" "AC4 pull_request untouched pkg runs standard go test"
+
+  # On merge_group and workflow_dispatch: ALL shard packages run with -race.
+  for full_ev in merge_group workflow_dispatch; do
+    (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+      --event-name "$full_ev" \
+      --changed-dirs-json '["internal/buildinfo"]' \
+      --shard-pkgs-file "$race_pkgs_in" \
+      --race-out "$race_out" \
+      --std-out "$std_out")
+    assert_eq "$(cat "$race_pkgs_in")" "$(cat "$race_out")" "AC4 ${full_ev} runs full -race on all shard packages"
+    assert_eq "" "$(cat "$std_out")" "AC4 ${full_ev} leaves zero packages out of -race"
+  done
 }
 
 run_test test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only

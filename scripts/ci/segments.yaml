@@ -6,8 +6,6 @@ budget_seconds: 600
 # Any change matching these globs marks every segment as affected.
 all_triggers:
   - "scripts/ci/segments.yaml"
-  - "go.mod"
-  - "go.sum"
   - "Makefile"
   - "make/**"
 
@@ -16,6 +14,8 @@ segments:
     kind: go
     description: "Core Go module, ports, buildinfo, httpx, telemetry, secrets, seed, fakes, healthshim, event codegen, and core make tests"
     paths:
+      - "go.mod"
+      - "go.sum"
       - "pkg/ports/**"
       - "internal/buildinfo/**"
       - "internal/httpx/**"
@@ -31,16 +31,17 @@ segments:
       - "make/core/**"
       - "seed/**"
       - "fixtures/**"
-      - "tests/contract/**"
     commands:
-      lint: "bash scripts/ci/go-segment.sh lint pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed api/gen scripts/events cmd/hugo-fakes cmd/hugo-healthshim make/core tests/contract"
-      unit: "bash scripts/ci/go-segment.sh unit pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed api/gen scripts/events cmd/hugo-fakes cmd/hugo-healthshim make/core"
-      contract: "bash scripts/ci/go-segment.sh contract --build-all pkg/ports tests/contract"
+      lint: "bash scripts/ci/go-segment.sh lint pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed cmd/hugo-fakes cmd/hugo-healthshim make/core"
+      unit: "bash scripts/ci/go-segment.sh unit pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed cmd/hugo-fakes cmd/hugo-healthshim make/core"
+      contract: "bash scripts/ci/go-segment.sh contract --build-all pkg/ports"
 
   go-cloud:
     kind: go
     description: "hugo-cloud gateway, store, auth/authz, sync, tunnel, migrations, casbin, and seed manifests"
     paths:
+      - "go.mod"
+      - "go.sum"
       - "cmd/hugo-cloud/**"
       - "internal/cloud/**"
       - "internal/store/**"
@@ -61,6 +62,8 @@ segments:
     kind: go
     description: "hugod daemon, hugo CLI, agent runtime, engines, tools, mcp, skills, teach, browser, routines, policy, plugins, memory, and roster"
     paths:
+      - "go.mod"
+      - "go.sum"
       - "cmd/hugod/**"
       - "cmd/hugo/**"
       - "internal/agent/**"
@@ -89,6 +92,8 @@ segments:
     kind: go
     description: "hugo-boxd companion agent, boxproto, box services, computer providers, and computer image"
     paths:
+      - "go.mod"
+      - "go.sum"
       - "cmd/hugo-boxd/**"
       - "internal/box/**"
       - "internal/boxproto/**"
@@ -112,7 +117,8 @@ segments:
       - "package.json"
       - "turbo.json"
       - "tooling/**"
-      - "fixtures/**"
+      - "fixtures/data/idp/**"
+      - "fixtures/data/llm/**"
       - "tests/playwright/**"
     commands:
       lint: "bash scripts/ci/node-segment.sh lint web apps/web"
@@ -152,13 +158,15 @@ segments:
 
   openapi:
     kind: contract
-    description: "OpenAPI and AsyncAPI contracts and sync/lint scripts"
+    description: "OpenAPI and AsyncAPI contracts, generated client codegen tests, contract harness, and sync/lint scripts"
     paths:
       - "api/openapi/**"
       - "api/asyncapi/**"
+      - "api/gen/**"
       - "api/oapi-codegen.yaml"
       - "scripts/openapi/**"
       - "scripts/events/**"
+      - "tests/contract/**"
     commands:
       lint: "bash scripts/ci/openapi-segment.sh lint"
       unit: "bash scripts/ci/openapi-segment.sh unit"
@@ -199,7 +207,8 @@ segments:
       - "tests/load/**"
       - "tests/drills/**"
       - "tests/visual/**"
-      - "fixtures/**"
+      - "fixtures/data/idp/**"
+      - "fixtures/data/llm/**"
     commands:
       lint: "bash scripts/ci/infra-segment.sh lint"
       unit: "bash scripts/ci/infra-segment.sh unit"

@@ -148,17 +148,19 @@ test_AC1_web_only_prints_web_and_spec() {
 }
 
 # AC-2: Given a change to go.mod, when scripts/ci/affected.sh runs,
-# then every Go segment is printed (and all segments for go.mod, segments.yaml, make/).
+# then every Go segment is printed (without triggering unrelated web/flutter/openapi/infra segments),
+# while segments.yaml and make/ still trigger all segments.
 test_AC2_gomod_change_prints_all_go_segments() {
-  local all_expected
+  local all_expected go_expected
   all_expected="$(printf 'go-core\ngo-cloud\ngo-bot\ngo-box\nweb\nextension\nflutter\nopenapi\ninfra\nspec')"
+  go_expected="$(printf 'go-core\ngo-cloud\ngo-bot\ngo-box\nspec')"
 
   local actual_gomod
   actual_gomod="$(bash "$AFFECTED" --files go.mod)"
   for go_seg in go-core go-cloud go-bot go-box; do
     assert_contains "$actual_gomod" "$go_seg" "AC2 go.mod contains ${go_seg}"
   done
-  assert_eq "$all_expected" "$actual_gomod" "AC2 go.mod triggers all segments"
+  assert_eq "$go_expected" "$actual_gomod" "AC2 go.mod triggers all Go segments + spec only"
 
   local actual_segments_yaml
   actual_segments_yaml="$(bash "$AFFECTED" --files scripts/ci/segments.yaml)"
@@ -176,9 +178,7 @@ test_AC2_gomod_change_prints_all_go_segments() {
 
   local actual_git
   actual_git="$(bash "${repo}/scripts/ci/affected.sh" --base origin/main)"
-  for go_seg in go-core go-cloud go-bot go-box; do
-    assert_contains "$actual_git" "$go_seg" "AC2 git diff go.mod contains ${go_seg}"
-  done
+  assert_eq "$go_expected" "$actual_git" "AC2 git diff go.mod triggers all Go segments + spec only"
 }
 
 # AC-3: Given a failing unit test in one segment, when make ci-local runs,
@@ -249,6 +249,7 @@ test_AC4_segment_fixtures_lefthook_and_flags() {
     "pkg/ports/bot.go|go-core,spec"
     "seed/manifests/001-accounts.yaml|go-core,go-cloud,spec"
     "fixtures/data/llm/chat.json|go-core,go-cloud,go-bot,go-box,web,infra,spec"
+    "fixtures/data/engines/openai/text_stream.sse|go-core,go-cloud,go-bot,go-box,spec"
     "apps/extension/src/core/bg.ts|extension,spec"
     "apps/hugo_app/lib/main.dart|flutter,spec"
     "api/openapi/paths/bots.yaml|openapi,spec"
