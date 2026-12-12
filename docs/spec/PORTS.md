@@ -38,3 +38,10 @@ Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go` (append-only, o
 - `pkg/ports/engine/fake` provides a deterministic YAML-scripted `ports.Driver` reading the `fixtures/data/llm/*.yaml` schema with prompt-hash matching, multi-step progression, and injectable errors and delays.
 - `pkg/ports/engine/conformance` provides `conformance.Run` validating metadata/models, streaming order, tool-call shape, pre- and mid-stream cancellation, usage reporting, and nil delta channel handling for any `ports.Driver`.
 
+## Engine registry and model roles (`ENG-CATALOG`)
+
+- `internal/engine/registry` (`registry.go`, `roles.go`) instantiates and tracks `ports.Driver` engines from configuration and `ports.Secrets`, serves `For(ModelRef)` lookups, and caches each driver's `Models(ctx)` catalog for `DefaultCatalogTTL` (`10m`) using an injectable `ports.Clock`.
+- Engines missing required secret credentials remain registered with `StatusUnavailable` and `ReasonNoKey` (`"no_key"`) and a `nil` model list rather than appearing as an empty available catalog; disabled engines report `StatusUnavailable` with `ReasonDisabled` (`"disabled"`) and return `engine.ErrDisabled` from `For`.
+- `ValidateRoles` and `DriverForRole` enforce per-role capability requirements (`main` requires `tool_calls`; `computer` requires `vision`) and return structured `RoleValidationError` failures naming the role and missing capability, while `ResolveRole` applies the fallback rules (`computer` and `upkeep` fall back to `main` when unset; `approval` unset always asks and never falls back to `main`).
+
+
