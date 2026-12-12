@@ -19,7 +19,7 @@ Every external dependency sits behind an interface in `pkg/ports` with an in-mem
 | `Billing` (`billing.go`) | CreateCheckout, VerifyWebhook | CON-PORTS-MISC | provider adapter (INFER-CREDITS) | recorder |
 | `InferenceUpstream` (`inference.go`) | Do, CreateVirtualKey, SetBudget | CON-PORTS-MISC | Bifrost (INFER-BIFROST) | fake LLM |
 
-Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go` (append-only, one `register` line per ticket). Shared errors: `ports.ErrNotFound`, `ErrConflict`, `ErrPathEscape`, `ErrUnknownTool`, `ErrBadSignature`.
+Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go`, `cmd/hugo/wire.go`, `cmd/hugo-boxd/wire.go` (append-only, one `register` line per ticket). Shared errors: `ports.ErrNotFound`, `ErrConflict`, `ErrPathEscape`, `ErrUnknownTool`, `ErrBadSignature`, `ErrBoxKeyChanged`.
 
 ## Core ports (`CON-PORTS-CORE`)
 
@@ -99,3 +99,8 @@ Defined in `pkg/ports/prodcap/` with thread-safe in-memory test fakes so Wave 9.
 | `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `FakeRoutineOrchestrator` |
 | `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `FakeMFABroker` |
 | `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` |
+
+## Box transport (`internal/boxproto`, `BOX-TRANSPORT`)
+
+- **`ports.Box` client (`internal/boxproto/client.go`, `protocol.go`, `relay.go`)**: implements `ports.Box` (`Exec`, `Files`, `Browser`, `Screen`, `Input`, `Health`) over WebSocket (`hugo.box.v1` subprotocol) + `hashicorp/yamux` + length-prefixed JSON-RPC 2.0 (`ports.BoxRPCRequest`/`BoxRPCResponse`, preserving streaming notification frames for `exec.run`, `files.watch`, and `screen.frames` and mapping `BoxRPCError*` codes back to `ports.ErrPathEscape`, `ErrBoxFileNotFound`, `ErrBoxFileTooLarge`, `ErrBoxLeaseLost`, `ErrBoxForbidden`, `ErrBoxKeyChanged`). Authenticates via `Authorization: Bearer <HUGO_BOX_TOKEN>`, forwards provider routing headers from `ports.Endpoint.Headers` (never overriding `Authorization`), enforces Ed25519 challenge-response key pinning on first connect (`PinStore`: `MemoryPinStore` / `0600` `FilePinStore`), refuses mismatches with `*KeyChangedError` (wrapping `ports.ErrBoxKeyChanged`, `code: "box_key_changed"`) while emitting `KeyChangedEvent` and publishing `gen.ComputerStateEvent` (`state: "error"`, `reason: "box_key_changed"`) on `ports.Bus`, and falls back through the cloud tunnel hub (`/v1/tunnel/box/{computer_id}`, `NewRelayHandler`) only when no direct route is reachable (never on `401`/`403` auth failure or `box_key_changed`).
+- **`hugo-boxd` server (`internal/boxproto/server.go`, `cmd/hugo-boxd/`)**: persists its Ed25519 identity private key (`0600` PKCS#8 PEM), verifies bearer tokens in constant time, serves `/healthz` and `/box` (`health.get` built-in), and exposes `RegisterUnary`/`RegisterStream` via `cmd/hugo-boxd/wire.go` for downstream `BOX-EXEC`, `BOX-FILES`, `BOX-CHROME`, and `BOX-SCREEN` tickets.

@@ -1,0 +1,26 @@
+package main
+
+import (
+	"github.com/hugo-ai/hugo/internal/boxproto"
+)
+
+// ServerRegistrar wires additional RPC handlers (BOX-EXEC, BOX-FILES,
+// BOX-CHROME, BOX-SCREEN) onto the hugo-boxd transport server at startup.
+type ServerRegistrar func(srv *boxproto.Server) error
+
+var serverRegistrars []ServerRegistrar
+
+func registerServerHandler(fn ServerRegistrar) {
+	if fn != nil {
+		serverRegistrars = append(serverRegistrars, fn)
+	}
+}
+
+func applyServerRegistrars(srv *boxproto.Server) error {
+	for _, fn := range serverRegistrars {
+		if err := fn(srv); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -19,6 +19,7 @@ Normative for HUGO (rule 17). Product slug `hugo`, header prefix `X-Hugo-Version
 | `hugo-otel-collector` | Platform | TELEMETRY | worker | yes (healthshim) |
 | `hugo-healthshim` | Platform | HEALTHSHIM | sidecar | yes (third-party image sidecar; standalone `/health` row `health-row-hugo-healthshim`) |
 | `hugo-fakes` | Test | FAKES | worker | yes (non-prod only) |
+| `hugo-boxd` | Computer | BOX | agent | yes (probed when configured via `FLEET_ENDPOINTS`; `/health` row `health-row-hugo-boxd`) |
 | `computer-image` | Content | COMPUTER | corpus | no (computed from the image manifest `bundle.json`) |
 | `plugins-bundle` | Content | PLUGINS | corpus | yes (first-party plugins manifest) |
 
@@ -45,6 +46,8 @@ Heartbeat agents (second section, not probed): every linked device (`hugod` on h
 **`hugo-cloud` processes (`INF-CLOUD-SKELETON`):** `cmd/hugo-cloud` runs all four cloud roles (`hugo-cloud-api`, `hugo-cloud-hub`, `hugo-cloud-scheduler`, `hugo-cloud-worker`) from the single stamped binary built via `deploy/docker/go.Dockerfile` (`BIN=hugo-cloud`, strict 5-part `VERSION` assert and OCI labels). Every role serves `GET`/`HEAD /healthz` via `buildinfo.Handler("hugo-cloud-<role>")` (`X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store`, `405` problem+json on other methods), `GET /readyz`, and `GET /version`, prints `buildinfo.FullVersion()` on `--version`/`version`, and supports distroless `--healthcheck` verification; the roles map to fleet rows `health-row-hugo-cloud-{api,hub,scheduler,worker}` on `/health`.
 
 **`computer-image` (`BOX-IMAGE`):** `images/computer/Dockerfile` builds the shared Debian Bookworm companion computer image containing build-stamped `/usr/local/bin/hugo-boxd` and `/usr/local/bin/hugod`, enforcing the strict 5-part `VERSION` + `BASE_VERSION` + `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` assert in its `golang:1.26.12-bookworm` build stage, stamping OCI labels (`org.opencontainers.image.title="hugo-computer"`, `.source`, `.version`, `.revision`, `.created`), and writing `/etc/hugo/bundle.json` (`{name: "computer-image", version, baseVersion, build, commit, shortHash, buildDate, items[]}`) from `scripts/buildinfo.sh --env` so downstream fleet corpus reporting and `/health` card 3 read the image's exact 5-part stamp without hard-coding versions.
+
+**`hugo-boxd` process (`BOX-TRANSPORT`):** `cmd/hugo-boxd` serves unauthenticated `GET`/`HEAD /healthz` (`buildinfo.Handler("hugo-boxd")` with `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store`) and authenticated `/box` (WebSocket + Ed25519 challenge-response + yamux + JSON-RPC 2.0 `health.get` returning the stamped 5-part version and commit), supports `--version`/`version` and `--healthcheck [--expected-version]`, and registers optional fleet target `hugo-boxd` (`Computer | BOX | agent | Optional: true`, `internal/cloud/fleet/registry.go`) so deployments exposing a `hugo-boxd` endpoint via `FLEET_ENDPOINTS` render `health-row-hugo-boxd` on `/health` with status `UP` and parity `MATCH`.
 
 ---
 

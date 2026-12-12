@@ -31,6 +31,7 @@ const (
 	ServiceBifrost        = "hugo-bifrost"
 	ServiceOTelCollector  = "hugo-otel-collector"
 	ServiceFakes          = "hugo-fakes"
+	ServiceBoxd           = "hugo-boxd"
 )
 
 // ErrInvalidFleetEndpoints is returned when FLEET_ENDPOINTS (fleet.endpoints)
@@ -150,6 +151,14 @@ func defaultTargets(selfService, bifrostURL string) []Target {
 			Endpoint:    "http://hugo-fakes:8080",
 			Optional:    true,
 			NonProdOnly: true,
+		},
+		{
+			Service:  ServiceBoxd,
+			Program:  "Computer",
+			Module:   "BOX",
+			Kind:     KindAgent,
+			Endpoint: "",
+			Optional: true,
 		},
 	}
 }
