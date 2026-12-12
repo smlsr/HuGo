@@ -187,7 +187,6 @@ func (d *DNSDetector) DetectDetailed(ctx context.Context, domain string) ([]prod
 		accepted []prodcap.DiscoveredCandidate
 		rejected []RejectedCandidate
 		hardErrs []error
-		lookups  int
 	)
 
 	// 1. TXT lookups: _mcp.<domain>, _poppy.<domain>, _agent.<domain>.
@@ -202,7 +201,6 @@ func (d *DNSDetector) DetectDetailed(ctx context.Context, domain string) ([]prod
 	}
 
 	for _, probe := range txtProbes {
-		lookups++
 		fqdn := probe.prefix + "." + normDomain
 		records, dnssec, lookupErr := d.lookupTXT(ctx, fqdn)
 		if lookupErr != nil {
@@ -226,7 +224,6 @@ func (d *DNSDetector) DetectDetailed(ctx context.Context, domain string) ([]prod
 	}
 
 	// 2. SRV lookup: _mcp._tcp.<domain>.
-	lookups++
 	srvFQDN := "_mcp._tcp." + normDomain
 	_, srvAddrs, srvDNSSEC, srvErr := d.lookupSRV(ctx, "mcp", "tcp", normDomain)
 	if srvErr != nil {
@@ -268,14 +265,14 @@ func (d *DNSDetector) DetectDetailed(ctx context.Context, domain string) ([]prod
 			attribute.Int("rejected_count", len(rejected)),
 			attribute.Int("error_count", len(hardErrs)),
 		)
-		if len(hardErrs) == lookups && len(accepted) == 0 && len(rejected) == 0 {
-			span.SetStatus(codes.Error, "all DNS lookups failed")
+		if len(hardErrs) > 0 && len(accepted) == 0 && len(rejected) == 0 {
+			span.SetStatus(codes.Error, "DNS lookup failed")
 		} else {
 			span.SetStatus(codes.Ok, "")
 		}
 	}
 
-	if len(hardErrs) == lookups && len(accepted) == 0 && len(rejected) == 0 {
+	if len(hardErrs) > 0 && len(accepted) == 0 && len(rejected) == 0 {
 		return nil, nil, errors.Join(hardErrs...)
 	}
 	return accepted, rejected, nil

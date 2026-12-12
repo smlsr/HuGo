@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -1101,5 +1102,601 @@ func TestKeyParsingAndSigningRoundTrip(t *testing.T) {
 	}
 	if _, err := discovery.VerifyDirectoryFeed(context.Background(), ssrfFeed, trusted, issued.Add(time.Hour), discovery.URLValidationOptions{}); !errors.Is(err, discovery.ErrSSRFBlocked) {
 		t.Fatalf("VerifyDirectoryFeed(signed SSRF entry) err = %v, want ErrSSRFBlocked", err)
+	}
+}
+
+// --- Round 1 Bugbot Regression Tests ---
+
+type capturingPolicy struct {
+	mu   sync.Mutex
+	reqs []ports.PolicyRequest
+}
+
+func (p *capturingPolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	p.mu.Lock()
+	p.reqs = append(p.reqs, req)
+	p.mu.Unlock()
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Kind: req.Kind, RuleID: "capture"}, nil
+}
+
+type capturingApprovals struct {
+	mu   sync.Mutex
+	reqs []ports.ApprovalRequest
+}
+
+func (a *capturingApprovals) Await(_ context.Context, req ports.ApprovalRequest) (ports.ApprovalAnswer, error) {
+	a.mu.Lock()
+	a.reqs = append(a.reqs, req)
+	a.mu.Unlock()
+	return ports.ApprovalAnswer{
+		Kind:       ports.ApprovalAllowAlways,
+		Allowed:    true,
+		AnsweredBy: "owner@acme.test",
+	}, nil
+}
+
+func (a *capturingApprovals) Answer(_ context.Context, _ string, _ ports.ApprovalAnswer) error {
+	return nil
+}
+
+// TestBugbot1_ApproveCandidateToolCallIDWithin26CharLimit verifies that
+// ApproveCandidate always mints a <=26-char ULID for ports.ToolCall.ID (matching
+// approvals.tool_call_id char(26)) regardless of connectorID length, while
+// preserving connectorID in ToolCall.Arguments and request metadata.
+func TestBugbot1_ApproveCandidateToolCallIDWithin26CharLimit(t *testing.T) {
+	ctx := context.Background()
+	longConnectorID := "very-long-discovered-connector-identifier-exceeding-26-chars"
+
+	pol := &capturingPolicy{}
+	appr := &capturingApprovals{}
+	chain := &memAuditChain{}
+	memStore := discovery.NewMemoryRouterStore()
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies:  memStore,
+		Approved:  memStore,
+		Policy:    pol,
+		Approvals: appr,
+		Audit:     audit.New(chain),
+	})
+
+	cand := prodcap.DiscoveredCandidate{
+		Domain:         "long-connector.example.test",
+		Protocol:       prodcap.ProtocolPoppy,
+		EndpointURL:    "https://mcp.long-connector.example.test/mcp",
+		OriginVerified: true,
+		TrustTier:      string(prodcap.TrustTierCommunity),
+		Metadata:       map[string]any{"connector_id": longConnectorID},
+	}
+
+	for i := 0; i < 2; i++ {
+		res, err := router.ApproveCandidate(ctx, discovery.InstallCandidateRequest{
+			AccountID:   conformance.AcmeAccountID,
+			BotID:       conformance.AtlasBotID,
+			ConnectorID: longConnectorID,
+			Origin:      "person",
+			PolicyMode:  ports.PolicyModeAsk,
+			Candidate:   cand,
+		})
+		if err != nil || !res.Approved {
+			t.Fatalf("ApproveCandidate[%d] = %+v, %v; want approved", i, res, err)
+		}
+	}
+
+	if len(pol.reqs) != 2 || len(appr.reqs) != 2 {
+		t.Fatalf("captured policy=%d approvals=%d, want 2 each", len(pol.reqs), len(appr.reqs))
+	}
+	for i := 0; i < 2; i++ {
+		tcID := pol.reqs[i].Call.ID
+		if len(tcID) == 0 || len(tcID) > 26 {
+			t.Fatalf("policy ToolCall.ID[%d] = %q (len=%d), want 1..26 chars", i, tcID, len(tcID))
+		}
+		if appr.reqs[i].Call.ID != tcID {
+			t.Fatalf("approval ToolCall.ID[%d] = %q, want match policy %q", i, appr.reqs[i].Call.ID, tcID)
+		}
+		var args map[string]any
+		if err := json.Unmarshal(pol.reqs[i].Call.Arguments, &args); err != nil {
+			t.Fatalf("unmarshal ToolCall.Arguments: %v", err)
+		}
+		if args["connector_id"] != longConnectorID {
+			t.Fatalf("ToolCall.Arguments.connector_id = %v, want %q", args["connector_id"], longConnectorID)
+		}
+		if pol.reqs[i].Metadata["connector_id"] != longConnectorID || appr.reqs[i].Metadata["connector_id"] != longConnectorID {
+			t.Fatalf("metadata connector_id missing: policy=%q approval=%q", pol.reqs[i].Metadata["connector_id"], appr.reqs[i].Metadata["connector_id"])
+		}
+	}
+	if pol.reqs[0].Call.ID == pol.reqs[1].Call.ID {
+		t.Fatalf("expected distinct ULIDs per approval request, both got %q", pol.reqs[0].Call.ID)
+	}
+}
+
+func openMigratedProdcapSQLite(t *testing.T, clock *corefakes.FakeClock) *prodcapstore.Store {
+	t.Helper()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "prodcap-regression.db")
+	store, err := prodcapstore.Open(ctx, prodcapstore.DialectSQLite, dbPath)
+	if err != nil {
+		t.Fatalf("prodcapstore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	sqlDB, err := store.DB().DB()
+	if err != nil {
+		t.Fatalf("store.DB().DB(): %v", err)
+	}
+	if err := prodcapstore.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+	for _, bot := range []struct{ id, name string }{
+		{conformance.AtlasBotID, "atlas"},
+		{"01J0BOT0000000000000000002", "orion"},
+	} {
+		if _, err := sqlDB.ExecContext(ctx,
+			`INSERT OR IGNORE INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, ?, 'ops', '{}', 'cloud', 'ask', 1, 1, ?)`,
+			bot.id, conformance.AcmeAccountID, bot.name, clock.Now().UTC().Format(time.RFC3339),
+		); err != nil {
+			t.Fatalf("seed sqlite bot %s: %v", bot.name, err)
+		}
+	}
+	return store
+}
+
+// TestBugbot2_StoreBackedRouterStoreBotScopingAndExpiry verifies that
+// StoreBackedRouterStore scopes bot approvals strictly to their bot_id (while
+// sharing tenant-wide approvals) and excludes expired connectors via activeAt.
+func TestBugbot2_StoreBackedRouterStoreBotScopingAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC))
+	store := openMigratedProdcapSQLite(t, clk)
+	_, fakeH := startFakeDiscoveryServer(t)
+
+	const (
+		botA = conformance.AtlasBotID
+		botB = "01J0BOT0000000000000000002"
+	)
+
+	adapter := &discovery.StoreBackedRouterStore{
+		Policies:   store.IntegrationDomainPolicies(),
+		Discovered: store.DiscoveredIntegrations(),
+		Clock:      clk,
+	}
+	dnsDet, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: fakeH.DNSResolver(),
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector: %v", err)
+	}
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies:       adapter,
+		Approved:       adapter,
+		DiscoveryCache: adapter,
+		Detector:       dnsDet,
+		DefaultMode:    prodcap.RoutingModeDigitalPreferred,
+		Clock:          clk,
+	})
+
+	// 1. Save a botA-scoped approval on poppy-demo.example.test expiring in 2 hours.
+	if err := adapter.SaveApprovedConnector(ctx, discovery.ApprovedConnector{
+		AccountID:   conformance.AcmeAccountID,
+		BotID:       botA,
+		Domain:      "poppy-demo.example.test",
+		ConnectorID: "poppy-bot-a",
+		EndpointURL: "https://mcp.poppy-demo.example.test/mcp",
+		Protocol:    prodcap.ProtocolPoppy,
+		TrustTier:   string(prodcap.TrustTierCommunity),
+		ApprovedBy:  "owner@acme.test",
+		ApprovedAt:  clk.Now(),
+		ExpiresAt:   clk.Now().Add(2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveApprovedConnector(botA): %v", err)
+	}
+
+	// botA sees its own approval -> RouteDigital.
+	resA, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, botA, "poppy-demo.example.test")
+	if err != nil || resA.Decision != prodcap.RouteDigital || resA.ConnectorID != "poppy-bot-a" {
+		t.Fatalf("ResolveRoute(botA) = %+v, %v; want RouteDigital(poppy-bot-a)", resA, err)
+	}
+
+	// botB MUST NOT inherit botA's bot-scoped approval -> RouteAsk.
+	resB, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, botB, "poppy-demo.example.test")
+	if err != nil || resB.Decision != prodcap.RouteAsk {
+		t.Fatalf("ResolveRoute(botB) = %+v, %v; want RouteAsk (no botA approval leak)", resB, err)
+	}
+
+	// Empty botID query MUST NOT return botA-scoped approvals.
+	emptyBotApproved, err := adapter.ListApprovedConnectors(ctx, conformance.AcmeAccountID, "", "poppy-demo.example.test")
+	if err != nil || len(emptyBotApproved) != 0 {
+		t.Fatalf("ListApprovedConnectors(botID='') = %+v, %v; want empty", emptyBotApproved, err)
+	}
+
+	// 2. Save a tenant-wide approval (BotID == "") on github.com -> visible to BOTH botA and botB.
+	if err := adapter.SaveApprovedConnector(ctx, discovery.ApprovedConnector{
+		AccountID:   conformance.AcmeAccountID,
+		BotID:       "",
+		Domain:      "github.com",
+		ConnectorID: "github-tenant-wide",
+		EndpointURL: "https://api.githubcopilot.com/mcp/",
+		Protocol:    prodcap.ProtocolCloudDirectory,
+		TrustTier:   string(prodcap.TrustTierVerifiedFirstParty),
+		ApprovedBy:  "owner@acme.test",
+		ApprovedAt:  clk.Now(),
+		ExpiresAt:   clk.Now().Add(2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveApprovedConnector(tenant-wide): %v", err)
+	}
+	for _, b := range []string{botA, botB} {
+		res, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, b, "github.com")
+		if err != nil || res.Decision != prodcap.RouteDigital || res.ConnectorID != "github-tenant-wide" {
+			t.Fatalf("ResolveRoute(tenant-wide, bot=%s) = %+v, %v; want RouteDigital", b, res, err)
+		}
+	}
+
+	// 3. Advance clock past expiry -> expired connectors MUST NOT authorize RouteDigital!
+	clk.Advance(3 * time.Hour)
+	expiredList, err := adapter.ListApprovedConnectors(ctx, conformance.AcmeAccountID, botA, "poppy-demo.example.test")
+	if err != nil || len(expiredList) != 0 {
+		t.Fatalf("ListApprovedConnectors(after expiry) = %+v, %v; want 0 active rows", expiredList, err)
+	}
+	resAfterExpiry, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, botA, "poppy-demo.example.test")
+	if err != nil || resAfterExpiry.Decision == prodcap.RouteDigital {
+		t.Fatalf("ResolveRoute(botA after expiry) = %+v, %v; expired connector MUST NOT route digital", resAfterExpiry, err)
+	}
+	resGHAfterExpiry, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, botB, "github.com")
+	if err != nil || resGHAfterExpiry.Decision == prodcap.RouteDigital {
+		t.Fatalf("ResolveRoute(github after expiry) = %+v, %v; expired connector MUST NOT route digital", resGHAfterExpiry, err)
+	}
+}
+
+// TestBugbot3_StoreBackedRouterStoreUpsertNoDuplicateRows verifies that repeated
+// RecordDiscovered and SaveApprovedConnector calls upsert in place without
+// inserting unbounded duplicate rows, and that RecordDiscovered never overwrites
+// an approved row.
+func TestBugbot3_StoreBackedRouterStoreUpsertNoDuplicateRows(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC))
+	store := openMigratedProdcapSQLite(t, clk)
+	_, fakeH := startFakeDiscoveryServer(t)
+
+	adapter := &discovery.StoreBackedRouterStore{
+		Policies:   store.IntegrationDomainPolicies(),
+		Discovered: store.DiscoveredIntegrations(),
+		Clock:      clk,
+	}
+	dnsDet, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: fakeH.DNSResolver(),
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector: %v", err)
+	}
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies:       adapter,
+		Approved:       adapter,
+		DiscoveryCache: adapter,
+		Detector:       dnsDet,
+		DefaultMode:    prodcap.RoutingModeAskOnDiscover,
+		Clock:          clk,
+	})
+
+	// Repeated ResolveRoute calls trigger RecordDiscovered 5 times.
+	for i := 0; i < 5; i++ {
+		clk.Advance(time.Minute)
+		res, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, "poppy-demo.example.test")
+		if err != nil || res.Decision != prodcap.RouteAsk || len(res.Candidates) == 0 {
+			t.Fatalf("ResolveRoute[%d] = %+v, %v; want RouteAsk with candidates", i, res, err)
+		}
+	}
+
+	acctCtx := ports.WithAccount(ctx, conformance.AcmeAccountID)
+	rowsAfterDiscover, err := store.DiscoveredIntegrations().ListByDomain(acctCtx, "poppy-demo.example.test", time.Time{})
+	if err != nil {
+		t.Fatalf("ListByDomain(after discover): %v", err)
+	}
+	// Deduplicate expected unique (protocol, endpoint_url) pairs from DNS detector.
+	cands, err := dnsDet.Detect(ctx, "poppy-demo.example.test")
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if len(rowsAfterDiscover) != len(cands) {
+		t.Fatalf("discovered rows after 5 ResolveRoute calls = %d, want %d (one per unique candidate, no duplicates)", len(rowsAfterDiscover), len(cands))
+	}
+
+	// Repeated SaveApprovedConnector calls upsert in place (exactly 1 approved row).
+	for i := 0; i < 4; i++ {
+		clk.Advance(time.Minute)
+		if err := adapter.SaveApprovedConnector(ctx, discovery.ApprovedConnector{
+			AccountID:   conformance.AcmeAccountID,
+			BotID:       conformance.AtlasBotID,
+			Domain:      "poppy-demo.example.test",
+			ConnectorID: "poppy-demo",
+			EndpointURL: cands[0].EndpointURL,
+			Protocol:    cands[0].Protocol,
+			TrustTier:   cands[0].TrustTier,
+			ApprovedBy:  "owner@acme.test",
+			ApprovedAt:  clk.Now(),
+		}); err != nil {
+			t.Fatalf("SaveApprovedConnector[%d]: %v", i, err)
+		}
+	}
+
+	// Calling RecordDiscovered again MUST NOT downgrade or duplicate the approved row.
+	if err := adapter.RecordDiscovered(ctx, conformance.AcmeAccountID, cands[0]); err != nil {
+		t.Fatalf("RecordDiscovered(after approve): %v", err)
+	}
+
+	rowsFinal, err := store.DiscoveredIntegrations().ListByDomain(acctCtx, "poppy-demo.example.test", time.Time{})
+	if err != nil {
+		t.Fatalf("ListByDomain(final): %v", err)
+	}
+	approvedCount := 0
+	discoveredCount := 0
+	for _, r := range rowsFinal {
+		switch prodcap.DiscoveryStatus(r.Status) {
+		case prodcap.DiscoveryStatusApproved:
+			approvedCount++
+		case prodcap.DiscoveryStatusDiscovered:
+			discoveredCount++
+		}
+	}
+	if approvedCount != 1 {
+		t.Fatalf("approved row count = %d, want 1", approvedCount)
+	}
+	if discoveredCount != len(cands) {
+		t.Fatalf("discovered row count = %d, want %d", discoveredCount, len(cands))
+	}
+
+	// Legacy random-ULID row with matching (domain, protocol, endpoint_url, status) is reused in place.
+	legacyID := prodcapstore.NewULID()
+	if err := store.DiscoveredIntegrations().Put(acctCtx, prodcapstore.DiscoveredIntegration{
+		ID:             legacyID,
+		Domain:         "legacy-upsert.example.test",
+		Protocol:       string(prodcap.ProtocolWellKnownMCP),
+		EndpointURL:    "https://legacy-upsert.example.test/mcp",
+		OriginVerified: true,
+		TrustTier:      string(prodcap.TrustTierCommunity),
+		Status:         string(prodcap.DiscoveryStatusDiscovered),
+		Metadata:       prodcapstore.JSONText(`{}`),
+		DiscoveredAt:   clk.Now().Add(-time.Hour),
+		ExpiresAt:      clk.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatalf("Put(legacy): %v", err)
+	}
+	if err := adapter.RecordDiscovered(ctx, conformance.AcmeAccountID, prodcap.DiscoveredCandidate{
+		Domain:         "legacy-upsert.example.test",
+		Protocol:       prodcap.ProtocolWellKnownMCP,
+		EndpointURL:    "https://legacy-upsert.example.test/mcp",
+		OriginVerified: true,
+		TrustTier:      string(prodcap.TrustTierCommunity),
+		TTL:            time.Hour,
+	}); err != nil {
+		t.Fatalf("RecordDiscovered(legacy): %v", err)
+	}
+	legacyRows, err := store.DiscoveredIntegrations().ListByDomain(acctCtx, "legacy-upsert.example.test", time.Time{})
+	if err != nil || len(legacyRows) != 1 || legacyRows[0].ID != legacyID {
+		t.Fatalf("legacy rows = %+v, %v; want single row reusing ID %q", legacyRows, err, legacyID)
+	}
+}
+
+// TestBugbot4_PublicSuffixDomainPoliciesHonored verifies that policies configured
+// on multi-label or shared-hosting public suffixes (e.g. github.io, pages.dev,
+// co.uk) are honored both on the suffix itself and on subdomains, without leaking
+// approvals across unrelated subdomains of a shared public suffix.
+func TestBugbot4_PublicSuffixDomainPoliciesHonored(t *testing.T) {
+	ctx := context.Background()
+	memStore := discovery.NewMemoryRouterStore()
+
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID: conformance.AcmeAccountID,
+		Domain:    "github.io",
+		Mode:      prodcap.RoutingModeForceBrowser,
+		Reason:    "shared static hosting uses browser tier",
+	}); err != nil {
+		t.Fatalf("SetPolicy(github.io): %v", err)
+	}
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "pages.dev",
+		Mode:             prodcap.RoutingModeDigitalOnly,
+		DeniedConnectors: []string{"bad-mcp"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(pages.dev): %v", err)
+	}
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID: conformance.AcmeAccountID,
+		Domain:    "co.uk",
+		Mode:      prodcap.RoutingModeForceBrowser,
+	}); err != nil {
+		t.Fatalf("SetPolicy(co.uk): %v", err)
+	}
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies: memStore,
+		Approved: memStore,
+	})
+
+	// Exact public suffix AND subdomains must honor force_browser / digital_only policies.
+	for _, dom := range []string{"github.io", "myorg.github.io", "sub.myorg.github.io", "co.uk", "shop.acme.co.uk"} {
+		res, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, dom)
+		if err != nil || res.Decision != prodcap.RouteForceBrowser || res.Mode != prodcap.RoutingModeForceBrowser {
+			t.Fatalf("ResolveRoute(%q) = %+v, %v; want RouteForceBrowser/force_browser", dom, res, err)
+		}
+		chk, err := router.RegistryAdapter().CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+			AccountID:   conformance.AcmeAccountID,
+			Domain:      dom,
+			ConnectorID: "any-connector",
+		})
+		if err != nil || chk.Allowed || chk.Reason != "force_browser" {
+			t.Fatalf("CheckDigitalMCP(%q) = %+v, %v; want denied/force_browser", dom, chk, err)
+		}
+	}
+
+	for _, dom := range []string{"pages.dev", "app.pages.dev"} {
+		res, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, dom)
+		if err != nil || res.Decision != prodcap.RouteDenied || res.Mode != prodcap.RoutingModeDigitalOnly {
+			t.Fatalf("ResolveRoute(%q) = %+v, %v; want RouteDenied/digital_only", dom, res, err)
+		}
+	}
+
+	// Approvals explicitly bound to a shared public suffix (vercel.app) must apply
+	// to exact vercel.app ONLY and NEVER leak to unrelated tenant subdomain evil.vercel.app.
+	if err := memStore.SaveApprovedConnector(ctx, discovery.ApprovedConnector{
+		AccountID:   conformance.AcmeAccountID,
+		Domain:      "vercel.app",
+		ConnectorID: "vercel-root",
+		EndpointURL: "https://mcp.vercel.app/mcp",
+		Protocol:    prodcap.ProtocolWellKnownMCP,
+		TrustTier:   string(prodcap.TrustTierCommunity),
+	}); err != nil {
+		t.Fatalf("SaveApprovedConnector(vercel.app): %v", err)
+	}
+	resSub, err := router.ResolveRoute(ctx, conformance.AcmeAccountID, conformance.AtlasBotID, "other-tenant.vercel.app")
+	if err != nil || resSub.Decision == prodcap.RouteDigital {
+		t.Fatalf("ResolveRoute(other-tenant.vercel.app) = %+v, %v; MUST NOT inherit approval from shared public suffix vercel.app", resSub, err)
+	}
+}
+
+// TestBugbot5_CheckDigitalMCPNoBrowserFallbackOnDigitalOnly verifies that when
+// a connector is denied via denied_connectors on a digital_only domain,
+// CheckDigitalMCP denies fail-closed with an empty FallbackRoute (never
+// instructing callers to fall back to browser_mcp).
+func TestBugbot5_CheckDigitalMCPNoBrowserFallbackOnDigitalOnly(t *testing.T) {
+	ctx := context.Background()
+	memStore := discovery.NewMemoryRouterStore()
+
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "strict.example.test",
+		Mode:             prodcap.RoutingModeDigitalOnly,
+		DeniedConnectors: []string{"legacy-mcp"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(strict): %v", err)
+	}
+	if err := memStore.SetPolicy(discovery.DomainPolicyRecord{
+		AccountID:        conformance.AcmeAccountID,
+		Domain:           "flex.example.test",
+		Mode:             prodcap.RoutingModeDigitalPreferred,
+		DeniedConnectors: []string{"legacy-mcp"},
+	}); err != nil {
+		t.Fatalf("SetPolicy(flex): %v", err)
+	}
+
+	router := discovery.NewRouter(discovery.RouterConfig{
+		Policies: memStore,
+		Approved: memStore,
+	})
+
+	// digital_only + denied_connectors => Allowed=false, FallbackRoute="" (no browser fallback).
+	decStrict, err := router.RegistryAdapter().CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+		AccountID:   conformance.AcmeAccountID,
+		Domain:      "strict.example.test",
+		ConnectorID: "legacy-mcp",
+	})
+	if err != nil {
+		t.Fatalf("CheckDigitalMCP(digital_only): %v", err)
+	}
+	if decStrict.Allowed || decStrict.Reason != "denied_connector" {
+		t.Fatalf("CheckDigitalMCP(digital_only) = %+v, want Allowed=false Reason=denied_connector", decStrict)
+	}
+	if decStrict.FallbackRoute != "" {
+		t.Fatalf("CheckDigitalMCP(digital_only).FallbackRoute = %q, want empty (browser fallback forbidden on digital_only)", decStrict.FallbackRoute)
+	}
+	if strings.Contains(strings.ToLower(decStrict.Message), "dispatch browser mcp") {
+		t.Fatalf("CheckDigitalMCP(digital_only).Message = %q, must not instruct dispatching Browser MCP", decStrict.Message)
+	}
+
+	// digital_preferred + denied_connectors => still offers FallbackRouteBrowserMCP.
+	decFlex, err := router.RegistryAdapter().CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+		AccountID:   conformance.AcmeAccountID,
+		Domain:      "flex.example.test",
+		ConnectorID: "legacy-mcp",
+	})
+	if err != nil || decFlex.Allowed || decFlex.FallbackRoute != registry.FallbackRouteBrowserMCP {
+		t.Fatalf("CheckDigitalMCP(digital_preferred) = %+v, %v; want denied with fallback=%q", decFlex, err, registry.FallbackRouteBrowserMCP)
+	}
+}
+
+type scriptedDNSResolver struct {
+	txt map[string]error
+	srv map[string]error
+}
+
+func (r *scriptedDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err, ok := r.txt[name]; ok {
+		return nil, err
+	}
+	return nil, ports.ErrNotFound
+}
+
+func (r *scriptedDNSResolver) LookupSRV(ctx context.Context, service, proto, name string) (string, []*prodcap.SRVRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	key := "_" + service + "._" + proto + "." + name
+	if err, ok := r.srv[key]; ok {
+		return "", nil, err
+	}
+	return "", nil, ports.ErrNotFound
+}
+
+// TestBugbot6_DNSDetectorPropagatesHardErrorsAfterNXDOMAIN verifies that
+// DNSDetector.Detect / DetectDetailed never swallows resolver errors, timeouts,
+// or context cancellations just because another probe returned NXDOMAIN.
+func TestBugbot6_DNSDetectorPropagatesHardErrorsAfterNXDOMAIN(t *testing.T) {
+	timeoutErr := errors.New("udp dns resolver i/o timeout")
+	partialResolver := &scriptedDNSResolver{
+		txt: map[string]error{
+			"_mcp.partial-fail.example.test":   ports.ErrNotFound,
+			"_poppy.partial-fail.example.test": timeoutErr,
+			"_agent.partial-fail.example.test": ports.ErrNotFound,
+		},
+		srv: map[string]error{
+			"_mcp._tcp.partial-fail.example.test": ports.ErrNotFound,
+		},
+	}
+
+	det, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: partialResolver,
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(partial): %v", err)
+	}
+
+	cands, rej, err := det.DetectDetailed(context.Background(), "partial-fail.example.test")
+	if !errors.Is(err, timeoutErr) {
+		t.Fatalf("DetectDetailed(NXDOMAIN + timeout) = (%+v, %+v, %v), want error wrapping %v", cands, rej, err, timeoutErr)
+	}
+	if _, detectErr := det.Detect(context.Background(), "partial-fail.example.test"); !errors.Is(detectErr, timeoutErr) {
+		t.Fatalf("Detect(NXDOMAIN + timeout) err = %v, want %v", detectErr, timeoutErr)
+	}
+
+	// Context cancellation after an initial NXDOMAIN probe must propagate context.Canceled.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelAfterFirst := &scriptedDNSResolver{
+		txt: map[string]error{
+			"_mcp.cancel-mid.example.test":   ports.ErrNotFound,
+			"_poppy.cancel-mid.example.test": context.Canceled,
+		},
+	}
+	cancelDet, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: cancelAfterFirst,
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(cancel): %v", err)
+	}
+	if _, _, err := cancelDet.DetectDetailed(ctx, "cancel-mid.example.test"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DetectDetailed(NXDOMAIN + context.Canceled) err = %v, want context.Canceled", err)
+	}
+	cancel()
+
+	// All-NXDOMAIN (zero hard errors) still returns (nil, nil, nil).
+	nxOnly, err := discovery.NewDNSDetector(discovery.DNSDetectorConfig{
+		Resolver: &scriptedDNSResolver{},
+	})
+	if err != nil {
+		t.Fatalf("NewDNSDetector(nx): %v", err)
+	}
+	if cands, rej, err := nxOnly.DetectDetailed(context.Background(), "missing.example.test"); err != nil || len(cands) != 0 || len(rej) != 0 {
+		t.Fatalf("DetectDetailed(all NXDOMAIN) = (%+v, %+v, %v), want (nil, nil, nil)", cands, rej, err)
 	}
 }

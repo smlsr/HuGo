@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +58,7 @@ type ApprovedConnector struct {
 	TrustTier   string                    `json:"trust_tier"`
 	ApprovedBy  string                    `json:"approved_by,omitempty"`
 	ApprovedAt  time.Time                 `json:"approved_at,omitempty"`
+	ExpiresAt   time.Time                 `json:"expires_at,omitempty"`
 }
 
 // DomainPolicyStore resolves tenant/bot domain policies for Router.
@@ -456,7 +459,7 @@ func (r *Router) ApproveCandidate(ctx context.Context, req InstallCandidateReque
 		"origin_verified": req.Candidate.OriginVerified,
 	})
 	toolCall := ports.ToolCall{
-		ID:        "discover_install_" + connectorID,
+		ID:        prodcapstore.NewULID(),
 		Name:      ActionIntegrationInstall,
 		Arguments: argsJSON,
 	}
@@ -692,6 +695,15 @@ func (a *registryRouterAdapter) CheckDigitalMCP(ctx context.Context, req registr
 		if isWildcardDenied(deniedSet) ||
 			(connectorID != "" && isConnectorDenied(deniedSet, connectorID, domain, "")) ||
 			(serverName != "" && isConnectorDenied(deniedSet, serverName, domain, "")) {
+			if pol.Mode == prodcap.RoutingModeDigitalOnly {
+				return registry.RouteCheckDecision{
+					Allowed:       false,
+					Reason:        "denied_connector",
+					Domain:        domain,
+					FallbackRoute: "",
+					Message:       fmt.Sprintf("connector %q is in denied_connectors for digital_only domain %q; browser fallback is disabled", firstNonEmptyString(connectorID, serverName), pol.Domain),
+				}, nil
+			}
 			return registry.RouteCheckDecision{
 				Allowed:       false,
 				Reason:        "denied_connector",
@@ -782,7 +794,13 @@ func (r *Router) listApproved(ctx context.Context, accountID, botID, normDomain 
 	candidates := domainLookupOrder(normDomain)
 	var out []ApprovedConnector
 	seen := make(map[string]struct{})
-	for _, d := range candidates {
+	for i, d := range candidates {
+		// Never inherit approvals across a shared public suffix (e.g. github.io)
+		// to unrelated subdomains; exact-domain approvals on normDomain (i == 0)
+		// are still honored.
+		if i > 0 && isPublicSuffix(d) {
+			continue
+		}
 		items, err := r.cfg.Approved.ListApprovedConnectors(ctx, accountID, botID, d)
 		if err != nil {
 			return nil, err
@@ -807,10 +825,10 @@ func domainLookupOrder(normDomain string) []string {
 	out := make([]string, 0, len(parts)-1)
 	for i := 0; i <= len(parts)-2; i++ {
 		cand := strings.Join(parts[i:], ".")
+		out = append(out, cand)
 		if isPublicSuffix(cand) {
 			break
 		}
-		out = append(out, cand)
 	}
 	return out
 }
@@ -920,6 +938,7 @@ type MemoryRouterStore struct {
 	policies   map[string]DomainPolicyRecord            // key: account|bot|domain
 	approved   map[string][]ApprovedConnector           // key: account|bot|domain
 	discovered map[string][]prodcap.DiscoveredCandidate // key: account|domain
+	Clock      ports.Clock
 }
 
 var (
@@ -1001,33 +1020,55 @@ func (s *MemoryRouterStore) SaveApprovedConnector(_ context.Context, conn Approv
 	return nil
 }
 
-// ListApprovedConnectors returns approved connectors for (account, bot, domain),
-// combining bot-scoped and account-wide approvals.
+// ListApprovedConnectors returns non-expired approved connectors for
+// (account, bot, domain), combining bot-scoped and account-wide approvals.
 func (s *MemoryRouterStore) ListApprovedConnectors(_ context.Context, accountID, botID, domain string) ([]ApprovedConnector, error) {
 	norm, err := NormalizeDomain(domain)
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
+	if s.Clock != nil {
+		now = s.Clock.Now().UTC()
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []ApprovedConnector
-	if strings.TrimSpace(botID) != "" {
-		out = append(out, s.approved[policyKey(accountID, botID, norm)]...)
+	appendActive := func(items []ApprovedConnector) {
+		for _, item := range items {
+			if !item.ExpiresAt.IsZero() && !item.ExpiresAt.After(now) {
+				continue
+			}
+			out = append(out, item)
+		}
 	}
-	out = append(out, s.approved[policyKey(accountID, "", norm)]...)
+	if strings.TrimSpace(botID) != "" {
+		appendActive(s.approved[policyKey(accountID, botID, norm)])
+	}
+	appendActive(s.approved[policyKey(accountID, "", norm)])
 	return out, nil
 }
 
-// RecordDiscovered records a discovered (unapproved) candidate in memory.
+// RecordDiscovered records a discovered (unapproved) candidate in memory,
+// upserting in place by (protocol, endpoint_url) to prevent unbounded growth.
 func (s *MemoryRouterStore) RecordDiscovered(_ context.Context, accountID string, cand prodcap.DiscoveredCandidate) error {
 	norm, err := NormalizeDomain(cand.Domain)
 	if err != nil {
 		return err
 	}
+	cand.Domain = norm
 	key := strings.TrimSpace(accountID) + "\x00" + norm
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.discovered[key] = append(s.discovered[key], cloneCandidate(cand))
+	list := s.discovered[key]
+	for i, existing := range list {
+		if existing.Protocol == cand.Protocol && existing.EndpointURL == cand.EndpointURL {
+			list[i] = cloneCandidate(cand)
+			s.discovered[key] = list
+			return nil
+		}
+	}
+	s.discovered[key] = append(list, cloneCandidate(cand))
 	return nil
 }
 
@@ -1062,6 +1103,9 @@ func cloneDomainPolicy(p DomainPolicyRecord) DomainPolicyRecord {
 type StoreBackedRouterStore struct {
 	Policies   *prodcapstore.IntegrationDomainPolicyRepo
 	Discovered *prodcapstore.DiscoveredIntegrationRepo
+	// Clock provides the current UTC timestamp for active expiry checks and
+	// discovery timestamps. Defaults to time.Now().UTC() when nil.
+	Clock ports.Clock
 }
 
 var (
@@ -1069,6 +1113,13 @@ var (
 	_ ApprovedConnectorStore = (*StoreBackedRouterStore)(nil)
 	_ DiscoveryCacheStore    = (*StoreBackedRouterStore)(nil)
 )
+
+func (s *StoreBackedRouterStore) now() time.Time {
+	if s != nil && s.Clock != nil {
+		return s.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
 
 // LookupDomainPolicy queries integration_domain_policies for (account, bot, domain).
 func (s *StoreBackedRouterStore) LookupDomainPolicy(ctx context.Context, accountID, botID, domain string) (DomainPolicyRecord, bool, error) {
@@ -1109,58 +1160,108 @@ func (s *StoreBackedRouterStore) LookupDomainPolicy(ctx context.Context, account
 	}, true, nil
 }
 
-// ListApprovedConnectors lists approved rows from discovered_integrations for domain.
-func (s *StoreBackedRouterStore) ListApprovedConnectors(ctx context.Context, accountID, _ string, domain string) ([]ApprovedConnector, error) {
+// ListApprovedConnectors lists non-expired approved rows from discovered_integrations
+// matching (accountID, botID|tenant-wide, domain).
+func (s *StoreBackedRouterStore) ListApprovedConnectors(ctx context.Context, accountID, botID, domain string) ([]ApprovedConnector, error) {
 	if s == nil || s.Discovered == nil {
 		return nil, nil
 	}
 	acctCtx := ports.WithAccount(ctx, accountID)
-	rows, err := s.Discovered.ListByDomain(acctCtx, domain, time.Time{})
+	rows, err := s.Discovered.ListByDomain(acctCtx, domain, s.now())
 	if err != nil {
 		return nil, err
 	}
+	reqBot := strings.TrimSpace(botID)
 	var out []ApprovedConnector
 	for _, row := range rows {
 		if prodcap.DiscoveryStatus(row.Status) != prodcap.DiscoveryStatusApproved || !row.OriginVerified {
 			continue
 		}
 		connID := row.Domain
+		var rowBotID, approvedBy string
+		var approvedAt time.Time
 		var meta map[string]any
 		if row.Metadata != "" && json.Unmarshal([]byte(row.Metadata), &meta) == nil {
 			if id, ok := meta["connector_id"].(string); ok && strings.TrimSpace(id) != "" {
 				connID = strings.TrimSpace(id)
 			}
+			if b, ok := meta["bot_id"].(string); ok {
+				rowBotID = strings.TrimSpace(b)
+			}
+			if ab, ok := meta["approved_by"].(string); ok {
+				approvedBy = strings.TrimSpace(ab)
+			}
+			if at, ok := meta["approved_at"].(string); ok && strings.TrimSpace(at) != "" {
+				if parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(at)); parseErr == nil {
+					approvedAt = parsed.UTC()
+				}
+			}
+		}
+		// Tenant-wide approvals (rowBotID == "") apply to any bot in the account;
+		// bot-scoped approvals apply strictly to the matching botID.
+		if rowBotID != "" && rowBotID != reqBot {
+			continue
 		}
 		out = append(out, ApprovedConnector{
 			AccountID:   row.AccountID,
+			BotID:       rowBotID,
 			Domain:      row.Domain,
 			ConnectorID: connID,
 			EndpointURL: row.EndpointURL,
 			Protocol:    prodcap.DiscoveryProtocol(row.Protocol),
 			TrustTier:   row.TrustTier,
+			ApprovedBy:  approvedBy,
+			ApprovedAt:  approvedAt,
+			ExpiresAt:   row.ExpiresAt,
 		})
 	}
 	return out, nil
 }
 
-// SaveApprovedConnector persists an approved connector into discovered_integrations
-// with status="approved" and origin_verified=true.
+// SaveApprovedConnector upserts an approved connector into discovered_integrations
+// with status="approved", origin_verified=true, and bot_id scope metadata.
 func (s *StoreBackedRouterStore) SaveApprovedConnector(ctx context.Context, conn ApprovedConnector) error {
 	if s == nil || s.Discovered == nil {
 		return fmt.Errorf("%w: discovered integration repo is nil", ports.ErrInvalidInput)
 	}
+	normDomain, err := NormalizeDomain(conn.Domain)
+	if err != nil {
+		return err
+	}
 	acctCtx := ports.WithAccount(ctx, conn.AccountID)
-	metaBytes, _ := json.Marshal(map[string]any{
-		"connector_id": conn.ConnectorID,
-		"approved_by":  conn.ApprovedBy,
-		"approved_at":  conn.ApprovedAt.UTC().Format(time.RFC3339),
-	})
+	botScope := strings.TrimSpace(conn.BotID)
 	now := conn.ApprovedAt.UTC()
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = s.now()
 	}
+	expiresAt := conn.ExpiresAt.UTC()
+	if expiresAt.IsZero() {
+		expiresAt = now.Add(365 * 24 * time.Hour)
+	}
+	meta := map[string]any{
+		"connector_id": conn.ConnectorID,
+		"bot_id":       botScope,
+		"approved_by":  conn.ApprovedBy,
+		"approved_at":  now.Format(time.RFC3339),
+	}
+	metaBytes, _ := json.Marshal(meta)
+
+	rowID := deterministicDiscoveredID(conn.AccountID, string(prodcap.DiscoveryStatusApproved), botScope, normDomain, string(conn.Protocol), conn.EndpointURL)
+	if existing, listErr := s.Discovered.ListByDomain(acctCtx, normDomain, time.Time{}); listErr == nil {
+		for _, row := range existing {
+			if prodcap.DiscoveryStatus(row.Status) == prodcap.DiscoveryStatusApproved &&
+				row.Protocol == string(conn.Protocol) &&
+				row.EndpointURL == conn.EndpointURL &&
+				extractMetadataString(row.Metadata, "bot_id") == botScope {
+				rowID = row.ID
+				break
+			}
+		}
+	}
+
 	return s.Discovered.Put(acctCtx, prodcapstore.DiscoveredIntegration{
-		Domain:         conn.Domain,
+		ID:             rowID,
+		Domain:         normDomain,
 		Protocol:       string(conn.Protocol),
 		EndpointURL:    conn.EndpointURL,
 		OriginVerified: true,
@@ -1168,25 +1269,44 @@ func (s *StoreBackedRouterStore) SaveApprovedConnector(ctx context.Context, conn
 		Status:         string(prodcap.DiscoveryStatusApproved),
 		Metadata:       prodcapstore.JSONText(metaBytes),
 		DiscoveredAt:   now,
-		ExpiresAt:      now.Add(365 * 24 * time.Hour),
+		ExpiresAt:      expiresAt,
 	})
 }
 
-// RecordDiscovered persists a discovered candidate into discovered_integrations
-// strictly with status="discovered" (never approved).
+// RecordDiscovered upserts a discovered candidate into discovered_integrations
+// strictly with status="discovered" (never approved and never creating duplicate
+// rows for repeated lookups of the same endpoint).
 func (s *StoreBackedRouterStore) RecordDiscovered(ctx context.Context, accountID string, cand prodcap.DiscoveredCandidate) error {
 	if s == nil || s.Discovered == nil {
 		return nil
 	}
+	normDomain, err := NormalizeDomain(cand.Domain)
+	if err != nil {
+		return err
+	}
 	acctCtx := ports.WithAccount(ctx, accountID)
 	metaBytes, _ := json.Marshal(cand.Metadata)
-	now := time.Now().UTC()
+	now := s.now()
 	ttl := cand.TTL
 	if ttl <= 0 {
 		ttl = DefaultDNSTTL
 	}
+
+	rowID := deterministicDiscoveredID(accountID, string(prodcap.DiscoveryStatusDiscovered), "", normDomain, string(cand.Protocol), cand.EndpointURL)
+	if existing, listErr := s.Discovered.ListByDomain(acctCtx, normDomain, time.Time{}); listErr == nil {
+		for _, row := range existing {
+			if prodcap.DiscoveryStatus(row.Status) == prodcap.DiscoveryStatusDiscovered &&
+				row.Protocol == string(cand.Protocol) &&
+				row.EndpointURL == cand.EndpointURL {
+				rowID = row.ID
+				break
+			}
+		}
+	}
+
 	return s.Discovered.Put(acctCtx, prodcapstore.DiscoveredIntegration{
-		Domain:         cand.Domain,
+		ID:             rowID,
+		Domain:         normDomain,
 		Protocol:       string(cand.Protocol),
 		EndpointURL:    cand.EndpointURL,
 		OriginVerified: cand.OriginVerified,
@@ -1197,4 +1317,40 @@ func (s *StoreBackedRouterStore) RecordDiscovered(ctx context.Context, accountID
 		DiscoveredAt:   now,
 		ExpiresAt:      now.Add(ttl),
 	})
+}
+
+// deterministicDiscoveredID derives a stable 26-character identifier scoped to
+// (accountID, status, botScope, domain, protocol, endpointURL) so repeated
+// RecordDiscovered / SaveApprovedConnector calls upsert in place without
+// cross-tenant PK collisions.
+func deterministicDiscoveredID(accountID, status, botScope, normDomain, protocol, endpointURL string) string {
+	h := sha256.New()
+	h.Write([]byte("hugo.discovered.v1\x00"))
+	h.Write([]byte(strings.TrimSpace(accountID)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(status)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(botScope)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(normDomain))))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(protocol)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(endpointURL)))
+	sum := h.Sum(nil)
+	return strings.ToUpper(hex.EncodeToString(sum[:13]))
+}
+
+func extractMetadataString(raw prodcapstore.JSONText, key string) string {
+	if raw == "" {
+		return ""
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return ""
+	}
+	if s, ok := meta[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
 }
