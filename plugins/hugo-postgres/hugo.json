@@ -13,7 +13,7 @@
         "args": [
           "-y",
           "@modelcontextprotocol/server-postgres@0.6.2",
-          "--read-only"
+          "postgresql://localhost:5432/postgres?options=-c%20default_transaction_read_only%3Don"
         ],
         "runsOn": "computer"
       }

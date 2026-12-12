@@ -132,5 +132,5 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
 Deterministic offline accessibility-tree state-machine fixtures exercised by `internal/plugins/firstparty/firstparty_test.go` through `TCH-REPLAY` (`replay.Runner`) with zero live vendor calls:
 - `linkedin-feed.json`: LinkedIn feed → post composer dialog (`Text editor for creating content`, `Add media`, `Post`) → `Post successful` state transitions for `linkedin-post` (verifying mandatory `publish` approval in `ask`, `auto`, and `full` mode plus optional media upload).
 - `linkedin-notifications.json`: LinkedIn notifications region → `All` tab → `Notification list` read-only state transitions for `linkedin-notifications`.
-- `facebook-page.json`: Facebook Page → `Create post` dialog → `Post published` state transitions for `facebook-page-post`.
+- `facebook-page.json`: multi-Page Facebook Pages index (`Acme Official`, `Acme Support`) → target Page selection & verification → `Create post` dialog → `Post published` state transitions for `facebook-page-post`.
 - `x-home.json`: X home composer (`Post text`, `Post`) → `Your post was sent` state transitions for `x-post` (verifying 280-character truncation and mandatory `publish` approval).

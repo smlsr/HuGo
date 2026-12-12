@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	"github.com/hugo-ai/hugo/internal/plugins/bundle"
 	"github.com/hugo-ai/hugo/internal/plugins/install"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -74,7 +75,8 @@ type InstallAllRequest struct {
 	Actor string
 	// BotID is the optional target bot ID (defaults to installer default when empty).
 	BotID string
-	// Scope is the installation scope ("account" or "bot"; defaults to "account").
+	// Scope is the installation scope ("account", "bot", or "bot:<id>"; defaults to "account").
+	// When Scope is "bot", BotID must be non-empty and is normalized to "bot:<BotID>".
 	Scope string
 	// RunID is an optional trace/run identifier recorded in audit and logs.
 	RunID string
@@ -351,9 +353,9 @@ func InstallAll(
 		return nil, err
 	}
 
-	scope := strings.TrimSpace(req.Scope)
-	if scope == "" {
-		scope = "account"
+	scope, err := normalizeInstallScope(req.Scope, req.BotID)
+	if err != nil {
+		return nil, err
 	}
 
 	results := make([]*install.InstallResult, 0, len(validated))
@@ -468,6 +470,22 @@ func verifyDescriptorInvariants(desc Descriptor, b *bundle.Bundle, report *bundl
 		}
 	}
 	return nil
+}
+
+func normalizeInstallScope(rawScope, rawBotID string) (string, error) {
+	scope := strings.TrimSpace(rawScope)
+	botID := strings.TrimSpace(rawBotID)
+	switch scope {
+	case "":
+		return registry.ScopeAccount, nil
+	case "bot":
+		if botID == "" {
+			return "", fmt.Errorf("%w: scope \"bot\" requires non-empty BotID", ports.ErrInvalidInput)
+		}
+		return registry.ScopeBotPrefix + botID, nil
+	default:
+		return scope, nil
+	}
 }
 
 func applyOptions(opts []Option) options {

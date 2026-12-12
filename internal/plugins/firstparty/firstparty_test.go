@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -613,11 +614,28 @@ func TestAC1_ValidateAndInstallAllFiveFirstPartyPlugins(t *testing.T) {
 	if !slices.Contains(srvByName["filesystem"].Args, "@modelcontextprotocol/server-filesystem@2025.3.28") {
 		t.Fatalf("filesystem server must be pinned by version, got args=%v", srvByName["filesystem"].Args)
 	}
-	if srvByName["postgres"].Transport != registry.TransportStdio || !slices.Contains(srvByName["postgres"].Args, "--read-only") {
-		t.Fatalf("postgres server must be pinned stdio with --read-only default, got %+v", srvByName["postgres"])
+	pgSrv := srvByName["postgres"]
+	if pgSrv.Transport != registry.TransportStdio {
+		t.Fatalf("postgres server must be stdio, got %+v", pgSrv)
 	}
-	if !slices.Contains(srvByName["postgres"].Args, "@modelcontextprotocol/server-postgres@0.6.2") {
-		t.Fatalf("postgres server must be pinned by version, got args=%v", srvByName["postgres"].Args)
+	if !slices.Contains(pgSrv.Args, "@modelcontextprotocol/server-postgres@0.6.2") {
+		t.Fatalf("postgres server must be pinned by version, got args=%v", pgSrv.Args)
+	}
+	if slices.Contains(pgSrv.Args, "--read-only") {
+		t.Fatalf("postgres server must not pass unsupported --read-only CLI flag, got args=%v", pgSrv.Args)
+	}
+	if len(pgSrv.Args) < 3 {
+		t.Fatalf("postgres server must pass positional PostgreSQL connection URL, got args=%v", pgSrv.Args)
+	}
+	pgURL, err := url.Parse(pgSrv.Args[len(pgSrv.Args)-1])
+	if err != nil || (pgURL.Scheme != "postgresql" && pgURL.Scheme != "postgres") || pgURL.Host == "" {
+		t.Fatalf("postgres server positional arg must be a valid PostgreSQL URL, got %q (err=%v)", pgSrv.Args[len(pgSrv.Args)-1], err)
+	}
+	if pgURL.User != nil {
+		t.Fatalf("postgres server default URL must not embed credentials, got %q", pgSrv.Args[len(pgSrv.Args)-1])
+	}
+	if !strings.Contains(pgURL.Query().Get("options"), "default_transaction_read_only=on") {
+		t.Fatalf("postgres server default URL must enforce default_transaction_read_only=on, got %q", pgSrv.Args[len(pgSrv.Args)-1])
 	}
 
 	// 5. Assert all 8 skills across the 5 plugins are indexed.
@@ -1006,11 +1024,16 @@ func TestAC3_SiteSkillsFixtureReplayAndNFRCompliance(t *testing.T) {
 			wantMinDelayMs:   1000,
 			checkAfterComplete: func(t *testing.T, sess *fixtureBrowserSession) {
 				t.Helper()
-				if sess.TypedValue("e11") != "Weekly product changelog is live!" {
-					t.Fatalf("unexpected Facebook post text: %q", sess.TypedValue("e11"))
+				if sess.ClickCount("e1") != 1 || sess.ClickCount("e2") != 0 {
+					t.Fatalf("expected Acme Official (e1) selected once and Acme Support (e2) untouched, got e1=%d e2=%d",
+						sess.ClickCount("e1"), sess.ClickCount("e2"))
 				}
-				if sess.ClickCount("e12") != 1 {
-					t.Fatalf("expected Facebook Post click count 1, got %d", sess.ClickCount("e12"))
+				if sess.TypedValue("e13") != "Weekly product changelog is live!" {
+					t.Fatalf("unexpected Facebook post text on Acme Official: %q", sess.TypedValue("e13"))
+				}
+				if sess.ClickCount("e14") != 1 || sess.ClickCount("e24") != 0 {
+					t.Fatalf("expected Facebook Post click count e14=1 e24=0, got e14=%d e24=%d",
+						sess.ClickCount("e14"), sess.ClickCount("e24"))
 				}
 			},
 		},
@@ -1128,6 +1151,137 @@ func TestAC3_SiteSkillsFixtureReplayAndNFRCompliance(t *testing.T) {
 		})
 	}
 
+	t.Run("facebook_page_post_selects_second_page", func(t *testing.T) {
+		sk := skillByName["facebook-page-post"]
+		sess := loadSiteFixtureSession(t, stack.repoRoot, "facebook-page.json")
+		taintTracker := taint.New()
+		snapSvc := snapshot.NewService(snapshot.Config{Taint: taintTracker})
+		memAudit := actions.NewMemoryAuditRecorder()
+		appr := &recordingApprovals{
+			answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots:    snapSvc,
+			Policy:       pol,
+			Approvals:    appr,
+			Audit:        memAudit,
+			TaintTracker: taintTracker,
+		})
+		clk := newRecordingClock(time.Date(2026, 12, 12, 13, 15, 0, 0, time.UTC))
+		runner, err := replay.NewRunner(replay.RunnerConfig{
+			Actions:      actSvc,
+			Policy:       pol,
+			Approvals:    appr,
+			Audit:        memAudit,
+			TaintTracker: taintTracker,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("replay.NewRunner: %v", err)
+		}
+
+		res, err := runner.Run(ctx, replay.RunRequest{
+			AccountID:      seededAccountAcme,
+			BotID:          seededBotAtlas,
+			ConversationID: seededConvID,
+			RunID:          seededRunID + "_fb_support",
+			Origin:         "user",
+			Skill:          sk,
+			Params: map[string]any{
+				"page_name": "Acme Support",
+				"text":      "Scheduled maintenance complete.",
+			},
+			Target: actions.Target{
+				AccountID:      seededAccountAcme,
+				BotID:          seededBotAtlas,
+				ConversationID: seededConvID,
+				RunID:          seededRunID + "_fb_support",
+				Origin:         "user",
+				Mode:           ports.PolicyModeFull,
+				BrowserID:      seededBotAtlas,
+				BrowserSession: sess,
+			},
+		})
+		if err != nil || !res.Completed || res.Outcome != replay.OutcomeFastOK {
+			t.Fatalf("expected fast_ok on Acme Support page, got err=%v res=%+v", err, res)
+		}
+		if sess.ClickCount("e2") != 1 || sess.ClickCount("e1") != 0 {
+			t.Fatalf("expected Acme Support (e2) selected and Acme Official (e1) untouched, got e2=%d e1=%d",
+				sess.ClickCount("e2"), sess.ClickCount("e1"))
+		}
+		if sess.TypedValue("e23") != "Scheduled maintenance complete." || sess.TypedValue("e13") != "" {
+			t.Fatalf("expected text typed only on Acme Support composer, got e23=%q e13=%q",
+				sess.TypedValue("e23"), sess.TypedValue("e13"))
+		}
+		if sess.ClickCount("e24") != 1 || sess.ClickCount("e14") != 0 {
+			t.Fatalf("expected Post clicked only on Acme Support (e24=1 e14=0), got e24=%d e14=%d",
+				sess.ClickCount("e24"), sess.ClickCount("e14"))
+		}
+	})
+
+	t.Run("facebook_page_post_aborts_when_page_missing", func(t *testing.T) {
+		sk := skillByName["facebook-page-post"]
+		sess := loadSiteFixtureSession(t, stack.repoRoot, "facebook-page.json")
+		taintTracker := taint.New()
+		snapSvc := snapshot.NewService(snapshot.Config{Taint: taintTracker})
+		memAudit := actions.NewMemoryAuditRecorder()
+		appr := &recordingApprovals{
+			answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots:    snapSvc,
+			Policy:       pol,
+			Approvals:    appr,
+			Audit:        memAudit,
+			TaintTracker: taintTracker,
+		})
+		clk := newRecordingClock(time.Date(2026, 12, 12, 13, 20, 0, 0, time.UTC))
+		runner, err := replay.NewRunner(replay.RunnerConfig{
+			Actions:      actSvc,
+			Policy:       pol,
+			Approvals:    appr,
+			Audit:        memAudit,
+			TaintTracker: taintTracker,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("replay.NewRunner: %v", err)
+		}
+
+		res, runErr := runner.Run(ctx, replay.RunRequest{
+			AccountID:      seededAccountAcme,
+			BotID:          seededBotAtlas,
+			ConversationID: seededConvID,
+			RunID:          seededRunID + "_fb_missing",
+			Origin:         "user",
+			Skill:          sk,
+			Params: map[string]any{
+				"page_name": "Nonexistent Page",
+				"text":      "Must never post to the wrong page.",
+			},
+			Target: actions.Target{
+				AccountID:      seededAccountAcme,
+				BotID:          seededBotAtlas,
+				ConversationID: seededConvID,
+				RunID:          seededRunID + "_fb_missing",
+				Origin:         "user",
+				Mode:           ports.PolicyModeFull,
+				BrowserID:      seededBotAtlas,
+				BrowserSession: sess,
+			},
+		})
+		if runErr == nil || res.Completed {
+			t.Fatalf("expected missing target page to abort replay, got err=%v res=%+v", runErr, res)
+		}
+		if sess.ClickCount("e14") != 0 || sess.ClickCount("e24") != 0 {
+			t.Fatalf("must never click Post on any page when target page is missing, got e14=%d e24=%d",
+				sess.ClickCount("e14"), sess.ClickCount("e24"))
+		}
+		if len(appr.Requests()) != 0 {
+			t.Fatalf("must abort at select-page before reaching publish approval, got %+v", appr.Requests())
+		}
+	})
+
 	// Verify offline fixtures for GitHub and Slack exist in fixtures/data/ (no live vendors).
 	for _, rel := range []string{
 		filepath.Join("fixtures", "data", "integrations", "top20", "github.json"),
@@ -1151,4 +1305,63 @@ func TestAC3_SiteSkillsFixtureReplayAndNFRCompliance(t *testing.T) {
 	if firstparty.Catalog()[0].Name != firstparty.PluginGitHub {
 		t.Fatalf("Catalog() must return a defensive copy")
 	}
+}
+
+func TestInstallAll_BotScopeNormalization(t *testing.T) {
+	t.Run("bot_scope_with_bot_id_normalizes_and_installs", func(t *testing.T) {
+		stack := newSeededPluginStack(t)
+		ctx := ports.WithAccount(context.Background(), seededAccountAcme)
+
+		results, err := firstparty.InstallAll(ctx, stack.installer, stack.repoRoot, firstparty.InstallAllRequest{
+			SigningKey:   stack.privKey,
+			PublicKey:    stack.pubKey,
+			Actor:        seededPersona,
+			BotID:        "atlas",
+			Scope:        "bot",
+			RunID:        seededRunID + "_bot_scope",
+			ValidateOpts: []bundle.ValidateOption{bundle.WithResolver(offlinePublicResolver{})},
+		})
+		if err != nil {
+			t.Fatalf("InstallAll(Scope=bot, BotID=atlas) failed: %v", err)
+		}
+		if len(results) != 5 {
+			t.Fatalf("expected 5 installed plugins, got %d", len(results))
+		}
+		for _, res := range results {
+			if res.State.Artifacts.Scope != "bot:atlas" || res.State.Artifacts.BotID != "atlas" {
+				t.Fatalf("plugin %s artifacts scope=%q bot_id=%q, want bot:atlas / atlas",
+					res.Plugin.Name, res.State.Artifacts.Scope, res.State.Artifacts.BotID)
+			}
+		}
+
+		servers, err := stack.mcpMgr.List(ctx)
+		if err != nil {
+			t.Fatalf("mcpMgr.List: %v", err)
+		}
+		if len(servers) != 4 {
+			t.Fatalf("expected 4 MCP servers, got %d", len(servers))
+		}
+		for _, srv := range servers {
+			if srv.Scope != "bot:atlas" {
+				t.Fatalf("MCP server %q scope = %q, want bot:atlas", srv.Name, srv.Scope)
+			}
+		}
+	})
+
+	t.Run("bot_scope_without_bot_id_rejected", func(t *testing.T) {
+		stack := newSeededPluginStack(t)
+		ctx := ports.WithAccount(context.Background(), seededAccountAcme)
+
+		_, err := firstparty.InstallAll(ctx, stack.installer, stack.repoRoot, firstparty.InstallAllRequest{
+			SigningKey:   stack.privKey,
+			PublicKey:    stack.pubKey,
+			Actor:        seededPersona,
+			BotID:        "",
+			Scope:        "bot",
+			ValidateOpts: []bundle.ValidateOption{bundle.WithResolver(offlinePublicResolver{})},
+		})
+		if !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput for Scope=bot with empty BotID, got %v", err)
+		}
+	})
 }
