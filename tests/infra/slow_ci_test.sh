@@ -521,7 +521,8 @@ for entry in matrix:
 for go_seg in ("go-core", "go-cloud", "go-bot", "go-box"):
     assert counts[go_seg] == 8, f"expected 8 shards for {go_seg}, got {counts.get(go_seg)}"
 assert counts["web"] == 4, f"expected 4 shards for web, got {counts.get('web')}"
-for single_seg in ("extension", "flutter", "openapi", "infra", "spec"):
+assert counts["infra"] == 4, f"expected 4 shards for infra, got {counts.get('infra')}"
+for single_seg in ("extension", "flutter", "openapi", "spec"):
     assert counts[single_seg] == 1, f"expected 1 shard for {single_seg}, got {counts.get(single_seg)}"
 PYEOF
 

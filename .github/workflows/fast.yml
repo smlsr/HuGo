@@ -1,5 +1,5 @@
 # Cloud CI fast path: segmented, sharded required checks for HUGO (docs/spec/CICD.md, docs/ci/FAST-PATH.md).
-# Runs affected segments only (Go tests in 8 shards by package hash, web tests in 4 shards)
+# Runs affected segments only (Go tests in 8 shards by package hash, web and infra tests in 4 shards)
 # under a 10-minute budget. `fast-required` is the ONLY required status check.
 name: fast
 
@@ -169,7 +169,7 @@ jobs:
               kind = kinds.get(seg, "infra")
               if kind == "go":
                   total_shards = 8
-              elif seg == "web":
+              elif seg == "web" or kind == "infra":
                   total_shards = 4
               else:
                   total_shards = 1

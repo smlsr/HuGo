@@ -1,5 +1,5 @@
 # Reusable workflow for executing one HUGO CI segment (or shard) from scripts/ci/segments.yaml.
-# Restores caches, runs lint / unit (sharded for Go 8x and web 4x) / contract, and uploads JUnit XML.
+# Restores caches, runs lint / unit (sharded for Go 8x, web 4x, infra 4x) / contract, and uploads JUnit XML.
 name: _segment
 
 on:
@@ -61,7 +61,7 @@ jobs:
   run:
     name: ${{ inputs.segment }}${{ inputs.total_shards > 1 && format(' ({0}/{1})', inputs.shard, inputs.total_shards) || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: ${{ inputs.kind == 'infra' && 15 || 9 }}
     env:
       VERSION: ${{ inputs.version }}
       BASE_VERSION: ${{ inputs.base_version }}
@@ -343,7 +343,7 @@ jobs:
             run_phase_recorded "lint" "$CMD_LINT" || overall_rc=$?
           fi
 
-          # 2. Unit phase (sharded for Go 8x and web 4x; direct for single-shard segments).
+          # 2. Unit phase (sharded for Go 8x, web 4x, and infra 4x; direct for single-shard segments).
           if [ "$overall_rc" -eq 0 ]; then
             if [ "$SEGMENT_KIND" = "go" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
               # Extract Go directory arguments from segments.yaml commands.unit.

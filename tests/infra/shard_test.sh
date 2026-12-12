@@ -154,12 +154,47 @@ for jname, jdef in jobs.items():
         assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
-assert int(seg_wf["jobs"]["run"]["timeout-minutes"]) < 10, "_segment.yml timeout >= 10m"
+seg_timeout = str(seg_wf["jobs"]["run"]["timeout-minutes"]).strip()
+assert seg_timeout.startswith("${{") and seg_timeout.endswith("}}"), f"unexpected _segment.yml timeout-minutes: {seg_timeout!r}"
+inner = seg_timeout[3:-2].strip()
+def _eval_timeout(kind_val):
+    py_expr = inner.replace("&&", " and ").replace("||", " or ").replace("inputs.kind", repr(kind_val))
+    return int(eval(py_expr, {"__builtins__": {}}, {}))
+for k in ("go", "node", "flutter", "contract", "spec"):
+    t_val = _eval_timeout(k)
+    assert t_val < 10, f"_segment.yml timeout for kind={k} must be < 10m, got {t_val}"
+infra_t = _eval_timeout("infra")
+assert 10 <= infra_t <= 15, f"_segment.yml timeout for kind=infra expected 10..15m headroom (CR-001), got {infra_t}"
 
 mq = yaml.safe_load(open(mq_path, encoding="utf-8"))
 assert mq["merge_queue"]["max_entries_to_build"] == 10
 assert mq["merge_queue"]["max_entries_to_merge"] == 10
 assert mq["required_status_checks"]["contexts"] == ["fast-required"]
+PYEOF
+
+  # Also verify an infra-only PR expands infra into 4 shards and spec into 1 shard (CR-001).
+  local infra_segs_json infra_out_file="${repo}/github_output_infra.txt"
+  infra_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files scripts/ci/infra-segment.sh)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$infra_segs_json" "$infra_out_file" >/dev/null
+  )
+  python3 - "$infra_out_file" <<'PYEOF'
+import json, sys
+kv = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    if "=" in line:
+        k, v = line.rstrip("\n").split("=", 1)
+        kv[k] = v
+assert json.loads(kv["segments"]) == ["infra", "spec"]
+matrix = json.loads(kv["matrix"])
+counts = {}
+for entry in matrix:
+    counts[entry["segment"]] = counts.get(entry["segment"], 0) + 1
+assert counts == {"infra": 4, "spec": 1}, f"expected infra=4, spec=1 shards, got {counts}"
+assert sorted(e["shard"] for e in matrix if e["segment"] == "infra") == [1, 2, 3, 4]
+assert all(e["total_shards"] == 4 and e["kind"] == "infra" for e in matrix if e["segment"] == "infra")
 PYEOF
 }
 
@@ -386,6 +421,98 @@ PYEOF
     return 1
   fi
 
+  # 4b. Infra mode across 4 shards against real tests/infra/: exact disjoint union with 0 omissions.
+  local infra_all_expected infra_non_docker_expected infra_union_nd infra_union_all
+  infra_all_expected="$(cd "$REPO_ROOT" && find tests/infra -maxdepth 1 -type f -name '*_test.sh' | sed 's|^\./||' | LC_ALL=C sort)"
+  infra_non_docker_expected="$(
+    cd "$REPO_ROOT"
+    for t in tests/infra/*_test.sh; do
+      [ -f "$t" ] || continue
+      base="$(basename "$t")"
+      is_docker=0
+      case "$base" in
+        stack_*_test.sh|computer_image_test.sh|*_local_test.sh) is_docker=1 ;;
+      esac
+      if [ "$is_docker" -eq 0 ] && grep -Eq '(^|[[:space:]])(make([[:space:]]+[^;|&]+)?[[:space:]]+up([[:space:]]|$)|docker[[:space:]]+(compose|build|run|ps|exec|stop|rm))' "$t"; then
+        is_docker=1
+      fi
+      [ "$is_docker" -eq 0 ] && printf '%s\n' "$t"
+    done | LC_ALL=C sort
+  )"
+  : > "${tmp_dir}/infra_nd_union.txt"
+  : > "${tmp_dir}/infra_all_union.txt"
+  for s in 1 2 3 4; do
+    (cd "$REPO_ROOT" && bash "$SHARD_SCRIPT" infra "${s}/4" tests/infra) >> "${tmp_dir}/infra_nd_union.txt"
+    (cd "$REPO_ROOT" && bash "$SHARD_SCRIPT" infra "${s}/4" --include-docker tests/infra) >> "${tmp_dir}/infra_all_union.txt"
+  done
+  infra_union_nd="$(LC_ALL=C sort "${tmp_dir}/infra_nd_union.txt")"
+  infra_union_all="$(LC_ALL=C sort "${tmp_dir}/infra_all_union.txt")"
+  assert_eq "$infra_non_docker_expected" "$infra_union_nd" "AC4 infra mode 4-shard non-Docker disjoint union"
+  assert_contains "tests/infra/shard_test.sh" "$infra_union_nd" "AC4 shard_test.sh itself must not be classified as a Docker test"
+  assert_contains "tests/infra/slow_ci_test.sh" "$infra_union_nd" "AC4 slow_ci_test.sh must not be classified as a Docker test"
+  assert_eq "$(printf '%s\n' "$infra_non_docker_expected" | wc -l | tr -d ' ')" "$(wc -l < "${tmp_dir}/infra_nd_union.txt" | tr -d ' ')" "AC4 infra mode 4-shard non-Docker no duplicates"
+  assert_eq "$infra_all_expected" "$infra_union_all" "AC4 infra mode 4-shard --include-docker disjoint union"
+  assert_eq "$(printf '%s\n' "$infra_all_expected" | wc -l | tr -d ' ')" "$(wc -l < "${tmp_dir}/infra_all_union.txt" | tr -d ' ')" "AC4 infra mode 4-shard --include-docker no duplicates"
+
+  # 4c. infra-segment.sh unit sharded execution: all non-Docker tests run exactly once across 4 shards,
+  #     Docker tests skipped & logged on shard 1 only, child tests receive unset SHARD_* vars, invalid shards fail closed.
+  local infra_repo="${tmp_dir}/infra_repo"
+  local ran_log="${tmp_dir}/infra_ran.log"
+  mkdir -p "${infra_repo}/scripts/ci" "${infra_repo}/tests/infra"
+  cp "${REPO_ROOT}/scripts/ci/infra-segment.sh" "${infra_repo}/scripts/ci/infra-segment.sh"
+  cp "${REPO_ROOT}/scripts/ci/shard.sh" "${infra_repo}/scripts/ci/shard.sh"
+  chmod +x "${infra_repo}/scripts/ci/infra-segment.sh" "${infra_repo}/scripts/ci/shard.sh"
+  : > "$ran_log"
+
+  for n in 1 2 3 4 5 6; do
+    cat > "${infra_repo}/tests/infra/unit_${n}_test.sh" <<SHEOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "\${SHARD_INDEX:-}" ] || [ -n "\${SHARD_TOTAL:-}" ]; then
+  echo "leaked shard env: \${SHARD_INDEX:-}/\${SHARD_TOTAL:-}" >&2
+  exit 1
+fi
+printf 'unit_${n}_test.sh\n' >> "${ran_log}"
+SHEOF
+    chmod +x "${infra_repo}/tests/infra/unit_${n}_test.sh"
+  done
+  cat > "${infra_repo}/tests/infra/stack_fake_test.sh" <<SHEOF
+#!/usr/bin/env bash
+printf 'stack_fake_test.sh\n' >> "${ran_log}"
+exit 1
+SHEOF
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '%s %s\n' "make" "up"
+    printf "printf 'make_up_test.sh\\\\n' >> '%s'\n" "${ran_log}"
+    printf 'exit 1\n'
+  } > "${infra_repo}/tests/infra/make_up_test.sh"
+  chmod +x "${infra_repo}/tests/infra/stack_fake_test.sh" "${infra_repo}/tests/infra/make_up_test.sh"
+
+  local shard1_out shard2_out
+  shard1_out="$(cd "$infra_repo" && env -u HUGO_CI_SKIP_INFRA_TESTS -u HUGO_CI_DOCKER_TESTS SHARD_INDEX=1 SHARD_TOTAL=4 bash scripts/ci/infra-segment.sh unit 2>&1)"
+  assert_contains "skipping Docker stack test tests/infra/stack_fake_test.sh" "$shard1_out" "AC4 infra-segment shard 1 logs skipped stack test"
+  assert_contains "skipping Docker stack test tests/infra/make_up_test.sh" "$shard1_out" "AC4 infra-segment shard 1 logs skipped make_up_test"
+  for s in 2 3 4; do
+    shard2_out="$(cd "$infra_repo" && env -u HUGO_CI_SKIP_INFRA_TESTS -u HUGO_CI_DOCKER_TESTS SHARD_INDEX="$s" SHARD_TOTAL=4 bash scripts/ci/infra-segment.sh unit 2>&1)"
+    if [[ "$shard2_out" == *"skipping Docker stack test"* ]]; then
+      printf 'FAIL [AC4 infra-segment shard %s]: Docker skip notice should only print on shard 1\n' "$s" >&2
+      return 1
+    fi
+  done
+  assert_eq "$(printf 'unit_1_test.sh\nunit_2_test.sh\nunit_3_test.sh\nunit_4_test.sh\nunit_5_test.sh\nunit_6_test.sh')" \
+    "$(LC_ALL=C sort "$ran_log")" "AC4 infra-segment 4 shards ran every non-Docker test exactly once"
+  assert_eq "6" "$(wc -l < "$ran_log" | tr -d ' ')" "AC4 infra-segment 4 shards total executions = 6"
+
+  # Fail-closed validation on malformed SHARD_INDEX / SHARD_TOTAL combinations.
+  for pair in "1:" ":4" "0:4" "5:4" "01:4" "abc:4"; do
+    local si="${pair%%:*}"
+    local st="${pair#*:}"
+    rc=0
+    (cd "$infra_repo" && env -u HUGO_CI_SKIP_INFRA_TESTS SHARD_INDEX="$si" SHARD_TOTAL="$st" bash scripts/ci/infra-segment.sh unit >/dev/null 2>&1) || rc=$?
+    assert_eq "2" "$rc" "AC4 infra-segment rejects invalid SHARD_INDEX=${si} SHARD_TOTAL=${st}"
+  done
+
   # 5. Invalid shard spec must fail cleanly.
   for bad in "0/8" "9/8" "1/0" "bad"; do
     rc=0
@@ -525,7 +652,7 @@ assert any("badbytehere" in (n.text or "") for n in fail_nodes), "Go failure tex
 assert any("contract check failed: openapi breaking change" in (n.text or "") for n in fail_nodes), "contract failure text not sanitized/preserved"
 
 fast_doc = open(doc_path, encoding="utf-8").read()
-for token in ("fast.yml", "_segment.yml", "shard.sh", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
+for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
     assert token in fast_doc, f"docs/ci/FAST-PATH.md missing reference to {token}"
 PYEOF
 }
