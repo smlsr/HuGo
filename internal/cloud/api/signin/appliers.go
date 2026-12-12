@@ -13,7 +13,9 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -152,18 +154,8 @@ func RegisterAppliers(appliers ports.Appliers, deps BotDeps) error {
 				return ports.CommandResult{Rejected: true, Reason: "already_closed"}, nil
 			}
 
-			if updater, ok := deps.SignInRequests.(SignInStatusUpdater); ok {
-				if err := updater.UpdateStatus(ctx, row.ID, targetStatus); err != nil {
-					return ports.CommandResult{}, err
-				}
-			} else {
-				row.Status = targetStatus
-				if err := deps.SignInRequests.Put(ctx, row); err != nil {
-					return ports.CommandResult{}, err
-				}
-			}
-			row.Status = targetStatus
-
+			// Run BotActions BEFORE persisting targetStatus so transient errors can
+			// safely retry instead of wedging the row and turning retries into no-ops.
 			if deps.Actions != nil {
 				switch targetStatus {
 				case StatusTakenOver:
@@ -185,6 +177,18 @@ func RegisterAppliers(appliers ports.Appliers, deps BotDeps) error {
 					}
 				}
 			}
+
+			if updater, ok := deps.SignInRequests.(SignInStatusUpdater); ok {
+				if err := updater.UpdateStatus(ctx, row.ID, targetStatus); err != nil {
+					return ports.CommandResult{}, err
+				}
+			} else {
+				row.Status = targetStatus
+				if err := deps.SignInRequests.Put(ctx, row); err != nil {
+					return ports.CommandResult{}, err
+				}
+			}
+			row.Status = targetStatus
 
 			ack, _ := json.Marshal(gen.SigninFinishedEvent{
 				RequestID:  row.ID,
@@ -222,6 +226,7 @@ func NewLocalHandler(deps BotDeps) *Handler {
 		mfaBroker = NewEphemeralHITLMFABroker(deps.MFAPolicies, deps.Clock)
 	}
 	return NewHandler(HandlerConfig{
+		LocalMode:          true,
 		SignInRequests:     deps.SignInRequests,
 		Computers:          deps.Computers,
 		LiveViews:          deps.LiveViews,
@@ -237,27 +242,51 @@ func NewLocalHandler(deps BotDeps) *Handler {
 	})
 }
 
-// TunnelHeaderMiddleware hydrates tenant account and actor context from trusted
-// cloud-to-bot tunnel headers (`X-Hugo-Account`, `X-Hugo-Actor`) on hugod's
-// local tunnel HTTP server when no outer JWT middleware already populated them.
+// TunnelHeaderMiddleware hydrates tenant account and actor context from
+// cloud-to-bot tunnel headers (`X-Hugo-Account`, `X-Hugo-Actor`) EXCLUSIVELY on
+// authenticated `botapp.TransportTunnel` streams. On loopback or socket
+// transports, spoofed `X-Hugo-Account` and `X-Hugo-Actor` headers are stripped
+// and ignored. On `TransportTunnel`, missing or empty account/actor headers
+// fail closed with HTTP 401.
 func TunnelHeaderMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if _, hasAcct := ports.AccountFromContext(ctx); !hasAcct {
-			if acct := strings.TrimSpace(r.Header.Get("X-Hugo-Account")); acct != "" {
-				ctx = ports.WithAccount(ctx, acct)
+		if botapp.TransportFromContext(ctx) != botapp.TransportTunnel {
+			// Never trust forwarded identity headers outside authenticated yamux tunnel streams.
+			if r.Header.Get("X-Hugo-Account") != "" || r.Header.Get("X-Hugo-Actor") != "" {
+				cloned := r.Clone(ctx)
+				cloned.Header = r.Header.Clone()
+				cloned.Header.Del("X-Hugo-Account")
+				cloned.Header.Del("X-Hugo-Actor")
+				next.ServeHTTP(w, cloned)
+				return
 			}
+			next.ServeHTTP(w, r)
+			return
 		}
-		if _, hasPrincipal := enforcer.PrincipalFromContext(ctx); !hasPrincipal {
-			acct, _ := ports.AccountFromContext(ctx)
-			actor := strings.TrimSpace(r.Header.Get("X-Hugo-Actor"))
-			if actor != "" && acct != "" {
-				ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
-					Subject:   actor,
-					UserID:    strings.TrimPrefix(actor, enforcer.UserSubjectPrefix),
-					AccountID: acct,
-				})
-			}
+
+		acct := strings.TrimSpace(r.Header.Get("X-Hugo-Account"))
+		actor := strings.TrimSpace(r.Header.Get("X-Hugo-Actor"))
+		if acct == "" || actor == "" {
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
+			return
+		}
+
+		if existingAcct, hasAcct := ports.AccountFromContext(ctx); !hasAcct {
+			ctx = ports.WithAccount(ctx, acct)
+		} else if strings.TrimSpace(existingAcct) != acct {
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
+			return
+		}
+		if existingPrincipal, hasPrincipal := enforcer.PrincipalFromContext(ctx); !hasPrincipal {
+			ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
+				Subject:   actor,
+				UserID:    strings.TrimPrefix(actor, enforcer.UserSubjectPrefix),
+				AccountID: acct,
+			})
+		} else if strings.TrimSpace(existingPrincipal.AccountID) != acct {
+			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
+			return
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

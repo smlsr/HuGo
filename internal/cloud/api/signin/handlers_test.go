@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -28,6 +29,7 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -1493,7 +1495,19 @@ func TestAC6_VerifyIngressFlowOfflineIdempotencyAndAppliers(t *testing.T) {
 		if err := apisignin.MountLocal(r, localH); err != nil {
 			t.Fatalf("MountLocal: %v", err)
 		}
+		// Spoofed headers without TransportTunnel MUST be rejected (401).
+		spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		spoofReq.Header.Set("X-Hugo-Account", acmeAccountID)
+		spoofReq.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		spoofRec := httptest.NewRecorder()
+		r.ServeHTTP(spoofRec, spoofReq)
+		if spoofRec.Code != http.StatusUnauthorized {
+			t.Fatalf("spoofed non-tunnel GET /sign-in-requests want 401, got %d body=%s", spoofRec.Code, spoofRec.Body.String())
+		}
+
+		// Authenticated TransportTunnel stream succeeds.
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
 		req.Header.Set("X-Hugo-Account", acmeAccountID)
 		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
 		rec := httptest.NewRecorder()
@@ -1580,6 +1594,722 @@ func TestAC7_NFR1NoForbiddenSDKsRoleChecksOrHandWrittenTypes(t *testing.T) {
 	if !sawLogEvent {
 		t.Errorf("expected structured log event name %q in package signin", apisignin.LogEvent)
 	}
+}
+
+// --- Round 1 Bugbot Regression Suite (all 8 blocking defects) ---
+
+type strictBotsStub struct {
+	gen.StrictServerInterface
+}
+
+func (strictBotsStub) ListBots(context.Context, gen.ListBotsRequestObject) (gen.ListBotsResponseObject, error) {
+	resp := gen.ListBots200JSONResponse{}
+	resp.Body.Items = []gen.Bot{}
+	return resp, nil
+}
+
+type failingCommands struct {
+	ports.Commands
+	failErr error
+}
+
+func (f *failingCommands) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	if f.failErr != nil {
+		return ports.Command{}, f.failErr
+	}
+	return f.Commands.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+func TestBugbotR1_AllEightBlockingDefects(t *testing.T) {
+	t.Run("defect1_requireTenantAuth_fail_closed_and_tenant_binding", func(t *testing.T) {
+		fx := setupTestFixture(t, fixtureOpts{})
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "acme.example.test", apisignin.StatusPending, nil)
+		fx.seedSignIn(globexAccountID, globexSignInID1, globexBotID, globexComputerID, "globex.example.test", apisignin.StatusPending, nil)
+
+		// 1a. Missing Principal in cloud mode MUST fail closed with 401 (never fail open even when Account is in context).
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(ports.WithAccount(req.Context(), acmeAccountID))
+		fx.handler.ListSignInRequests(rec, req, gen.ListSignInRequestsParams{})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("missing principal must return 401, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 1b. Cloud handler without Enforcer MUST fail closed with 503.
+		noEnfHandler := apisignin.NewHandler(apisignin.HandlerConfig{
+			SignInRequests: fx.computers.SignInRequests(),
+			Clock:          fx.clock,
+			Logger:         fx.logger,
+		})
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(enforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		}))
+		noEnfHandler.ListSignInRequests(rec, req, gen.ListSignInRequestsParams{})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("cloud handler with nil enforcer must return 503, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 1c. Cross-tenant mismatch: Principal in acme while context account is globex -> 404 + audited refusal.
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		ctxMismatch := ports.WithAccount(req.Context(), globexAccountID)
+		ctxMismatch = enforcer.WithPrincipal(ctxMismatch, enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		})
+		fx.handler.ListSignInRequests(rec, req.WithContext(ctxMismatch), gen.ListSignInRequestsParams{})
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("principal/context cross-tenant mismatch must return 404, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), globexSignInID1) {
+			t.Fatalf("cross-tenant mismatch leaked globex row: %s", rec.Body.String())
+		}
+
+		// 1d. Cross-tenant mismatch via X-Hugo-Account header -> 404 + audited refusal.
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req.Header.Set(enforcer.HeaderTargetAccount, globexAccountID)
+		ctxAcme := enforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		})
+		fx.handler.ListSignInRequests(rec, req.WithContext(ctxAcme), gen.ListSignInRequestsParams{})
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("X-Hugo-Account cross-tenant mismatch must return 404, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("defect2_tunnel_header_middleware_transport_gating", func(t *testing.T) {
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+		signInRepo := corefakes.NewMemoryRepo[computers.SignInRequest](func(r computers.SignInRequest) string { return r.ID })
+		if err := signInRepo.Put(ports.WithAccount(context.Background(), acmeAccountID), computers.SignInRequest{
+			ID: acmeSignInID1, AccountID: acmeAccountID, BotID: acmeBotID, ComputerID: acmeComputerID,
+			Site: "tunnel.example.test", Status: apisignin.StatusPending, CreatedAt: clk.Now(),
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		localH := apisignin.NewLocalHandler(apisignin.BotDeps{SignInRequests: signInRepo, Clock: clk})
+		r := chi.NewRouter()
+		r.Use(apisignin.TunnelHeaderMiddleware)
+		if err := apisignin.MountLocal(r, localH); err != nil {
+			t.Fatalf("MountLocal: %v", err)
+		}
+
+		// Loopback & socket transports MUST strip/ignore X-Hugo-Account and X-Hugo-Actor -> 401.
+		for _, tr := range []botapp.TransportKind{"", botapp.TransportLoopback, botapp.TransportSocket} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+			if tr != "" {
+				req = req.WithContext(botapp.WithTransport(req.Context(), tr))
+			}
+			req.Header.Set("X-Hugo-Account", acmeAccountID)
+			req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("transport=%q with spoofed headers must return 401, got %d body=%s", tr, rec.Code, rec.Body.String())
+			}
+		}
+
+		// TransportTunnel missing actor header fails closed with 401.
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel missing X-Hugo-Actor must return 401, got %d", rec.Code)
+		}
+
+		// TransportTunnel with conflicting pre-existing account context fails closed with 401.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(ports.WithAccount(botapp.WithTransport(req.Context(), botapp.TransportTunnel), globexAccountID))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel conflicting account must return 401, got %d", rec.Code)
+		}
+
+		// TransportTunnel with valid headers succeeds with 200.
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/sign-in-requests", nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		req.Header.Set("X-Hugo-Account", acmeAccountID)
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), acmeSignInID1) {
+			t.Fatalf("valid tunnel request want 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("defect3_mfa_binding_and_broker_eviction", func(t *testing.T) {
+		fx := setupTestFixture(t, fixtureOpts{useEphemeralBroker: true})
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "bank.example.test", apisignin.StatusPending, nil)
+		fx.seedMFAPolicy(acmeAccountID, acmePolicyID1, nil, "bank.example.test", 2)
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+
+		// Mismatched challenge_id rejected with 422.
+		_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", ownerTok, map[string]any{
+			"code":         "111111",
+			"challenge_id": "forged-challenge-id",
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("mismatched challenge_id want 422, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Mismatched domain rejected with 422.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", ownerTok, map[string]any{
+			"code":   "111111",
+			"domain": "evil.example.test",
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("mismatched domain want 422, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Valid submissions bind strictly to row.ID + row.Site and enforce max_attempts=2.
+		for attempt := 1; attempt <= 2; attempt++ {
+			_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", ownerTok, map[string]any{
+				"code": "222222",
+			}, nil)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("valid attempt %d want 200, got %d body=%s", attempt, resp.StatusCode, string(body))
+			}
+		}
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", ownerTok, map[string]any{
+			"code": "333333",
+		}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("3rd attempt past cap want 409, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Verify EphemeralHITLMFABroker evicts expired entries once TTL passes.
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+		broker := apisignin.NewEphemeralHITLMFABroker(nil, clk)
+		acctCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		if _, err := broker.SubmitHITLCode(acctCtx, portprodcap.HITLCodeSubmission{
+			AccountID: acmeAccountID, Domain: "bank.example.test", ChallengeID: "ch-1", Code: "123456",
+		}); err != nil {
+			t.Fatalf("SubmitHITLCode ch-1: %v", err)
+		}
+		if broker.AttemptEntryCount() != 1 {
+			t.Fatalf("expected 1 tracked entry, got %d", broker.AttemptEntryCount())
+		}
+		clk.Advance(20 * time.Minute)
+		if _, err := broker.SubmitHITLCode(acctCtx, portprodcap.HITLCodeSubmission{
+			AccountID: acmeAccountID, Domain: "bank.example.test", ChallengeID: "ch-2", Code: "654321",
+		}); err != nil {
+			t.Fatalf("SubmitHITLCode ch-2: %v", err)
+		}
+		if broker.AttemptEntryCount() != 1 {
+			t.Fatalf("expired entry ch-1 should be evicted, expected 1 entry got %d", broker.AttemptEntryCount())
+		}
+	})
+
+	t.Run("defect4_idempotency_authz_order_scoping_and_no_plaintext_live_view_url", func(t *testing.T) {
+		var takeOverCalls int
+		fx := setupTestFixture(t, fixtureOpts{
+			wireIdempotency: true,
+			botActions: apisignin.BotActionsFunc{
+				TakeOver: func(context.Context, computers.SignInRequest, string, gen.SignInTakeOverInput) error {
+					takeOverCalls++
+					return nil
+				},
+			},
+		})
+		liveURL := "https://live.provider.example.test/sessions/top-secret-url?sig=never-cache-me"
+		expiresAt := fx.clock.Now().UTC().Add(10 * time.Minute)
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "cloud.example.test", apisignin.StatusPending, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeProviderLiveView,
+			BackendKind: ports.BrowserBackendBrowserbaseMCP,
+			URL:         liveURL,
+			ExpiresAt:   expiresAt,
+		})
+
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+		adminTok := mintTestToken(t, "admin@acme.test", "acme", fx.clock.Now())
+		viewerTok := mintTestToken(t, "viewer@acme.test", "acme", fx.clock.Now())
+
+		// First call by owner with Idempotency-Key returns live_view_url.
+		_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", ownerTok, map[string]any{}, map[string]string{
+			httpx.HeaderIdempotencyKey: "takeover-key-1",
+		})
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), liveURL) {
+			t.Fatalf("owner first takeover want 200 with live_view_url, got %d body=%s", resp.StatusCode, string(body))
+		}
+		if takeOverCalls != 1 {
+			t.Fatalf("expected 1 BotActions.OnTakeOver call, got %d", takeOverCalls)
+		}
+
+		// Inspect EVERY record stored in IdempotencyRepo: ZERO plaintext live_view_url!
+		idemPage, err := fx.idemRepo.List(ports.WithAccount(context.Background(), acmeAccountID), ports.ListOpts{Limit: 100})
+		if err != nil || len(idemPage.Items) == 0 {
+			t.Fatalf("expected stored idempotency record: len=%d err=%v", len(idemPage.Items), err)
+		}
+		for _, rec := range idemPage.Items {
+			if strings.Contains(string(rec.Body), liveURL) || strings.Contains(string(rec.Body), "live_view_url") {
+				t.Fatalf("SECURITY VIOLATION: plaintext live_view_url persisted in IdempotencyRepo: %s", string(rec.Body))
+			}
+		}
+
+		// Unauthorized viewer replaying the same Idempotency-Key MUST get 403 (Casbin runs BEFORE idempotency!).
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", viewerTok, map[string]any{}, map[string]string{
+			httpx.HeaderIdempotencyKey: "takeover-key-1",
+		})
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("viewer replay must return 403 before idempotency, got %d body=%s", resp.StatusCode, string(body))
+		}
+		if strings.Contains(string(body), liveURL) {
+			t.Fatalf("viewer response leaked live_view_url: %s", string(body))
+		}
+
+		// Direct handler invocation (bypassing HTTP middleware) ALSO enforces Casbin BEFORE idempotency!
+		rec := httptest.NewRecorder()
+		directReq := httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", strings.NewReader(`{}`))
+		directReq.Header.Set("Content-Type", "application/json")
+		directReq.Header.Set(httpx.HeaderIdempotencyKey, "takeover-key-1")
+		directReq = directReq.WithContext(enforcer.WithPrincipal(ports.WithAccount(directReq.Context(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeViewerID),
+			UserID:    acmeViewerID,
+			AccountID: acmeAccountID,
+		}))
+		fx.handler.TakeOverSignIn(rec, directReq, acmeSignInID1, gen.TakeOverSignInParams{})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("direct handler viewer replay must return 403 before idempotency, got %d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Second authorized user (admin) using SAME Idempotency-Key does NOT hit owner's cache (principal-scoped) and gets 409 Conflict!
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", adminTok, map[string]any{}, map[string]string{
+			httpx.HeaderIdempotencyKey: "takeover-key-1",
+		})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("admin using owner's Idempotency-Key must get 409, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Same owner replaying SAME key while unexpired dynamically re-decrypts live_view_url WITHOUT double-invoking BotActions.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", ownerTok, map[string]any{}, map[string]string{
+			httpx.HeaderIdempotencyKey: "takeover-key-1",
+		})
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), liveURL) {
+			t.Fatalf("owner replay while unexpired want 200 with fresh live_view_url, got %d body=%s", resp.StatusCode, string(body))
+		}
+		if takeOverCalls != 1 {
+			t.Fatalf("replay must not double-invoke BotActions, got %d calls", takeOverCalls)
+		}
+
+		// Advance clock past live_view_expires_at: replaying SAME key MUST refuse (409) instead of replaying expired URL!
+		fx.clock.Advance(15 * time.Minute)
+		freshOwnerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", freshOwnerTok, map[string]any{}, map[string]string{
+			httpx.HeaderIdempotencyKey: "takeover-key-1",
+		})
+		if resp.StatusCode != http.StatusConflict || strings.Contains(string(body), liveURL) {
+			t.Fatalf("replay after expiry must return 409 without URL, got %d body=%s", resp.StatusCode, string(body))
+		}
+	})
+
+	t.Run("defect5_handoff_mode_override_and_offline_and_expiry_enforcement", func(t *testing.T) {
+		fx := setupTestFixture(t, fixtureOpts{wireForwarder: true})
+		expiredURL := "https://live.provider.example.test/sessions/expired-session?sig=stale"
+		// Seed expired provider_live_view request.
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "expired.example.test", apisignin.StatusPending, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeProviderLiveView,
+			BackendKind: ports.BrowserBackendBrowserbaseMCP,
+			URL:         expiredURL,
+			ExpiresAt:   fx.clock.Now().UTC().Add(-2 * time.Minute),
+		})
+		// Seed box_screencast request while bot is offline (unregistered in FakeForwarder).
+		fx.seedSignIn(acmeAccountID, acmeSignInID2, acmeBotID, acmeComputerID, "offline.example.test", apisignin.StatusPending, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeBoxScreencast,
+			BackendKind: ports.BrowserBackendBoxChromeDP,
+		})
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+
+		// Attempt to downgrade provider_live_view -> box_screencast: rejected with 409 and never leaks expired URL.
+		_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", ownerTok, map[string]any{
+			"handoff_mode": "box_screencast",
+		}, nil)
+		if resp.StatusCode != http.StatusConflict || strings.Contains(string(body), expiredURL) {
+			t.Fatalf("mismatched handoff_mode override want 409 without URL, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Calling provider_live_view when expired with no refreshFunc: enforces ErrHandoffExpired -> 409, never leaks URL.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", ownerTok, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusConflict || strings.Contains(string(body), expiredURL) {
+			t.Fatalf("expired provider_live_view want 409 without URL, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Attempt to bypass box_screencast offline check by passing handoff_mode=provider_live_view: rejected with 409.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID2+"/take-over", ownerTok, map[string]any{
+			"handoff_mode": "provider_live_view",
+		}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("box_screencast override to provider_live_view want 409, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Normal box_screencast takeover while bot is offline MUST return 503 bot_offline.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID2+"/take-over", ownerTok, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), httpx.CodeBotOffline) {
+			t.Fatalf("offline box_screencast takeover want 503 bot_offline, got %d body=%s", resp.StatusCode, string(body))
+		}
+	})
+
+	t.Run("defect6_takeover_holder_spoofing_and_concurrent_hijack", func(t *testing.T) {
+		fx := setupTestFixture(t, fixtureOpts{})
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "race.example.test", apisignin.StatusPending, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeBoxScreencast,
+			BackendKind: ports.BrowserBackendBoxChromeDP,
+		})
+		// Seed a request already in taken_over state with no recorded holder lease in this handler instance.
+		fx.seedSignIn(acmeAccountID, acmeSignInID2, acmeBotID, acmeComputerID, "unknown-holder.example.test", apisignin.StatusTakenOver, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeBoxScreencast,
+			BackendKind: ports.BrowserBackendBoxChromeDP,
+		})
+
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+		adminTok := mintTestToken(t, "admin@acme.test", "acme", fx.clock.Now())
+
+		// Spoofed holder_id MUST be rejected with 422.
+		_, resp, body := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", ownerTok, map[string]any{
+			"holder_id": "user:someone-else",
+		}, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("spoofed holder_id want 422, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Unknown holder on pre-existing taken_over row MUST return 409 Conflict.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID2+"/take-over", ownerTok, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("taken_over with unknown holder want 409, got %d body=%s", resp.StatusCode, string(body))
+		}
+
+		// Concurrent race between owner and admin on same pending request: exactly ONE 200 and ONE 409!
+		type raceRes struct {
+			who    string
+			status int
+			body   string
+		}
+		results := make(chan raceRes, 2)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		for _, tc := range []struct{ who, tok string }{
+			{"owner", ownerTok},
+			{"admin", adminTok},
+		} {
+			tc := tc
+			go func() {
+				defer wg.Done()
+				<-start
+				_, r, b := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", tc.tok, map[string]any{}, nil)
+				results <- raceRes{who: tc.who, status: r.StatusCode, body: string(b)}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+
+		var wins, conflicts int
+		var winnerTok, loserTok string
+		for r := range results {
+			switch r.status {
+			case http.StatusOK:
+				wins++
+				if r.who == "owner" {
+					winnerTok, loserTok = ownerTok, adminTok
+				} else {
+					winnerTok, loserTok = adminTok, ownerTok
+				}
+			case http.StatusConflict:
+				conflicts++
+			default:
+				t.Fatalf("unexpected race status from %s: %d body=%s", r.who, r.status, r.body)
+			}
+		}
+		if wins != 1 || conflicts != 1 {
+			t.Fatalf("concurrent hijack test want 1 win and 1 conflict, got wins=%d conflicts=%d", wins, conflicts)
+		}
+
+		// Loser retrying sequentially STILL gets 409 Conflict; winner re-entering succeeds with 200.
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", loserTok, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("second user sequential takeover want 409, got %d body=%s", resp.StatusCode, string(body))
+		}
+		_, resp, body = fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/take-over", winnerTok, map[string]any{}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("same holder re-takeover want 200, got %d body=%s", resp.StatusCode, string(body))
+		}
+	})
+
+	t.Run("defect7_wireapp_lazy_ports_mfa_forwarding_and_strict_server_chaining", func(t *testing.T) {
+		ctx := context.Background()
+		dbPath := filepath.Join(t.TempDir(), "wire_lazy.sqlite")
+		runner, err := migrate.OpenBot(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("migrate.OpenBot: %v", err)
+		}
+		if _, err := runner.Up(ctx); err != nil {
+			_ = runner.Close()
+			t.Fatalf("migrate Up: %v", err)
+		}
+		_ = runner.Close()
+
+		core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		if err := core.Migrate(ctx); err != nil {
+			t.Fatalf("core.Migrate: %v", err)
+		}
+		compStore, err := computers.NewStore(core.DB(), computers.DialectSQLite)
+		if err != nil {
+			t.Fatalf("computers.NewStore: %v", err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+			t.Fatalf("LoadDefault policy: %v", err)
+		}
+		seedTenantFixtures(t, ctx, core, compStore, nil, now)
+		if err := compStore.SignInRequests().Put(ports.WithAccount(ctx, acmeAccountID), computers.SignInRequest{
+			ID: acmeSignInID1, AccountID: acmeAccountID, BotID: acmeBotID, ComputerID: acmeComputerID,
+			Site: "mfa.example.test", Status: apisignin.StatusPending, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed sign-in: %v", err)
+		}
+
+		// Mark GET /api/v1/bots as implemented in cached spec copy for strict chaining check.
+		spec, err := gen.GetSpec()
+		if err != nil {
+			t.Fatalf("gen.GetSpec: %v", err)
+		}
+		if botsPath := spec.Paths.Find("/api/v1/bots"); botsPath != nil && botsPath.Get != nil {
+			prev := botsPath.Get.Extensions["x-status"]
+			botsPath.Get.Extensions["x-status"] = "implemented"
+			t.Cleanup(func() { botsPath.Get.Extensions["x-status"] = prev })
+		}
+
+		t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+		t.Setenv("KMS_KEY_TOKENS", strings.Repeat("42", 32))
+
+		fwd := corefakes.NewFakeForwarder()
+		var forwardedMFA int
+		fwd.RegisterDevice(acmeDeviceID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			forwardedMFA++
+			_ = httpx.WriteJSON(w, http.StatusOK, gen.SignInMFACodeResult{
+				RequestId:         acmeSignInID1,
+				Strategy:          string(portprodcap.MFAStrategyHITLQuickEntry),
+				Accepted:          true,
+				Attempt:           1,
+				AttemptsRemaining: 2,
+				ExpiresAt:         now.Add(60 * time.Second),
+			})
+		}))
+
+		// Register apisignin.WireApp BEFORE setting a.Forwarder, a.StrictServer, and enforcer.WireApp!
+		a, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			ListenAddr:  "127.0.0.1:0",
+			ServiceName: "hugo-cloud-api",
+		},
+			app.WithRegistrations(
+				func(a *app.App) { a.Repos.Register("core.store", core) },
+				prodcapstore.WireCloud,
+				apisignin.WireApp, // wired BEFORE StrictServer, Forwarder, and enforcer.WireApp!
+				enforcer.WireApp,
+				func(a *app.App) {
+					// WireApp MUST NOT have registered a local fallback mfa.broker into a.Repos.
+					if _, exists := a.Repos.Lookup(apisignin.RepoNameMFABroker); exists {
+						t.Errorf("WireApp must not register fallback %s into a.Repos", apisignin.RepoNameMFABroker)
+					}
+					a.Forwarder = fwd
+					a.StrictServer = strictBotsStub{}
+				},
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+		srv := httptest.NewServer(a.Router)
+		defer srv.Close()
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", now)
+
+		// 7a. SubmitSignInMFACode lazily resolves late-wired a.Forwarder and forwards over tunnel to bot!
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", strings.NewReader(`{"code":"123456"}`))
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST mfa-code: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || forwardedMFA != 1 {
+			t.Fatalf("MFA code must forward over late-wired Forwarder: status=%d forwarded=%d body=%s", resp.StatusCode, forwardedMFA, string(body))
+		}
+
+		// 7b. Non-signin route (GET /api/v1/bots) delegates to late-wired a.StrictServer (NOT shadowed with 501)!
+		req, _ = http.NewRequest(http.MethodGet, srv.URL+"/api/v1/bots", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		resp, err = srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/v1/bots: %v", err)
+		}
+		body, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("late-wired StrictServer route GET /api/v1/bots was shadowed: status=%d body=%s", resp.StatusCode, string(body))
+		}
+
+		// 7c. Registering CAP-MFA-BROKER into a.Repos later is resolved dynamically by SubmitSignInMFACode!
+		lateBroker := prodcapfake.NewMFABroker(corefakes.NewFakeClock(now))
+		a.Repos.Register(apisignin.RepoNameMFABroker, lateBroker)
+		req, _ = http.NewRequest(http.MethodPost, srv.URL+"/api/v1/sign-in-requests/"+acmeSignInID1+"/mfa-code", strings.NewReader(`{"code":"654321"}`))
+		req.Header.Set("Authorization", "Bearer "+ownerTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err = srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST mfa-code with late broker: %v", err)
+		}
+		body, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || forwardedMFA != 1 {
+			t.Fatalf("late-registered mfa.broker should be resolved dynamically: status=%d forwarded=%d body=%s", resp.StatusCode, forwardedMFA, string(body))
+		}
+	})
+
+	t.Run("defect8_no_premature_status_persistence_on_downstream_or_enqueue_failure", func(t *testing.T) {
+		fx := setupTestFixture(t, fixtureOpts{wireForwarder: true, wireCommands: true})
+		fx.seedSignIn(acmeAccountID, acmeSignInID1, acmeBotID, acmeComputerID, "downstream-err.example.test", apisignin.StatusPending, &ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeBoxScreencast,
+			BackendKind: ports.BrowserBackendBoxChromeDP,
+		})
+		ownerTok := mintTestToken(t, "owner@acme.test", "acme", fx.clock.Now())
+		acctCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		// 8a. Downstream 500 on forwarded TakeOver, Finish, and Cancel MUST NOT transition DB status or publish events!
+		fx.forwarder.RegisterDevice(acmeDeviceID, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("bot boom"))
+		}))
+		for _, suffix := range []string{"/take-over", "/finish", "/cancel"} {
+			_, resp, _ := fx.doReq(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+suffix, ownerTok, map[string]any{}, nil)
+			if resp.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("forwarded %s want 500, got %d", suffix, resp.StatusCode)
+			}
+			row, err := fx.computers.SignInRequests().Get(acctCtx, acmeSignInID1)
+			if err != nil || row.Status != apisignin.StatusPending {
+				t.Fatalf("after downstream 500 on %s, row status MUST stay pending, got %q err=%v", suffix, row.Status, err)
+			}
+		}
+		if events := fx.bus.Published(string(gen.EventTypeSigninFinished)); len(events) != 0 {
+			t.Fatalf("downstream 500 must publish 0 signin.finished events, got %d", len(events))
+		}
+
+		// 8b. Failed commands.Enqueue on offline Finish MUST NOT transition DB status so retry succeeds!
+		fx.forwarder.UnregisterDevice(acmeDeviceID) // offline
+		failCmds := &failingCommands{Commands: fx.commands, failErr: errors.New("command queue unavailable")}
+		failHandler := apisignin.NewHandler(apisignin.HandlerConfig{
+			SignInRequests: fx.computers.SignInRequests(),
+			Computers:      fx.computers.Computers(),
+			LiveViews:      fx.backends.SignInLiveViews(),
+			Forwarder:      fx.forwarder,
+			Commands:       failCmds,
+			Bus:            fx.bus,
+			Clock:          fx.clock,
+			Logger:         fx.logger,
+			Enforcer:       fx.enforcer,
+			Auditor:        fx.auditor,
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/finish", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(enforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		}))
+		failHandler.FinishSignIn(rec, req, acmeSignInID1, gen.FinishSignInParams{})
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("failed Enqueue want 500, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		row, err := fx.computers.SignInRequests().Get(acctCtx, acmeSignInID1)
+		if err != nil || row.Status != apisignin.StatusPending {
+			t.Fatalf("after failed Enqueue, row status MUST stay pending, got %q err=%v", row.Status, err)
+		}
+		if events := fx.bus.Published(string(gen.EventTypeSigninFinished)); len(events) != 0 {
+			t.Fatalf("failed Enqueue must publish 0 signin.finished events, got %d", len(events))
+		}
+		// Retry once command queue recovers -> succeeds with 202 and transitions to finished!
+		failCmds.failErr = nil
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID1+"/finish", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(enforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			UserID:    acmeOwnerID,
+			AccountID: acmeAccountID,
+		}))
+		failHandler.FinishSignIn(rec, req, acmeSignInID1, gen.FinishSignInParams{})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("retry after Enqueue recovery want 202, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		row, _ = fx.computers.SignInRequests().Get(acctCtx, acmeSignInID1)
+		if row.Status != apisignin.StatusFinished {
+			t.Fatalf("after successful retry, row status want finished, got %q", row.Status)
+		}
+
+		// 8c. Transient BotActions failure in RegisterAppliers MUST NOT persist status prematurely so retry runs BotActions!
+		clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+		repo := corefakes.NewMemoryRepo[computers.SignInRequest](func(r computers.SignInRequest) string { return r.ID })
+		_ = repo.Put(acctCtx, computers.SignInRequest{
+			ID: acmeSignInID2, AccountID: acmeAccountID, BotID: acmeBotID, ComputerID: acmeComputerID,
+			Site: "applier-retry.example.test", Status: apisignin.StatusPending, CreatedAt: clk.Now(),
+		})
+		failOnce := true
+		finishApplied := 0
+		appliers := corefakes.NewMemoryAppliers()
+		if err := apisignin.RegisterAppliers(appliers, apisignin.BotDeps{
+			SignInRequests: repo,
+			Clock:          clk,
+			Actions: apisignin.BotActionsFunc{
+				Finish: func(context.Context, computers.SignInRequest, string, string) error {
+					if failOnce {
+						failOnce = false
+						return errors.New("transient resume failure")
+					}
+					finishApplied++
+					return nil
+				},
+			},
+		}); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		payload, _ := json.Marshal(map[string]any{"request_id": acmeSignInID2, "actor": "user:owner"})
+		if _, err := appliers.Apply(acctCtx, ports.Command{AccountID: acmeAccountID, Type: apisignin.CommandTypeSignInFinish, Payload: payload}); err == nil {
+			t.Fatalf("expected transient BotActions error on first Apply")
+		}
+		r2, _ := repo.Get(acctCtx, acmeSignInID2)
+		if r2.Status != apisignin.StatusPending {
+			t.Fatalf("applier must not persist finished on BotActions error, got %q", r2.Status)
+		}
+		if res, err := appliers.Apply(acctCtx, ports.Command{AccountID: acmeAccountID, Type: apisignin.CommandTypeSignInFinish, Payload: payload}); err != nil || res.Rejected || finishApplied != 1 {
+			t.Fatalf("retry after transient BotActions failure must succeed and invoke Finish once: res=%+v err=%v applied=%d", res, err, finishApplied)
+		}
+		r2, _ = repo.Get(acctCtx, acmeSignInID2)
+		if r2.Status != apisignin.StatusFinished {
+			t.Fatalf("applier retry want status=finished, got %q", r2.Status)
+		}
+	})
 }
 
 // --- Test utilities ---

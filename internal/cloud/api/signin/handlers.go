@@ -6,12 +6,16 @@ package signin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -56,21 +60,25 @@ const (
 	RepoNameSignInLiveViews = "sign_in_live_views"
 	RepoNameMFABroker       = "mfa.broker"
 
-	maxHolderIDLen     = 128
-	maxNoteOrReasonLen = 500
-	maxDomainLen       = 253
-	maxChallengeIDLen  = 128
-	minMFACodeLen      = 4
-	maxMFACodeLen      = 12
-	minOTPWindowSec    = 1
-	maxOTPWindowSec    = 600
-	defaultOTPWindow   = 120
-	minMFAAttempts     = 1
-	maxMFAAttempts     = 10
-	defaultMFAAttempts = 3
-	maxSenderAllowlist = 50
-	maxSenderEntryLen  = 256
-	maxRequestBytes    = 1 << 20
+	maxHolderIDLen        = 128
+	maxNoteOrReasonLen    = 500
+	maxDomainLen          = 253
+	maxChallengeIDLen     = 128
+	minMFACodeLen         = 4
+	maxMFACodeLen         = 12
+	minOTPWindowSec       = 1
+	maxOTPWindowSec       = 600
+	defaultOTPWindow      = 120
+	minMFAAttempts        = 1
+	maxMFAAttempts        = 10
+	defaultMFAAttempts    = 3
+	maxSenderAllowlist    = 50
+	maxSenderEntryLen     = 256
+	maxRequestBytes       = 1 << 20
+	defaultMFAAttemptTTL  = 15 * time.Minute
+	maxMFAAttemptEntries  = 10000
+	defaultTakeoverTTL    = 2 * time.Hour
+	maxTakeoverHolderSize = 10000
 )
 
 // LiveViewStore abstracts KMS-backed sign_in_requests Live View metadata and
@@ -125,11 +133,33 @@ type HandlerConfig struct {
 	LiveViewRefresh    LiveViewRefreshFunc
 	ForbiddenSecrets   func(ctx context.Context) []string
 	BotActions         BotActions
+	// LocalMode marks a bot-side hugod handler where Casbin enforcement is
+	// optional because authentication occurs at the local install-token or
+	// authenticated TransportTunnel boundary. Cloud handlers leave LocalMode
+	// false and ALWAYS fail closed if Enforcer or Principal is missing.
+	LocalMode bool
+	// App optionally binds the handler to hugo-cloud's *app.App so late-wired
+	// ports (Forwarder, Commands, Bus, IdempotencyRepo, mfa.broker, Enforcer)
+	// are resolved dynamically instead of being snapshotted at init time.
+	App *app.App
+}
+
+type takeoverLease struct {
+	accountID string
+	holder    string
+	updatedAt time.Time
+}
+
+type reqLockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // Handler implements the seven OpenAPI signin and MFA endpoints declared in
 // api/openapi/paths/signin.yaml using only generated api/gen types.
 type Handler struct {
+	app                *app.App
+	localMode          bool
 	signIns            ports.SignInRequestRepo[computers.SignInRequest]
 	computers          ports.ComputerRepo[computers.Computer]
 	liveViews          LiveViewStore
@@ -143,11 +173,18 @@ type Handler struct {
 	enforcer           *enforcer.Enforcer
 	auditor            enforcer.AuditRecorder
 	idempotency        *httpx.IdempotencyMiddleware
+	idemMu             sync.Mutex
+	idemRepoCached     ports.Repo[httpx.IdempotencyRecord]
 	crossTenantChecker CrossTenantChecker
 	deviceResolver     DeviceResolver
 	liveViewRefresh    LiveViewRefreshFunc
 	forbiddenSecrets   func(ctx context.Context) []string
 	botActions         BotActions
+
+	reqLockMu       sync.Mutex
+	reqLocks        map[string]*reqLockEntry
+	takeoverMu      sync.Mutex
+	takeoverHolders map[string]takeoverLease
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -168,6 +205,8 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		})
 	}
 	return &Handler{
+		app:                cfg.App,
+		localMode:          cfg.LocalMode,
 		signIns:            cfg.SignInRequests,
 		computers:          cfg.Computers,
 		liveViews:          cfg.LiveViews,
@@ -181,29 +220,72 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		enforcer:           cfg.Enforcer,
 		auditor:            cfg.Auditor,
 		idempotency:        idem,
+		idemRepoCached:     cfg.IdempotencyRepo,
 		crossTenantChecker: cfg.CrossTenantChecker,
 		deviceResolver:     cfg.DeviceResolver,
 		liveViewRefresh:    cfg.LiveViewRefresh,
 		forbiddenSecrets:   cfg.ForbiddenSecrets,
 		botActions:         cfg.BotActions,
+		reqLocks:           make(map[string]*reqLockEntry),
+		takeoverHolders:    make(map[string]takeoverLease),
 	}
 }
 
 type signinServer struct {
 	gen.ServerInterface
 	handler *Handler
+	base    gen.ServerInterface
+	app     *app.App
+	once    sync.Once
 }
 
 // WrapServer composes h onto base so the seven signin and MFA OpenAPI
 // operations are served by h while all other operations delegate to base.
 func WrapServer(base gen.ServerInterface, h *Handler) gen.ServerInterface {
-	if base == nil {
-		base = gen.Unimplemented{}
+	s := newSigninServer(base, h, nil)
+	s.resolve()
+	return s
+}
+
+func newSigninServer(base gen.ServerInterface, h *Handler, a *app.App) *signinServer {
+	if prev, ok := base.(*signinServer); ok {
+		base = prev.base
+		if a == nil {
+			a = prev.app
+		}
 	}
 	return &signinServer{
-		ServerInterface: base,
-		handler:         h,
+		handler: h,
+		base:    base,
+		app:     a,
 	}
+}
+
+func (s *signinServer) resolve() {
+	s.once.Do(func() {
+		switch {
+		case s.base != nil:
+			s.ServerInterface = s.base
+		case s.app != nil && s.app.StrictServer != nil:
+			s.ServerInterface = gen.NewStrictHandlerWithOptions(s.app.StrictServer, s.app.StrictMiddlewares, gen.StrictHTTPServerOptions{
+				RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+				},
+				ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+					httpx.FromError(w, r, err)
+				},
+			})
+		default:
+			s.ServerInterface = gen.Unimplemented{}
+		}
+	})
+}
+
+func (s *signinServer) resolveMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.resolve()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *signinServer) ListSignInRequests(w http.ResponseWriter, r *http.Request, params gen.ListSignInRequestsParams) {
@@ -238,7 +320,7 @@ func (s *signinServer) PutMFASitePolicy(w http.ResponseWriter, r *http.Request, 
 // Reads from cloud repositories so it works while target bots are offline.
 // Never decrypts or returns `live_view_url`.
 func (h *Handler) ListSignInRequests(w http.ResponseWriter, r *http.Request, params gen.ListSignInRequestsParams) {
-	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "sign_in", "read")
+	ctx, acct, _, ok := h.requireTenantAuth(w, r, "sign_in", "read")
 	if !ok {
 		return
 	}
@@ -314,25 +396,99 @@ func (h *Handler) ListSignInRequests(w http.ResponseWriter, r *http.Request, par
 	}
 
 	h.logOp(ctx, acct, filter["bot_id"], "", "list_sign_in_requests", "ok")
-	_ = principal
 	w.Header().Set("Cache-Control", "no-store")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp.Body)
 }
 
 // TakeOverSignIn implements POST /api/v1/sign-in-requests/{requestId}/take-over (`sign_in:write`).
-// Decrypts and returns short-lived signed `live_view_url` ONLY in this
-// authenticated response after Casbin authorization and tenant ownership checks.
+// Enforces Casbin authorization BEFORE any idempotency lookup, scopes idempotency
+// keys to the authenticated principal, NEVER persists plaintext `live_view_url`
+// in IdempotencyRepo, and decrypts/validates `live_view_url` dynamically ONLY
+// for authenticated `provider_live_view` responses.
 func (h *Handler) TakeOverSignIn(w http.ResponseWriter, r *http.Request, requestId string, _ gen.TakeOverSignInParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.handleTakeOverSignIn(w, r, requestId)
-	})
-}
-
-func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, requestId string) {
 	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "sign_in", "write")
 	if !ok {
 		return
 	}
+
+	// Capture scrubbed response through principal-scoped idempotency so
+	// plaintext live_view_url is NEVER stored in IdempotencyRepo.
+	idem := h.resolveIdempotency()
+	if idem == nil || r.Header.Get(httpx.HeaderIdempotencyKey) == "" {
+		h.handleTakeOverSignIn(w, r.WithContext(ctx), ctx, acct, principal, requestId, true)
+		return
+	}
+
+	scopedReq := cloneWithScopedIdempotencyKey(r.WithContext(ctx), principal.Subject)
+	rec := httptest.NewRecorder()
+	idem.Middleware(http.HandlerFunc(func(iw http.ResponseWriter, ir *http.Request) {
+		// Write scrubbed DTO (LiveViewUrl=nil) to idempotency cache writer.
+		h.handleTakeOverSignIn(iw, ir, ctx, acct, principal, requestId, false)
+	})).ServeHTTP(rec, scopedReq)
+
+	if rec.Code != http.StatusOK {
+		copyRecorderToWriter(w, rec)
+		return
+	}
+
+	var dto gen.SignInRequest
+	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
+		copyRecorderToWriter(w, rec)
+		return
+	}
+
+	// Dynamically re-decrypt and re-validate provider_live_view URL on BOTH first
+	// call and idempotent replay; never replay an expired or leaked URL.
+	if dto.HandoffMode != nil && *dto.HandoffMode == gen.SignInRequestHandoffModeProviderLiveView {
+		row, found := h.getSignInOrReject(w, r, ctx, acct, principal, "sign_in", "write", strings.TrimSpace(requestId))
+		if !found {
+			return
+		}
+		if row.Status == StatusFinished || row.Status == StatusCancelled {
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("sign-in request is already closed"))
+			return
+		}
+		if existingHolder, known := h.getTakeoverHolder(acct, row.ID); !known || existingHolder != principal.Subject {
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("sign-in request is already taken over"))
+			return
+		}
+		handoff, err := h.readLiveViewWithDecrypt(ctx, row.ID, true)
+		if err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to prepare live-view handoff"))
+			return
+		}
+		now := h.clock.Now().UTC()
+		if verr := live.ValidateLiveViewHandoff(handoff, now, h.collectForbiddenSecrets(ctx)...); verr != nil {
+			h.writeLiveViewValidationError(w, r, ctx, acct, row.BotID, verr)
+			return
+		}
+		u := strings.TrimSpace(handoff.URL)
+		dto.LiveViewUrl = &u
+		if !handoff.ExpiresAt.IsZero() {
+			exp := handoff.ExpiresAt.UTC()
+			dto.LiveViewExpiresAt = &exp
+		}
+		copyNonLengthHeaders(w.Header(), rec.Header())
+		w.Header().Set("Cache-Control", "no-store")
+		_ = httpx.WriteJSON(w, http.StatusOK, dto)
+		return
+	}
+
+	copyNonLengthHeaders(w.Header(), rec.Header())
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write(scrubLiveViewURLFromJSON(rec.Body.Bytes()))
+}
+
+func (h *Handler) handleTakeOverSignIn(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	principal enforcer.Principal,
+	requestId string,
+	includeLiveViewURLInResponse bool,
+) {
 	if h.signIns == nil {
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("sign-in store unavailable"))
 		return
@@ -355,6 +511,23 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	// Never allow holder_id spoofing: holder is strictly bound to authenticated principal.
+	holder := strings.TrimSpace(principal.Subject)
+	if holder == "" {
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
+		return
+	}
+	if input.HolderId != nil && strings.TrimSpace(*input.HolderId) != "" {
+		requestedHolder := strings.TrimSpace(*input.HolderId)
+		if requestedHolder != holder && (principal.UserID == "" || requestedHolder != principal.UserID) {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/holder_id", Message: "holder_id must match the authenticated caller"})
+			return
+		}
+	}
+
+	unlock := h.lockRequest(requestId)
+	defer unlock()
+
 	row, found := h.getSignInOrReject(w, r, ctx, acct, principal, "sign_in", "write", requestId)
 	if !found {
 		return
@@ -364,39 +537,56 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("sign-in request is already closed"))
 		return
 	}
-
-	holder := principal.Subject
-	if input.HolderId != nil && strings.TrimSpace(*input.HolderId) != "" {
-		holder = strings.TrimSpace(*input.HolderId)
+	// Prevent concurrent/second-user hijack of an active takeover lease.
+	if row.Status == StatusTakenOver {
+		existingHolder, known := h.getTakeoverHolder(acct, row.ID)
+		if !known || existingHolder != holder {
+			h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "already_taken_over")
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("sign-in request is already taken over"))
+			return
+		}
 	}
-	if holder == "" {
-		holder = "user:unknown"
-	}
 
-	handoff, handoffErr := h.readLiveViewWithDecrypt(ctx, row.ID, true)
-	if handoffErr != nil && !errors.Is(handoffErr, ports.ErrNotFound) {
-		h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "live_view_decrypt_failed")
+	// Read stored Live View metadata without decrypting first to determine authoritative mode.
+	metaHandoff, metaErr := h.readLiveViewWithDecrypt(ctx, row.ID, false)
+	if metaErr != nil && !errors.Is(metaErr, ports.ErrNotFound) {
+		h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "live_view_read_failed")
 		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to prepare live-view handoff"))
 		return
 	}
+	storedMode := metaHandoff.Mode
+	if storedMode == "" {
+		storedMode = ports.LiveViewModeBoxScreencast
+		metaHandoff.Mode = storedMode
+	}
+	if metaHandoff.BackendKind == "" {
+		metaHandoff.BackendKind = ports.BrowserBackendBoxChromeDP
+	}
 
-	effectiveMode := handoff.Mode
+	// Reject incompatible caller handoff_mode overrides so callers cannot bypass
+	// bot_offline checks or leak expired provider URLs through mode switching.
 	if input.HandoffMode != nil && strings.TrimSpace(string(*input.HandoffMode)) != "" {
-		effectiveMode = ports.LiveViewHandoffMode(strings.TrimSpace(string(*input.HandoffMode)))
-		handoff.Mode = effectiveMode
-	}
-	if effectiveMode == "" {
-		effectiveMode = ports.LiveViewModeBoxScreencast
-		handoff.Mode = effectiveMode
-	}
-	if handoff.BackendKind == "" {
-		handoff.BackendKind = ports.BrowserBackendBoxChromeDP
+		requestedMode := ports.LiveViewHandoffMode(strings.TrimSpace(string(*input.HandoffMode)))
+		if requestedMode != storedMode {
+			h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "handoff_mode_mismatch")
+			httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("requested handoff_mode does not match sign-in request handoff mode"))
+			return
+		}
 	}
 
+	handoff := metaHandoff
 	now := h.clock.Now().UTC()
 	forbidden := h.collectForbiddenSecrets(ctx)
 
-	if effectiveMode == ports.LiveViewModeProviderLiveView {
+	if storedMode == ports.LiveViewModeProviderLiveView {
+		// Decrypt KMS-protected URL strictly for provider_live_view takeOverSignIn.
+		decrypted, decErr := h.readLiveViewWithDecrypt(ctx, row.ID, true)
+		if decErr != nil {
+			h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "live_view_decrypt_failed")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to prepare live-view handoff"))
+			return
+		}
+		handoff = decrypted
 		needRefresh := (input.RefreshLiveView != nil && *input.RefreshLiveView) ||
 			strings.TrimSpace(handoff.URL) == "" ||
 			handoff.ExpiresAt.IsZero() ||
@@ -410,68 +600,67 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 			}
 			handoff = fresh
 			if h.liveViews != nil {
-				_ = h.liveViews.SetLiveViewHandoff(ctx, row.ID, handoff)
-			}
-		}
-		if verr := live.ValidateLiveViewHandoff(handoff, now, forbidden...); verr != nil {
-			switch {
-			case errors.Is(verr, live.ErrCredentialLeak):
-				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "credential_leak_blocked")
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("live-view handoff rejected by security policy"))
-				return
-			case errors.Is(verr, live.ErrHandoffExpired):
-				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "live_view_expired")
-				httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("provider live-view handoff has expired"))
-				return
-			default:
-				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "invalid_handoff")
-				httpx.FromError(w, r, &httpx.FieldError{Field: "/handoff_mode", Message: "invalid provider live-view handoff"})
-				return
-			}
-		}
-	} else {
-		// Box screencast and local host window never return a provider live_view_url;
-		// validate any non-empty screencast metadata against expiry and credential leaks.
-		if effectiveMode == ports.LiveViewModeLocalHostWindow {
-			handoff.URL = ""
-		}
-		if verr := live.ValidateLiveViewHandoff(handoff, now, forbidden...); verr != nil {
-			if errors.Is(verr, live.ErrCredentialLeak) {
-				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "credential_leak_blocked")
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("live-view handoff rejected by security policy"))
-				return
-			}
-		}
-
-		// Live screencast/host takeover requires an online bot when Forwarder is configured.
-		if h.forwarder != nil {
-			deviceID := h.resolveDeviceID(ctx, row)
-			if deviceID != "" {
-				fwdReq := cloneRequestWithBody(r, ctx, rawBody, acct, principal)
-				if ferr := h.forwarder.Forward(w, fwdReq, deviceID); ferr != nil {
-					if errors.Is(ferr, ports.ErrBotOffline) {
-						h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "bot_offline")
-						httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-						return
-					}
-					h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "forward_error")
-					httpx.FromError(w, r, ferr)
+				if serr := h.liveViews.SetLiveViewHandoff(ctx, row.ID, handoff); serr != nil {
+					h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "live_view_save_failed")
+					httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("failed to store refreshed live-view handoff"))
 					return
 				}
-				_ = h.updateSignInStatus(ctx, row, StatusTakenOver)
-				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "forwarded")
+			}
+		}
+		if verr := live.ValidateLiveViewHandoff(handoff, now, forbidden...); verr != nil {
+			h.writeLiveViewValidationError(w, r, ctx, acct, row.BotID, verr)
+			return
+		}
+	} else {
+		// Non-provider modes (box_screencast, local_host_window) NEVER decrypt or return live_view_url.
+		handoff.URL = ""
+		if verr := live.ValidateLiveViewHandoff(handoff, now, forbidden...); verr != nil {
+			h.writeLiveViewValidationError(w, r, ctx, acct, row.BotID, verr)
+			return
+		}
+
+		// Live screencast/host takeover requires an online bot whenever Forwarder is configured.
+		if fwd := h.resolveForwarder(); fwd != nil {
+			deviceID := h.resolveDeviceID(ctx, row)
+			if deviceID == "" {
+				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "bot_offline")
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 				return
 			}
+			fwdReq := cloneRequestWithBody(r, ctx, rawBody, acct, principal)
+			fwdRec := httptest.NewRecorder()
+			scw := &statusCaptureResponseWriter{ResponseWriter: fwdRec}
+			if ferr := fwd.Forward(scw, fwdReq, deviceID); ferr != nil {
+				if errors.Is(ferr, ports.ErrBotOffline) {
+					h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "bot_offline")
+					httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+					return
+				}
+				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "forward_error")
+				httpx.FromError(w, r, ferr)
+				return
+			}
+			// Only transition cloud state if downstream bot answered 2xx!
+			if scw.code() >= 200 && scw.code() < 300 {
+				if uerr := h.updateSignInStatus(ctx, row, StatusTakenOver); uerr == nil {
+					h.setTakeoverHolder(row.ID, acct, holder)
+				}
+				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "forwarded")
+				copyNonLengthHeaders(w.Header(), fwdRec.Header())
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(scw.code())
+				// Non-provider mode MUST never leak or cache a live_view_url.
+				_, _ = w.Write(scrubLiveViewURLFromJSON(fwdRec.Body.Bytes()))
+			} else {
+				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "forward_downstream_error")
+				copyRecorderToWriter(w, fwdRec)
+			}
+			return
 		}
 	}
 
-	if err := h.updateSignInStatus(ctx, row, StatusTakenOver); err != nil {
-		h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "update_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	row.Status = StatusTakenOver
-
+	// Execute local bot action and durable command enqueue BEFORE persisting StatusTakenOver
+	// so failed side effects never wedge the DB row in taken_over state.
 	if h.botActions != nil {
 		if err := h.botActions.OnTakeOver(ctx, row, holder, input); err != nil {
 			h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "bot_action_error")
@@ -481,7 +670,7 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 	}
 
 	var cmdCSeq *int64
-	if h.commands != nil {
+	if cmds := h.resolveCommands(); cmds != nil {
 		if deviceID := h.resolveDeviceID(ctx, row); deviceID != "" {
 			// Command payload NEVER includes decrypted live_view_url or secrets.
 			payload, _ := json.Marshal(signInCommandPayload{
@@ -490,17 +679,28 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 				ComputerID:  row.ComputerID,
 				Site:        row.Site,
 				Actor:       holder,
-				HandoffMode: string(effectiveMode),
+				HandoffMode: string(storedMode),
 			})
-			if cmd, err := h.commands.Enqueue(ctx, deviceID, CommandTypeSignInTakeOver, payload); err == nil {
-				cseq := cmd.CSeq
-				cmdCSeq = &cseq
+			cmd, err := cmds.Enqueue(ctx, deviceID, CommandTypeSignInTakeOver, payload)
+			if err != nil {
+				h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "enqueue_error")
+				httpx.FromError(w, r, err)
+				return
 			}
+			cseq := cmd.CSeq
+			cmdCSeq = &cseq
 		}
 	}
 
-	includeURL := effectiveMode == ports.LiveViewModeProviderLiveView ||
-		(effectiveMode == ports.LiveViewModeBoxScreencast && strings.TrimSpace(handoff.URL) != "")
+	if err := h.updateSignInStatus(ctx, row, StatusTakenOver); err != nil {
+		h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "update_error")
+		httpx.FromError(w, r, err)
+		return
+	}
+	row.Status = StatusTakenOver
+	h.setTakeoverHolder(row.ID, acct, holder)
+
+	includeURL := includeLiveViewURLInResponse && storedMode == ports.LiveViewModeProviderLiveView
 	dto := mapSignInRequestDTO(row, handoff, includeURL, holder, false, cmdCSeq)
 
 	h.logOp(ctx, acct, row.BotID, "", "take_over_sign_in", "ok")
@@ -509,24 +709,41 @@ func (h *Handler) handleTakeOverSignIn(w http.ResponseWriter, r *http.Request, r
 }
 
 // FinishSignIn implements POST /api/v1/sign-in-requests/{requestId}/finish (`sign_in:write`).
-// Forwards live through the tunnel when online, or durably enqueues `signin.finish`
-// and returns 202 Accepted when offline. Never returns `live_view_url`.
+// Enforces Casbin authorization BEFORE principal-scoped idempotency, forwards live
+// through the tunnel when online (checking downstream 2xx before mutating cloud status),
+// or durably enqueues `signin.finish` BEFORE persisting terminal status and returns 202.
 func (h *Handler) FinishSignIn(w http.ResponseWriter, r *http.Request, requestId string, _ gen.FinishSignInParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.handleCompleteSignIn(w, r, requestId, StatusFinished)
+	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "sign_in", "write")
+	if !ok {
+		return
+	}
+	h.withScopedIdempotency(w, r.WithContext(ctx), principal, func(w http.ResponseWriter, r *http.Request) {
+		h.handleCompleteSignIn(w, r, ctx, acct, principal, requestId, StatusFinished)
 	})
 }
 
 // CancelSignIn implements POST /api/v1/sign-in-requests/{requestId}/cancel (`sign_in:write`).
-// Forwards live through the tunnel when online, or durably enqueues `signin.cancel`
-// and returns 202 Accepted when offline. Never returns `live_view_url`.
+// Enforces Casbin authorization BEFORE principal-scoped idempotency, forwards live
+// through the tunnel when online (checking downstream 2xx before mutating cloud status),
+// or durably enqueues `signin.cancel` BEFORE persisting terminal status and returns 202.
 func (h *Handler) CancelSignIn(w http.ResponseWriter, r *http.Request, requestId string, _ gen.CancelSignInParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.handleCompleteSignIn(w, r, requestId, StatusCancelled)
+	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "sign_in", "write")
+	if !ok {
+		return
+	}
+	h.withScopedIdempotency(w, r.WithContext(ctx), principal, func(w http.ResponseWriter, r *http.Request) {
+		h.handleCompleteSignIn(w, r, ctx, acct, principal, requestId, StatusCancelled)
 	})
 }
 
-func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, requestId, targetStatus string) {
+func (h *Handler) handleCompleteSignIn(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	principal enforcer.Principal,
+	requestId, targetStatus string,
+) {
 	opName := "finish_sign_in"
 	cmdType := CommandTypeSignInFinish
 	if targetStatus == StatusCancelled {
@@ -534,10 +751,6 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 		cmdType = CommandTypeSignInCancel
 	}
 
-	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "sign_in", "write")
-	if !ok {
-		return
-	}
 	if h.signIns == nil {
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("sign-in store unavailable"))
 		return
@@ -584,6 +797,9 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
+	unlock := h.lockRequest(requestId)
+	defer unlock()
+
 	row, found := h.getSignInOrReject(w, r, ctx, acct, principal, "sign_in", "write", requestId)
 	if !found {
 		return
@@ -596,15 +812,25 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 
 	deviceID := h.resolveDeviceID(ctx, row)
 	queued := false
+	fwd := h.resolveForwarder()
+	cmds := h.resolveCommands()
 
-	if h.forwarder != nil && deviceID != "" {
+	if fwd != nil && deviceID != "" {
 		fwdReq := cloneRequestWithBody(r, ctx, rawBody, acct, principal)
-		ferr := h.forwarder.Forward(w, fwdReq, deviceID)
+		scw := &statusCaptureResponseWriter{ResponseWriter: w}
+		ferr := fwd.Forward(scw, fwdReq, deviceID)
 		if ferr == nil {
-			_ = h.updateSignInStatus(ctx, row, targetStatus)
-			row.Status = targetStatus
-			h.publishSignInFinished(ctx, acct, row)
-			h.logOp(ctx, acct, row.BotID, "", opName, "forwarded")
+			// Only persist terminal status and publish event when downstream succeeded (2xx).
+			if scw.code() >= 200 && scw.code() < 300 {
+				if uerr := h.updateSignInStatus(ctx, row, targetStatus); uerr == nil {
+					row.Status = targetStatus
+					h.clearTakeoverHolder(row.ID)
+					h.publishSignInFinished(ctx, acct, row)
+				}
+				h.logOp(ctx, acct, row.BotID, "", opName, "forwarded")
+			} else {
+				h.logOp(ctx, acct, row.BotID, "", opName, "forward_downstream_error")
+			}
 			return
 		}
 		if !errors.Is(ferr, ports.ErrBotOffline) {
@@ -613,7 +839,7 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 			return
 		}
 		// Bot is offline: durably queue command and return 202 Accepted if Commands is wired.
-		if h.commands == nil {
+		if cmds == nil {
 			h.logOp(ctx, acct, row.BotID, "", opName, "bot_offline")
 			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 			return
@@ -621,13 +847,8 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 		queued = true
 	}
 
-	if err := h.updateSignInStatus(ctx, row, targetStatus); err != nil {
-		h.logOp(ctx, acct, row.BotID, "", opName, "update_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	row.Status = targetStatus
-
+	// Execute botActions and commands.Enqueue BEFORE committing terminal status so
+	// transient failures never wedge the row into finished/cancelled.
 	if h.botActions != nil {
 		var actionErr error
 		if targetStatus == StatusFinished {
@@ -643,7 +864,7 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 	}
 
 	var cmdCSeq *int64
-	if h.commands != nil && deviceID != "" {
+	if cmds != nil && deviceID != "" {
 		payload, _ := json.Marshal(signInCommandPayload{
 			RequestID:  row.ID,
 			BotID:      row.BotID,
@@ -652,7 +873,7 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 			Actor:      principal.Subject,
 			Note:       note,
 		})
-		cmd, err := h.commands.Enqueue(ctx, deviceID, cmdType, payload)
+		cmd, err := cmds.Enqueue(ctx, deviceID, cmdType, payload)
 		if err != nil {
 			h.logOp(ctx, acct, row.BotID, "", opName, "enqueue_error")
 			httpx.FromError(w, r, err)
@@ -662,6 +883,13 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 		cmdCSeq = &cseq
 	}
 
+	if err := h.updateSignInStatus(ctx, row, targetStatus); err != nil {
+		h.logOp(ctx, acct, row.BotID, "", opName, "update_error")
+		httpx.FromError(w, r, err)
+		return
+	}
+	row.Status = targetStatus
+	h.clearTakeoverHolder(row.ID)
 	h.publishSignInFinished(ctx, acct, row)
 
 	// Explicitly pass decryptURL=false: live_view_url MUST NEVER appear on finish/cancel.
@@ -680,9 +908,10 @@ func (h *Handler) handleCompleteSignIn(w http.ResponseWriter, r *http.Request, r
 }
 
 // SubmitSignInMFACode implements POST /api/v1/sign-in-requests/{requestId}/mfa-code
-// (`signin:write`, CR-009 D-056). Streams the ephemeral code straight to
-// MFABroker.SubmitHITLCode and immediately zeroizes the raw body and code bytes.
-// Never persists, emits, echoes, or logs the submitted code.
+// (`signin:write`, CR-009 D-056). Binds challenge_id and domain strictly to the
+// stored SignInRequest, streams the ephemeral code to MFABroker.SubmitHITLCode
+// (or forwards over the tunnel to the bot when Forwarder is wired and no cloud
+// MFABroker is registered), and zeroizes raw body and code bytes immediately.
 func (h *Handler) SubmitSignInMFACode(w http.ResponseWriter, r *http.Request, requestId string, _ gen.SubmitSignInMFACodeParams) {
 	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "signin", "write")
 	if !ok {
@@ -730,53 +959,72 @@ func (h *Handler) SubmitSignInMFACode(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 
-	if h.mfaBroker == nil {
-		if h.forwarder != nil {
-			if deviceID := h.resolveDeviceID(ctx, row); deviceID != "" {
-				fwdReq := cloneRequestWithBody(r, ctx, rawBody, acct, principal)
-				if ferr := h.forwarder.Forward(w, fwdReq, deviceID); ferr != nil {
-					if errors.Is(ferr, ports.ErrBotOffline) {
-						h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "bot_offline")
-						httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-						return
-					}
-					h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "forward_error")
-					httpx.FromError(w, r, ferr)
-					return
-				}
-				h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "forwarded")
+	// Strictly bind challenge_id and domain to the stored SignInRequest so callers
+	// cannot spoof another site's policy or reset anti-lockout attempt counters.
+	boundChallengeID := row.ID
+	if input.ChallengeId != nil && strings.TrimSpace(*input.ChallengeId) != "" {
+		if strings.TrimSpace(*input.ChallengeId) != boundChallengeID {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/challenge_id", Message: "challenge_id must match the sign-in request"})
+			return
+		}
+	}
+	boundDomain := siteToDomain(row.Site)
+	if boundDomain == "" || !isValidHostname(boundDomain) {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "sign-in request site is not a valid domain"})
+		return
+	}
+	if input.Domain != nil && strings.TrimSpace(*input.Domain) != "" {
+		if normalizeDomain(*input.Domain) != boundDomain {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "domain must match the sign-in request site"})
+			return
+		}
+	}
+
+	// Precedence: explicit/registered MFABroker -> live tunnel Forwarder to bot -> 503.
+	broker := h.resolveMFABroker()
+	if broker == nil {
+		if fwd := h.resolveForwarder(); fwd != nil {
+			deviceID := h.resolveDeviceID(ctx, row)
+			if deviceID == "" {
+				h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "bot_offline")
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 				return
 			}
+			fwdReq := cloneRequestWithBody(r, ctx, rawBody, acct, principal)
+			scw := &statusCaptureResponseWriter{ResponseWriter: w}
+			if ferr := fwd.Forward(scw, fwdReq, deviceID); ferr != nil {
+				if errors.Is(ferr, ports.ErrBotOffline) {
+					h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "bot_offline")
+					httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+					return
+				}
+				h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "forward_error")
+				httpx.FromError(w, r, ferr)
+				return
+			}
+			if scw.code() >= 200 && scw.code() < 300 {
+				h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "forwarded")
+			} else {
+				h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "forward_downstream_error")
+			}
+			return
 		}
 		h.logOp(ctx, acct, row.BotID, "", "submit_mfa_code", "broker_unavailable")
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("MFA broker unavailable"))
 		return
 	}
 
-	challengeID := row.ID
-	if input.ChallengeId != nil && strings.TrimSpace(*input.ChallengeId) != "" {
-		challengeID = strings.TrimSpace(*input.ChallengeId)
-	}
-	domain := normalizeDomain(row.Site)
-	if input.Domain != nil && strings.TrimSpace(*input.Domain) != "" {
-		domain = normalizeDomain(*input.Domain)
-	}
-	if domain == "" {
-		httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "domain is required"})
-		return
-	}
-
 	sub := portprodcap.HITLCodeSubmission{
 		AccountID:   acct,
 		BotID:       row.BotID,
-		Domain:      domain,
-		ChallengeID: challengeID,
+		Domain:      boundDomain,
+		ChallengeID: boundChallengeID,
 		Code:        string(codeBuf),
 		SubmittedBy: principal.Subject,
 	}
 	clear(codeBuf)
 
-	res, err := h.mfaBroker.SubmitHITLCode(ctx, sub)
+	res, err := broker.SubmitHITLCode(ctx, sub)
 	sub.Code = ""
 	res.Code = ""
 	if err != nil {
@@ -905,19 +1153,25 @@ func (h *Handler) ListMFASitePolicies(w http.ResponseWriter, r *http.Request, pa
 }
 
 // PutMFASitePolicy implements PUT /api/v1/mfa/site-policies (`mfa_policy:admin`).
-// Rejects plaintext TOTP seeds and unknown fields; stores only opaque
-// `vault_totp_secret_id` references.
+// Enforces Casbin authorization BEFORE principal-scoped idempotency; rejects
+// plaintext TOTP seeds and unknown fields; stores only opaque ULID refs.
 func (h *Handler) PutMFASitePolicy(w http.ResponseWriter, r *http.Request, _ gen.PutMFASitePolicyParams) {
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
-		h.handlePutMFASitePolicy(w, r)
-	})
-}
-
-func (h *Handler) handlePutMFASitePolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, acct, principal, ok := h.requireTenantAuth(w, r, "mfa_policy", "admin")
 	if !ok {
 		return
 	}
+	h.withScopedIdempotency(w, r.WithContext(ctx), principal, func(w http.ResponseWriter, r *http.Request) {
+		h.handlePutMFASitePolicy(w, r, ctx, acct, principal)
+	})
+}
+
+func (h *Handler) handlePutMFASitePolicy(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	principal enforcer.Principal,
+) {
 	if h.mfaPolicies == nil {
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("MFA site policy store unavailable"))
 		return
@@ -981,12 +1235,13 @@ func (h *Handler) handlePutMFASitePolicy(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	enf := h.resolveEnforcer()
 	policyID := ""
 	if input.Id != nil && strings.TrimSpace(*input.Id) != "" {
 		policyID = strings.TrimSpace(*input.Id)
 		if _, gerr := h.mfaPolicies.Get(ctx, policyID); errors.Is(gerr, ports.ErrNotFound) {
 			if h.crossTenantChecker != nil && h.crossTenantChecker(ctx, "mfa_site_policies", policyID, acct) {
-				enforcer.RejectCrossTenant(w, r, principal, "mfa_policy", "admin", h.auditor, h.enforcer, h.logger)
+				enforcer.RejectCrossTenant(w, r, principal, "mfa_policy", "admin", h.auditor, enf, h.logger)
 				return
 			}
 		}
@@ -1018,7 +1273,7 @@ func (h *Handler) handlePutMFASitePolicy(w http.ResponseWriter, r *http.Request)
 	if err := h.mfaPolicies.Put(ctx, rec); err != nil {
 		if errors.Is(err, ports.ErrConflict) && input.Id != nil {
 			// Cross-tenant ID collision: never leak existence with 409; answer 404 + audit.
-			enforcer.RejectCrossTenant(w, r, principal, "mfa_policy", "admin", h.auditor, h.enforcer, h.logger)
+			enforcer.RejectCrossTenant(w, r, principal, "mfa_policy", "admin", h.auditor, enf, h.logger)
 			return
 		}
 		h.logOp(ctx, acct, botIDVal, "", "put_mfa_site_policy", "error")
@@ -1034,33 +1289,163 @@ func (h *Handler) handlePutMFASitePolicy(w http.ResponseWriter, r *http.Request)
 
 // --- Internal helpers ---
 
-func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, fn http.HandlerFunc) {
-	if h.idempotency == nil {
+func (h *Handler) resolveEnforcer() *enforcer.Enforcer {
+	if h.enforcer != nil {
+		return h.enforcer
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup("authz.enforcer"); ok {
+			if e, ok := raw.(*enforcer.Enforcer); ok && e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) resolveForwarder() ports.Forwarder {
+	if h.forwarder != nil {
+		return h.forwarder
+	}
+	if h.app != nil {
+		return h.app.Forwarder
+	}
+	return nil
+}
+
+func (h *Handler) resolveCommands() ports.Commands {
+	if h.commands != nil {
+		return h.commands
+	}
+	if h.app != nil {
+		return h.app.Commands
+	}
+	return nil
+}
+
+func (h *Handler) resolveBus() ports.Bus {
+	if h.bus != nil {
+		return h.bus
+	}
+	if h.app != nil {
+		return h.app.Bus
+	}
+	return nil
+}
+
+func (h *Handler) resolveMFABroker() portprodcap.MFABroker {
+	if h.mfaBroker != nil {
+		return h.mfaBroker
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup(RepoNameMFABroker); ok {
+			if b, ok := raw.(portprodcap.MFABroker); ok && b != nil {
+				return b
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) resolveIdempotency() *httpx.IdempotencyMiddleware {
+	h.idemMu.Lock()
+	defer h.idemMu.Unlock()
+	if h.idempotency != nil && (h.app == nil || h.app.Repos == nil || h.app.Repos.Idempotency == nil || h.idemRepoCached == h.app.Repos.Idempotency) {
+		return h.idempotency
+	}
+	if h.app == nil || h.app.Repos == nil || h.app.Repos.Idempotency == nil {
+		return h.idempotency
+	}
+	h.idemRepoCached = h.app.Repos.Idempotency
+	h.idempotency = httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:  h.app.Repos.Idempotency,
+		Clock: h.clock,
+	})
+	return h.idempotency
+}
+
+func (h *Handler) withScopedIdempotency(w http.ResponseWriter, r *http.Request, principal enforcer.Principal, fn http.HandlerFunc) {
+	idem := h.resolveIdempotency()
+	if idem == nil || r.Header.Get(httpx.HeaderIdempotencyKey) == "" {
 		fn(w, r)
 		return
 	}
-	h.idempotency.Middleware(fn).ServeHTTP(w, r)
+	scopedReq := cloneWithScopedIdempotencyKey(r, principal.Subject)
+	idem.Middleware(fn).ServeHTTP(w, scopedReq)
 }
 
+func cloneWithScopedIdempotencyKey(r *http.Request, subject string) *http.Request {
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if !isPrintableASCIIKey(rawKey) {
+		// Pass malformed key through untouched so httpx.IdempotencyMiddleware emits its canonical 400 problem.
+		return r
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(subject) + "\x00" + rawKey))
+	cloned := r.Clone(r.Context())
+	cloned.Header = r.Header.Clone()
+	cloned.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
+	return cloned
+}
+
+func isPrintableASCIIKey(key string) bool {
+	if len(key) == 0 || len(key) > httpx.MaxIdempotencyKeyLength {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x20 || key[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// requireTenantAuth fails closed on missing principal or missing cloud Casbin
+// enforcer, binds caller principal.AccountID strictly to the resolved tenant
+// account (returning 404 + refusal audit on any cross-tenant mismatch), and
+// enforces Casbin in the matched tenant domain.
 func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj, act string) (context.Context, string, enforcer.Principal, bool) {
 	ctx := r.Context()
 	principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
-	acct, hasAcct := ports.AccountFromContext(ctx)
-	if !hasAcct && hasPrincipal && strings.TrimSpace(principal.AccountID) != "" {
-		acct = strings.TrimSpace(principal.AccountID)
-		ctx = ports.WithAccount(ctx, acct)
-		hasAcct = true
-	}
-	if !hasAcct || strings.TrimSpace(acct) == "" {
+	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" {
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
 		return ctx, "", enforcer.Principal{}, false
 	}
 
-	// Defense-in-depth: if an Enforcer is attached and a Principal is present,
-	// ensure Casbin allows `(sub, acct:<account_id>, obj, act)` even when the
-	// handler is mounted directly without the outer middleware.
-	if h.enforcer != nil && hasPrincipal {
-		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), obj, act)
+	pAcct := strings.TrimSpace(principal.AccountID)
+	ctxAcct, hasAcct := ports.AccountFromContext(ctx)
+	ctxAcct = strings.TrimSpace(ctxAcct)
+
+	if pAcct == "" {
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, enforcer.ErrUnauthenticated)
+		return ctx, "", enforcer.Principal{}, false
+	}
+
+	enf := h.resolveEnforcer()
+
+	// Cross-tenant domain mismatch between authenticated principal and context target account -> 404 + audit.
+	if hasAcct && ctxAcct != "" && ctxAcct != pAcct {
+		enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, enf, h.logger)
+		return ctx, "", enforcer.Principal{}, false
+	}
+	// In cloud mode, also reject any mismatched X-Hugo-Account target header with 404 + audit.
+	if !h.localMode {
+		if hdrAcct := strings.TrimSpace(r.Header.Get(enforcer.HeaderTargetAccount)); hdrAcct != "" && hdrAcct != pAcct {
+			enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, enf, h.logger)
+			return ctx, "", enforcer.Principal{}, false
+		}
+	}
+
+	acct := pAcct
+	ctx = ports.WithAccount(ctx, acct)
+
+	// Cloud handlers MUST fail closed when no Casbin enforcer is attached.
+	if !h.localMode && enf == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return ctx, "", enforcer.Principal{}, false
+	}
+
+	if enf != nil {
+		allowed, err := enf.Enforce(ctx, principal.Subject, enforcer.DomainForAccount(acct), obj, act)
 		if err != nil {
 			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return ctx, "", enforcer.Principal{}, false
@@ -1069,7 +1454,7 @@ func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj,
 			if h.auditor != nil {
 				_ = h.auditor.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
 					At:        h.clock.Now().UTC(),
-					AccountID: principal.AccountID,
+					AccountID: acct,
 					Actor:     principal.Subject,
 					Obj:       obj,
 					Act:       act,
@@ -1084,7 +1469,98 @@ func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj,
 		}
 	}
 
-	return ctx, strings.TrimSpace(acct), principal, true
+	return ctx, acct, principal, true
+}
+
+func (h *Handler) lockRequest(requestID string) func() {
+	h.reqLockMu.Lock()
+	entry, ok := h.reqLocks[requestID]
+	if !ok {
+		entry = &reqLockEntry{}
+		h.reqLocks[requestID] = entry
+	}
+	entry.refs++
+	h.reqLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		h.reqLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(h.reqLocks, requestID)
+		}
+		h.reqLockMu.Unlock()
+	}
+}
+
+func (h *Handler) getTakeoverHolder(accountID, requestID string) (string, bool) {
+	now := h.clock.Now().UTC()
+	h.takeoverMu.Lock()
+	defer h.takeoverMu.Unlock()
+	lease, ok := h.takeoverHolders[requestID]
+	if !ok {
+		return "", false
+	}
+	if lease.accountID != accountID {
+		return "", false
+	}
+	if now.Sub(lease.updatedAt) > defaultTakeoverTTL {
+		delete(h.takeoverHolders, requestID)
+		return "", false
+	}
+	return lease.holder, true
+}
+
+func (h *Handler) setTakeoverHolder(requestID, accountID, holder string) {
+	now := h.clock.Now().UTC()
+	h.takeoverMu.Lock()
+	defer h.takeoverMu.Unlock()
+	if _, exists := h.takeoverHolders[requestID]; !exists && len(h.takeoverHolders) >= maxTakeoverHolderSize {
+		for k, v := range h.takeoverHolders {
+			if now.Sub(v.updatedAt) > defaultTakeoverTTL {
+				delete(h.takeoverHolders, k)
+			}
+		}
+		if len(h.takeoverHolders) >= maxTakeoverHolderSize {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range h.takeoverHolders {
+				if oldestKey == "" || v.updatedAt.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.updatedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(h.takeoverHolders, oldestKey)
+			}
+		}
+	}
+	h.takeoverHolders[requestID] = takeoverLease{
+		accountID: accountID,
+		holder:    holder,
+		updatedAt: now,
+	}
+}
+
+func (h *Handler) clearTakeoverHolder(requestID string) {
+	h.takeoverMu.Lock()
+	delete(h.takeoverHolders, requestID)
+	h.takeoverMu.Unlock()
+}
+
+func (h *Handler) writeLiveViewValidationError(w http.ResponseWriter, r *http.Request, ctx context.Context, acct, botID string, verr error) {
+	switch {
+	case errors.Is(verr, live.ErrCredentialLeak):
+		h.logOp(ctx, acct, botID, "", "take_over_sign_in", "credential_leak_blocked")
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("live-view handoff rejected by security policy"))
+	case errors.Is(verr, live.ErrHandoffExpired):
+		h.logOp(ctx, acct, botID, "", "take_over_sign_in", "live_view_expired")
+		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("provider live-view handoff has expired"))
+	default:
+		h.logOp(ctx, acct, botID, "", "take_over_sign_in", "invalid_handoff")
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/handoff_mode", Message: "invalid live-view handoff"})
+	}
 }
 
 func (h *Handler) getSignInOrReject(
@@ -1095,17 +1571,18 @@ func (h *Handler) getSignInOrReject(
 	principal enforcer.Principal,
 	obj, act, requestID string,
 ) (computers.SignInRequest, bool) {
+	enf := h.resolveEnforcer()
 	row, err := h.signIns.Get(ctx, requestID)
 	if err == nil {
 		if row.AccountID != "" && row.AccountID != acct {
-			enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, h.enforcer, h.logger)
+			enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, enf, h.logger)
 			return computers.SignInRequest{}, false
 		}
 		return row, true
 	}
 	if errors.Is(err, ports.ErrNotFound) {
 		if h.crossTenantChecker != nil && h.crossTenantChecker(ctx, "sign_in_requests", requestID, acct) {
-			enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, h.enforcer, h.logger)
+			enforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, enf, h.logger)
 			return computers.SignInRequest{}, false
 		}
 		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
@@ -1174,7 +1651,8 @@ func (h *Handler) resolveDeviceID(ctx context.Context, row computers.SignInReque
 }
 
 func (h *Handler) publishSignInFinished(ctx context.Context, _ string, row computers.SignInRequest) {
-	if h.bus == nil {
+	bus := h.resolveBus()
+	if bus == nil {
 		return
 	}
 	// Canonical SigninFinishedEvent carries zero live_view_url, cookies, MFA codes, or secrets.
@@ -1187,7 +1665,7 @@ func (h *Handler) publishSignInFinished(ctx context.Context, _ string, row compu
 	if err != nil {
 		return
 	}
-	_ = h.bus.Publish(ctx, string(gen.EventTypeSigninFinished), payload)
+	_ = bus.Publish(ctx, string(gen.EventTypeSigninFinished), payload)
 }
 
 func (h *Handler) findExactMFAPolicy(ctx context.Context, botID *string, domain string) (prodcapstore.MFASitePolicy, bool) {
@@ -1247,6 +1725,95 @@ func (h *Handler) writeDecodeError(w http.ResponseWriter, r *http.Request, err e
 	httpx.FromError(w, r, &httpx.FieldError{Field: "", Message: "request body must be a valid JSON object"})
 }
 
+// statusCaptureResponseWriter intercepts the HTTP status written by Forwarder.Forward
+// so cloud handlers only transition state on downstream 2xx responses.
+type statusCaptureResponseWriter struct {
+	http.ResponseWriter
+	statusCode int
+	wrote      bool
+}
+
+func (w *statusCaptureResponseWriter) WriteHeader(code int) {
+	if !w.wrote {
+		w.statusCode = code
+		w.wrote = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureResponseWriter) Write(p []byte) (int, error) {
+	if !w.wrote {
+		w.statusCode = http.StatusOK
+		w.wrote = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusCaptureResponseWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *statusCaptureResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *statusCaptureResponseWriter) code() int {
+	if !w.wrote {
+		return 0
+	}
+	return w.statusCode
+}
+
+func copyNonLengthHeaders(dst, src http.Header) {
+	for k, vals := range src {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		dst.Del(k)
+		for _, v := range vals {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func copyRecorderToWriter(w http.ResponseWriter, rec *httptest.ResponseRecorder) {
+	copyNonLengthHeaders(w.Header(), rec.Header())
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write(rec.Body.Bytes())
+}
+
+func scrubLiveViewURLFromJSON(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return body
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return body
+	}
+	if _, has := m["live_view_url"]; !has {
+		return body
+	}
+	delete(m, "live_view_url")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func siteToDomain(site string) string {
+	s := strings.TrimSpace(site)
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return normalizeDomain(u.Hostname())
+		}
+	}
+	return normalizeDomain(s)
+}
+
 // --- DTO mappers (strictly api/gen types) ---
 
 func mapSignInRequestDTO(
@@ -1286,7 +1853,7 @@ func mapSignInRequestDTO(
 		dto.LiveViewExpiresAt = &exp
 	}
 	// Security invariant (CR-007): live_view_url is ONLY set when includeLiveViewURL is true
-	// (strictly inside authenticated takeOverSignIn responses).
+	// (strictly inside authenticated provider_live_view takeOverSignIn responses).
 	if includeLiveViewURL && strings.TrimSpace(handoff.URL) != "" {
 		u := strings.TrimSpace(handoff.URL)
 		dto.LiveViewUrl = &u
@@ -1622,6 +2189,7 @@ func containsControlChars(s string) bool {
 
 func cloneRequestWithBody(r *http.Request, ctx context.Context, body []byte, acct string, principal enforcer.Principal) *http.Request {
 	cloned := r.Clone(ctx)
+	cloned.Header = r.Header.Clone()
 	cloned.Body = io.NopCloser(bytes.NewReader(body))
 	cloned.ContentLength = int64(len(body))
 	if acct != "" {
@@ -1633,18 +2201,25 @@ func cloneRequestWithBody(r *http.Request, ctx context.Context, body []byte, acc
 	return cloned
 }
 
-// --- In-process fallback Ephemeral HITL MFA Broker (used until CAP-MFA-BROKER wires) ---
+// --- Bounded in-process Ephemeral HITL MFA Broker (for local hugod & tests) ---
 
-// EphemeralHITLMFABroker is a zero-persistence, in-memory prodcap.MFABroker
+type mfaAttemptEntry struct {
+	count     int
+	expiresAt time.Time
+}
+
+// EphemeralHITLMFABroker is a zero-persistence, memory-bounded prodcap.MFABroker
 // that streams human-entered HITL codes while enforcing per-site anti-lockout
-// attempt caps from mfa_site_policies. It never persists codes to Postgres,
-// events, or logs.
+// attempt caps from mfa_site_policies with TTL eviction. It never persists
+// codes to Postgres, events, or logs.
 type EphemeralHITLMFABroker struct {
-	policies MFASitePolicyStore
-	clock    ports.Clock
+	policies   MFASitePolicyStore
+	clock      ports.Clock
+	ttl        time.Duration
+	maxEntries int
 
 	mu       sync.Mutex
-	attempts map[string]int
+	attempts map[string]mfaAttemptEntry
 }
 
 var _ portprodcap.MFABroker = (*EphemeralHITLMFABroker)(nil)
@@ -1655,9 +2230,11 @@ func NewEphemeralHITLMFABroker(policies MFASitePolicyStore, clk ports.Clock) *Ep
 		clk = ports.RealClock{}
 	}
 	return &EphemeralHITLMFABroker{
-		policies: policies,
-		clock:    clk,
-		attempts: make(map[string]int),
+		policies:   policies,
+		clock:      clk,
+		ttl:        defaultMFAAttemptTTL,
+		maxEntries: maxMFAAttemptEntries,
+		attempts:   make(map[string]mfaAttemptEntry),
 	}
 }
 
@@ -1685,20 +2262,32 @@ func (b *EphemeralHITLMFABroker) SubmitHITLCode(ctx context.Context, req portpro
 		return portprodcap.MFACodeResult{}, err
 	}
 	norm := normalizeDomain(req.Domain)
-	if norm == "" || strings.TrimSpace(req.ChallengeID) == "" || strings.TrimSpace(req.Code) == "" {
+	cid := strings.TrimSpace(req.ChallengeID)
+	if norm == "" || cid == "" || strings.TrimSpace(req.Code) == "" {
 		return portprodcap.MFACodeResult{}, fmt.Errorf("%w: domain, challenge_id, and code are required", ports.ErrInvalidInput)
 	}
 	maxAttempts := b.maxAttemptsFor(ctx, req.BotID, norm)
-	key := acct + "|" + norm + "|" + strings.TrimSpace(req.ChallengeID)
+	key := acct + "|" + norm + "|" + cid
+	now := b.clock.Now().UTC()
 
 	b.mu.Lock()
-	current := b.attempts[key]
-	if current >= maxAttempts {
+	b.evictExpiredLocked(now)
+	entry, exists := b.attempts[key]
+	if !entry.expiresAt.After(now) {
+		entry = mfaAttemptEntry{}
+		exists = false
+	}
+	if entry.count >= maxAttempts {
 		b.mu.Unlock()
 		return portprodcap.MFACodeResult{}, portprodcap.ErrMFAAttemptCapExceeded
 	}
-	current++
-	b.attempts[key] = current
+	if !exists && len(b.attempts) >= b.maxEntries {
+		b.evictOldestLocked()
+	}
+	entry.count++
+	entry.expiresAt = now.Add(b.ttl)
+	b.attempts[key] = entry
+	current := entry.count
 	b.mu.Unlock()
 
 	rem := maxAttempts - current
@@ -1707,10 +2296,39 @@ func (b *EphemeralHITLMFABroker) SubmitHITLCode(ctx context.Context, req portpro
 	}
 	return portprodcap.MFACodeResult{
 		Strategy:          portprodcap.MFAStrategyHITLQuickEntry,
-		ExpiresAt:         b.clock.Now().UTC().Add(60 * time.Second),
+		ExpiresAt:         now.Add(60 * time.Second),
 		Attempt:           current,
 		AttemptsRemaining: rem,
 	}, nil
+}
+
+func (b *EphemeralHITLMFABroker) evictExpiredLocked(now time.Time) {
+	for k, v := range b.attempts {
+		if !v.expiresAt.After(now) {
+			delete(b.attempts, k)
+		}
+	}
+}
+
+func (b *EphemeralHITLMFABroker) evictOldestLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, v := range b.attempts {
+		if oldestKey == "" || v.expiresAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.expiresAt
+		}
+	}
+	if oldestKey != "" {
+		delete(b.attempts, oldestKey)
+	}
+}
+
+// AttemptEntryCount returns the active tracked attempt entries (for testing bounds/eviction).
+func (b *EphemeralHITLMFABroker) AttemptEntryCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.attempts)
 }
 
 func (b *EphemeralHITLMFABroker) maxAttemptsFor(ctx context.Context, botID, domain string) int {
@@ -1727,6 +2345,11 @@ func (b *EphemeralHITLMFABroker) maxAttemptsFor(ctx context.Context, botID, doma
 // WireApp wires the API-SIGNIN handlers (listSignInRequests, takeOverSignIn,
 // finishSignIn, cancelSignIn, submitSignInMFACode, listMFASitePolicies,
 // putMFASitePolicy) onto hugo-cloud's API App container.
+//
+// Late-wired ports (Forwarder, Commands, Bus, IdempotencyRepo, mfa.broker,
+// authz.enforcer) are resolved dynamically via a rather than snapshotted early,
+// and signinServer chains cleanly onto existing a.Server or a.StrictServer
+// without shadowing unrelated operations.
 func WireApp(a *app.App) {
 	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
@@ -1805,23 +2428,6 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	var mfaBroker portprodcap.MFABroker
-	if raw, ok := a.Repos.Lookup(RepoNameMFABroker); ok {
-		if b, ok := raw.(portprodcap.MFABroker); ok {
-			mfaBroker = b
-		}
-	}
-	if mfaBroker == nil {
-		mfaBroker = NewEphemeralHITLMFABroker(mfaPolicyRepo, a.Clock)
-		a.Repos.Register(RepoNameMFABroker, mfaBroker)
-	}
-
-	var enf *enforcer.Enforcer
-	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if e, ok := raw.(*enforcer.Enforcer); ok {
-			enf = e
-		}
-	}
 	var auditor enforcer.AuditRecorder
 	if coreDB != nil {
 		if appStore, err := approvals.OpenGORM(coreDB, approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); err == nil {
@@ -1838,23 +2444,27 @@ func WireApp(a *app.App) {
 		return
 	}
 
+	// Do NOT register a local fallback mfa.broker here: let CAP-MFA-BROKER
+	// register mfa.broker or let SubmitSignInMFACode forward live over a.Forwarder.
 	handler := NewHandler(HandlerConfig{
+		App:                a,
 		SignInRequests:     signInRepo,
 		Computers:          compRepo,
 		LiveViews:          liveViewRepo,
 		MFAPolicies:        mfaPolicyRepo,
-		MFABroker:          mfaBroker,
-		Commands:           a.Commands,
-		Forwarder:          a.Forwarder,
-		Bus:                a.Bus,
 		Clock:              a.Clock,
 		Logger:             a.Logger,
-		Enforcer:           enf,
 		Auditor:            auditor,
-		IdempotencyRepo:    a.Repos.Idempotency,
 		CrossTenantChecker: crossChecker,
 	})
-	a.Server = WrapServer(a.Server, handler)
+
+	srv := newSigninServer(a.Server, handler, a)
+	if a.Server != nil {
+		srv.resolve()
+	} else {
+		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
+	}
+	a.Server = srv
 }
 
 func gormCrossTenantChecker(db *gorm.DB) CrossTenantChecker {
