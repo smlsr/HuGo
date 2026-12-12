@@ -1,12 +1,19 @@
 import 'package:hugo_api/src/model/account.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/approval.dart';
+import 'package:hugo_api/src/model/artifact_ref.dart';
+import 'package:hugo_api/src/model/assignment.dart';
+import 'package:hugo_api/src/model/assignment_board_columns.dart';
+import 'package:hugo_api/src/model/assignment_list_response.dart';
+import 'package:hugo_api/src/model/assignment_party.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
+import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
+import 'package:hugo_api/src/model/create_assignment_request.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
@@ -88,18 +95,32 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ApiKey.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Approval':
           return Approval.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ArtifactRef':
+          return ArtifactRef.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Assignment':
+          return Assignment.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AssignmentBoardColumns':
+          return AssignmentBoardColumns.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AssignmentListResponse':
+          return AssignmentListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AssignmentParty':
+          return AssignmentParty.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AuditEvent':
           return AuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Blob':
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CancelAssignmentRequest':
+          return CancelAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateAssignmentRequest':
+          return CreateAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':

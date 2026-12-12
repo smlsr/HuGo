@@ -23,6 +23,276 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AssignmentMode.
+const (
+	AssignmentModeConsult AssignmentMode = "consult"
+	AssignmentModeNotify  AssignmentMode = "notify"
+	AssignmentModeWork    AssignmentMode = "work"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentMode enum.
+func (e AssignmentMode) Valid() bool {
+	switch e {
+	case AssignmentModeConsult:
+		return true
+	case AssignmentModeNotify:
+		return true
+	case AssignmentModeWork:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AssignmentOrigin.
+const (
+	AssignmentOriginOutside AssignmentOrigin = "outside"
+	AssignmentOriginPerson  AssignmentOrigin = "person"
+	AssignmentOriginRoutine AssignmentOrigin = "routine"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentOrigin enum.
+func (e AssignmentOrigin) Valid() bool {
+	switch e {
+	case AssignmentOriginOutside:
+		return true
+	case AssignmentOriginPerson:
+		return true
+	case AssignmentOriginRoutine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AssignmentPolicyMode.
+const (
+	AssignmentPolicyModeAsk  AssignmentPolicyMode = "ask"
+	AssignmentPolicyModeAuto AssignmentPolicyMode = "auto"
+	AssignmentPolicyModeFull AssignmentPolicyMode = "full"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentPolicyMode enum.
+func (e AssignmentPolicyMode) Valid() bool {
+	switch e {
+	case AssignmentPolicyModeAsk:
+		return true
+	case AssignmentPolicyModeAuto:
+		return true
+	case AssignmentPolicyModeFull:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AssignmentStatus.
+const (
+	AssignmentStatusCancelled AssignmentStatus = "cancelled"
+	AssignmentStatusDone      AssignmentStatus = "done"
+	AssignmentStatusFailed    AssignmentStatus = "failed"
+	AssignmentStatusOpen      AssignmentStatus = "open"
+	AssignmentStatusWaiting   AssignmentStatus = "waiting"
+	AssignmentStatusWorking   AssignmentStatus = "working"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentStatus enum.
+func (e AssignmentStatus) Valid() bool {
+	switch e {
+	case AssignmentStatusCancelled:
+		return true
+	case AssignmentStatusDone:
+		return true
+	case AssignmentStatusFailed:
+		return true
+	case AssignmentStatusOpen:
+		return true
+	case AssignmentStatusWaiting:
+		return true
+	case AssignmentStatusWorking:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AssignmentPartyApprovalMode.
+const (
+	AssignmentPartyApprovalModeAsk  AssignmentPartyApprovalMode = "ask"
+	AssignmentPartyApprovalModeAuto AssignmentPartyApprovalMode = "auto"
+	AssignmentPartyApprovalModeFull AssignmentPartyApprovalMode = "full"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentPartyApprovalMode enum.
+func (e AssignmentPartyApprovalMode) Valid() bool {
+	switch e {
+	case AssignmentPartyApprovalModeAsk:
+		return true
+	case AssignmentPartyApprovalModeAuto:
+		return true
+	case AssignmentPartyApprovalModeFull:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AssignmentPartyKind.
+const (
+	AssignmentPartyKindBot     AssignmentPartyKind = "bot"
+	AssignmentPartyKindPerson  AssignmentPartyKind = "person"
+	AssignmentPartyKindRoutine AssignmentPartyKind = "routine"
+)
+
+// Valid indicates whether the value is a known member of the AssignmentPartyKind enum.
+func (e AssignmentPartyKind) Valid() bool {
+	switch e {
+	case AssignmentPartyKindBot:
+		return true
+	case AssignmentPartyKindPerson:
+		return true
+	case AssignmentPartyKindRoutine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateAssignmentRequestMode.
+const (
+	CreateAssignmentRequestModeConsult CreateAssignmentRequestMode = "consult"
+	CreateAssignmentRequestModeNotify  CreateAssignmentRequestMode = "notify"
+	CreateAssignmentRequestModeWork    CreateAssignmentRequestMode = "work"
+)
+
+// Valid indicates whether the value is a known member of the CreateAssignmentRequestMode enum.
+func (e CreateAssignmentRequestMode) Valid() bool {
+	switch e {
+	case CreateAssignmentRequestModeConsult:
+		return true
+	case CreateAssignmentRequestModeNotify:
+		return true
+	case CreateAssignmentRequestModeWork:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateAssignmentRequestOrigin.
+const (
+	CreateAssignmentRequestOriginOutside CreateAssignmentRequestOrigin = "outside"
+	CreateAssignmentRequestOriginPerson  CreateAssignmentRequestOrigin = "person"
+	CreateAssignmentRequestOriginRoutine CreateAssignmentRequestOrigin = "routine"
+)
+
+// Valid indicates whether the value is a known member of the CreateAssignmentRequestOrigin enum.
+func (e CreateAssignmentRequestOrigin) Valid() bool {
+	switch e {
+	case CreateAssignmentRequestOriginOutside:
+		return true
+	case CreateAssignmentRequestOriginPerson:
+		return true
+	case CreateAssignmentRequestOriginRoutine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateAssignmentRequestStartingApprovalMode.
+const (
+	CreateAssignmentRequestStartingApprovalModeAsk  CreateAssignmentRequestStartingApprovalMode = "ask"
+	CreateAssignmentRequestStartingApprovalModeAuto CreateAssignmentRequestStartingApprovalMode = "auto"
+	CreateAssignmentRequestStartingApprovalModeFull CreateAssignmentRequestStartingApprovalMode = "full"
+)
+
+// Valid indicates whether the value is a known member of the CreateAssignmentRequestStartingApprovalMode enum.
+func (e CreateAssignmentRequestStartingApprovalMode) Valid() bool {
+	switch e {
+	case CreateAssignmentRequestStartingApprovalModeAsk:
+		return true
+	case CreateAssignmentRequestStartingApprovalModeAuto:
+		return true
+	case CreateAssignmentRequestStartingApprovalModeFull:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListAssignmentsParamsStatus.
+const (
+	ListAssignmentsParamsStatusCancelled ListAssignmentsParamsStatus = "cancelled"
+	ListAssignmentsParamsStatusDone      ListAssignmentsParamsStatus = "done"
+	ListAssignmentsParamsStatusFailed    ListAssignmentsParamsStatus = "failed"
+	ListAssignmentsParamsStatusOpen      ListAssignmentsParamsStatus = "open"
+	ListAssignmentsParamsStatusWaiting   ListAssignmentsParamsStatus = "waiting"
+	ListAssignmentsParamsStatusWorking   ListAssignmentsParamsStatus = "working"
+)
+
+// Valid indicates whether the value is a known member of the ListAssignmentsParamsStatus enum.
+func (e ListAssignmentsParamsStatus) Valid() bool {
+	switch e {
+	case ListAssignmentsParamsStatusCancelled:
+		return true
+	case ListAssignmentsParamsStatusDone:
+		return true
+	case ListAssignmentsParamsStatusFailed:
+		return true
+	case ListAssignmentsParamsStatusOpen:
+		return true
+	case ListAssignmentsParamsStatusWaiting:
+		return true
+	case ListAssignmentsParamsStatusWorking:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListAssignmentsParamsOrigin.
+const (
+	ListAssignmentsParamsOriginOutside ListAssignmentsParamsOrigin = "outside"
+	ListAssignmentsParamsOriginPerson  ListAssignmentsParamsOrigin = "person"
+	ListAssignmentsParamsOriginRoutine ListAssignmentsParamsOrigin = "routine"
+)
+
+// Valid indicates whether the value is a known member of the ListAssignmentsParamsOrigin enum.
+func (e ListAssignmentsParamsOrigin) Valid() bool {
+	switch e {
+	case ListAssignmentsParamsOriginOutside:
+		return true
+	case ListAssignmentsParamsOriginPerson:
+		return true
+	case ListAssignmentsParamsOriginRoutine:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListAssignmentsParamsMode.
+const (
+	ListAssignmentsParamsModeConsult ListAssignmentsParamsMode = "consult"
+	ListAssignmentsParamsModeNotify  ListAssignmentsParamsMode = "notify"
+	ListAssignmentsParamsModeWork    ListAssignmentsParamsMode = "work"
+)
+
+// Valid indicates whether the value is a known member of the ListAssignmentsParamsMode enum.
+func (e ListAssignmentsParamsMode) Valid() bool {
+	switch e {
+	case ListAssignmentsParamsModeConsult:
+		return true
+	case ListAssignmentsParamsModeNotify:
+		return true
+	case ListAssignmentsParamsModeWork:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -56,6 +326,95 @@ type Approval struct {
 	Summary    *string    `json:"summary,omitempty"`
 	ToolCallId *string    `json:"tool_call_id,omitempty"`
 }
+
+// ArtifactRef Content-addressed blob reference attached to an A2A assignment handoff or result.
+type ArtifactRef struct {
+	BlobId   string  `json:"blob_id"`
+	Filename *string `json:"filename,omitempty"`
+	MimeType *string `json:"mime_type,omitempty"`
+
+	// Sha256 64-character lowercase hexadecimal SHA-256 digest.
+	Sha256    string `json:"sha256"`
+	SizeBytes *int64 `json:"size_bytes,omitempty"`
+}
+
+// Assignment Projection of table `assignments` enriched with structured payload and artifact handoff metadata (CR-003, D-042).
+type Assignment struct {
+	ArtifactRefs *[]ArtifactRef `json:"artifact_refs,omitempty"`
+
+	// Assignee Requester or assignee participant on an A2A assignment.
+	Assignee          AssignmentParty       `json:"assignee"`
+	Brief             string                `json:"brief"`
+	Deadline          *time.Time            `json:"deadline,omitempty"`
+	DelegatedByUserId *string               `json:"delegated_by_user_id,omitempty"`
+	Depth             int                   `json:"depth"`
+	Id                string                `json:"id"`
+	Mode              AssignmentMode        `json:"mode"`
+	Origin            AssignmentOrigin      `json:"origin"`
+	ParentId          *string               `json:"parent_id,omitempty"`
+	Payload           *map[string]any       `json:"payload,omitempty"`
+	PolicyMode        *AssignmentPolicyMode `json:"policy_mode,omitempty"`
+
+	// Requester Requester or assignee participant on an A2A assignment.
+	Requester       AssignmentParty  `json:"requester"`
+	Result          *string          `json:"result,omitempty"`
+	ResultArtifacts *[]ArtifactRef   `json:"result_artifacts,omitempty"`
+	ResultData      *map[string]any  `json:"result_data,omitempty"`
+	RootId          string           `json:"root_id"`
+	RootRunId       *string          `json:"root_run_id,omitempty"`
+	RoutedCommandId *string          `json:"routed_command_id,omitempty"`
+	RoutedDeviceId  *string          `json:"routed_device_id,omitempty"`
+	Status          AssignmentStatus `json:"status"`
+	Tainted         *bool            `json:"tainted,omitempty"`
+}
+
+// AssignmentMode defines model for Assignment.Mode.
+type AssignmentMode string
+
+// AssignmentOrigin defines model for Assignment.Origin.
+type AssignmentOrigin string
+
+// AssignmentPolicyMode defines model for Assignment.PolicyMode.
+type AssignmentPolicyMode string
+
+// AssignmentStatus defines model for Assignment.Status.
+type AssignmentStatus string
+
+// AssignmentBoardColumns Delegation board assignments grouped by lifecycle status.
+type AssignmentBoardColumns struct {
+	Cancelled []Assignment `json:"cancelled"`
+	Done      []Assignment `json:"done"`
+	Failed    []Assignment `json:"failed"`
+	Open      []Assignment `json:"open"`
+	Waiting   []Assignment `json:"waiting"`
+	Working   []Assignment `json:"working"`
+}
+
+// AssignmentListResponse Paginated list and delegation board response for GET /api/v1/assignments.
+type AssignmentListResponse struct {
+	// Columns Delegation board assignments grouped by lifecycle status.
+	Columns    AssignmentBoardColumns `json:"columns"`
+	Items      []Assignment           `json:"items"`
+	NextCursor *string                `json:"next_cursor,omitempty"`
+}
+
+// AssignmentParty Requester or assignee participant on an A2A assignment.
+type AssignmentParty struct {
+	ApprovalMode    *AssignmentPartyApprovalMode `json:"approval_mode,omitempty"`
+	BotId           *string                      `json:"bot_id,omitempty"`
+	ConversationId  *string                      `json:"conversation_id,omitempty"`
+	DelegatedByUser *string                      `json:"delegated_by_user,omitempty"`
+	Id              string                       `json:"id"`
+	Kind            AssignmentPartyKind          `json:"kind"`
+	RunId           *string                      `json:"run_id,omitempty"`
+	WaitId          *string                      `json:"wait_id,omitempty"`
+}
+
+// AssignmentPartyApprovalMode defines model for AssignmentParty.ApprovalMode.
+type AssignmentPartyApprovalMode string
+
+// AssignmentPartyKind defines model for AssignmentParty.Kind.
+type AssignmentPartyKind string
 
 // AuditEvent Projection of table `audit_events` (secret and tenant columns never returned).
 type AuditEvent struct {
@@ -100,6 +459,11 @@ type Bot struct {
 	Version      *int64     `json:"version,omitempty"`
 }
 
+// CancelAssignmentRequest Optional cancellation reason for POST /api/v1/assignments/{id}/cancel.
+type CancelAssignmentRequest struct {
+	Reason *string `json:"reason,omitempty"`
+}
+
 // Channel Projection of table `channels` (secret and tenant columns never returned).
 type Channel struct {
 	Id           *string `json:"id,omitempty"`
@@ -139,6 +503,33 @@ type Conversation struct {
 	ParentId  *string    `json:"parent_id,omitempty"`
 	Title     *string    `json:"title,omitempty"`
 }
+
+// CreateAssignmentRequest Request payload for creating a tenant-scoped A2A assignment.
+type CreateAssignmentRequest struct {
+	ArtifactRefs         *[]ArtifactRef                               `json:"artifact_refs,omitempty"`
+	AssigneeBotId        string                                       `json:"assignee_bot_id"`
+	Brief                string                                       `json:"brief"`
+	ConversationId       *string                                      `json:"conversation_id,omitempty"`
+	Deadline             *time.Time                                   `json:"deadline,omitempty"`
+	Mode                 CreateAssignmentRequestMode                  `json:"mode"`
+	Origin               *CreateAssignmentRequestOrigin               `json:"origin,omitempty"`
+	ParentAssignmentId   *string                                      `json:"parent_assignment_id,omitempty"`
+	Payload              *map[string]any                              `json:"payload,omitempty"`
+	RequesterBotId       string                                       `json:"requester_bot_id"`
+	RequesterRunId       *string                                      `json:"requester_run_id,omitempty"`
+	RootId               *string                                      `json:"root_id,omitempty"`
+	RootRunId            *string                                      `json:"root_run_id,omitempty"`
+	StartingApprovalMode *CreateAssignmentRequestStartingApprovalMode `json:"starting_approval_mode,omitempty"`
+}
+
+// CreateAssignmentRequestMode defines model for CreateAssignmentRequest.Mode.
+type CreateAssignmentRequestMode string
+
+// CreateAssignmentRequestOrigin defines model for CreateAssignmentRequest.Origin.
+type CreateAssignmentRequestOrigin string
+
+// CreateAssignmentRequestStartingApprovalMode defines model for CreateAssignmentRequest.StartingApprovalMode.
+type CreateAssignmentRequestStartingApprovalMode string
 
 // Device Projection of table `devices` (secret and tenant columns never returned).
 type Device struct {
@@ -561,6 +952,52 @@ type AnswerApprovalJSONBody map[string]any
 
 // AnswerApprovalParams defines parameters for AnswerApproval.
 type AnswerApprovalParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListAssignmentsParams defines parameters for ListAssignments.
+type ListAssignmentsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Status Optional lifecycle status filter.
+	Status *ListAssignmentsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// RootId Filter assignments belonging to a delegation tree root ID.
+	RootId *string `form:"root_id,omitempty" json:"root_id,omitempty"`
+
+	// AssigneeBotId Filter assignments routed to a specific assignee bot ULID.
+	AssigneeBotId *string `form:"assignee_bot_id,omitempty" json:"assignee_bot_id,omitempty"`
+
+	// RequesterBotId Filter assignments created by a specific requester bot ULID.
+	RequesterBotId *string `form:"requester_bot_id,omitempty" json:"requester_bot_id,omitempty"`
+
+	// Origin Optional trust origin filter.
+	Origin *ListAssignmentsParamsOrigin `form:"origin,omitempty" json:"origin,omitempty"`
+
+	// Mode Optional assignment mode filter.
+	Mode *ListAssignmentsParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
+
+	// IncludeClosed Include terminal assignments (`done`, `failed`, `cancelled`). Defaults to true.
+	IncludeClosed *bool `form:"include_closed,omitempty" json:"include_closed,omitempty"`
+}
+
+// ListAssignmentsParamsStatus defines parameters for ListAssignments.
+type ListAssignmentsParamsStatus string
+
+// ListAssignmentsParamsOrigin defines parameters for ListAssignments.
+type ListAssignmentsParamsOrigin string
+
+// ListAssignmentsParamsMode defines parameters for ListAssignments.
+type ListAssignmentsParamsMode string
+
+// CreateAssignmentParams defines parameters for CreateAssignment.
+type CreateAssignmentParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// CancelAssignmentParams defines parameters for CancelAssignment.
+type CancelAssignmentParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
@@ -1422,6 +1859,12 @@ type CreateApiKeyJSONRequestBody CreateApiKeyJSONBody
 // AnswerApprovalJSONRequestBody defines body for AnswerApproval for application/json ContentType.
 type AnswerApprovalJSONRequestBody AnswerApprovalJSONBody
 
+// CreateAssignmentJSONRequestBody defines body for CreateAssignment for application/json ContentType.
+type CreateAssignmentJSONRequestBody = CreateAssignmentRequest
+
+// CancelAssignmentJSONRequestBody defines body for CancelAssignment for application/json ContentType.
+type CancelAssignmentJSONRequestBody = CancelAssignmentRequest
+
 // ChooseAccountJSONRequestBody defines body for ChooseAccount for application/json ContentType.
 type ChooseAccountJSONRequestBody ChooseAccountJSONBody
 
@@ -1872,6 +2315,82 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/approvals/{approvalId}/answer (the `AnswerApproval` operationId).
 	AnswerApproval(ctx context.Context, approvalId string, params *AnswerApprovalParams, body AnswerApprovalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListAssignments List assignments
+	//
+	// Returns the tenant-scoped A2A assignment list and delegation board grouped
+	// by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+	// `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+	// in domain `acct:<account_id>`.
+	//
+	// Corresponds with GET /api/v1/assignments (the `ListAssignments` operationId).
+	ListAssignments(ctx context.Context, params *ListAssignmentsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateAssignmentWithBody Create assignment
+	//
+	// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+	// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+	// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+	// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+	// or shared-channel membership (403 with audit row on refusal), emits
+	// `assignment.created`, and routes a delivery command to the assignee bot's
+	// active lease holder device.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+	CreateAssignmentWithBody(ctx context.Context, params *CreateAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateAssignment Create assignment
+	//
+	// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+	// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+	// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+	// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+	// or shared-channel membership (403 with audit row on refusal), emits
+	// `assignment.created`, and routes a delivery command to the assignee bot's
+	// active lease holder device.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+	CreateAssignment(ctx context.Context, params *CreateAssignmentParams, body CreateAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetAssignment Get assignment
+	//
+	// Returns a single A2A assignment with its structured `payload`,
+	// `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+	// (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+	// return `404 not_found` with zero existence leakage.
+	//
+	// Corresponds with GET /api/v1/assignments/{id} (the `GetAssignment` operationId).
+	GetAssignment(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelAssignmentWithBody Cancel assignment
+	//
+	// Cancels an active A2A assignment (cascading to active descendants in the
+	// delegation tree), emits `assignment.updated`, and routes a cancellation
+	// command to the assignee bot's active lease holder device. Enforced by
+	// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+	// IDs return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+	CancelAssignmentWithBody(ctx context.Context, id string, params *CancelAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelAssignment Cancel assignment
+	//
+	// Cancels an active A2A assignment (cascading to active descendants in the
+	// delegation tree), emits `assignment.updated`, and routes a cancellation
+	// command to the assignee bot's active lease holder device. Enforced by
+	// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+	// IDs return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+	CancelAssignment(ctx context.Context, id string, params *CancelAssignmentParams, body CancelAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAuditEvents List audit events
 	//
@@ -3717,6 +4236,142 @@ func (c *Client) AnswerApprovalWithBody(ctx context.Context, approvalId string, 
 // Corresponds with POST /api/v1/approvals/{approvalId}/answer (the `AnswerApproval` operationId).
 func (c *Client) AnswerApproval(ctx context.Context, approvalId string, params *AnswerApprovalParams, body AnswerApprovalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAnswerApprovalRequest(c.Server, approvalId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListAssignments List assignments
+//
+// Returns the tenant-scoped A2A assignment list and delegation board grouped
+// by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+// `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+// in domain `acct:<account_id>`.
+//
+// Corresponds with GET /api/v1/assignments (the `ListAssignments` operationId).
+func (c *Client) ListAssignments(ctx context.Context, params *ListAssignmentsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAssignmentsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateAssignmentWithBody Create assignment
+//
+// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+// or shared-channel membership (403 with audit row on refusal), emits
+// `assignment.created`, and routes a delivery command to the assignee bot's
+// active lease holder device.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+func (c *Client) CreateAssignmentWithBody(ctx context.Context, params *CreateAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateAssignmentRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateAssignment Create assignment
+//
+// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+// or shared-channel membership (403 with audit row on refusal), emits
+// `assignment.created`, and routes a delivery command to the assignee bot's
+// active lease holder device.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+func (c *Client) CreateAssignment(ctx context.Context, params *CreateAssignmentParams, body CreateAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateAssignmentRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetAssignment Get assignment
+//
+// Returns a single A2A assignment with its structured `payload`,
+// `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+// (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+// return `404 not_found` with zero existence leakage.
+//
+// Corresponds with GET /api/v1/assignments/{id} (the `GetAssignment` operationId).
+func (c *Client) GetAssignment(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetAssignmentRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelAssignmentWithBody Cancel assignment
+//
+// Cancels an active A2A assignment (cascading to active descendants in the
+// delegation tree), emits `assignment.updated`, and routes a cancellation
+// command to the assignee bot's active lease holder device. Enforced by
+// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+// IDs return `404 not_found`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+func (c *Client) CancelAssignmentWithBody(ctx context.Context, id string, params *CancelAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelAssignmentRequestWithBody(c.Server, id, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CancelAssignment Cancel assignment
+//
+// Cancels an active A2A assignment (cascading to active descendants in the
+// delegation tree), emits `assignment.updated`, and routes a cancellation
+// command to the assignee bot's active lease holder device. Enforced by
+// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+// IDs return `404 not_found`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+func (c *Client) CancelAssignment(ctx context.Context, id string, params *CancelAssignmentParams, body CancelAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelAssignmentRequest(c.Server, id, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -8338,6 +8993,307 @@ func NewAnswerApprovalRequestWithBody(server string, approvalId string, params *
 	}
 
 	operationPath := "/api/v1/approvals/" + pathParam0 + "/answer"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListAssignmentsRequest constructs an http.Request for the ListAssignments method
+func NewListAssignmentsRequest(server string, params *ListAssignmentsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/assignments"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RootId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "root_id", *params.RootId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.AssigneeBotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "assignee_bot_id", *params.AssigneeBotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RequesterBotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "requester_bot_id", *params.RequesterBotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Origin != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "origin", *params.Origin, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Mode != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "mode", *params.Mode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.IncludeClosed != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_closed", *params.IncludeClosed, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateAssignmentRequest calls the generic CreateAssignment builder with application/json body
+func NewCreateAssignmentRequest(server string, params *CreateAssignmentParams, body CreateAssignmentJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateAssignmentRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateAssignmentRequestWithBody constructs an http.Request for the CreateAssignment method, with any body, and a specified content type
+func NewCreateAssignmentRequestWithBody(server string, params *CreateAssignmentParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/assignments"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetAssignmentRequest constructs an http.Request for the GetAssignment method
+func NewGetAssignmentRequest(server string, id string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/assignments/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCancelAssignmentRequest calls the generic CancelAssignment builder with application/json body
+func NewCancelAssignmentRequest(server string, id string, params *CancelAssignmentParams, body CancelAssignmentJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCancelAssignmentRequestWithBody(server, id, params, "application/json", bodyReader)
+}
+
+// NewCancelAssignmentRequestWithBody constructs an http.Request for the CancelAssignment method, with any body, and a specified content type
+func NewCancelAssignmentRequestWithBody(server string, id string, params *CancelAssignmentParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/assignments/" + pathParam0 + "/cancel"
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -16588,6 +17544,86 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/approvals/{approvalId}/answer (the `AnswerApproval` operationId).
 	AnswerApprovalWithResponse(ctx context.Context, approvalId string, params *AnswerApprovalParams, body AnswerApprovalJSONRequestBody, reqEditors ...RequestEditorFn) (*AnswerApprovalResponse, error)
 
+	// ListAssignmentsWithResponse List assignments
+	//
+	// Returns the tenant-scoped A2A assignment list and delegation board grouped
+	// by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+	// `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+	// in domain `acct:<account_id>`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/assignments (the `ListAssignments` operationId).
+	ListAssignmentsWithResponse(ctx context.Context, params *ListAssignmentsParams, reqEditors ...RequestEditorFn) (*ListAssignmentsResponse, error)
+
+	// CreateAssignmentWithBodyWithResponse Create assignment
+	//
+	// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+	// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+	// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+	// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+	// or shared-channel membership (403 with audit row on refusal), emits
+	// `assignment.created`, and routes a delivery command to the assignee bot's
+	// active lease holder device.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+	CreateAssignmentWithBodyWithResponse(ctx context.Context, params *CreateAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateAssignmentResponse, error)
+
+	// CreateAssignmentWithResponse Create assignment
+	//
+	// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+	// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+	// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+	// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+	// or shared-channel membership (403 with audit row on refusal), emits
+	// `assignment.created`, and routes a delivery command to the assignee bot's
+	// active lease holder device.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+	CreateAssignmentWithResponse(ctx context.Context, params *CreateAssignmentParams, body CreateAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateAssignmentResponse, error)
+
+	// GetAssignmentWithResponse Get assignment
+	//
+	// Returns a single A2A assignment with its structured `payload`,
+	// `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+	// (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+	// return `404 not_found` with zero existence leakage.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/assignments/{id} (the `GetAssignment` operationId).
+	GetAssignmentWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetAssignmentResponse, error)
+
+	// CancelAssignmentWithBodyWithResponse Cancel assignment
+	//
+	// Cancels an active A2A assignment (cascading to active descendants in the
+	// delegation tree), emits `assignment.updated`, and routes a cancellation
+	// command to the assignee bot's active lease holder device. Enforced by
+	// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+	// IDs return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+	CancelAssignmentWithBodyWithResponse(ctx context.Context, id string, params *CancelAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CancelAssignmentResponse, error)
+
+	// CancelAssignmentWithResponse Cancel assignment
+	//
+	// Cancels an active A2A assignment (cascading to active descendants in the
+	// delegation tree), emits `assignment.updated`, and routes a cancellation
+	// command to the assignee bot's active lease holder device. Enforced by
+	// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+	// IDs return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+	CancelAssignmentWithResponse(ctx context.Context, id string, params *CancelAssignmentParams, body CancelAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*CancelAssignmentResponse, error)
+
 	// ListAuditEventsWithResponse List audit events
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -19989,6 +21025,454 @@ func (r AnswerApprovalResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AnswerApprovalResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListAssignmentsResponse200Headers the declared response headers of an HTTP 200 response for ListAssignments
+type ListAssignmentsResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListAssignmentsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AssignmentListResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListAssignmentsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListAssignmentsResponse) GetJSON200() *AssignmentListResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListAssignmentsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListAssignmentsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListAssignmentsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListAssignmentsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListAssignmentsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateAssignmentResponse201Headers the declared response headers of an HTTP 201 response for CreateAssignment
+type CreateAssignmentResponse201Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateAssignmentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *Assignment
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *CreateAssignmentResponse201Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateAssignmentResponse) GetJSON201() *Assignment {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateAssignmentResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateAssignmentResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateAssignmentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateAssignmentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateAssignmentResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetAssignmentResponse200Headers the declared response headers of an HTTP 200 response for GetAssignment
+type GetAssignmentResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetAssignmentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Assignment
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetAssignmentResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetAssignmentResponse) GetJSON200() *Assignment {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetAssignmentResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetAssignmentResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetAssignmentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetAssignmentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetAssignmentResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CancelAssignmentResponse200Headers the declared response headers of an HTTP 200 response for CancelAssignment
+type CancelAssignmentResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelAssignmentResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Assignment
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *CancelAssignmentResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CancelAssignmentResponse) GetJSON200() *Assignment {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CancelAssignmentResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CancelAssignmentResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelAssignmentResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelAssignmentResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelAssignmentResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -36760,6 +38244,122 @@ func (c *ClientWithResponses) AnswerApprovalWithResponse(ctx context.Context, ap
 	return ParseAnswerApprovalResponse(rsp)
 }
 
+// ListAssignmentsWithResponse List assignments
+//
+// Returns the tenant-scoped A2A assignment list and delegation board grouped
+// by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+// `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+// in domain `acct:<account_id>`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/assignments (the `ListAssignments` operationId).
+func (c *ClientWithResponses) ListAssignmentsWithResponse(ctx context.Context, params *ListAssignmentsParams, reqEditors ...RequestEditorFn) (*ListAssignmentsResponse, error) {
+	rsp, err := c.ListAssignments(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListAssignmentsResponse(rsp)
+}
+
+// CreateAssignmentWithBodyWithResponse Create assignment
+//
+// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+// or shared-channel membership (403 with audit row on refusal), emits
+// `assignment.created`, and routes a delivery command to the assignee bot's
+// active lease holder device.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+func (c *ClientWithResponses) CreateAssignmentWithBodyWithResponse(ctx context.Context, params *CreateAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateAssignmentResponse, error) {
+	rsp, err := c.CreateAssignmentWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateAssignmentResponse(rsp)
+}
+
+// CreateAssignmentWithResponse Create assignment
+//
+// Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+// structured JSON `payload` and content-addressed `artifact_refs`, enforces
+// Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+// isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+// or shared-channel membership (403 with audit row on refusal), emits
+// `assignment.created`, and routes a delivery command to the assignee bot's
+// active lease holder device.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/assignments (the `CreateAssignment` operationId).
+func (c *ClientWithResponses) CreateAssignmentWithResponse(ctx context.Context, params *CreateAssignmentParams, body CreateAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateAssignmentResponse, error) {
+	rsp, err := c.CreateAssignment(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateAssignmentResponse(rsp)
+}
+
+// GetAssignmentWithResponse Get assignment
+//
+// Returns a single A2A assignment with its structured `payload`,
+// `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+// (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+// return `404 not_found` with zero existence leakage.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/assignments/{id} (the `GetAssignment` operationId).
+func (c *ClientWithResponses) GetAssignmentWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*GetAssignmentResponse, error) {
+	rsp, err := c.GetAssignment(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetAssignmentResponse(rsp)
+}
+
+// CancelAssignmentWithBodyWithResponse Cancel assignment
+//
+// Cancels an active A2A assignment (cascading to active descendants in the
+// delegation tree), emits `assignment.updated`, and routes a cancellation
+// command to the assignee bot's active lease holder device. Enforced by
+// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+// IDs return `404 not_found`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+func (c *ClientWithResponses) CancelAssignmentWithBodyWithResponse(ctx context.Context, id string, params *CancelAssignmentParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CancelAssignmentResponse, error) {
+	rsp, err := c.CancelAssignmentWithBody(ctx, id, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelAssignmentResponse(rsp)
+}
+
+// CancelAssignmentWithResponse Cancel assignment
+//
+// Cancels an active A2A assignment (cascading to active descendants in the
+// delegation tree), emits `assignment.updated`, and routes a cancellation
+// command to the assignee bot's active lease holder device. Enforced by
+// Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+// IDs return `404 not_found`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/assignments/{id}/cancel (the `CancelAssignment` operationId).
+func (c *ClientWithResponses) CancelAssignmentWithResponse(ctx context.Context, id string, params *CancelAssignmentParams, body CancelAssignmentJSONRequestBody, reqEditors ...RequestEditorFn) (*CancelAssignmentResponse, error) {
+	rsp, err := c.CancelAssignment(ctx, id, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelAssignmentResponse(rsp)
+}
+
 // ListAuditEventsWithResponse List audit events
 //
 // Returns a wrapper object for the known response body format(s).
@@ -41424,6 +43024,442 @@ func ParseAnswerApprovalResponse(rsp *http.Response) (*AnswerApprovalResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers AnswerApprovalResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListAssignmentsResponse parses an HTTP response from a ListAssignmentsWithResponse call
+func ParseListAssignmentsResponse(rsp *http.Response) (*ListAssignmentsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListAssignmentsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AssignmentListResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListAssignmentsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateAssignmentResponse parses an HTTP response from a CreateAssignmentWithResponse call
+func ParseCreateAssignmentResponse(rsp *http.Response) (*CreateAssignmentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateAssignmentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest Assignment
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers CreateAssignmentResponse201Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers201 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetAssignmentResponse parses an HTTP response from a GetAssignmentWithResponse call
+func ParseGetAssignmentResponse(rsp *http.Response) (*GetAssignmentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetAssignmentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Assignment
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetAssignmentResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCancelAssignmentResponse parses an HTTP response from a CancelAssignmentWithResponse call
+func ParseCancelAssignmentResponse(rsp *http.Response) (*CancelAssignmentResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelAssignmentResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Assignment
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers CancelAssignmentResponse200Headers
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -57402,6 +59438,18 @@ type ServerInterface interface {
 	// AnswerApproval Answer approval
 	// (POST /api/v1/approvals/{approvalId}/answer)
 	AnswerApproval(w http.ResponseWriter, r *http.Request, approvalId string, params AnswerApprovalParams)
+	// ListAssignments List assignments
+	// (GET /api/v1/assignments)
+	ListAssignments(w http.ResponseWriter, r *http.Request, params ListAssignmentsParams)
+	// CreateAssignment Create assignment
+	// (POST /api/v1/assignments)
+	CreateAssignment(w http.ResponseWriter, r *http.Request, params CreateAssignmentParams)
+	// GetAssignment Get assignment
+	// (GET /api/v1/assignments/{id})
+	GetAssignment(w http.ResponseWriter, r *http.Request, id string)
+	// CancelAssignment Cancel assignment
+	// (POST /api/v1/assignments/{id}/cancel)
+	CancelAssignment(w http.ResponseWriter, r *http.Request, id string, params CancelAssignmentParams)
 	// ListAuditEvents List audit events
 	// (GET /api/v1/audit/events)
 	ListAuditEvents(w http.ResponseWriter, r *http.Request, params ListAuditEventsParams)
@@ -57944,6 +59992,30 @@ func (_ Unimplemented) GetApproval(w http.ResponseWriter, r *http.Request, appro
 // AnswerApproval Answer approval
 // (POST /api/v1/approvals/{approvalId}/answer)
 func (_ Unimplemented) AnswerApproval(w http.ResponseWriter, r *http.Request, approvalId string, params AnswerApprovalParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListAssignments List assignments
+// (GET /api/v1/assignments)
+func (_ Unimplemented) ListAssignments(w http.ResponseWriter, r *http.Request, params ListAssignmentsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateAssignment Create assignment
+// (POST /api/v1/assignments)
+func (_ Unimplemented) CreateAssignment(w http.ResponseWriter, r *http.Request, params CreateAssignmentParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAssignment Get assignment
+// (GET /api/v1/assignments/{id})
+func (_ Unimplemented) GetAssignment(w http.ResponseWriter, r *http.Request, id string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CancelAssignment Cancel assignment
+// (POST /api/v1/assignments/{id}/cancel)
+func (_ Unimplemented) CancelAssignment(w http.ResponseWriter, r *http.Request, id string, params CancelAssignmentParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -59553,6 +61625,260 @@ func (siw *ServerInterfaceWrapper) AnswerApproval(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AnswerApproval(w, r, approvalId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAssignments operation middleware
+func (siw *ServerInterfaceWrapper) ListAssignments(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAssignmentsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "root_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "root_id", r.URL.Query(), &params.RootId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "root_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "root_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "assignee_bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "assignee_bot_id", r.URL.Query(), &params.AssigneeBotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "assignee_bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "assignee_bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "requester_bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "requester_bot_id", r.URL.Query(), &params.RequesterBotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "requester_bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "requester_bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "origin" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "origin", r.URL.Query(), &params.Origin, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "origin"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "origin", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "mode" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mode", r.URL.Query(), &params.Mode, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mode"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mode", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "include_closed" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_closed", r.URL.Query(), &params.IncludeClosed, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_closed"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_closed", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAssignments(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateAssignment operation middleware
+func (siw *ServerInterfaceWrapper) CreateAssignment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateAssignmentParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateAssignment(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAssignment operation middleware
+func (siw *ServerInterfaceWrapper) GetAssignment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAssignment(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelAssignment operation middleware
+func (siw *ServerInterfaceWrapper) CancelAssignment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelAssignmentParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelAssignment(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -66001,6 +68327,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/api/v1/channels/{channelId}/messages", wrapper.SendChannelMessage)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/assignments", wrapper.ListAssignments)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/assignments", wrapper.CreateAssignment)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/assignments/{id}", wrapper.GetAssignment)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/assignments/{id}/cancel", wrapper.CancelAssignment)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/bots/{botId}/routines", wrapper.ListRoutines)
 	})
 	r.Group(func(r chi.Router) {
@@ -69372,6 +71710,777 @@ type AnswerApproval503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response AnswerApproval503ApplicationProblemPlusJSONResponse) VisitAnswerApprovalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignmentsRequestObject struct {
+	Params ListAssignmentsParams
+}
+
+type ListAssignmentsResponseObject interface {
+	VisitListAssignmentsResponse(w http.ResponseWriter) error
+}
+
+type ListAssignments200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListAssignments200JSONResponse struct {
+	Body    AssignmentListResponse
+	Headers ListAssignments200ResponseHeaders
+}
+
+func (response ListAssignments200JSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments400ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments401ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments403ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments404ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments409ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments422ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments429ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments500ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAssignments503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListAssignments503ApplicationProblemPlusJSONResponse) VisitListAssignmentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignmentRequestObject struct {
+	Params CreateAssignmentParams
+	Body   *CreateAssignmentJSONRequestBody
+}
+
+type CreateAssignmentResponseObject interface {
+	VisitCreateAssignmentResponse(w http.ResponseWriter) error
+}
+
+type CreateAssignment201ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateAssignment201JSONResponse struct {
+	Body    Assignment
+	Headers CreateAssignment201ResponseHeaders
+}
+
+func (response CreateAssignment201JSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment400ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment401ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment403ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment404ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment409ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment422ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment429ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment500ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateAssignment503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAssignment503ApplicationProblemPlusJSONResponse) VisitCreateAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignmentRequestObject struct {
+	Id string `json:"id"`
+}
+
+type GetAssignmentResponseObject interface {
+	VisitGetAssignmentResponse(w http.ResponseWriter) error
+}
+
+type GetAssignment200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetAssignment200JSONResponse struct {
+	Body    Assignment
+	Headers GetAssignment200ResponseHeaders
+}
+
+func (response GetAssignment200JSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment400ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment401ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment403ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment404ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment409ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment422ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment429ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment500ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetAssignment503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetAssignment503ApplicationProblemPlusJSONResponse) VisitGetAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignmentRequestObject struct {
+	Id     string `json:"id"`
+	Params CancelAssignmentParams
+	Body   *CancelAssignmentJSONRequestBody
+}
+
+type CancelAssignmentResponseObject interface {
+	VisitCancelAssignmentResponse(w http.ResponseWriter) error
+}
+
+type CancelAssignment200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelAssignment200JSONResponse struct {
+	Body    Assignment
+	Headers CancelAssignment200ResponseHeaders
+}
+
+func (response CancelAssignment200JSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment400ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment401ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment403ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment404ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment409ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment422ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment429ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment500ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelAssignment503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CancelAssignment503ApplicationProblemPlusJSONResponse) VisitCancelAssignmentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -97581,6 +100690,18 @@ type StrictServerInterface interface {
 	// AnswerApproval Answer approval
 	// (POST /api/v1/approvals/{approvalId}/answer)
 	AnswerApproval(ctx context.Context, request AnswerApprovalRequestObject) (AnswerApprovalResponseObject, error)
+	// ListAssignments List assignments
+	// (GET /api/v1/assignments)
+	ListAssignments(ctx context.Context, request ListAssignmentsRequestObject) (ListAssignmentsResponseObject, error)
+	// CreateAssignment Create assignment
+	// (POST /api/v1/assignments)
+	CreateAssignment(ctx context.Context, request CreateAssignmentRequestObject) (CreateAssignmentResponseObject, error)
+	// GetAssignment Get assignment
+	// (GET /api/v1/assignments/{id})
+	GetAssignment(ctx context.Context, request GetAssignmentRequestObject) (GetAssignmentResponseObject, error)
+	// CancelAssignment Cancel assignment
+	// (POST /api/v1/assignments/{id}/cancel)
+	CancelAssignment(ctx context.Context, request CancelAssignmentRequestObject) (CancelAssignmentResponseObject, error)
 	// ListAuditEvents List audit events
 	// (GET /api/v1/audit/events)
 	ListAuditEvents(ctx context.Context, request ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error)
@@ -98536,6 +101657,128 @@ func (sh *strictHandler) AnswerApproval(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(AnswerApprovalResponseObject); ok {
 		if err := validResponse.VisitAnswerApprovalResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAssignments operation middleware
+func (sh *strictHandler) ListAssignments(w http.ResponseWriter, r *http.Request, params ListAssignmentsParams) {
+	var request ListAssignmentsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListAssignments(ctx, request.(ListAssignmentsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAssignments")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAssignmentsResponseObject); ok {
+		if err := validResponse.VisitListAssignmentsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateAssignment operation middleware
+func (sh *strictHandler) CreateAssignment(w http.ResponseWriter, r *http.Request, params CreateAssignmentParams) {
+	var request CreateAssignmentRequestObject
+
+	request.Params = params
+
+	var body CreateAssignmentJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateAssignment(ctx, request.(CreateAssignmentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateAssignment")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateAssignmentResponseObject); ok {
+		if err := validResponse.VisitCreateAssignmentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetAssignment operation middleware
+func (sh *strictHandler) GetAssignment(w http.ResponseWriter, r *http.Request, id string) {
+	var request GetAssignmentRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetAssignment(ctx, request.(GetAssignmentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetAssignment")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetAssignmentResponseObject); ok {
+		if err := validResponse.VisitGetAssignmentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelAssignment operation middleware
+func (sh *strictHandler) CancelAssignment(w http.ResponseWriter, r *http.Request, id string, params CancelAssignmentParams) {
+	var request CancelAssignmentRequestObject
+
+	request.Id = id
+	request.Params = params
+
+	var body CancelAssignmentJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CancelAssignment(ctx, request.(CancelAssignmentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelAssignment")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelAssignmentResponseObject); ok {
+		if err := validResponse.VisitCancelAssignmentResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -102984,220 +106227,257 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

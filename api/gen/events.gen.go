@@ -25,6 +25,9 @@ type EventType string
 const (
 	EventTypeApprovalAnswered         EventType = "approval.answered"
 	EventTypeApprovalRequested        EventType = "approval.requested"
+	EventTypeAssignmentCompleted      EventType = "assignment.completed"
+	EventTypeAssignmentCreated        EventType = "assignment.created"
+	EventTypeAssignmentUpdated        EventType = "assignment.updated"
 	EventTypeAuditAppended            EventType = "audit.appended"
 	EventTypeBotActivate              EventType = "bot.activate"
 	EventTypeBotPresence              EventType = "bot.presence"
@@ -130,6 +133,61 @@ type ApprovalRequestedEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for ApprovalRequestedEvent.
 func (ApprovalRequestedEvent) Type() string { return "approval.requested" }
+
+// AssignmentCompletedEvent represents the "assignment.completed" event. Emitted by bot or cloud when an A2A assignment completes.
+type AssignmentCompletedEvent struct {
+	AssignmentID        string  `json:"assignment_id"`
+	RootID              string  `json:"root_id"`
+	Depth               int32   `json:"depth"`
+	RequesterBotID      string  `json:"requester_bot_id"`
+	AssigneeBotID       string  `json:"assignee_bot_id"`
+	Mode                string  `json:"mode"`
+	Status              string  `json:"status"`
+	ArtifactCount       int32   `json:"artifact_count"`
+	EndedAt             *string `json:"ended_at,omitempty"`
+	ParentID            *string `json:"parent_id,omitempty"`
+	ResultArtifactCount *int32  `json:"result_artifact_count,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentCompletedEvent.
+func (AssignmentCompletedEvent) Type() string { return "assignment.completed" }
+
+// AssignmentCreatedEvent represents the "assignment.created" event. Emitted by bot or cloud when an A2A assignment is created.
+type AssignmentCreatedEvent struct {
+	AssignmentID   string  `json:"assignment_id"`
+	RootID         string  `json:"root_id"`
+	Depth          int32   `json:"depth"`
+	RequesterBotID string  `json:"requester_bot_id"`
+	AssigneeBotID  string  `json:"assignee_bot_id"`
+	Mode           string  `json:"mode"`
+	Status         string  `json:"status"`
+	ArtifactCount  int32   `json:"artifact_count"`
+	Origin         string  `json:"origin,omitempty"`
+	ParentID       *string `json:"parent_id,omitempty"`
+	RoutedDeviceID *string `json:"routed_device_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentCreatedEvent.
+func (AssignmentCreatedEvent) Type() string { return "assignment.created" }
+
+// AssignmentUpdatedEvent represents the "assignment.updated" event. Emitted by bot or cloud when an A2A assignment changes state or is cancelled.
+type AssignmentUpdatedEvent struct {
+	AssignmentID   string  `json:"assignment_id"`
+	RootID         string  `json:"root_id"`
+	Depth          int32   `json:"depth"`
+	RequesterBotID string  `json:"requester_bot_id"`
+	AssigneeBotID  string  `json:"assignee_bot_id"`
+	Mode           string  `json:"mode"`
+	Status         string  `json:"status"`
+	ArtifactCount  int32   `json:"artifact_count"`
+	ParentID       *string `json:"parent_id,omitempty"`
+	PreviousStatus string  `json:"previous_status,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	RoutedDeviceID *string `json:"routed_device_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for AssignmentUpdatedEvent.
+func (AssignmentUpdatedEvent) Type() string { return "assignment.updated" }
 
 // AuditAppendedEvent represents the "audit.appended" event. Emitted by bot or cloud when an audit row is written.
 type AuditAppendedEvent struct {
@@ -600,6 +658,9 @@ func (UsageRecordedEvent) Type() string { return "usage.recorded" }
 var eventTypeOrder = []string{
 	"approval.answered",
 	"approval.requested",
+	"assignment.completed",
+	"assignment.created",
+	"assignment.updated",
 	"audit.appended",
 	"bot.activate",
 	"bot.presence",
@@ -643,6 +704,9 @@ var eventTypeOrder = []string{
 var eventRegistry = map[string]func() HugoEvent{
 	"approval.answered":          func() HugoEvent { return &ApprovalAnsweredEvent{} },
 	"approval.requested":         func() HugoEvent { return &ApprovalRequestedEvent{} },
+	"assignment.completed":       func() HugoEvent { return &AssignmentCompletedEvent{} },
+	"assignment.created":         func() HugoEvent { return &AssignmentCreatedEvent{} },
+	"assignment.updated":         func() HugoEvent { return &AssignmentUpdatedEvent{} },
 	"audit.appended":             func() HugoEvent { return &AuditAppendedEvent{} },
 	"bot.activate":               func() HugoEvent { return &BotActivateEvent{} },
 	"bot.presence":               func() HugoEvent { return &BotPresenceEvent{} },

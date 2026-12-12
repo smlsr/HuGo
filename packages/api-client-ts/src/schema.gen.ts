@@ -769,6 +769,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List assignments
+         * @description Returns the tenant-scoped A2A assignment list and delegation board grouped
+         *     by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+         *     `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+         *     in domain `acct:<account_id>`.
+         */
+        get: operations["listAssignments"];
+        put?: never;
+        /**
+         * Create assignment
+         * @description Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+         *     structured JSON `payload` and content-addressed `artifact_refs`, enforces
+         *     Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+         *     isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+         *     or shared-channel membership (403 with audit row on refusal), emits
+         *     `assignment.created`, and routes a delivery command to the assignee bot's
+         *     active lease holder device.
+         */
+        post: operations["createAssignment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assignments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get assignment
+         * @description Returns a single A2A assignment with its structured `payload`,
+         *     `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+         *     (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+         *     return `404 not_found` with zero existence leakage.
+         */
+        get: operations["getAssignment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assignments/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel assignment
+         * @description Cancels an active A2A assignment (cascading to active descendants in the
+         *     delegation tree), emits `assignment.updated`, and routes a cancellation
+         *     command to the assignee bot's active lease holder device. Enforced by
+         *     Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+         *     IDs return `404 not_found`.
+         */
+        post: operations["cancelAssignment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bots/{botId}/routines": {
         parameters: {
             query?: never;
@@ -2711,6 +2791,105 @@ export interface components {
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
             [key: string]: unknown;
+        };
+        /** @description Content-addressed blob reference attached to an A2A assignment handoff or result. */
+        ArtifactRef: {
+            blob_id: string;
+            /** @description 64-character lowercase hexadecimal SHA-256 digest. */
+            sha256: string;
+            mime_type?: string;
+            filename?: string;
+            /** Format: int64 */
+            size_bytes?: number;
+        };
+        /** @description Requester or assignee participant on an A2A assignment. */
+        AssignmentParty: {
+            /** @enum {string} */
+            kind: "bot" | "person" | "routine";
+            id: string;
+            bot_id?: string;
+            conversation_id?: string;
+            run_id?: string;
+            wait_id?: string;
+            delegated_by_user?: string;
+            /** @enum {string} */
+            approval_mode?: "ask" | "auto" | "full";
+        };
+        /** @description Projection of table `assignments` enriched with structured payload and artifact handoff metadata (CR-003, D-042). */
+        Assignment: {
+            id: string;
+            root_id: string;
+            parent_id?: string;
+            root_run_id?: string;
+            depth: number;
+            /** @enum {string} */
+            origin: "person" | "routine" | "outside";
+            /** @enum {string} */
+            policy_mode?: "ask" | "auto" | "full";
+            tainted?: boolean;
+            requester: components["schemas"]["AssignmentParty"];
+            assignee: components["schemas"]["AssignmentParty"];
+            brief: string;
+            /** @enum {string} */
+            mode: "work" | "consult" | "notify";
+            /** @enum {string} */
+            status: "open" | "working" | "waiting" | "done" | "failed" | "cancelled";
+            payload?: {
+                [key: string]: unknown;
+            };
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            result?: string;
+            result_data?: {
+                [key: string]: unknown;
+            };
+            result_artifacts?: components["schemas"]["ArtifactRef"][];
+            delegated_by_user_id?: string;
+            routed_device_id?: string;
+            routed_command_id?: string;
+            /** Format: date-time */
+            deadline?: string;
+        };
+        /** @description Delegation board assignments grouped by lifecycle status. */
+        AssignmentBoardColumns: {
+            open: components["schemas"]["Assignment"][];
+            working: components["schemas"]["Assignment"][];
+            waiting: components["schemas"]["Assignment"][];
+            done: components["schemas"]["Assignment"][];
+            failed: components["schemas"]["Assignment"][];
+            cancelled: components["schemas"]["Assignment"][];
+        };
+        /** @description Paginated list and delegation board response for GET /api/v1/assignments. */
+        AssignmentListResponse: {
+            items: components["schemas"]["Assignment"][];
+            columns: components["schemas"]["AssignmentBoardColumns"];
+            next_cursor?: string;
+        };
+        /** @description Request payload for creating a tenant-scoped A2A assignment. */
+        CreateAssignmentRequest: {
+            requester_bot_id: string;
+            assignee_bot_id: string;
+            brief: string;
+            /** @enum {string} */
+            mode: "work" | "consult" | "notify";
+            /** @enum {string} */
+            origin?: "person" | "routine" | "outside";
+            parent_assignment_id?: string;
+            root_id?: string;
+            root_run_id?: string;
+            conversation_id?: string;
+            requester_run_id?: string;
+            /** @enum {string} */
+            starting_approval_mode?: "ask" | "auto" | "full";
+            payload?: {
+                [key: string]: unknown;
+            };
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            /** Format: date-time */
+            deadline?: string;
+        };
+        /** @description Optional cancellation reason for POST /api/v1/assignments/{id}/cancel. */
+        CancelAssignmentRequest: {
+            reason?: string;
         };
     };
     responses: {
@@ -5078,6 +5257,324 @@ export interface operations {
                 content: {
                     /** @example {} */
                     "application/json": components["schemas"]["Channel"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAssignments: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional lifecycle status filter. */
+                status?: "open" | "working" | "waiting" | "done" | "failed" | "cancelled";
+                /** @description Filter assignments belonging to a delegation tree root ID. */
+                root_id?: string;
+                /** @description Filter assignments routed to a specific assignee bot ULID. */
+                assignee_bot_id?: string;
+                /** @description Filter assignments created by a specific requester bot ULID. */
+                requester_bot_id?: string;
+                /** @description Optional trust origin filter. */
+                origin?: "person" | "routine" | "outside";
+                /** @description Optional assignment mode filter. */
+                mode?: "work" | "consult" | "notify";
+                /** @description Include terminal assignments (`done`, `failed`, `cancelled`). Defaults to true. */
+                include_closed?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000A01",
+                     *           "root_id": "01J00000000000000000000R01",
+                     *           "depth": 1,
+                     *           "origin": "person",
+                     *           "policy_mode": "auto",
+                     *           "tainted": true,
+                     *           "requester": {
+                     *             "kind": "bot",
+                     *             "id": "01J00000000000000000000B01",
+                     *             "bot_id": "01J00000000000000000000B01"
+                     *           },
+                     *           "assignee": {
+                     *             "kind": "bot",
+                     *             "id": "01J00000000000000000000B02",
+                     *             "bot_id": "01J00000000000000000000B02"
+                     *           },
+                     *           "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *           "mode": "work",
+                     *           "status": "open",
+                     *           "payload": {
+                     *             "quarter": "Q4",
+                     *             "include_churn": true
+                     *           },
+                     *           "artifact_refs": [
+                     *             {
+                     *               "blob_id": "blob-q4-renewals",
+                     *               "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *               "mime_type": "text/csv",
+                     *               "filename": "q4-renewals.csv",
+                     *               "size_bytes": 4096
+                     *             }
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "columns": {
+                     *         "open": [],
+                     *         "working": [],
+                     *         "waiting": [],
+                     *         "done": [],
+                     *         "failed": [],
+                     *         "cancelled": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AssignmentListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createAssignment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "requester_bot_id": "01J00000000000000000000B01",
+                 *       "assignee_bot_id": "01J00000000000000000000B02",
+                 *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                 *       "mode": "work",
+                 *       "origin": "person",
+                 *       "payload": {
+                 *         "quarter": "Q4",
+                 *         "include_churn": true
+                 *       },
+                 *       "artifact_refs": [
+                 *         {
+                 *           "blob_id": "blob-q4-renewals",
+                 *           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                 *           "mime_type": "text/csv",
+                 *           "filename": "q4-renewals.csv",
+                 *           "size_bytes": 4096
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateAssignmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "open",
+                     *       "payload": {
+                     *         "quarter": "Q4",
+                     *         "include_churn": true
+                     *       },
+                     *       "artifact_refs": [
+                     *         {
+                     *           "blob_id": "blob-q4-renewals",
+                     *           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *           "mime_type": "text/csv",
+                     *           "filename": "q4-renewals.csv",
+                     *           "size_bytes": 4096
+                     *         }
+                     *       ],
+                     *       "routed_device_id": "01J00000000000000000000D02",
+                     *       "routed_command_id": "01J00000000000000000000C01"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAssignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Assignment ULID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "open"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelAssignment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Assignment ULID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "Superseded by updated quarterly request"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CancelAssignmentRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "cancelled"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
                 };
             };
             400: components["responses"]["BadRequest"];

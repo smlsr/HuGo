@@ -78,6 +78,10 @@ Class | Method | HTTP request | Description
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**answerApproval**](doc/ApprovalsApi.md#answerapproval) | **POST** /api/v1/approvals/{approvalId}/answer | Answer approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**getApproval**](doc/ApprovalsApi.md#getapproval) | **GET** /api/v1/approvals/{approvalId} | Get approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**listApprovals**](doc/ApprovalsApi.md#listapprovals) | **GET** /api/v1/approvals | List approvals
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**cancelAssignment**](doc/AssignmentsApi.md#cancelassignment) | **POST** /api/v1/assignments/{id}/cancel | Cancel assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**createAssignment**](doc/AssignmentsApi.md#createassignment) | **POST** /api/v1/assignments | Create assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**getAssignment**](doc/AssignmentsApi.md#getassignment) | **GET** /api/v1/assignments/{id} | Get assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**listAssignments**](doc/AssignmentsApi.md#listassignments) | **GET** /api/v1/assignments | List assignments
 [*AuditApi*](doc/AuditApi.md) | [**exportAuditEvents**](doc/AuditApi.md#exportauditevents) | **GET** /api/v1/audit/export | Export audit events
 [*AuditApi*](doc/AuditApi.md) | [**listAuditEvents**](doc/AuditApi.md#listauditevents) | **GET** /api/v1/audit/events | List audit events
 [*AuthApi*](doc/AuthApi.md) | [**chooseAccount**](doc/AuthApi.md#chooseaccount) | **POST** /api/v1/auth/choose-account | Choose account
@@ -237,12 +241,19 @@ Class | Method | HTTP request | Description
  - [Account](doc/Account.md)
  - [ApiKey](doc/ApiKey.md)
  - [Approval](doc/Approval.md)
+ - [ArtifactRef](doc/ArtifactRef.md)
+ - [Assignment](doc/Assignment.md)
+ - [AssignmentBoardColumns](doc/AssignmentBoardColumns.md)
+ - [AssignmentListResponse](doc/AssignmentListResponse.md)
+ - [AssignmentParty](doc/AssignmentParty.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
  - [Device](doc/Device.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)

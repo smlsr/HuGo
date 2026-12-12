@@ -1,0 +1,402 @@
+/api/v1/assignments:
+  get:
+    operationId: listAssignments
+    tags:
+    - assignments
+    summary: List assignments
+    description: |
+      Returns the tenant-scoped A2A assignment list and delegation board grouped
+      by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+      `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+      in domain `acct:<account_id>`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-A2A-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: assignment
+      act: read
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: status
+      in: query
+      description: Optional lifecycle status filter.
+      schema:
+        type: string
+        enum:
+        - open
+        - working
+        - waiting
+        - done
+        - failed
+        - cancelled
+    - name: root_id
+      in: query
+      description: Filter assignments belonging to a delegation tree root ID.
+      schema:
+        type: string
+    - name: assignee_bot_id
+      in: query
+      description: Filter assignments routed to a specific assignee bot ULID.
+      schema:
+        type: string
+    - name: requester_bot_id
+      in: query
+      description: Filter assignments created by a specific requester bot ULID.
+      schema:
+        type: string
+    - name: origin
+      in: query
+      description: Optional trust origin filter.
+      schema:
+        type: string
+        enum:
+        - person
+        - routine
+        - outside
+    - name: mode
+      in: query
+      description: Optional assignment mode filter.
+      schema:
+        type: string
+        enum:
+        - work
+        - consult
+        - notify
+    - name: include_closed
+      in: query
+      description: Include terminal assignments (`done`, `failed`, `cancelled`). Defaults to true.
+      schema:
+        type: boolean
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/AssignmentListResponse'
+            example:
+              items:
+              - id: 01J00000000000000000000A01
+                root_id: 01J00000000000000000000R01
+                depth: 1
+                origin: person
+                policy_mode: auto
+                tainted: true
+                requester:
+                  kind: bot
+                  id: 01J00000000000000000000B01
+                  bot_id: 01J00000000000000000000B01
+                assignee:
+                  kind: bot
+                  id: 01J00000000000000000000B02
+                  bot_id: 01J00000000000000000000B02
+                brief: Summarize the Q4 customer renewals spreadsheet
+                mode: work
+                status: open
+                payload:
+                  quarter: Q4
+                  include_churn: true
+                artifact_refs:
+                - blob_id: blob-q4-renewals
+                  sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  mime_type: text/csv
+                  filename: q4-renewals.csv
+                  size_bytes: 4096
+              columns:
+                open: []
+                working: []
+                waiting: []
+                done: []
+                failed: []
+                cancelled: []
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: createAssignment
+    tags:
+    - assignments
+    summary: Create assignment
+    description: |
+      Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+      structured JSON `payload` and content-addressed `artifact_refs`, enforces
+      Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+      isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+      or shared-channel membership (403 with audit row on refusal), emits
+      `assignment.created`, and routes a delivery command to the assignee bot's
+      active lease holder device.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-A2A-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: assignment
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CreateAssignmentRequest'
+          example:
+            requester_bot_id: 01J00000000000000000000B01
+            assignee_bot_id: 01J00000000000000000000B02
+            brief: Summarize the Q4 customer renewals spreadsheet
+            mode: work
+            origin: person
+            payload:
+              quarter: Q4
+              include_churn: true
+            artifact_refs:
+            - blob_id: blob-q4-renewals
+              sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+              mime_type: text/csv
+              filename: q4-renewals.csv
+              size_bytes: 4096
+    responses:
+      '201':
+        description: Created
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Assignment'
+            example:
+              id: 01J00000000000000000000A01
+              root_id: 01J00000000000000000000R01
+              depth: 1
+              origin: person
+              policy_mode: auto
+              tainted: true
+              requester:
+                kind: bot
+                id: 01J00000000000000000000B01
+                bot_id: 01J00000000000000000000B01
+              assignee:
+                kind: bot
+                id: 01J00000000000000000000B02
+                bot_id: 01J00000000000000000000B02
+              brief: Summarize the Q4 customer renewals spreadsheet
+              mode: work
+              status: open
+              payload:
+                quarter: Q4
+                include_churn: true
+              artifact_refs:
+              - blob_id: blob-q4-renewals
+                sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                mime_type: text/csv
+                filename: q4-renewals.csv
+                size_bytes: 4096
+              routed_device_id: 01J00000000000000000000D02
+              routed_command_id: 01J00000000000000000000C01
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/assignments/{id}:
+  get:
+    operationId: getAssignment
+    tags:
+    - assignments
+    summary: Get assignment
+    description: |
+      Returns a single A2A assignment with its structured `payload`,
+      `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+      (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+      return `404 not_found` with zero existence leakage.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-A2A-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: assignment
+      act: read
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: Assignment ULID.
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Assignment'
+            example:
+              id: 01J00000000000000000000A01
+              root_id: 01J00000000000000000000R01
+              depth: 1
+              origin: person
+              policy_mode: auto
+              tainted: true
+              requester:
+                kind: bot
+                id: 01J00000000000000000000B01
+                bot_id: 01J00000000000000000000B01
+              assignee:
+                kind: bot
+                id: 01J00000000000000000000B02
+                bot_id: 01J00000000000000000000B02
+              brief: Summarize the Q4 customer renewals spreadsheet
+              mode: work
+              status: open
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/assignments/{id}/cancel:
+  post:
+    operationId: cancelAssignment
+    tags:
+    - assignments
+    summary: Cancel assignment
+    description: |
+      Cancels an active A2A assignment (cascading to active descendants in the
+      delegation tree), emits `assignment.updated`, and routes a cancellation
+      command to the assignee bot's active lease holder device. Enforced by
+      Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+      IDs return `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-A2A-API
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: assignment
+      act: write
+    parameters:
+    - name: id
+      in: path
+      required: true
+      description: Assignment ULID.
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/CancelAssignmentRequest'
+          example:
+            reason: Superseded by updated quarterly request
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Assignment'
+            example:
+              id: 01J00000000000000000000A01
+              root_id: 01J00000000000000000000R01
+              depth: 1
+              origin: person
+              policy_mode: auto
+              tainted: true
+              requester:
+                kind: bot
+                id: 01J00000000000000000000B01
+                bot_id: 01J00000000000000000000B01
+              assignee:
+                kind: bot
+                id: 01J00000000000000000000B02
+                bot_id: 01J00000000000000000000B02
+              brief: Summarize the Q4 customer renewals spreadsheet
+              mode: work
+              status: cancelled
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

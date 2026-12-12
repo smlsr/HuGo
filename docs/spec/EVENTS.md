@@ -24,16 +24,17 @@ Defined in `api/asyncapi/events.v1.yaml`; one generated Go struct, TS union memb
 | `audit.appended` | bot or cloud | audit row written | id, action, outcome | cloud projection |
 | `usage.recorded` | cloud | ledger settle | account, model, tokens, cost | billing screens |
 | `fleet.drift` | cloud | version mismatch persists | service, versions | operators |
+| `assignment.created` / `assignment.updated` / `assignment.completed` | bot or cloud | A2A delegation lifecycle | assignment_id, root_id, parent_id, depth, requester_bot_id, assignee_bot_id, mode, status, artifact_count | clients, cloud projection |
 
 Outbox rule: an event is written in the same transaction as the state change it describes, then published.
 
 ## Code generation (`make gen` / `make gen-events`, D-030)
 
-`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 40 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
+`api/asyncapi/events.v1.yaml` (AsyncAPI 3.0.0) defines the canonical `EventEnvelope`, shared helper schemas (`EventMessageBlock`, `EventRunUsage`), and all 43 event types above with typed schemas and non-secret examples. `scripts/events/gen.go` (wired into `make gen` and `make gen-check` via `make/gen/events.mk`) deterministically generates:
 
 - **Go (`api/gen/events.gen.go`):** `EventEnvelope`, `HugoEvent` interface (`Type() string`), one typed struct per event (`MessageCreatedEvent`, `RunDeltaEvent`, …), sorted `EventTypes()` / `IsKnownEventType`, registry-backed `NewEvent` / `DecodeEventData` / `DecodeEventEnvelope` / `EncodeEventEnvelope`, and sentinel `ErrUnknownEvent` for any unregistered event type.
 - **TypeScript (`packages/api-client-ts/src/events.gen.ts`, re-exported from `@hugo/api-client-ts`):** `EVENT_TYPES`, `EventType`, `isEventType`, per-event payload and envelope interfaces, the `HugoEvent` discriminated union, exhaustive `matchHugoEvent` / `assertNeverEvent`, and runtime `parseHugoEvent` throwing `UnknownEventError`.
-- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 40 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
+- **Dart (`packages/hugo_api/lib/events.gen.dart`, imported as `package:hugo_api/events.gen.dart`):** `hugoEventTypes`, `sealed class HugoEvent` with 43 `final class` event subclasses and typed data classes for exhaustive Dart 3 `switch` matching, plus `HugoEvent.fromJson` throwing `UnknownEventException`.
 
 ## Bot event log (`RUN-EVENTS`)
 
@@ -51,7 +52,6 @@ Outbox rule: an event is written in the same transaction as the state change it 
 The following event types will be added to `api/asyncapi/events.v1.yaml` and the canonical table above (and regenerated via `make gen`) by their owning `CAP-*` tickets (never carrying secret values, passwords, or raw tokens):
 
 - `skill.script.executed` (`CAP-SKILL-EXEC`): publisher `bot`; emitted when a Python or Bash skill script finishes; min data `skill_id`, `script_path`, `script_sha256`, `runtime`, `exit_code`, `duration_ms`, `decision`.
-- `assignment.created`, `assignment.updated`, `assignment.completed` (`CAP-A2A-API`): publisher `bot` or `cloud`; emitted across the A2A delegation lifecycle; min data `assignment_id`, `root_id`, `parent_id`, `depth`, `requester_bot_id`, `assignee_bot_id`, `mode`, `status`, `artifact_count`.
 - `knowledge.updated`, `knowledge.proposed`, `knowledge.approved` (`CAP-KNOWLEDGE-API`): publisher `bot` or `cloud`; emitted when an agent or user/admin updates, proposes, or approves a knowledge layer entry (`agent_knowledge`, `task_knowledge`, `global_knowledge`); min data `entry_id`, `layer`, `scope_id`, `key`, `rev`, `status`, `summary`, `run_id`, `actor`.
 - `credential.used`, `credential.rotated`, `credential.revoked` (`CAP-VAULT-API`): publisher `bot` or `cloud`; emitted on domain-verified credential use or vault lifecycle changes; min data `credential_id`, `name`, `kind`, `bot_id`, `target_origin`, `action` (strictly metadata, zero secret material).
 

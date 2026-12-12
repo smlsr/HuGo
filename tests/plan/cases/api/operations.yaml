@@ -1327,3 +1327,47 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listAssignments
+  method: GET
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createAssignment
+  method: POST
+  path: /api/v1/assignments
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getAssignment
+  method: GET
+  path: /api/v1/assignments/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+- operationId: cancelAssignment
+  method: POST
+  path: /api/v1/assignments/{id}/cancel
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'

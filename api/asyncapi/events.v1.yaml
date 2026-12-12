@@ -96,6 +96,12 @@ channels:
         $ref: '#/components/messages/UsageRecorded'
       FleetDrift:
         $ref: '#/components/messages/FleetDrift'
+      AssignmentCreated:
+        $ref: '#/components/messages/AssignmentCreated'
+      AssignmentUpdated:
+        $ref: '#/components/messages/AssignmentUpdated'
+      AssignmentCompleted:
+        $ref: '#/components/messages/AssignmentCompleted'
 
 operations:
   receiveEvents:
@@ -1195,6 +1201,175 @@ components:
           type: string
           format: date-time
 
+    AssignmentCreatedData:
+      type: object
+      description: Payload for assignment.created emitted when an A2A assignment is created (never carrying secrets or raw payload content).
+      required:
+        - assignment_id
+        - root_id
+        - depth
+        - requester_bot_id
+        - assignee_bot_id
+        - mode
+        - status
+        - artifact_count
+      properties:
+        assignment_id:
+          type: string
+        root_id:
+          type: string
+        parent_id:
+          type: string
+          nullable: true
+        depth:
+          type: integer
+          format: int32
+        requester_bot_id:
+          type: string
+        assignee_bot_id:
+          type: string
+        mode:
+          type: string
+          enum:
+            - work
+            - consult
+            - notify
+        status:
+          type: string
+          enum:
+            - open
+            - working
+            - waiting
+            - done
+            - failed
+            - cancelled
+        artifact_count:
+          type: integer
+          format: int32
+        origin:
+          type: string
+          enum:
+            - person
+            - routine
+            - outside
+        routed_device_id:
+          type: string
+          nullable: true
+
+    AssignmentUpdatedData:
+      type: object
+      description: Payload for assignment.updated emitted when an A2A assignment transitions state or is cancelled.
+      required:
+        - assignment_id
+        - root_id
+        - depth
+        - requester_bot_id
+        - assignee_bot_id
+        - mode
+        - status
+        - artifact_count
+      properties:
+        assignment_id:
+          type: string
+        root_id:
+          type: string
+        parent_id:
+          type: string
+          nullable: true
+        depth:
+          type: integer
+          format: int32
+        requester_bot_id:
+          type: string
+        assignee_bot_id:
+          type: string
+        mode:
+          type: string
+          enum:
+            - work
+            - consult
+            - notify
+        status:
+          type: string
+          enum:
+            - open
+            - working
+            - waiting
+            - done
+            - failed
+            - cancelled
+        artifact_count:
+          type: integer
+          format: int32
+        previous_status:
+          type: string
+          enum:
+            - open
+            - working
+            - waiting
+            - done
+            - failed
+            - cancelled
+        reason:
+          type: string
+          nullable: true
+        routed_device_id:
+          type: string
+          nullable: true
+
+    AssignmentCompletedData:
+      type: object
+      description: Payload for assignment.completed emitted when an A2A assignment reaches a completed outcome.
+      required:
+        - assignment_id
+        - root_id
+        - depth
+        - requester_bot_id
+        - assignee_bot_id
+        - mode
+        - status
+        - artifact_count
+      properties:
+        assignment_id:
+          type: string
+        root_id:
+          type: string
+        parent_id:
+          type: string
+          nullable: true
+        depth:
+          type: integer
+          format: int32
+        requester_bot_id:
+          type: string
+        assignee_bot_id:
+          type: string
+        mode:
+          type: string
+          enum:
+            - work
+            - consult
+            - notify
+        status:
+          type: string
+          enum:
+            - open
+            - working
+            - waiting
+            - done
+            - failed
+            - cancelled
+        artifact_count:
+          type: integer
+          format: int32
+        result_artifact_count:
+          type: integer
+          format: int32
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+
   messages:
     MessageCreated:
       name: message.created
@@ -1964,3 +2139,73 @@ components:
               hugo-cloud-api: 0.1.0.24.abcdef123
               hugo-cloud-worker: 0.1.0.23.987654321
             detected_at: "2026-12-10T15:10:00Z"
+
+    AssignmentCreated:
+      name: assignment.created
+      title: Assignment Created
+      summary: Emitted by bot or cloud when an A2A assignment is created.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, cloud projection]
+      payload:
+        $ref: '#/components/schemas/AssignmentCreatedData'
+      examples:
+        - name: default
+          summary: Atlas delegated Q4 analysis assignment to Scout
+          payload:
+            assignment_id: 01J00000000000000000000A01
+            root_id: 01J00000000000000000000R01
+            depth: 1
+            requester_bot_id: 01J00000000000000000000B01
+            assignee_bot_id: 01J00000000000000000000B02
+            mode: work
+            status: open
+            artifact_count: 1
+            origin: person
+            routed_device_id: 01J00000000000000000000D02
+
+    AssignmentUpdated:
+      name: assignment.updated
+      title: Assignment Updated
+      summary: Emitted by bot or cloud when an A2A assignment changes state or is cancelled.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, cloud projection]
+      payload:
+        $ref: '#/components/schemas/AssignmentUpdatedData'
+      examples:
+        - name: default
+          summary: Active assignment cancelled by owner
+          payload:
+            assignment_id: 01J00000000000000000000A01
+            root_id: 01J00000000000000000000R01
+            depth: 1
+            requester_bot_id: 01J00000000000000000000B01
+            assignee_bot_id: 01J00000000000000000000B02
+            mode: work
+            status: cancelled
+            artifact_count: 1
+            previous_status: open
+            reason: user_cancelled
+            routed_device_id: 01J00000000000000000000D02
+
+    AssignmentCompleted:
+      name: assignment.completed
+      title: Assignment Completed
+      summary: Emitted by bot or cloud when an A2A assignment completes.
+      x-publisher: bot or cloud
+      x-subscribers: [clients, cloud projection]
+      payload:
+        $ref: '#/components/schemas/AssignmentCompletedData'
+      examples:
+        - name: default
+          summary: Delegated assignment completed with result artifact
+          payload:
+            assignment_id: 01J00000000000000000000A01
+            root_id: 01J00000000000000000000R01
+            depth: 1
+            requester_bot_id: 01J00000000000000000000B01
+            assignee_bot_id: 01J00000000000000000000B02
+            mode: work
+            status: done
+            artifact_count: 1
+            result_artifact_count: 1
+            ended_at: "2026-12-10T15:15:00Z"

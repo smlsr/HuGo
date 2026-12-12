@@ -3,6 +3,9 @@
 export const EVENT_TYPES = [
   'approval.answered',
   'approval.requested',
+  'assignment.completed',
+  'assignment.created',
+  'assignment.updated',
   'audit.appended',
   'bot.activate',
   'bot.presence',
@@ -115,6 +118,64 @@ export interface ApprovalRequestedData {
 export interface ApprovalRequestedEvent extends EventEnvelopeBase {
   readonly type: 'approval.requested';
   data: ApprovalRequestedData;
+}
+
+export interface AssignmentCompletedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  ended_at?: string | null;
+  parent_id?: string | null;
+  result_artifact_count?: number;
+}
+
+export interface AssignmentCompletedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.completed';
+  data: AssignmentCompletedData;
+}
+
+export interface AssignmentCreatedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  origin?: 'person' | 'routine' | 'outside';
+  parent_id?: string | null;
+  routed_device_id?: string | null;
+}
+
+export interface AssignmentCreatedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.created';
+  data: AssignmentCreatedData;
+}
+
+export interface AssignmentUpdatedData {
+  assignment_id: string;
+  root_id: string;
+  depth: number;
+  requester_bot_id: string;
+  assignee_bot_id: string;
+  mode: 'work' | 'consult' | 'notify';
+  status: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  artifact_count: number;
+  parent_id?: string | null;
+  previous_status?: 'open' | 'working' | 'waiting' | 'done' | 'failed' | 'cancelled';
+  reason?: string | null;
+  routed_device_id?: string | null;
+}
+
+export interface AssignmentUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'assignment.updated';
+  data: AssignmentUpdatedData;
 }
 
 export interface AuditAppendedData {
@@ -624,6 +685,9 @@ export interface UsageRecordedEvent extends EventEnvelopeBase {
 export type HugoEvent =
   | ApprovalAnsweredEvent
   | ApprovalRequestedEvent
+  | AssignmentCompletedEvent
+  | AssignmentCreatedEvent
+  | AssignmentUpdatedEvent
   | AuditAppendedEvent
   | BotActivateEvent
   | BotPresenceEvent
@@ -666,6 +730,9 @@ export type HugoEvent =
 export interface EventDataByType {
   'approval.answered': ApprovalAnsweredData;
   'approval.requested': ApprovalRequestedData;
+  'assignment.completed': AssignmentCompletedData;
+  'assignment.created': AssignmentCreatedData;
+  'assignment.updated': AssignmentUpdatedData;
   'audit.appended': AuditAppendedData;
   'bot.activate': BotActivateData;
   'bot.presence': BotPresenceData;
@@ -720,6 +787,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['approval.answered'](event);
     case 'approval.requested':
       return handlers['approval.requested'](event);
+    case 'assignment.completed':
+      return handlers['assignment.completed'](event);
+    case 'assignment.created':
+      return handlers['assignment.created'](event);
+    case 'assignment.updated':
+      return handlers['assignment.updated'](event);
     case 'audit.appended':
       return handlers['audit.appended'](event);
     case 'bot.activate':

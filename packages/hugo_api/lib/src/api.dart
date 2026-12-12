@@ -10,6 +10,7 @@ import 'package:hugo_api/src/auth/oauth.dart';
 import 'package:hugo_api/src/api/accounts_api.dart';
 import 'package:hugo_api/src/api/apikeys_api.dart';
 import 'package:hugo_api/src/api/approvals_api.dart';
+import 'package:hugo_api/src/api/assignments_api.dart';
 import 'package:hugo_api/src/api/audit_api.dart';
 import 'package:hugo_api/src/api/auth_api.dart';
 import 'package:hugo_api/src/api/billing_api.dart';
@@ -150,6 +151,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   ApprovalsApi getApprovalsApi() {
     return ApprovalsApi(dio);
+  }
+
+  /// Get AssignmentsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  AssignmentsApi getAssignmentsApi() {
+    return AssignmentsApi(dio);
   }
 
   /// Get AuditApi instance, base route and serializer can be overridden by a given but be careful,

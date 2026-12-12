@@ -48,6 +48,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "device",
 		Act:         "write",
 	},
+	"cancelAssignment": {
+		OperationID: "cancelAssignment",
+		Method:      "POST",
+		Path:        "/api/v1/assignments/{id}/cancel",
+		Obj:         "assignment",
+		Act:         "write",
+	},
 	"cancelRun": {
 		OperationID: "cancelRun",
 		Method:      "POST",
@@ -75,6 +82,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/api-keys",
 		Obj:         "api_key",
 		Act:         "admin",
+	},
+	"createAssignment": {
+		OperationID: "createAssignment",
+		Method:      "POST",
+		Path:        "/api/v1/assignments",
+		Obj:         "assignment",
+		Act:         "write",
 	},
 	"createBlobUpload": {
 		OperationID: "createBlobUpload",
@@ -242,6 +256,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/approvals/{approvalId}",
 		Obj:         "approval",
+		Act:         "read",
+	},
+	"getAssignment": {
+		OperationID: "getAssignment",
+		Method:      "GET",
+		Path:        "/api/v1/assignments/{id}",
+		Obj:         "assignment",
 		Act:         "read",
 	},
 	"getBalance": {
@@ -445,6 +466,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/approvals",
 		Obj:         "approval",
+		Act:         "read",
+	},
+	"listAssignments": {
+		OperationID: "listAssignments",
+		Method:      "GET",
+		Path:        "/api/v1/assignments",
+		Obj:         "assignment",
 		Act:         "read",
 	},
 	"listAuditEvents": {
@@ -1191,6 +1219,10 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/approvals"}:                                          OperationAuthzTable["listApprovals"],
 	{method: "GET", path: "/api/v1/approvals/{approvalId}"}:                             OperationAuthzTable["getApproval"],
 	{method: "POST", path: "/api/v1/approvals/{approvalId}/answer"}:                     OperationAuthzTable["answerApproval"],
+	{method: "GET", path: "/api/v1/assignments"}:                                        OperationAuthzTable["listAssignments"],
+	{method: "POST", path: "/api/v1/assignments"}:                                       OperationAuthzTable["createAssignment"],
+	{method: "GET", path: "/api/v1/assignments/{id}"}:                                   OperationAuthzTable["getAssignment"],
+	{method: "POST", path: "/api/v1/assignments/{id}/cancel"}:                           OperationAuthzTable["cancelAssignment"],
 	{method: "GET", path: "/api/v1/audit/events"}:                                       OperationAuthzTable["listAuditEvents"],
 	{method: "GET", path: "/api/v1/audit/export"}:                                       OperationAuthzTable["exportAuditEvents"],
 	{method: "POST", path: "/api/v1/auth/logout"}:                                       OperationAuthzTable["logout"],

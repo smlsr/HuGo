@@ -6,6 +6,12 @@ import 'package:test/test.dart';
 String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       ApprovalAnsweredEvent(:final data) => 'approval.answered:${data.answer}',
       ApprovalRequestedEvent(:final data) => 'approval.requested:${data.kind}',
+      AssignmentCompletedEvent(:final data) =>
+        'assignment.completed:${data.status}',
+      AssignmentCreatedEvent(:final data) =>
+        'assignment.created:${data.assignmentId}',
+      AssignmentUpdatedEvent(:final data) =>
+        'assignment.updated:${data.status}',
       AuditAppendedEvent(:final data) => 'audit.appended:${data.outcome}',
       BotActivateEvent(:final data) => 'bot.activate:${data.fence}',
       BotPresenceEvent(:final data) => 'bot.presence:${data.online}',
@@ -53,8 +59,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 40 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(40));
+    test('registers all 43 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(43));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });
@@ -235,6 +241,26 @@ void main() {
               'hugo-cloud-api': '0.1.0.24.abcdef123',
               'hugo-cloud-worker': '0.1.0.23.987654321',
             },
+          ),
+        ),
+        AssignmentCreatedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 12,
+          fence: 4,
+          at: at,
+          data: const AssignmentCreatedData(
+            assignmentId: '01J00000000000000000000A01',
+            rootId: '01J00000000000000000000R01',
+            depth: 1,
+            requesterBotId: '01J00000000000000000000B01',
+            assigneeBotId: '01J00000000000000000000B02',
+            mode: 'work',
+            status: 'open',
+            artifactCount: 1,
+            origin: 'person',
+            parentId: null,
+            routedDeviceId: '01J00000000000000000000D02',
           ),
         ),
       ];
