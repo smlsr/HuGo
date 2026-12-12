@@ -971,6 +971,30 @@ components:
           type: string
         enabled:
           type: boolean
+    TeachDraft:
+      type: object
+      description: Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6).
+      properties:
+        name:
+          type: string
+          description: Suggested or saved skill name (lowercase slug or printable label without path separators).
+        description:
+          type: string
+          description: Human-readable summary of what the taught skill accomplishes.
+        skill_md:
+          type: string
+          description: Generated seven-section `SKILL.md` instructions (never contains secrets).
+        replay_yaml:
+          type: string
+          description: Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors.
+        steps_count:
+          type: integer
+          minimum: 0
+          description: Number of recorded interaction steps compiled into the draft.
+        compiled_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the draft was compiled.
     TeachSession:
       type: object
       description: Projection of table `teach_recordings` (secret and tenant columns never returned).
@@ -978,24 +1002,55 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the teach session (`teach_recordings.id`).
         bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the bot being taught.
         goal:
           type: string
+          description: Operator-provided goal statement describing the task being taught.
         status:
           type: string
+          description: Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`).
         events_ref:
           type: string
+          description: Content-addressed blob reference to the scrubbed recorded teach events, when stopped.
         skill_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID of the saved skill once `saveTeachDraft` completes.
         started_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording started.
         stopped_at:
           type: string
           format: date-time
+          description: UTC timestamp when recording stopped or expired.
+        max_duration_seconds:
+          type: integer
+          minimum: 1
+          maximum: 600
+          description: Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6).
+        target_mode:
+          type: string
+          description: Recording capture target (`bot_browser` or `extension`).
+        start_url:
+          type: string
+          description: Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted).
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target device ULID executing or receiving the teach session command, when resolved.
+        command_id:
+          type: string
+          description: Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`).
+        queued:
+          type: boolean
+          description: True when the cloud persisted the change and queued a bot-side command for delivery.
+        draft:
+          $ref: '#/components/schemas/TeachDraft'
     Computer:
       type: object
       description: Projection of table `computers` (secret and tenant columns never returned).

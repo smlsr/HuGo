@@ -1022,7 +1022,20 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start teach session */
+        /**
+         * Start teach session
+         * @description Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+         *     - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+         *     - Accepted JSON body fields:
+         *       - `goal` (string, required, non-empty, <= 2000 chars)
+         *       - `max_duration_seconds` (integer, optional, 1..600, default 600)
+         *       - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+         *       - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+         *       - `device_id` (string, optional, 26-char ULID)
+         */
         post: operations["startTeachSession"];
         delete?: never;
         options?: never;
@@ -1039,7 +1052,19 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop teach session */
+        /**
+         * Stop teach session
+         * @description Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         *     - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+         *     - Accepted JSON body fields (all optional):
+         *       - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+         *       - `events_ref` (string, optional blob reference <= 512 chars)
+         *       - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+         *       - `compile` (boolean, optional, default `true`)
+         */
         post: operations["stopTeachSession"];
         delete?: never;
         options?: never;
@@ -1054,7 +1079,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get teach draft */
+        /**
+         * Get teach draft
+         * @description Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+         *     - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         */
         get: operations["getTeachDraft"];
         put?: never;
         post?: never;
@@ -1073,7 +1105,22 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Save teach draft */
+        /**
+         * Save teach draft
+         * @description Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+         *     - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+         *     - Accepted JSON body fields:
+         *       - `name` (string, required, non-empty, <= 100 chars, no path separators)
+         *       - `description` (string, optional, <= 1000 chars)
+         *       - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+         *       - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+         *       - `enabled` (boolean, optional, default `true`)
+         *       - `scope` (string, optional: `bot` | `account`, default `bot`)
+         *       - `skill_id` (string, optional 26-char ULID)
+         *       - `device_id` (string, optional 26-char ULID)
+         */
         post: operations["saveTeachDraft"];
         delete?: never;
         options?: never;
@@ -2542,18 +2589,61 @@ export interface components {
             content_ref?: string;
             enabled?: boolean;
         };
+        /** @description Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6). */
+        TeachDraft: {
+            /** @description Suggested or saved skill name (lowercase slug or printable label without path separators). */
+            name?: string;
+            /** @description Human-readable summary of what the taught skill accomplishes. */
+            description?: string;
+            /** @description Generated seven-section `SKILL.md` instructions (never contains secrets). */
+            skill_md?: string;
+            /** @description Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors. */
+            replay_yaml?: string;
+            /** @description Number of recorded interaction steps compiled into the draft. */
+            steps_count?: number;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the draft was compiled.
+             */
+            compiled_at?: string;
+        };
         /** @description Projection of table `teach_recordings` (secret and tenant columns never returned). */
         TeachSession: {
+            /** @description Canonical ULID of the teach session (`teach_recordings.id`). */
             id?: string;
+            /** @description Canonical ULID of the bot being taught. */
             bot_id?: string;
+            /** @description Operator-provided goal statement describing the task being taught. */
             goal?: string;
+            /** @description Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`). */
             status?: string;
+            /** @description Content-addressed blob reference to the scrubbed recorded teach events, when stopped. */
             events_ref?: string;
+            /** @description Canonical ULID of the saved skill once `saveTeachDraft` completes. */
             skill_id?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when recording started.
+             */
             started_at?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when recording stopped or expired.
+             */
             stopped_at?: string;
+            /** @description Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6). */
+            max_duration_seconds?: number;
+            /** @description Recording capture target (`bot_browser` or `extension`). */
+            target_mode?: string;
+            /** @description Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted). */
+            start_url?: string;
+            /** @description Target device ULID executing or receiving the teach session command, when resolved. */
+            device_id?: string;
+            /** @description Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`). */
+            command_id?: string;
+            /** @description True when the cloud persisted the change and queued a bot-side command for delivery. */
+            queued?: boolean;
+            draft?: components["schemas"]["TeachDraft"];
         };
         /** @description Projection of table `computers` (secret and tenant columns never returned). */
         Computer: {
@@ -5901,20 +5991,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the bot to teach.
+                 * @example 01J00000000000000000000020
+                 */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Teach session start parameters (`goal` required; optional `max_duration_seconds`, `target_mode`, `start_url`, `device_id`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach session started in `recording` state. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -5922,7 +6016,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -5944,20 +6037,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the teach session to stop.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
+        /** @description Optional stop metadata and recorded teach events (`events`, `events_ref`, `reason`, `compile`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach session stopped and compiled into a draft. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -5965,7 +6062,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -5985,13 +6081,17 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Canonical ULID of the teach session.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Teach session and compiled draft. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -5999,7 +6099,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
@@ -6021,20 +6120,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Canonical ULID of the teach session to save as a skill.
+                 * @example 01J00000000000000000000070
+                 */
                 sessionId: string;
             };
             cookie?: never;
         };
+        /** @description Skill metadata and optional edited `SKILL.md` / `replay.yaml` content (`name` required). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Teach draft saved as a skill and synchronized via durable command queue. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -6042,7 +6145,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };

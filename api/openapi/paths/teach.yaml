@@ -4,8 +4,20 @@
     tags:
     - teach
     summary: Start teach session
+    description: |
+      Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+
+      - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+      - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+      - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+      - Accepted JSON body fields:
+        - `goal` (string, required, non-empty, <= 2000 chars)
+        - `max_duration_seconds` (integer, optional, 1..600, default 600)
+        - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+        - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+        - `device_id` (string, optional, 26-char ULID)
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-TEACH
     security:
     - session: []
@@ -17,20 +29,30 @@
     - name: botId
       in: path
       required: true
+      description: Canonical ULID of the bot to teach.
       schema:
         type: string
+      example: 01J00000000000000000000020
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Teach session start parameters (`goal` required; optional `max_duration_seconds`, `target_mode`, `start_url`, `device_id`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            startInvoiceTriage:
+              summary: Start a browser teach session for invoice triage
+              value:
+                goal: Export weekly open invoices from billing portal
+                max_duration_seconds: 300
+                target_mode: bot_browser
+                start_url: https://billing.acme.test/invoices
     responses:
       '200':
-        description: OK
+        description: Teach session started in `recording` state.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -40,7 +62,18 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeachSession'
-            example: {}
+            examples:
+              recordingSession:
+                summary: Active teach recording session
+                value:
+                  id: 01J00000000000000000000070
+                  bot_id: 01J00000000000000000000020
+                  goal: Export weekly open invoices from billing portal
+                  status: recording
+                  started_at: '2026-12-12T10:00:00Z'
+                  max_duration_seconds: 300
+                  target_mode: bot_browser
+                  start_url: https://billing.acme.test/invoices
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -65,8 +98,19 @@
     tags:
     - teach
     summary: Stop teach session
+    description: |
+      Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+
+      - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+      - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+      - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+      - Accepted JSON body fields (all optional):
+        - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+        - `events_ref` (string, optional blob reference <= 512 chars)
+        - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+        - `compile` (boolean, optional, default `true`)
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-TEACH
     security:
     - session: []
@@ -78,20 +122,34 @@
     - name: sessionId
       in: path
       required: true
+      description: Canonical ULID of the teach session to stop.
       schema:
         type: string
+      example: 01J00000000000000000000070
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional stop metadata and recorded teach events (`events`, `events_ref`, `reason`, `compile`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            stopWithEvents:
+              summary: Stop recording and compile draft
+              value:
+                reason: completed
+                compile: true
+                events:
+                - kind: navigate
+                  url: https://billing.acme.test/invoices
+                - kind: click
+                  target: Export CSV
+                  selector: button[data-testid=export-csv]
     responses:
       '200':
-        description: OK
+        description: Teach session stopped and compiled into a draft.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -101,7 +159,22 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeachSession'
-            example: {}
+            examples:
+              draftedSession:
+                summary: Stopped teach session with compiled draft
+                value:
+                  id: 01J00000000000000000000070
+                  bot_id: 01J00000000000000000000020
+                  goal: Export weekly open invoices from billing portal
+                  status: drafted
+                  events_ref: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  started_at: '2026-12-12T10:00:00Z'
+                  stopped_at: '2026-12-12T10:03:00Z'
+                  draft:
+                    name: export-weekly-open-invoices
+                    description: Export weekly open invoices from billing portal
+                    steps_count: 2
+                    compiled_at: '2026-12-12T10:03:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -126,8 +199,14 @@
     tags:
     - teach
     summary: Get teach draft
+    description: |
+      Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+
+      - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+      - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+      - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-TEACH
     security:
     - session: []
@@ -139,11 +218,13 @@
     - name: sessionId
       in: path
       required: true
+      description: Canonical ULID of the teach session.
       schema:
         type: string
+      example: 01J00000000000000000000070
     responses:
       '200':
-        description: OK
+        description: Teach session and compiled draft.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -153,7 +234,22 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeachSession'
-            example: {}
+            examples:
+              teachDraft:
+                summary: Compiled teach draft ready for review
+                value:
+                  id: 01J00000000000000000000070
+                  bot_id: 01J00000000000000000000020
+                  goal: Export weekly open invoices from billing portal
+                  status: drafted
+                  events_ref: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  started_at: '2026-12-12T10:00:00Z'
+                  stopped_at: '2026-12-12T10:03:00Z'
+                  draft:
+                    name: export-weekly-open-invoices
+                    description: Export weekly open invoices from billing portal
+                    steps_count: 2
+                    compiled_at: '2026-12-12T10:03:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -178,8 +274,22 @@
     tags:
     - teach
     summary: Save teach draft
+    description: |
+      Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+
+      - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+      - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+      - Accepted JSON body fields:
+        - `name` (string, required, non-empty, <= 100 chars, no path separators)
+        - `description` (string, optional, <= 1000 chars)
+        - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+        - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+        - `enabled` (boolean, optional, default `true`)
+        - `scope` (string, optional: `bot` | `account`, default `bot`)
+        - `skill_id` (string, optional 26-char ULID)
+        - `device_id` (string, optional 26-char ULID)
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-TEACH
     security:
     - session: []
@@ -191,20 +301,30 @@
     - name: sessionId
       in: path
       required: true
+      description: Canonical ULID of the teach session to save as a skill.
       schema:
         type: string
+      example: 01J00000000000000000000070
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Skill metadata and optional edited `SKILL.md` / `replay.yaml` content (`name` required).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            saveInvoiceSkill:
+              summary: Save compiled draft as a bot skill
+              value:
+                name: export-weekly-open-invoices
+                description: Export weekly open invoices from billing portal
+                enabled: true
+                scope: bot
     responses:
       '200':
-        description: OK
+        description: Teach draft saved as a skill and synchronized via durable command queue.
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -214,7 +334,20 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/TeachSession'
-            example: {}
+            examples:
+              savedSession:
+                summary: Saved teach session linked to created skill
+                value:
+                  id: 01J00000000000000000000070
+                  bot_id: 01J00000000000000000000020
+                  goal: Export weekly open invoices from billing portal
+                  status: saved
+                  events_ref: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  skill_id: 01J00000000000000000000080
+                  started_at: '2026-12-12T10:00:00Z'
+                  stopped_at: '2026-12-12T10:03:00Z'
+                  command_id: '01J00000000000000000000040:1'
+                  queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

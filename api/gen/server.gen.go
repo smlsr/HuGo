@@ -419,16 +419,73 @@ type Skill struct {
 	Source      *string `json:"source,omitempty"`
 }
 
+// TeachDraft Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6).
+type TeachDraft struct {
+	// CompiledAt UTC timestamp when the draft was compiled.
+	CompiledAt *time.Time `json:"compiled_at,omitempty"`
+
+	// Description Human-readable summary of what the taught skill accomplishes.
+	Description *string `json:"description,omitempty"`
+
+	// Name Suggested or saved skill name (lowercase slug or printable label without path separators).
+	Name *string `json:"name,omitempty"`
+
+	// ReplayYaml Deterministic fast-replay step plan (`replay.yaml`) with Target descriptors.
+	ReplayYaml *string `json:"replay_yaml,omitempty"`
+
+	// SkillMd Generated seven-section `SKILL.md` instructions (never contains secrets).
+	SkillMd *string `json:"skill_md,omitempty"`
+
+	// StepsCount Number of recorded interaction steps compiled into the draft.
+	StepsCount *int `json:"steps_count,omitempty"`
+}
+
 // TeachSession Projection of table `teach_recordings` (secret and tenant columns never returned).
 type TeachSession struct {
-	BotId     *string    `json:"bot_id,omitempty"`
-	EventsRef *string    `json:"events_ref,omitempty"`
-	Goal      *string    `json:"goal,omitempty"`
-	Id        *string    `json:"id,omitempty"`
-	SkillId   *string    `json:"skill_id,omitempty"`
+	// BotId Canonical ULID of the bot being taught.
+	BotId *string `json:"bot_id,omitempty"`
+
+	// CommandId Durable cloud-to-bot command key (`<device_id>:<cseq>`) enqueued for asynchronous bot synchronization (for example `saveTeachDraft`).
+	CommandId *string `json:"command_id,omitempty"`
+
+	// DeviceId Target device ULID executing or receiving the teach session command, when resolved.
+	DeviceId *string `json:"device_id,omitempty"`
+
+	// Draft Compiled deterministic `replay.yaml` and seven-section `SKILL.md` draft produced from a stopped teach session (`DOMAIN-FLOWS.md` F6).
+	Draft *TeachDraft `json:"draft,omitempty"`
+
+	// EventsRef Content-addressed blob reference to the scrubbed recorded teach events, when stopped.
+	EventsRef *string `json:"events_ref,omitempty"`
+
+	// Goal Operator-provided goal statement describing the task being taught.
+	Goal *string `json:"goal,omitempty"`
+
+	// Id Canonical ULID of the teach session (`teach_recordings.id`).
+	Id *string `json:"id,omitempty"`
+
+	// MaxDurationSeconds Recording time cap in seconds (default and hard maximum 600s / 10 minutes per F6).
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
+
+	// Queued True when the cloud persisted the change and queued a bot-side command for delivery.
+	Queued *bool `json:"queued,omitempty"`
+
+	// SkillId Canonical ULID of the saved skill once `saveTeachDraft` completes.
+	SkillId *string `json:"skill_id,omitempty"`
+
+	// StartUrl Optional initial HTTP/HTTPS URL for the recording session (credentials never permitted).
+	StartUrl *string `json:"start_url,omitempty"`
+
+	// StartedAt UTC timestamp when recording started.
 	StartedAt *time.Time `json:"started_at,omitempty"`
-	Status    *string    `json:"status,omitempty"`
+
+	// Status Lifecycle state of the teach session (`recording`, `compiling`, `drafted`, `saved`, or `expired`).
+	Status *string `json:"status,omitempty"`
+
+	// StoppedAt UTC timestamp when recording stopped or expired.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+
+	// TargetMode Recording capture target (`bot_browser` or `extension`).
+	TargetMode *string `json:"target_mode,omitempty"`
 }
 
 // WebhookEndpoint Projection of table `webhook_endpoints` (secret and tenant columns never returned).
@@ -2207,12 +2264,36 @@ type ClientInterface interface {
 
 	// StartTeachSessionWithBody Start teach session
 	//
+	// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+	// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields:
+	//   - `goal` (string, required, non-empty, <= 2000 chars)
+	//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+	//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+	//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+	//   - `device_id` (string, optional, 26-char ULID)
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
 	StartTeachSessionWithBody(ctx context.Context, botId string, params *StartTeachSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// StartTeachSession Start teach session
+	//
+	// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+	// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields:
+	//   - `goal` (string, required, non-empty, <= 2000 chars)
+	//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+	//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+	//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+	//   - `device_id` (string, optional, 26-char ULID)
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -3236,10 +3317,30 @@ type ClientInterface interface {
 
 	// GetTeachDraft Get teach draft
 	//
+	// Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+	// - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	//
 	// Corresponds with GET /api/v1/teach/sessions/{sessionId}/draft (the `GetTeachDraft` operationId).
 	GetTeachDraft(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SaveTeachDraftWithBody Save teach draft
+	//
+	// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Accepted JSON body fields:
+	//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+	//   - `description` (string, optional, <= 1000 chars)
+	//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+	//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+	//   - `enabled` (boolean, optional, default `true`)
+	//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+	//   - `skill_id` (string, optional 26-char ULID)
+	//   - `device_id` (string, optional 26-char ULID)
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3248,6 +3349,20 @@ type ClientInterface interface {
 
 	// SaveTeachDraft Save teach draft
 	//
+	// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Accepted JSON body fields:
+	//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+	//   - `description` (string, optional, <= 1000 chars)
+	//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+	//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+	//   - `enabled` (boolean, optional, default `true`)
+	//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+	//   - `skill_id` (string, optional 26-char ULID)
+	//   - `device_id` (string, optional 26-char ULID)
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/teach/sessions/{sessionId}/save (the `SaveTeachDraft` operationId).
@@ -3255,12 +3370,34 @@ type ClientInterface interface {
 
 	// StopTeachSessionWithBody Stop teach session
 	//
+	// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields (all optional):
+	//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+	//   - `events_ref` (string, optional blob reference <= 512 chars)
+	//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+	//   - `compile` (boolean, optional, default `true`)
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/teach/sessions/{sessionId}/stop (the `StopTeachSession` operationId).
 	StopTeachSessionWithBody(ctx context.Context, sessionId string, params *StopTeachSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// StopTeachSession Stop teach session
+	//
+	// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields (all optional):
+	//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+	//   - `events_ref` (string, optional blob reference <= 512 chars)
+	//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+	//   - `compile` (boolean, optional, default `true`)
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4581,6 +4718,18 @@ func (c *Client) CreateRoutine(ctx context.Context, botId string, params *Create
 
 // StartTeachSessionWithBody Start teach session
 //
+// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields:
+//   - `goal` (string, required, non-empty, <= 2000 chars)
+//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+//   - `device_id` (string, optional, 26-char ULID)
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
@@ -4597,6 +4746,18 @@ func (c *Client) StartTeachSessionWithBody(ctx context.Context, botId string, pa
 }
 
 // StartTeachSession Start teach session
+//
+// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields:
+//   - `goal` (string, required, non-empty, <= 2000 chars)
+//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+//   - `device_id` (string, optional, 26-char ULID)
 //
 // Takes a body of the `application/json` content type.
 //
@@ -7160,6 +7321,12 @@ func (c *Client) TestSkill(ctx context.Context, skillId string, params *TestSkil
 
 // GetTeachDraft Get teach draft
 //
+// Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+// - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+//
 // Corresponds with GET /api/v1/teach/sessions/{sessionId}/draft (the `GetTeachDraft` operationId).
 func (c *Client) GetTeachDraft(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetTeachDraftRequest(c.Server, sessionId)
@@ -7174,6 +7341,20 @@ func (c *Client) GetTeachDraft(ctx context.Context, sessionId string, reqEditors
 }
 
 // SaveTeachDraftWithBody Save teach draft
+//
+// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Accepted JSON body fields:
+//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+//   - `description` (string, optional, <= 1000 chars)
+//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+//   - `enabled` (boolean, optional, default `true`)
+//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+//   - `skill_id` (string, optional 26-char ULID)
+//   - `device_id` (string, optional 26-char ULID)
 //
 // Takes any type of body and a specified content type.
 //
@@ -7192,6 +7373,20 @@ func (c *Client) SaveTeachDraftWithBody(ctx context.Context, sessionId string, p
 
 // SaveTeachDraft Save teach draft
 //
+// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Accepted JSON body fields:
+//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+//   - `description` (string, optional, <= 1000 chars)
+//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+//   - `enabled` (boolean, optional, default `true`)
+//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+//   - `skill_id` (string, optional 26-char ULID)
+//   - `device_id` (string, optional 26-char ULID)
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/teach/sessions/{sessionId}/save (the `SaveTeachDraft` operationId).
@@ -7209,6 +7404,17 @@ func (c *Client) SaveTeachDraft(ctx context.Context, sessionId string, params *S
 
 // StopTeachSessionWithBody Stop teach session
 //
+// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields (all optional):
+//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+//   - `events_ref` (string, optional blob reference <= 512 chars)
+//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+//   - `compile` (boolean, optional, default `true`)
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/teach/sessions/{sessionId}/stop (the `StopTeachSession` operationId).
@@ -7225,6 +7431,17 @@ func (c *Client) StopTeachSessionWithBody(ctx context.Context, sessionId string,
 }
 
 // StopTeachSession Stop teach session
+//
+// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields (all optional):
+//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+//   - `events_ref` (string, optional blob reference <= 512 chars)
+//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+//   - `compile` (boolean, optional, default `true`)
 //
 // Takes a body of the `application/json` content type.
 //
@@ -16954,12 +17171,36 @@ type ClientWithResponsesInterface interface {
 
 	// StartTeachSessionWithBodyWithResponse Start teach session
 	//
+	// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+	// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields:
+	//   - `goal` (string, required, non-empty, <= 2000 chars)
+	//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+	//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+	//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+	//   - `device_id` (string, optional, 26-char ULID)
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
 	StartTeachSessionWithBodyWithResponse(ctx context.Context, botId string, params *StartTeachSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartTeachSessionResponse, error)
 
 	// StartTeachSessionWithResponse Start teach session
+	//
+	// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+	// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields:
+	//   - `goal` (string, required, non-empty, <= 2000 chars)
+	//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+	//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+	//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+	//   - `device_id` (string, optional, 26-char ULID)
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18077,12 +18318,32 @@ type ClientWithResponsesInterface interface {
 
 	// GetTeachDraftWithResponse Get teach draft
 	//
+	// Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+	// - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/teach/sessions/{sessionId}/draft (the `GetTeachDraft` operationId).
 	GetTeachDraftWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*GetTeachDraftResponse, error)
 
 	// SaveTeachDraftWithBodyWithResponse Save teach draft
+	//
+	// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Accepted JSON body fields:
+	//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+	//   - `description` (string, optional, <= 1000 chars)
+	//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+	//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+	//   - `enabled` (boolean, optional, default `true`)
+	//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+	//   - `skill_id` (string, optional 26-char ULID)
+	//   - `device_id` (string, optional 26-char ULID)
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18091,6 +18352,20 @@ type ClientWithResponsesInterface interface {
 
 	// SaveTeachDraftWithResponse Save teach draft
 	//
+	// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Accepted JSON body fields:
+	//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+	//   - `description` (string, optional, <= 1000 chars)
+	//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+	//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+	//   - `enabled` (boolean, optional, default `true`)
+	//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+	//   - `skill_id` (string, optional 26-char ULID)
+	//   - `device_id` (string, optional 26-char ULID)
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/teach/sessions/{sessionId}/save (the `SaveTeachDraft` operationId).
@@ -18098,12 +18373,34 @@ type ClientWithResponsesInterface interface {
 
 	// StopTeachSessionWithBodyWithResponse Stop teach session
 	//
+	// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields (all optional):
+	//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+	//   - `events_ref` (string, optional blob reference <= 512 chars)
+	//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+	//   - `compile` (boolean, optional, default `true`)
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/teach/sessions/{sessionId}/stop (the `StopTeachSession` operationId).
 	StopTeachSessionWithBodyWithResponse(ctx context.Context, sessionId string, params *StopTeachSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StopTeachSessionResponse, error)
 
 	// StopTeachSessionWithResponse Stop teach session
+	//
+	// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+	// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+	// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+	// - Accepted JSON body fields (all optional):
+	//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+	//   - `events_ref` (string, optional blob reference <= 512 chars)
+	//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+	//   - `compile` (boolean, optional, default `true`)
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -37438,6 +37735,18 @@ func (c *ClientWithResponses) CreateRoutineWithResponse(ctx context.Context, bot
 
 // StartTeachSessionWithBodyWithResponse Start teach session
 //
+// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields:
+//   - `goal` (string, required, non-empty, <= 2000 chars)
+//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+//   - `device_id` (string, optional, 26-char ULID)
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
@@ -37450,6 +37759,18 @@ func (c *ClientWithResponses) StartTeachSessionWithBodyWithResponse(ctx context.
 }
 
 // StartTeachSessionWithResponse Start teach session
+//
+// Starts a live teach recording session for a bot (`status: recording`, hard 10-minute cap per `DOMAIN-FLOWS.md` F6).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `botId` returns `404 not_found` without leaking existence.
+// - Live teach sessions are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields:
+//   - `goal` (string, required, non-empty, <= 2000 chars)
+//   - `max_duration_seconds` (integer, optional, 1..600, default 600)
+//   - `target_mode` (string, optional: `bot_browser` | `extension`, default `bot_browser`)
+//   - `start_url` (string, optional, valid `http://` or `https://` URL without embedded credentials)
+//   - `device_id` (string, optional, 26-char ULID)
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39491,6 +39812,12 @@ func (c *ClientWithResponses) TestSkillWithResponse(ctx context.Context, skillId
 
 // GetTeachDraftWithResponse Get teach draft
 //
+// Returns the tenant-scoped teach session metadata and compiled draft (`SKILL.md` and `replay.yaml`) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: read}`) in domain `acct:<account_id>`.
+// - Reads are served from cloud storage and continue to work even while the bot is offline (`DOMAIN-FLOWS.md` F4).
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/teach/sessions/{sessionId}/draft (the `GetTeachDraft` operationId).
@@ -39503,6 +39830,20 @@ func (c *ClientWithResponses) GetTeachDraftWithResponse(ctx context.Context, ses
 }
 
 // SaveTeachDraftWithBodyWithResponse Save teach draft
+//
+// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Accepted JSON body fields:
+//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+//   - `description` (string, optional, <= 1000 chars)
+//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+//   - `enabled` (boolean, optional, default `true`)
+//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+//   - `skill_id` (string, optional 26-char ULID)
+//   - `device_id` (string, optional 26-char ULID)
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39517,6 +39858,20 @@ func (c *ClientWithResponses) SaveTeachDraftWithBodyWithResponse(ctx context.Con
 
 // SaveTeachDraftWithResponse Save teach draft
 //
+// Persists a compiled teach draft as a reusable skill (`skills` + `skill_revisions`), transitions the teach session to `saved`, and enqueues a durable `teach.draft.save` command for bot-side synchronization (`DOMAIN-FLOWS.md` F4 config write: works and queues when the bot is offline).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Accepted JSON body fields:
+//   - `name` (string, required, non-empty, <= 100 chars, no path separators)
+//   - `description` (string, optional, <= 1000 chars)
+//   - `skill_md` (string, optional override for compiled `SKILL.md`, <= 65536 bytes)
+//   - `replay_yaml` (string, optional override for compiled `replay.yaml`, <= 65536 bytes)
+//   - `enabled` (boolean, optional, default `true`)
+//   - `scope` (string, optional: `bot` | `account`, default `bot`)
+//   - `skill_id` (string, optional 26-char ULID)
+//   - `device_id` (string, optional 26-char ULID)
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/teach/sessions/{sessionId}/save (the `SaveTeachDraft` operationId).
@@ -39530,6 +39885,17 @@ func (c *ClientWithResponses) SaveTeachDraftWithResponse(ctx context.Context, se
 
 // StopTeachSessionWithBodyWithResponse Stop teach session
 //
+// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields (all optional):
+//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+//   - `events_ref` (string, optional blob reference <= 512 chars)
+//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+//   - `compile` (boolean, optional, default `true`)
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/teach/sessions/{sessionId}/stop (the `StopTeachSession` operationId).
@@ -39542,6 +39908,17 @@ func (c *ClientWithResponses) StopTeachSessionWithBodyWithResponse(ctx context.C
 }
 
 // StopTeachSessionWithResponse Stop teach session
+//
+// Stops an active teach recording session and compiles its deterministic `replay.yaml` and seven-section `SKILL.md` draft (`recording -> compiling -> drafted`, or `expired` when cancelled or past the 10-minute cap).
+//
+// - Enforced by Casbin (`x-authz: {obj: teach, act: write}`) in domain `acct:<account_id>`.
+// - Cross-tenant or unknown `sessionId` returns `404 not_found` without leaking existence.
+// - Live stop operations are forwarded over the device tunnel when a forwarder is configured (`503 bot_offline` when the target bot is offline per `DOMAIN-FLOWS.md` F4).
+// - Accepted JSON body fields (all optional):
+//   - `events` (array of recorded event objects with `kind`, optional `target`, `url`, `selector`, `label`, `text_hint`)
+//   - `events_ref` (string, optional blob reference <= 512 chars)
+//   - `reason` (string, optional: `completed` | `cancelled` | `timeout`, default `completed`)
+//   - `compile` (boolean, optional, default `true`)
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -102984,220 +103361,271 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

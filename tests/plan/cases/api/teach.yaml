@@ -1,0 +1,395 @@
+# Contract test cases for API-TEACH (startTeachSession, stopTeachSession,
+# getTeachDraft, saveTeachDraft) covering allow, deny (403), cross-tenant (404),
+# and validation errors (422 problem+json with JSON pointer) per persona.
+cases:
+  # --- startTeachSession (POST /api/v1/bots/{botId}/teach/sessions; teach:write) ---
+  - id: teach-start-owner-allow
+    name: AC-1 startTeachSession allowed for acme owner
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: owner@acme.test
+    account: acme
+    body:
+      goal: Export weekly open invoices from billing portal
+      max_duration_seconds: 300
+      target_mode: bot_browser
+    expected_statuses: [200]
+    expected_json:
+      status: recording
+
+  - id: teach-start-admin-allow
+    name: AC-1 startTeachSession allowed for acme admin
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: admin@acme.test
+    account: acme
+    body:
+      goal: Triage incoming support tickets
+    expected_statuses: [200]
+    expected_json:
+      status: recording
+
+  - id: teach-start-member-allow
+    name: AC-1 startTeachSession allowed for acme member
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: member@acme.test
+    account: acme
+    body:
+      goal: Check daily order fulfillment report
+    expected_statuses: [200]
+    expected_json:
+      status: recording
+
+  - id: teach-start-viewer-deny
+    name: startTeachSession denied 403 for acme viewer
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: viewer@acme.test
+    account: acme
+    body:
+      goal: Attempt write as viewer
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-start-approver-deny
+    name: startTeachSession denied 403 for acme approver
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: approver@acme.test
+    account: acme
+    body:
+      goal: Attempt write as approver
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-start-cross-tenant-404
+    name: AC-5 startTeachSession cross-tenant returns 404 without existence leak
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, AC-5, cross-tenant]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: owner@globex.test
+    account: globex
+    body:
+      goal: Cross-tenant teach attempt
+    expected_status: 404
+    expected_json:
+      code: not_found
+
+  - id: teach-start-invalid-body-422
+    name: AC-2 startTeachSession missing goal returns 422 problem+json with pointer
+    operationId: startTeachSession
+    area: teach
+    tags: [API-TEACH, AC-2, validation]
+    method: POST
+    path: /api/v1/bots/{botId}/teach/sessions
+    persona: owner@acme.test
+    account: acme
+    body:
+      goal: ""
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /goal
+
+  # --- stopTeachSession (POST /api/v1/teach/sessions/{sessionId}/stop; teach:write) ---
+  - id: teach-stop-owner-allow
+    name: AC-1 stopTeachSession allowed for acme owner
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: owner@acme.test
+    account: acme
+    body:
+      reason: completed
+      compile: true
+    expected_statuses: [200]
+    expected_json:
+      status: drafted
+
+  - id: teach-stop-admin-allow
+    name: AC-1 stopTeachSession allowed for acme admin
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: admin@acme.test
+    account: acme
+    body:
+      reason: completed
+    expected_statuses: [200]
+
+  - id: teach-stop-member-allow
+    name: AC-1 stopTeachSession allowed for acme member
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: member@acme.test
+    account: acme
+    body:
+      reason: completed
+    expected_statuses: [200]
+
+  - id: teach-stop-viewer-deny
+    name: stopTeachSession denied 403 for acme viewer
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: viewer@acme.test
+    account: acme
+    body:
+      reason: completed
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-stop-approver-deny
+    name: stopTeachSession denied 403 for acme approver
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: approver@acme.test
+    account: acme
+    body:
+      reason: completed
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-stop-cross-tenant-404
+    name: AC-5 stopTeachSession cross-tenant returns 404
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, AC-5, cross-tenant]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: owner@globex.test
+    account: globex
+    body:
+      reason: completed
+    expected_status: 404
+    expected_json:
+      code: not_found
+
+  - id: teach-stop-invalid-reason-422
+    name: AC-2 stopTeachSession invalid reason returns 422 with pointer
+    operationId: stopTeachSession
+    area: teach
+    tags: [API-TEACH, AC-2, validation]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/stop
+    persona: owner@acme.test
+    account: acme
+    body:
+      reason: unknown_state
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /reason
+
+  # --- getTeachDraft (GET /api/v1/teach/sessions/{sessionId}/draft; teach:read) ---
+  - id: teach-draft-owner-allow
+    name: AC-4 getTeachDraft allowed for acme owner
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, AC-4, allow]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: owner@acme.test
+    account: acme
+    expected_statuses: [200]
+
+  - id: teach-draft-admin-allow
+    name: AC-1 getTeachDraft allowed for acme admin
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: admin@acme.test
+    account: acme
+    expected_statuses: [200]
+
+  - id: teach-draft-member-allow
+    name: AC-1 getTeachDraft allowed for acme member
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: member@acme.test
+    account: acme
+    expected_statuses: [200]
+
+  - id: teach-draft-viewer-allow
+    name: AC-1 getTeachDraft allowed for acme viewer
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: viewer@acme.test
+    account: acme
+    expected_statuses: [200]
+
+  - id: teach-draft-approver-deny
+    name: AC-5 getTeachDraft denied 403 for acme approver
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-5, deny]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: approver@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-draft-cross-tenant-404
+    name: AC-5 getTeachDraft cross-tenant returns 404 without existence leak
+    operationId: getTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-5, cross-tenant]
+    method: GET
+    path: /api/v1/teach/sessions/{sessionId}/draft
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
+
+  # --- saveTeachDraft (POST /api/v1/teach/sessions/{sessionId}/save; teach:write) ---
+  - id: teach-save-owner-allow
+    name: AC-1 saveTeachDraft allowed for acme owner
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: export-weekly-open-invoices
+      description: Export weekly open invoices from billing portal
+      enabled: true
+      scope: bot
+    expected_statuses: [200]
+    expected_json:
+      status: saved
+
+  - id: teach-save-admin-allow
+    name: AC-1 saveTeachDraft allowed for acme admin
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: admin@acme.test
+    account: acme
+    body:
+      name: admin-taught-skill
+      enabled: true
+    expected_statuses: [200]
+
+  - id: teach-save-member-allow
+    name: AC-1 saveTeachDraft allowed for acme member
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-1, allow]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: member@acme.test
+    account: acme
+    body:
+      name: member-taught-skill
+      enabled: true
+    expected_statuses: [200]
+
+  - id: teach-save-viewer-deny
+    name: saveTeachDraft denied 403 for acme viewer
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: viewer@acme.test
+    account: acme
+    body:
+      name: viewer-denied-skill
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-save-approver-deny
+    name: saveTeachDraft denied 403 for acme approver
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, deny]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: approver@acme.test
+    account: acme
+    body:
+      name: approver-denied-skill
+    expected_status: 403
+    expected_json:
+      code: forbidden
+
+  - id: teach-save-cross-tenant-404
+    name: AC-5 saveTeachDraft cross-tenant returns 404
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-5, cross-tenant]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: owner@globex.test
+    account: globex
+    body:
+      name: cross-tenant-skill
+    expected_status: 404
+    expected_json:
+      code: not_found
+
+  - id: teach-save-invalid-name-422
+    name: AC-2 saveTeachDraft invalid name returns 422 problem+json with pointer
+    operationId: saveTeachDraft
+    area: teach
+    tags: [API-TEACH, AC-2, validation]
+    method: POST
+    path: /api/v1/teach/sessions/{sessionId}/save
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: ../escape
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name

@@ -49,6 +49,7 @@ import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
+import 'package:hugo_api/src/model/teach_draft.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
@@ -184,6 +185,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SignInRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Skill':
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TeachDraft':
+          return TeachDraft.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':

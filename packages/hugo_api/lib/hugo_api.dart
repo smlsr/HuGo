@@ -96,6 +96,7 @@ export 'package:hugo_api/src/model/run.dart';
 export 'package:hugo_api/src/model/search_registry200_response.dart';
 export 'package:hugo_api/src/model/sign_in_request.dart';
 export 'package:hugo_api/src/model/skill.dart';
+export 'package:hugo_api/src/model/teach_draft.dart';
 export 'package:hugo_api/src/model/teach_session.dart';
 export 'package:hugo_api/src/model/webhook_endpoint.dart';
 

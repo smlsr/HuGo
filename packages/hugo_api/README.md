@@ -285,6 +285,7 @@ Class | Method | HTTP request | Description
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
+ - [TeachDraft](doc/TeachDraft.md)
  - [TeachSession](doc/TeachSession.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
