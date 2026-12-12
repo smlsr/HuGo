@@ -4,18 +4,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/park"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
@@ -106,6 +111,34 @@ func (f LocalRunExecutorFunc) Execute(ctx context.Context, run *loop.Run) (*loop
 	return f(ctx, run)
 }
 
+// NewParkManagerExecutor adapts a policy/audit/checkpoint-wired *park.Manager
+// to LocalRunExecutor so local:* turns preserve pinned selection metadata and
+// park cleanly on waiting_approval / waiting_user.
+func NewParkManagerExecutor(mgr *park.Manager) LocalRunExecutor {
+	if mgr == nil {
+		return nil
+	}
+	return LocalRunExecutorFunc(func(ctx context.Context, run *loop.Run) (*loop.RunResult, error) {
+		pr, err := mgr.Execute(ctx, run)
+		if err != nil {
+			return nil, err
+		}
+		if pr == nil {
+			return nil, nil
+		}
+		return &loop.RunResult{
+			RunID:           pr.RunID,
+			Status:          pr.Status,
+			Steps:           pr.Steps,
+			Usage:           pr.Usage,
+			FinalMessage:    pr.FinalMessage,
+			ErrorCode:       pr.ErrorCode,
+			Duration:        pr.Duration,
+			PinnedSelection: run.PinnedSelection.Clone(),
+		}, nil
+	})
+}
+
 // LocalEngineRegistry resolves local catalogs, model metadata, and drivers via ENG-CATALOG
 // (implemented directly by *registry.Registry).
 type LocalEngineRegistry interface {
@@ -139,8 +172,12 @@ type OrchestratorConfig struct {
 	// StageStore optionally supplies eviction via EvictorFromStageStore when Evictor is nil.
 	StageStore modelselect.StagedPromptStore
 
-	// LocalRunner executes F22 Step 2B turns through internal/agent/loop.
+	// LocalRunner executes F22 Step 2B turns through internal/agent/loop or park.Manager.
 	LocalRunner LocalRunExecutor
+
+	// LocalRunnerResolver optionally resolves the LocalRunExecutor lazily at
+	// execution time (after all composition-root registrars have completed).
+	LocalRunnerResolver func() LocalRunExecutor
 
 	// Receipts optionally persists non-content SelectionReceipt rows locally.
 	Receipts modelselect.SelectionReceiptRepo
@@ -210,12 +247,16 @@ type Orchestrator struct {
 	cloudSelector modelselect.ModelSelector
 	cloudRunner   CloudRunExecutor
 	evictor       StagedSelectionEvictor
-	localRunner   LocalRunExecutor
-	receipts      modelselect.SelectionReceiptRepo
-	clock         ports.Clock
-	logger        *slog.Logger
-	idGen         func(prefix string) string
-	idSeq         atomic.Uint64
+
+	runnerMu            sync.RWMutex
+	localRunner         LocalRunExecutor
+	localRunnerResolver func() LocalRunExecutor
+
+	receipts modelselect.SelectionReceiptRepo
+	clock    ports.Clock
+	logger   *slog.Logger
+	idGen    func(prefix string) string
+	idSeq    atomic.Uint64
 }
 
 // NewOrchestrator constructs a validated Orchestrator.
@@ -240,18 +281,51 @@ func NewOrchestrator(cfg OrchestratorConfig) (*Orchestrator, error) {
 	}
 
 	o := &Orchestrator{
-		registry:      cfg.Registry,
-		policies:      cfg.Policies,
-		cloudSelector: cfg.CloudSelector,
-		cloudRunner:   cfg.CloudRunner,
-		evictor:       evictor,
-		localRunner:   cfg.LocalRunner,
-		receipts:      cfg.Receipts,
-		clock:         clk,
-		logger:        logger,
-		idGen:         cfg.IDGenerator,
+		registry:            cfg.Registry,
+		policies:            cfg.Policies,
+		cloudSelector:       cfg.CloudSelector,
+		cloudRunner:         cfg.CloudRunner,
+		evictor:             evictor,
+		localRunner:         cfg.LocalRunner,
+		localRunnerResolver: cfg.LocalRunnerResolver,
+		receipts:            cfg.Receipts,
+		clock:               clk,
+		logger:              logger,
+		idGen:               cfg.IDGenerator,
 	}
 	return o, nil
+}
+
+// SetLocalRunner attaches or replaces the LocalRunExecutor used for Step 2B
+// local:* runs (for example, allowing a downstream hugod registrar to install
+// a shared policy/audit/approvals/tools-wired park.Manager or loop.Runner).
+func (o *Orchestrator) SetLocalRunner(runner LocalRunExecutor) {
+	o.runnerMu.Lock()
+	o.localRunner = runner
+	o.localRunnerResolver = nil
+	o.runnerMu.Unlock()
+}
+
+// SetLocalRunnerResolver installs a lazy resolver invoked at execution time
+// to obtain the LocalRunExecutor after all startup registrars finish.
+func (o *Orchestrator) SetLocalRunnerResolver(fn func() LocalRunExecutor) {
+	o.runnerMu.Lock()
+	o.localRunnerResolver = fn
+	o.runnerMu.Unlock()
+}
+
+func (o *Orchestrator) resolveLocalRunner() LocalRunExecutor {
+	o.runnerMu.RLock()
+	resolver := o.localRunnerResolver
+	runner := o.localRunner
+	o.runnerMu.RUnlock()
+
+	if resolver != nil {
+		if resolved := resolver(); resolved != nil {
+			return resolved
+		}
+	}
+	return runner
 }
 
 // ListLocalCandidates enumerates non-secret local:* candidates from ENG-CATALOG.
@@ -363,7 +437,7 @@ func (o *Orchestrator) Execute(ctx context.Context, req ExecuteRequest) (*Execut
 		LocalCandidates: localCandidates,
 		StagePrompt:     stagePrompt,
 		StageTTL:        req.StageTTL,
-		IdempotencyKey:  strings.TrimSpace(req.IdempotencyKey),
+		IdempotencyKey:  deriveStepIdempotencyKey(req.IdempotencyKey, "select"),
 	}
 
 	rawDecision, err := o.cloudSelector.SelectAndStage(ctx, selectReq)
@@ -430,7 +504,7 @@ func (o *Orchestrator) executeCloud(
 		Decision:       decision,
 		Selection:      sel,
 		ContentType:    strings.TrimSpace(req.ContentType),
-		IdempotencyKey: strings.TrimSpace(req.IdempotencyKey),
+		IdempotencyKey: deriveStepIdempotencyKey(req.IdempotencyKey, "exec:"+decision.SelectionID),
 		RetryFallback:  false,
 	}
 	// Step 2A zero-reupload invariant: send {selection_id} alone when staged.
@@ -446,6 +520,7 @@ func (o *Orchestrator) executeCloud(
 		o.logOutcome(ctx, string(modelselect.ProviderScopeCloud), decision.Target, "cloud_stage_expired_retry", accountID, botID)
 
 		retryReq := cloudReq
+		retryReq.IdempotencyKey = deriveStepIdempotencyKey(req.IdempotencyKey, "retry:"+decision.SelectionID)
 		retryReq.PromptPayload = bytes.Clone(req.PromptPayload)
 		retryReq.RetryFallback = true
 
@@ -487,31 +562,27 @@ func (o *Orchestrator) executeLocal(
 		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, "local_registry_unavailable", accountID, botID)
 		return nil, fmt.Errorf("%w: local engine registry is not configured", ErrUnavailable)
 	}
-	if o.localRunner == nil {
+	localRunner := o.resolveLocalRunner()
+	if localRunner == nil {
 		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, "local_runner_unavailable", accountID, botID)
 		return nil, fmt.Errorf("%w: local run executor is not configured", ErrUnavailable)
 	}
 
 	pinned := buildPinnedSelection(decision)
-	modelRef := registry.ModelRef{
-		Engine: target.Provider,
-		Model:  target.Model,
-		Effort: pinned.TurnEffort(req.LocalRun.Models.Main.Effort),
-	}
+	effort := pinned.TurnEffort(req.LocalRun.Models.Main.Effort)
 
-	// Verify local engine availability (including local ports.Secrets) and model
-	// presence in ENG-CATALOG, and confirm a live ports.Driver can be resolved.
-	if _, _, err := o.registry.LookupModel(ctx, modelRef); err != nil {
-		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, "local_model_unavailable", accountID, botID)
+	modelRef, cat, drv, err := o.resolveLocalModel(ctx, target, effort)
+	if err != nil {
+		outcome := "local_model_unavailable"
+		if errors.Is(err, modelselect.ErrModelPolicyViolation) {
+			outcome = "local_hugo_kind_denied"
+		}
+		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, outcome, accountID, botID)
 		return nil, err
 	}
-	drv, err := o.registry.For(modelRef)
-	if err != nil || drv == nil {
+	if drv == nil {
 		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, "local_driver_unavailable", accountID, botID)
-		if err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: local engine %q returned nil driver", ErrUnavailable, target.Provider)
+		return nil, fmt.Errorf("%w: local engine %q returned nil driver", ErrUnavailable, cat.EngineID)
 	}
 
 	run := req.LocalRun
@@ -521,7 +592,7 @@ func (o *Orchestrator) executeLocal(
 	run.Models.Main = modelRef
 	loop.ApplyPinnedSelection(&run, pinned)
 
-	localRes, err := o.localRunner.Execute(ctx, &run)
+	localRes, err := localRunner.Execute(ctx, &run)
 	if err != nil {
 		o.logOutcome(ctx, string(modelselect.ProviderScopeLocal), decision.Target, "local_run_failed", accountID, botID)
 		return nil, err
@@ -548,16 +619,78 @@ func (o *Orchestrator) executeLocal(
 	}, nil
 }
 
+func (o *Orchestrator) resolveLocalModel(
+	ctx context.Context,
+	target modelselect.NamespacedModelRef,
+	effort string,
+) (registry.ModelRef, registry.EngineCatalog, ports.Driver, error) {
+	modelRef := registry.ModelRef{
+		Engine: target.Provider,
+		Model:  target.Model,
+		Effort: effort,
+	}
+
+	cat, _, err := o.registry.LookupModel(ctx, modelRef)
+	if errors.Is(err, registry.ErrEngineNotFound) {
+		// ENG-CATALOG indexes engine IDs case-sensitively while canonical
+		// NamespacedModelRef lowercases provider segments. Resolve a unique
+		// case-insensitive match when present, failing closed on ambiguity.
+		cats, listErr := o.registry.ListCatalogs(ctx)
+		if listErr != nil {
+			return registry.ModelRef{}, registry.EngineCatalog{}, nil, listErr
+		}
+		var matches []string
+		for _, c := range cats {
+			if strings.EqualFold(strings.TrimSpace(c.EngineID), target.Provider) {
+				matches = append(matches, c.EngineID)
+			}
+		}
+		if len(matches) > 1 {
+			return registry.ModelRef{}, registry.EngineCatalog{}, nil, fmt.Errorf(
+				"%w: local engine %q matches multiple case-distinct registrations",
+				ports.ErrConflict, target.Provider,
+			)
+		}
+		if len(matches) == 1 {
+			modelRef.Engine = matches[0]
+			cat, _, err = o.registry.LookupModel(ctx, modelRef)
+		}
+	}
+	if err != nil {
+		return registry.ModelRef{}, registry.EngineCatalog{}, nil, err
+	}
+
+	if cat.Kind == ports.KindHugo || isReservedCloudEngine(cat.EngineID) {
+		return registry.ModelRef{}, cat, nil, fmt.Errorf(
+			"%w: engine %q (kind=%q) is cloud-metered HUGO Inference and cannot execute under local scope",
+			modelselect.ErrModelPolicyViolation, cat.EngineID, cat.Kind,
+		)
+	}
+	if !isLocalCatalogEligible(cat) {
+		return registry.ModelRef{}, cat, nil, fmt.Errorf(
+			"%w: local engine %q is unavailable (status=%s reason=%s)",
+			registry.ErrEngineUnavailable, cat.EngineID, cat.Status, cat.Reason,
+		)
+	}
+
+	drv, drvErr := o.registry.For(modelRef)
+	if drvErr != nil {
+		return registry.ModelRef{}, cat, nil, drvErr
+	}
+	return modelRef, cat, drv, nil
+}
+
 func (o *Orchestrator) evictStagedEntries(
 	ctx context.Context,
 	decision modelselect.SelectDecision,
 	priorStagedSelectionID string,
 ) []string {
 	var candidates []string
-	if decision.Staged && strings.TrimSpace(decision.SelectionID) != "" {
-		candidates = append(candidates, strings.TrimSpace(decision.SelectionID))
+	decSelID := strings.TrimSpace(decision.SelectionID)
+	if decision.Staged && decSelID != "" {
+		candidates = append(candidates, decSelID)
 	}
-	if prior := strings.TrimSpace(priorStagedSelectionID); prior != "" && prior != strings.TrimSpace(decision.SelectionID) {
+	if prior := strings.TrimSpace(priorStagedSelectionID); prior != "" && !slices.Contains(candidates, prior) {
 		candidates = append(candidates, prior)
 	}
 	if len(candidates) == 0 || o.evictor == nil {
@@ -670,6 +803,35 @@ func isStageExpiredError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// deriveStepIdempotencyKey derives a deterministic, distinct, printable-ASCII
+// Idempotency-Key (<= httpx.MaxIdempotencyKeyLength = 128 chars) per F22 cloud
+// request step so SelectAndStage, Step 2A execution, and a 410 stage_expired
+// payload retry never collide with 409 idempotency_key_reuse in hugo-cloud.
+func deriveStepIdempotencyKey(rawKey, step string) string {
+	base := strings.TrimSpace(rawKey)
+	if base == "" {
+		return ""
+	}
+	candidate := base + ":" + step
+	if len(candidate) <= httpx.MaxIdempotencyKeyLength && isValidIdempotencyASCII(candidate) {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(base + "\x00" + step))
+	return "sel:" + hex.EncodeToString(sum[:])
+}
+
+func isValidIdempotencyASCII(s string) bool {
+	if s == "" || len(s) > httpx.MaxIdempotencyKeyLength {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveAccountID(ctx context.Context, explicit string) (string, error) {

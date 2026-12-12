@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hugo-ai/hugo/internal/engine/hugoinference"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
 )
+
+func isReservedCloudEngine(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), hugoinference.DriverID)
+}
 
 // NormalizeSelection applies canonical defaults to sel (defaulting an empty
 // mode to SelectionModeCloud and trimming identifiers).
@@ -78,6 +83,9 @@ func ValidateSelectionAgainstPolicy(
 			return err
 		}
 		if parsed.Scope == modelselect.ProviderScopeLocal {
+			if isReservedCloudEngine(parsed.Provider) {
+				return fmt.Errorf("%w: local provider %q is reserved for cloud-metered HUGO Inference", modelselect.ErrModelPolicyViolation, parsed.Provider)
+			}
 			if !policy.AllowLocalBYOK {
 				return fmt.Errorf("%w: local BYOK execution is disabled by account policy", modelselect.ErrModelPolicyViolation)
 			}
@@ -124,6 +132,12 @@ func ValidateDecisionAgainstPolicy(
 
 	switch parsed.Scope {
 	case modelselect.ProviderScopeLocal:
+		if isReservedCloudEngine(parsed.Provider) {
+			return modelselect.SelectDecision{}, modelselect.NamespacedModelRef{}, fmt.Errorf(
+				"%w: resolved local target %q cannot invoke cloud-metered HUGO Inference",
+				modelselect.ErrModelPolicyViolation, parsed.String(),
+			)
+		}
 		if policy.LockMode == modelselect.LockModeCloudAutoOnly || !policy.AllowLocalBYOK {
 			return modelselect.SelectDecision{}, modelselect.NamespacedModelRef{}, fmt.Errorf(
 				"%w: resolved local target %q is disallowed by account policy",
