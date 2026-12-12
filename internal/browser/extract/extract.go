@@ -2685,21 +2685,31 @@ func decisionAllowsBackend(dec ports.RouteDecision, kind ports.BrowserBackendKin
 	return slices.Contains(dec.FallbackOrder, kind)
 }
 
-func preAttachedSessionAllowed(dec ports.RouteDecision, kind ports.BrowserBackendKind, callerPreferred ports.BrowserBackendKind) bool {
+type planOptions struct {
+	requireBrowserSession bool
+	preserveAboutBlank    bool
+	allowBlockedLiveTab   bool
+}
+
+func preAttachedSessionAllowed(
+	dec ports.RouteDecision,
+	kind ports.BrowserBackendKind,
+	callerPreferred ports.BrowserBackendKind,
+	explicitDecision bool,
+) bool {
 	if decisionAllowsBackend(dec, kind) {
 		return true
 	}
-	if callerPreferred != "" {
+	if explicitDecision || callerPreferred != "" {
 		return false
 	}
 	if dec.Locked || strings.TrimSpace(dec.MatchedRuleID) != "" {
 		return false
 	}
-	if dec.Mode != "" && dec.Mode != ports.BrowserRoutingModeAuto {
+	if dec.Mode != ports.BrowserRoutingModeAuto {
 		return false
 	}
-	scope := strings.ToLower(strings.TrimSpace(dec.MatchedScope))
-	if scope != "" && scope != "default" {
+	if !strings.EqualFold(strings.TrimSpace(dec.MatchedScope), "default") {
 		return false
 	}
 	if (dec.Tier == "" || dec.Tier == ports.BrowserTierStateless) &&
@@ -2727,25 +2737,41 @@ func (s *Service) resolveSnapshotBrowserID(target Target) string {
 }
 
 func (s *Service) planExecutionTarget(ctx context.Context, target Target, actionURL string) (executionPlan, error) {
-	return s.planExecutionTargetWithOptions(ctx, target, actionURL, false)
+	return s.planExecutionTargetWithOptions(ctx, target, actionURL, planOptions{})
 }
 
 func (s *Service) planExecutionTargetWithOptions(
 	ctx context.Context,
 	target Target,
 	actionURL string,
-	requireBrowserSession bool,
+	opts planOptions,
 ) (executionPlan, error) {
 	cachedSess, cachedKind := s.findAnyCachedSessionWithKind(target.browserID())
-	hasExisting := target.BrowserSession != nil || (!requireBrowserSession && target.CDPSession != nil) || cachedSess != nil
+	hasExisting := target.BrowserSession != nil || (!opts.requireBrowserSession && target.CDPSession != nil) || cachedSess != nil
 
-	// Resolve effective live routeURL when actionURL is empty or about:blank, and
-	// validate it against the sensitive-site blocklist and disallowed schemes
-	// BEFORE calling s.router.Resolve or touching any session handle.
+	// Resolve effective live routeURL when actionURL is omitted (or about:blank
+	// unless preserveAboutBlank explicitly preserves an about:blank destination).
+	// Validate it against the sensitive-site blocklist and disallowed schemes
+	// BEFORE calling s.router.Resolve or touching any session handle, unless
+	// allowBlockedLiveTab permits list/close cleanup of an active blocked tab.
 	routeURL := strings.TrimSpace(actionURL)
-	if routeURL == "" || isAboutBlank(routeURL) {
+	if routeURL == "" {
 		if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
-			routeURL = live
+			if opts.allowBlockedLiveTab && (isBlockedBrowserURL(live) || isDisallowedRedirectScheme(live)) {
+				routeURL = ""
+			} else {
+				routeURL = live
+			}
+		}
+	} else if isAboutBlank(routeURL) {
+		if opts.preserveAboutBlank {
+			routeURL = ""
+		} else if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
+			if opts.allowBlockedLiveTab && (isBlockedBrowserURL(live) || isDisallowedRedirectScheme(live)) {
+				routeURL = ""
+			} else {
+				routeURL = live
+			}
 		} else {
 			routeURL = ""
 		}
@@ -2763,7 +2789,8 @@ func (s *Service) planExecutionTargetWithOptions(
 	// session). Never synthesize RouteRequest.PreferredBackend from a pre-attached
 	// handle and never call s.router.Resolve with an empty URL on blank sessions.
 	var resolvedDec *ports.RouteDecision
-	if target.RouteDecision != nil {
+	explicitDecision := target.RouteDecision != nil
+	if explicitDecision {
 		cp := *target.RouteDecision
 		resolvedDec = &cp
 	} else if s.router != nil {
@@ -2782,13 +2809,18 @@ func (s *Service) planExecutionTargetWithOptions(
 				PreferredBackend: target.PreferredBackend,
 			})
 			if err != nil {
-				return executionPlan{
-					routeMeta:    fallbackRouteMeta(target),
-					refBrowserID: s.resolveSnapshotBrowserID(target),
-					resolvedURL:  routeURL,
-				}, err
+				if opts.allowBlockedLiveTab && errors.Is(err, ports.ErrSiteBlocked) && hasExisting {
+					routeURL = ""
+				} else {
+					return executionPlan{
+						routeMeta:    fallbackRouteMeta(target),
+						refBrowserID: s.resolveSnapshotBrowserID(target),
+						resolvedURL:  routeURL,
+					}, err
+				}
+			} else {
+				resolvedDec = &dec
 			}
-			resolvedDec = &dec
 		} else if !hasExisting {
 			return executionPlan{
 				routeMeta:    fallbackRouteMeta(target),
@@ -2803,7 +2835,7 @@ func (s *Service) planExecutionTargetWithOptions(
 		if kind == "" {
 			kind = ports.BrowserBackendPlaywrightMCP
 		}
-		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend) {
+		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend, explicitDecision) {
 			rm := routeContext{
 				backendKind: kind,
 				tier:        kind.DefaultTier(),
@@ -2830,9 +2862,9 @@ func (s *Service) planExecutionTargetWithOptions(
 		}
 	}
 
-	if target.CDPSession != nil && !requireBrowserSession {
+	if target.CDPSession != nil && !opts.requireBrowserSession {
 		kind := ports.BrowserBackendBoxChromeDP
-		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend) {
+		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend, explicitDecision) {
 			rm := routeContext{
 				backendKind: kind,
 				tier:        ports.BrowserTierStateless,

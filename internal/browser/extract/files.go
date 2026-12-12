@@ -874,7 +874,7 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 		return DownloadResult{}, ErrSiteBlocked
 	}
 
-	plan, err := s.planExecutionTargetWithOptions(ctx, target, initialURL, true)
+	plan, err := s.planExecutionTargetWithOptions(ctx, target, initialURL, planOptions{requireBrowserSession: true})
 	if err != nil {
 		if errors.Is(err, ports.ErrSiteBlocked) {
 			blockedURL := firstNonEmpty(plan.resolvedURL, initialURL)
@@ -1341,7 +1341,13 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		browserID = firstNonEmpty(tabCtrl.ID(), target.browserID())
 	} else {
 		var planErr error
-		plan, planErr = s.planExecutionTargetWithOptions(ctx, target, policyURL, true)
+		preserveAboutBlank := (op == "new" || op == "switch") && isAboutBlank(policyURL)
+		planOpts := planOptions{
+			requireBrowserSession: true,
+			preserveAboutBlank:    preserveAboutBlank,
+			allowBlockedLiveTab:   (op == "list" || op == "close") && (currentURL == "" || isAboutBlank(currentURL)),
+		}
+		plan, planErr = s.planExecutionTargetWithOptions(ctx, target, policyURL, planOpts)
 		if planErr != nil {
 			if errors.Is(planErr, ports.ErrSiteBlocked) {
 				blockedURL := firstNonEmpty(plan.resolvedURL, policyURL)
@@ -1360,7 +1366,7 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		}
 		routeMeta = plan.routeMeta
 		browserID = plan.refBrowserID
-		if plan.resolvedURL != "" && (policyURL == "" || isAboutBlank(policyURL)) {
+		if plan.resolvedURL != "" && !preserveAboutBlank {
 			policyURL = plan.resolvedURL
 		}
 	}

@@ -4579,3 +4579,275 @@ func TestBRWExtractBugbotRound3Regressions(t *testing.T) {
 		}
 	})
 }
+
+// TestBRWExtractBugbotRound4Regressions covers both Round 4 incremental Bugbot
+// edge cases in internal/browser/extract/extract.go and files.go.
+func TestBRWExtractBugbotRound4Regressions(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct_acme")
+
+	// Finding 1: Explicit Target.RouteDecision (and router decisions with empty
+	// Mode / MatchedScope) must NOT reuse an incompatible pre-attached BrowserSession
+	// or CDPSession.
+	t.Run("1_ExplicitRouteDecisionAndEmptyScopeModeEnforcedOnPreAttachedHandles", func(t *testing.T) {
+		base := openFixtureSession(t, "https://crm.acme.test/leads", crmLeadsPageFixture(), nil)
+		aud := actions.NewMemoryAuditRecorder()
+
+		// 1a. Explicit Target.RouteDecision{BackendKind: PlaywrightMCP} + incompatible
+		// pre-attached BrowserSession (PlaywrightPersistentMCP) routes to PlaywrightMCP.
+		pwBackend1 := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return &customIDSession{
+					BrowserSession: base,
+					id:             "pw-explicit-sess",
+					kind:           ports.BrowserBackendPlaywrightMCP,
+				}, nil
+			},
+		}
+		svc1 := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: pwBackend1,
+			},
+		})
+		persistSess := &customIDSession{
+			BrowserSession: base,
+			id:             "persist-incompatible",
+			kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+		}
+		res1, err := svc1.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_1a",
+			BrowserID:      "br-r4-1a",
+			CurrentURL:     "https://crm.acme.test/leads",
+			BrowserSession: persistSess,
+			RouteDecision: &ports.RouteDecision{
+				BackendKind: ports.BrowserBackendPlaywrightMCP,
+			},
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
+		if err != nil {
+			t.Fatalf("Extract(explicit RouteDecision + incompatible BrowserSession) err = %v", err)
+		}
+		if res1.BackendKind != ports.BrowserBackendPlaywrightMCP || pwBackend1.openCalls.Load() != 1 {
+			t.Fatalf("expected routed PlaywrightMCP (open=1), got kind=%s open=%d", res1.BackendKind, pwBackend1.openCalls.Load())
+		}
+
+		// 1b. Explicit Target.RouteDecision{BackendKind: PlaywrightMCP, Mode: auto, MatchedScope: default}
+		// + incompatible pre-attached CDPSession routes to PlaywrightMCP (never reuses CDPSession).
+		pwBackend2 := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return &customIDSession{
+					BrowserSession: base,
+					id:             "pw-explicit-cdp",
+					kind:           ports.BrowserBackendPlaywrightMCP,
+				}, nil
+			},
+		}
+		svc2 := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: pwBackend2,
+			},
+		})
+		res2, err := svc2.Extract(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r4_1b",
+			BrowserID:  "br-r4-1b",
+			CurrentURL: "https://crm.acme.test/leads",
+			CDPSession: &stubCDPRunner{id: "cdp-incompatible"},
+			RouteDecision: &ports.RouteDecision{
+				BackendKind:  ports.BrowserBackendPlaywrightMCP,
+				Mode:         ports.BrowserRoutingModeAuto,
+				MatchedScope: "default",
+			},
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
+		if err != nil {
+			t.Fatalf("Extract(explicit RouteDecision + incompatible CDPSession) err = %v", err)
+		}
+		if res2.BackendKind != ports.BrowserBackendPlaywrightMCP || pwBackend2.openCalls.Load() != 1 {
+			t.Fatalf("expected routed PlaywrightMCP (open=1), got kind=%s open=%d", res2.BackendKind, pwBackend2.openCalls.Load())
+		}
+
+		// 1c. Router returning RouteDecision with empty Mode / MatchedScope directing
+		// to PlaywrightMCP must NOT reuse an incompatible pre-attached BrowserbaseMCP session.
+		pwBackend3 := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return &customIDSession{
+					BrowserSession: base,
+					id:             "pw-empty-scope",
+					kind:           ports.BrowserBackendPlaywrightMCP,
+				}, nil
+			},
+		}
+		svc3 := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Router: stubRouterFunc(func(context.Context, ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{
+					BackendKind: ports.BrowserBackendPlaywrightMCP,
+				}, nil
+			}),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: pwBackend3,
+			},
+		})
+		bbSess := &customIDSession{
+			BrowserSession: base,
+			id:             "bb-incompatible",
+			kind:           ports.BrowserBackendBrowserbaseMCP,
+		}
+		res3, err := svc3.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_1c",
+			BrowserID:      "br-r4-1c",
+			CurrentURL:     "https://crm.acme.test/leads",
+			BrowserSession: bbSess,
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
+		if err != nil {
+			t.Fatalf("Extract(empty Mode/MatchedScope router + incompatible BrowserbaseMCP) err = %v", err)
+		}
+		if res3.BackendKind != ports.BrowserBackendPlaywrightMCP || pwBackend3.openCalls.Load() != 1 {
+			t.Fatalf("expected routed PlaywrightMCP (open=1), got kind=%s open=%d", res3.BackendKind, pwBackend3.openCalls.Load())
+		}
+	})
+
+	// Finding 2: Tabs preserves explicit about:blank destination on new/switch even
+	// when the previous active tab is restricted, AND allows list/close cleanup when
+	// CurrentURL is omitted and the active tab is on a blocked URL.
+	t.Run("2_TabsPreservesExplicitAboutBlankAndAllowsBlockedTabCleanup", func(t *testing.T) {
+		// 2a. Tabs(new, URL="about:blank") and Tabs(switch -> about:blank tab) while
+		// previous active tab is restricted.acme.test (policy-denied) must evaluate
+		// policy against about:blank, not the previous restricted tab.
+		polRestricted := &siteAwarePolicy{
+			denySites: map[string]bool{"restricted.acme.test": true},
+		}
+		audRestricted := actions.NewMemoryAuditRecorder()
+		ftsBlank := newFakeBrowserTabSession(t, "https://restricted.acme.test/admin", []ports.BrowserTab{
+			{ID: "tab-restricted", URL: "https://restricted.acme.test/admin", Title: "Admin", Active: true},
+			{ID: "tab-blank", URL: "about:blank", Title: "Blank", Active: false},
+		})
+		svcRestricted := extract.NewService(extract.Config{
+			Policy: polRestricted,
+			Audit:  audRestricted,
+			Router: browserfake.NewRouter(nil, nil),
+		})
+		resNewBlank, err := svcRestricted.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2a_new",
+			CurrentURL:     "",
+			BrowserSession: ftsBlank,
+		}, extract.TabsRequest{Action: "new", URL: "about:blank"})
+		if err != nil {
+			t.Fatalf("Tabs(new about:blank while active tab restricted) err = %v", err)
+		}
+		if resNewBlank.ActiveTabID == "" {
+			t.Fatalf("expected newly opened about:blank tab active ID, got %+v", resNewBlank)
+		}
+
+		// Reset active tab back to restricted and test switch -> about:blank tab.
+		ftsSwitchBlank := newFakeBrowserTabSession(t, "https://restricted.acme.test/admin", []ports.BrowserTab{
+			{ID: "tab-restricted", URL: "https://restricted.acme.test/admin", Title: "Admin", Active: true},
+			{ID: "tab-blank", URL: "about:blank", Title: "Blank", Active: false},
+		})
+		resSwBlank, err := svcRestricted.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2a_switch",
+			CurrentURL:     "",
+			BrowserSession: ftsSwitchBlank,
+		}, extract.TabsRequest{Action: "switch", TabID: "tab-blank"})
+		if err != nil {
+			t.Fatalf("Tabs(switch -> about:blank while active tab restricted) err = %v", err)
+		}
+		if resSwBlank.ActiveTabID != "tab-blank" {
+			t.Fatalf("ActiveTabID = %q, want tab-blank", resSwBlank.ActiveTabID)
+		}
+		for _, entry := range audRestricted.Entries() {
+			if entry.Target != "about:blank" {
+				t.Fatalf("audit entry target = %q, want about:blank (must not evaluate previous restricted tab)", entry.Target)
+			}
+		}
+
+		// 2b. Tabs(list) and Tabs(close) when CurrentURL == "" and active tab is on a
+		// blocked banking URL must succeed (list filters blocked tab; close removes it).
+		ftsBlocked := newFakeBrowserTabSession(t, "https://crm.acme.test/leads", []ports.BrowserTab{
+			{ID: "tab-bank", URL: "https://bank.chase.com/accounts", Title: "Chase", Active: true},
+			{ID: "tab-crm", URL: "https://crm.acme.test/leads", Title: "CRM", Active: false},
+		})
+		svcBlocked := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(nil, nil),
+		})
+		listRes, err := svcBlocked.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2b_list",
+			CurrentURL:     "",
+			BrowserSession: ftsBlocked,
+		}, extract.TabsRequest{Action: "list"})
+		if err != nil {
+			t.Fatalf("Tabs(list with active blocked tab & empty CurrentURL) err = %v", err)
+		}
+		if len(listRes.Tabs) != 1 || listRes.Tabs[0].ID != "tab-crm" {
+			t.Fatalf("Tabs(list) = %+v, want only tab-crm (blocked tab filtered)", listRes.Tabs)
+		}
+
+		closeRes, err := svcBlocked.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2b_close",
+			CurrentURL:     "",
+			BrowserSession: ftsBlocked,
+		}, extract.TabsRequest{Action: "close", TabID: "tab-bank"})
+		if err != nil {
+			t.Fatalf("Tabs(close active blocked tab & empty CurrentURL) err = %v", err)
+		}
+		if len(closeRes.Tabs) != 1 || closeRes.Tabs[0].ID != "tab-crm" {
+			t.Fatalf("Tabs(close) remaining = %+v, want [tab-crm]", closeRes.Tabs)
+		}
+
+		// 2c. Tabs(list) and Tabs(close) when active tab is blocked by router.Resolve
+		// (custom per-bot site block) also succeed so blocked tabs can be filtered & closed.
+		ftsRtrBlocked := newFakeBrowserTabSession(t, "https://router-blocked.acme.test/panel", []ports.BrowserTab{
+			{ID: "tab-rtr-blocked", URL: "https://router-blocked.acme.test/panel", Title: "Panel", Active: true},
+			{ID: "tab-crm", URL: "https://crm.acme.test/leads", Title: "CRM", Active: false},
+		})
+		svcRtrBlocked := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				if strings.Contains(req.URL, "router-blocked.acme.test") {
+					return ports.RouteDecision{}, ports.ErrSiteBlocked
+				}
+				return ports.RouteDecision{BackendKind: ports.BrowserBackendPlaywrightMCP, Mode: ports.BrowserRoutingModeAuto, MatchedScope: "default"}, nil
+			}),
+		})
+		if _, err := svcRtrBlocked.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2c_list",
+			CurrentURL:     "",
+			BrowserSession: ftsRtrBlocked,
+		}, extract.TabsRequest{Action: "list"}); err != nil {
+			t.Fatalf("Tabs(list with active router-blocked tab) err = %v", err)
+		}
+		if closeRtr, err := svcRtrBlocked.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r4_2c_close",
+			CurrentURL:     "",
+			BrowserSession: ftsRtrBlocked,
+		}, extract.TabsRequest{Action: "close", TabID: "tab-rtr-blocked"}); err != nil || len(closeRtr.Tabs) != 1 || closeRtr.Tabs[0].ID != "tab-crm" {
+			t.Fatalf("Tabs(close active router-blocked tab) = (%+v, %v), want [tab-crm]", closeRtr.Tabs, err)
+		}
+	})
+}
