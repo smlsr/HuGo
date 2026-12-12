@@ -1905,6 +1905,8 @@ func Classify(call tools.Call, page *browser.PageInfo) Kind {
 
 OpenBot's approvals doc lists the exact word families and the URL rule for credential pages (read the address up to the path; a query string carrying a token does not make a page a credentials page). Port those lists.
 
+Implementation (`POL-KINDS`): `internal/policy/kinds` exports `type Kind = ports.ActionKind` (all ten kinds, `All()`, `Valid()`), decoupled `Call` (with `FromToolCall` and JSON key-only `ArgumentNames()`) and `PageInfo` (`URL`, `ButtonLabel`, `FieldNames`, nil-safe `Path()` stripping query and fragment before parsing), and token-boundary word families (`payWords`, `credWords`, `deleteWords`, `sendWords`, `publishWords`, `shareWords`, `settingWords`, `execWords`) in `words.go`. Precedence: `Annotations.ReadOnlyHint` → `pay` → `credential_change` → `delete` → `send` → `publish` → `share` → `account_setting` → `exec` → `change` (fail-closed).
+
 ### Rules in CEL
 
 ```yaml
