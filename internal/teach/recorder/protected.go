@@ -116,7 +116,7 @@ func (r *Recorder) SetProtectedInput(ctx context.Context, enabled bool) error {
 		return ErrNotRecording
 	}
 	tabCtx := r.tabCtx
-	nonce := r.nonce
+	controlToken := r.controlToken
 	acctID := r.accountID
 	botID := r.botID
 	sessionID := r.sessionID
@@ -138,7 +138,7 @@ func (r *Recorder) SetProtectedInput(ctx context.Context, enabled bool) error {
 		// flushed and drained cleanly while the page immediately stops
 		// capturing subsequent events and marks the focused element protected.
 		if tabCtx != nil {
-			if err := callPageControl(acctCtx, tabCtx, nonce, "set_protected", true); err != nil {
+			if err := callPageControl(acctCtx, tabCtx, controlToken, "set_protected", true); err != nil {
 				sanitized := sanitizeRecorderError(err, r.redactor)
 				span.RecordError(sanitized)
 				span.SetStatus(codes.Error, "protected_enable_failed")
@@ -158,7 +158,7 @@ func (r *Recorder) SetProtectedInput(ctx context.Context, enabled bool) error {
 	// so draining the ingest barrier guarantees all events emitted during
 	// protected mode are discarded before capture resumes.
 	if tabCtx != nil {
-		if err := callPageControl(acctCtx, tabCtx, nonce, "set_protected", false); err != nil &&
+		if err := callPageControl(acctCtx, tabCtx, controlToken, "set_protected", false); err != nil &&
 			!errors.Is(err, context.Canceled) && !errors.Is(err, ports.ErrBrowserSessionClosed) {
 			sanitized := sanitizeRecorderError(err, r.redactor)
 			span.RecordError(sanitized)
@@ -227,7 +227,7 @@ func (r *Recorder) SendProtectedInput(ctx context.Context, ev ProtectedKeyEvent)
 		return ErrProtectedInputInactive
 	}
 	tabCtx := r.tabCtx
-	nonce := r.nonce
+	controlToken := r.controlToken
 	acctID := r.accountID
 	r.mu.Unlock()
 
@@ -245,7 +245,7 @@ func (r *Recorder) SendProtectedInput(ctx context.Context, ev ProtectedKeyEvent)
 	// case focus moved since Protected Input mode was enabled.
 	callCtx, cancel := deriveCallCtx(tabCtx, ctx, 5*time.Second)
 	defer cancel()
-	_ = callPageControl(callCtx, tabCtx, nonce, "set_protected", true)
+	_ = callPageControl(callCtx, tabCtx, controlToken, "set_protected", true)
 
 	if ev.Key != "" {
 		if err := dispatchProtectedKey(callCtx, ev.Key, ev.Modifiers); err != nil {
@@ -377,11 +377,11 @@ func dispatchSingleRuneKey(ctx context.Context, r rune, modifiers int64) error {
 	return err
 }
 
-func callPageControl(ctx, tabCtx context.Context, nonce, cmd string, arg any) error {
-	if tabCtx == nil {
+func callPageControl(ctx, tabCtx context.Context, controlToken, cmd string, arg any) error {
+	if tabCtx == nil || controlToken == "" {
 		return nil
 	}
-	nonceJSON, err := json.Marshal(nonce)
+	tokenJSON, err := json.Marshal(controlToken)
 	if err != nil {
 		return err
 	}
@@ -395,7 +395,7 @@ func callPageControl(ctx, tabCtx context.Context, nonce, cmd string, arg any) er
 	}
 	expr := fmt.Sprintf(
 		`typeof window.__hugoTeachControl === "function" ? window.__hugoTeachControl(%s, %s, %s) : false`,
-		string(nonceJSON),
+		string(tokenJSON),
 		string(cmdJSON),
 		string(argJSON),
 	)

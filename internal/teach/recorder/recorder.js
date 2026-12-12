@@ -1,5 +1,6 @@
 (() => {
   const NONCE = "__HUGO_TEACH_NONCE__";
+  const CONTROL_TOKEN = "__HUGO_TEACH_CONTROL_TOKEN__";
   const BINDING = window.__hugoTeach;
   const STRINGIFY = JSON.stringify;
 
@@ -7,11 +8,17 @@
     return;
   }
 
-  // Stop any superseded recorder instance on the same document before installing.
-  if (typeof window.__hugoTeachSessionNonce === "string" && window.__hugoTeachSessionNonce === NONCE) {
+  // Guard against double-injection using a non-enumerable boolean marker with
+  // zero secret value; NONCE and CONTROL_TOKEN never touch window or document.
+  if (window.__hugoTeachActive === true) {
     return;
   }
-  window.__hugoTeachSessionNonce = NONCE;
+  Object.defineProperty(window, "__hugoTeachActive", {
+    configurable: true,
+    enumerable: false,
+    writable: false,
+    value: true,
+  });
 
   let stopped = false;
   let protectedMode = false;
@@ -809,7 +816,7 @@
     enumerable: false,
     writable: false,
     value: (token, cmd, arg) => {
-      if (token !== NONCE) return false;
+      if (typeof token !== "string" || token !== CONTROL_TOKEN) return false;
       if (cmd === "set_protected") {
         const next = Boolean(arg);
         if (next) {
@@ -835,9 +842,8 @@
         }
         stopped = true;
         cleanupListeners();
-        if (window.__hugoTeachSessionNonce === NONCE) {
-          delete window.__hugoTeachSessionNonce;
-        }
+        delete window.__hugoTeachActive;
+        delete window.__hugoTeachControl;
         return true;
       }
       return false;

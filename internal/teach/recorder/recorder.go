@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -313,6 +314,7 @@ type Recorder struct {
 	listenCancel    context.CancelFunc
 	stopWatchCancel context.CancelFunc
 	nonce           string
+	controlToken    string
 	scriptID        page.ScriptIdentifier
 	mainFrameID     cdp.FrameID
 	startedAt       time.Time
@@ -639,12 +641,16 @@ func (r *Recorder) Start(ctx context.Context, s *session.Session) error {
 		return rollback("storage_failed", err)
 	}
 
-	// 3. Prepare per-session nonce and injected script.
+	// 3. Prepare independent per-session event nonce and control token.
 	nonce, err := generateNonce()
 	if err != nil {
 		return rollback("nonce_failed", err)
 	}
-	injectedScript := buildRecorderScript(nonce)
+	controlToken, err := generateNonce()
+	if err != nil {
+		return rollback("control_token_failed", err)
+	}
+	injectedScript := buildRecorderScript(nonce, controlToken)
 
 	tabCtx := s.Context()
 	if tabCtx == nil {
@@ -676,18 +682,16 @@ func (r *Recorder) Start(ctx context.Context, s *session.Session) error {
 	}
 	bindingAdded = true
 
-	runImmediately := true
 	added, err := chromedp.Call(callCtx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
-		Source:         injectedScript,
-		RunImmediately: &runImmediately,
+		Source: injectedScript,
 	})
 	if err != nil {
 		return rollback("add_script_failed", fmt.Errorf("recorder: add document script: %w", sanitizeRecorderError(err, r.redactor)))
 	}
 	scriptID = added.Identifier
 
-	// Evaluate on the already-open document too (idempotent guard in recorder.js
-	// ensures double-evaluation is a no-op when RunImmediately already ran it).
+	// Evaluate on the already-open document too (non-enumerable boolean guard
+	// in recorder.js prevents double-registration).
 	evalRes, err := chromedp.Call(callCtx, runtime.Evaluate, runtime.EvaluateParams{
 		Expression: injectedScript,
 	})
@@ -732,6 +736,7 @@ func (r *Recorder) Start(ctx context.Context, s *session.Session) error {
 	r.listenCancel = listenCancel
 	r.stopWatchCancel = watchCancel
 	r.nonce = nonce
+	r.controlToken = controlToken
 	r.scriptID = scriptID
 	r.mainFrameID = mainFrameID
 	r.startedAt = startedAt
@@ -868,7 +873,7 @@ func (r *Recorder) stopWithReason(ctx context.Context, reason StopReason) Record
 		tabCtx := r.tabCtx
 		listenCancel := r.listenCancel
 		watchCancel := r.stopWatchCancel
-		nonce := r.nonce
+		controlToken := r.controlToken
 		scriptID := r.scriptID
 		startedAt := r.startedAt
 		lease := r.lease
@@ -898,7 +903,7 @@ func (r *Recorder) stopWithReason(ctx context.Context, reason StopReason) Record
 		// stop emitting, then clean up CDP script + binding before unsubscribing.
 		if tabCtx != nil && (r.sess == nil || !r.sess.Closed()) {
 			cleanCtx, cleanCancel := deriveCallCtx(tabCtx, context.Background(), stopCleanupGrace)
-			_ = callPageControl(cleanCtx, tabCtx, nonce, "stop", nil)
+			_ = callPageControl(cleanCtx, tabCtx, controlToken, "stop", nil)
 			if scriptID != "" {
 				_, _ = chromedp.Call(cleanCtx, page.RemoveScriptToEvaluateOnNewDocument, page.RemoveScriptToEvaluateOnNewDocumentParams{
 					Identifier: scriptID,
@@ -1329,12 +1334,12 @@ func (r *Recorder) ingestBindingPayload(payload string, at time.Time) {
 		return
 	}
 
-	// Verify per-session closure nonce so untrusted page scripts cannot forge
-	// events through window.__hugoTeach.
+	// Verify per-session closure nonce (fail closed when empty) so untrusted
+	// page scripts cannot forge events through window.__hugoTeach.
 	r.mu.Lock()
 	expectedNonce := r.nonce
 	r.mu.Unlock()
-	if expectedNonce != "" && wire.Nonce != expectedNonce {
+	if expectedNonce == "" || subtle.ConstantTimeCompare([]byte(wire.Nonce), []byte(expectedNonce)) != 1 {
 		return
 	}
 
@@ -1546,8 +1551,9 @@ func (r *Recorder) logEvent(ctx context.Context, outcome string, extra ...slog.A
 	r.logger.InfoContext(ctx, recorderLogEvent, attrs...)
 }
 
-func buildRecorderScript(nonce string) string {
-	return strings.ReplaceAll(recorderJSTemplate, "__HUGO_TEACH_NONCE__", nonce)
+func buildRecorderScript(nonce, controlToken string) string {
+	s := strings.ReplaceAll(recorderJSTemplate, "__HUGO_TEACH_NONCE__", nonce)
+	return strings.ReplaceAll(s, "__HUGO_TEACH_CONTROL_TOKEN__", controlToken)
 }
 
 func generateNonce() (string, error) {

@@ -1486,6 +1486,240 @@ func TestAC2_PasswordFieldRecordsSensitiveWithoutValueAndProtectedInput(t *testi
 					sawEmail, sawPasswordSensitive, sawOTPSensitive, sawSignIn, sawResetPw, string(b))
 			}
 		})
+
+		t.Run("untrusted_page_cannot_extract_nonce_or_disable_protected_input", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			acctCtx := ports.WithAccount(ctx, "acme")
+
+			homeDir := t.TempDir()
+			chromeMgr, err := chrome.NewManager(chrome.Config{
+				HomeDir:    homeDir,
+				ComputerID: "comp-ac2-nonce",
+				ChromeBin:  chromeBin,
+			})
+			if err != nil {
+				t.Fatalf("chrome.NewManager: %v", err)
+			}
+			defer func() { _ = chromeMgr.Close() }()
+
+			boxClient, stopBox := startBoxProtoPair(t, homeDir, "comp-ac2-nonce", chromeMgr)
+			defer stopBox()
+
+			logs := &logBuffer{}
+			logger := newTestLogger(logs)
+			mgr, err := session.NewManager(session.Config{
+				BoxDialer: session.BoxDialerFromBox(boxClient),
+				Logger:    logger,
+			})
+			if err != nil {
+				t.Fatalf("session.NewManager: %v", err)
+			}
+			defer func() { _ = mgr.Close() }()
+
+			sess, err := mgr.Open(acctCtx, session.OpenRequest{
+				AccountID:  "acme",
+				BotID:      "atlas",
+				RunID:      "run-ac2-nonce",
+				ComputerID: "comp-ac2-nonce",
+				Headless:   true,
+			})
+			if err != nil {
+				t.Fatalf("mgr.Open: %v", err)
+			}
+			defer func() { _ = sess.Close() }()
+
+			rec, err := recorder.New(recorder.Config{
+				AccountID:  "acme",
+				BotID:      "atlas",
+				ComputerID: "comp-ac2-nonce",
+				SessionID:  "teach-ac2-nonce",
+				Holder:     "owner@acme.test",
+				BaseDir:    t.TempDir(),
+				Logger:     logger,
+			})
+			if err != nil {
+				t.Fatalf("recorder.New: %v", err)
+			}
+			if err := rec.Start(acctCtx, sess); err != nil {
+				t.Fatalf("rec.Start: %v", err)
+			}
+
+			if err := sess.Run(
+				chromedp.Navigate(site.URL("/fake/sites/login")),
+				chromedp.WaitVisible(chromedp.ID("secret-note")),
+				chromedp.Focus(chromedp.ID("secret-note")),
+			); err != nil {
+				t.Fatalf("navigate and focus: %v", err)
+			}
+
+			// Untrusted page script enumerates every own property name and symbol
+			// on window and document, checks that no nonce property or hex secret
+			// is exposed, tries every harvested candidate to forge __hugoTeach
+			// events and disable Protected Input via __hugoTeachControl.
+			const attackJS = `(() => {
+				const candidates = new Set(["", "forged", "true", "__HUGO_TEACH_NONCE__", "__HUGO_TEACH_CONTROL_TOKEN__"]);
+				const hex32 = /\b[0-9a-f]{32}\b/gi;
+				const harvest = (obj) => {
+					for (const name of Object.getOwnPropertyNames(obj)) {
+						if (name.toLowerCase().includes("hugo")) {
+							candidates.add(name);
+						}
+						try {
+							const v = obj[name];
+							if (typeof v === "string" && v.length > 0 && v.length <= 128) {
+								candidates.add(v);
+							} else if (typeof v === "function" && name.toLowerCase().includes("hugo")) {
+								const src = Function.prototype.toString.call(v);
+								const matches = src.match(hex32) || [];
+								for (const m of matches) candidates.add(m);
+							}
+						} catch (_) {}
+					}
+					for (const sym of Object.getOwnPropertySymbols(obj)) {
+						if (typeof sym.description === "string") {
+							candidates.add(sym.description);
+						}
+						try {
+							const v = obj[sym];
+							if (typeof v === "string" && v.length > 0 && v.length <= 128) {
+								candidates.add(v);
+							}
+						} catch (_) {}
+					}
+				};
+				harvest(window);
+				harvest(document);
+
+				const activeDesc = Object.getOwnPropertyDescriptor(window, "__hugoTeachActive");
+				let controlSucceeded = 0;
+				let forgedAttempts = 0;
+				for (const cand of candidates) {
+					if (typeof window.__hugoTeachControl === "function") {
+						if (window.__hugoTeachControl(cand, "set_protected", false) === true) {
+							controlSucceeded++;
+						}
+					}
+					if (typeof window.__hugoTeach === "function") {
+						forgedAttempts++;
+						window.__hugoTeach(JSON.stringify({
+							nonce: cand,
+							kind: "click",
+							url: location.href,
+							target: { role: "button", name: "Enumerated Spoof" }
+						}));
+					}
+				}
+				return JSON.stringify({
+					hadSessionNonceProp: Object.prototype.hasOwnProperty.call(window, "__hugoTeachSessionNonce"),
+					activeIsNonEnumBool: Boolean(activeDesc && activeDesc.enumerable === false && activeDesc.value === true),
+					controlSucceeded,
+					forgedAttempts
+				});
+			})()`
+
+			type attackReport struct {
+				HadSessionNonceProp bool `json:"hadSessionNonceProp"`
+				ActiveIsNonEnumBool bool `json:"activeIsNonEnumBool"`
+				ControlSucceeded    int  `json:"controlSucceeded"`
+				ForgedAttempts      int  `json:"forgedAttempts"`
+			}
+
+			const protectedSecret = "EnumAttackProtectedSecret!42"
+			if err := rec.EnableProtectedInput(acctCtx); err != nil {
+				t.Fatalf("EnableProtectedInput: %v", err)
+			}
+
+			// Run enumeration + hijack attack WHILE Protected Input is active.
+			rawReport1, err := session.RunAction(acctCtx, sess, chromedp.Evaluate[string](attackJS))
+			if err != nil {
+				t.Fatalf("attackJS during protected mode: %v", err)
+			}
+			var rep1 attackReport
+			if err := json.Unmarshal([]byte(rawReport1), &rep1); err != nil {
+				t.Fatalf("unmarshal attack report 1: %v (%s)", err, rawReport1)
+			}
+			if rep1.HadSessionNonceProp {
+				t.Fatalf("window.__hugoTeachSessionNonce must not exist on window")
+			}
+			if !rep1.ActiveIsNonEnumBool {
+				t.Fatalf("expected non-enumerable boolean __hugoTeachActive marker, got %+v", rep1)
+			}
+			if rep1.ControlSucceeded != 0 || rep1.ForgedAttempts == 0 {
+				t.Fatalf("expected 0 control hijack successes and >0 forge attempts, got %+v", rep1)
+			}
+			if !rec.ProtectedInputActive() {
+				t.Fatalf("Protected Input mode must remain enabled after untrusted page attack")
+			}
+
+			// Dispatch protected text after the hijack attempt: masking must still hold.
+			if err := rec.SendProtectedText(acctCtx, protectedSecret); err != nil {
+				t.Fatalf("SendProtectedText: %v", err)
+			}
+			if err := rec.SendProtectedKey(acctCtx, "Tab", 0); err != nil {
+				t.Fatalf("SendProtectedKey: %v", err)
+			}
+			domVal, err := session.RunAction(acctCtx, sess, chromedp.Evaluate[string](`document.getElementById("secret-note").value`))
+			if err != nil {
+				t.Fatalf("read secret-note value: %v", err)
+			}
+			if domVal != protectedSecret {
+				t.Fatalf("expected DOM secret-note value %q, got %q", protectedSecret, domVal)
+			}
+
+			if err := rec.DisableProtectedInput(acctCtx); err != nil {
+				t.Fatalf("DisableProtectedInput: %v", err)
+			}
+
+			// Repeat enumeration + __hugoTeach forgery attack AFTER Protected Input
+			// is disabled so Go's binding handler is actively ingesting events and
+			// must reject every single forged event solely via closure-nonce check.
+			rawReport2, err := session.RunAction(acctCtx, sess, chromedp.Evaluate[string](attackJS))
+			if err != nil {
+				t.Fatalf("attackJS after protected mode: %v", err)
+			}
+			var rep2 attackReport
+			if err := json.Unmarshal([]byte(rawReport2), &rep2); err != nil {
+				t.Fatalf("unmarshal attack report 2: %v (%s)", err, rawReport2)
+			}
+			if rep2.HadSessionNonceProp || rep2.ControlSucceeded != 0 || rep2.ForgedAttempts == 0 {
+				t.Fatalf("unexpected post-protected attack report: %+v", rep2)
+			}
+
+			res, err := rec.Stop(acctCtx)
+			if err != nil {
+				t.Fatalf("rec.Stop: %v", err)
+			}
+
+			rawBytes, err := os.ReadFile(res.EventsPath)
+			if err != nil {
+				t.Fatalf("ReadFile(events.jsonl): %v", err)
+			}
+			rawJSONL := string(rawBytes)
+			rawLogs := logs.String()
+
+			for _, forbidden := range []string{"Enumerated Spoof", protectedSecret} {
+				if strings.Contains(rawJSONL, forbidden) {
+					t.Fatalf("events.jsonl leaked/recorded %q:\n%s", forbidden, rawJSONL)
+				}
+				if strings.Contains(rawLogs, forbidden) {
+					t.Fatalf("tch.tch_recorder logs leaked %q:\n%s", forbidden, rawLogs)
+				}
+			}
+
+			events, err := recorder.ReadEventsFile(res.EventsPath)
+			if err != nil {
+				t.Fatalf("ReadEventsFile: %v", err)
+			}
+			for _, ev := range events {
+				if ev.Target != nil && ev.Target.Name == "Enumerated Spoof" {
+					t.Fatalf("forged event recorded: %+v", ev)
+				}
+				if ev.Kind == recorder.KindInput {
+					t.Fatalf("unexpected input event recorded during protected secret entry: %+v", ev)
+				}
+			}
+		})
 	}
 }
 
