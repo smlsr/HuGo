@@ -644,18 +644,10 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 
 	// Step 5: Pre-validate all non-staged request parameters BEFORE rate
 	// limiting or destructively consuming a single-use staged selection_id.
-	isStream := false
-	if rawStream, ok := payload["stream"]; ok {
-		b, isBool := rawStream.(bool)
-		if !isBool {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/stream", Message: "stream must be a boolean"})
-			return
-		}
-		if b && !spec.allowStream {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/stream", Message: "streaming is not supported for embeddings"})
-			return
-		}
-		isStream = b
+	isStream, streamErr := parseStreamField(payload, spec.allowStream)
+	if streamErr != nil {
+		httpx.FromError(w, r, streamErr)
+		return
 	}
 
 	requestedModel := stringField(payload, "model")
@@ -724,6 +716,15 @@ func (h *Handler) proxyEndpoint(w http.ResponseWriter, r *http.Request, spec end
 		}
 		if errField := validateEndpointPayload(spec, payload); errField != nil {
 			httpx.FromError(w, r, errField)
+			return
+		}
+		// Re-evaluate stream from the merged payload so staged prompts with
+		// "stream": true still enforce include_usage=true, streaming drain
+		// cancellation, ports.InferenceRequest.Stream=true, and streaming
+		// idempotency semantics.
+		isStream, streamErr = parseStreamField(payload, spec.allowStream)
+		if streamErr != nil {
+			httpx.FromError(w, r, streamErr)
 			return
 		}
 	}
@@ -1094,25 +1095,31 @@ func mergeStagedPromptPayload(op string, payload map[string]any, raw []byte) {
 	}
 	var obj map[string]any
 	if err := json.Unmarshal(trimmed, &obj); err == nil && obj != nil {
+		stagedText, isPromptStr := obj["text"].(string)
+		hasStagedPromptText := isPromptStr && strings.TrimSpace(stagedText) != ""
 		for k, v := range obj {
+			if k == "text" && hasStagedPromptText {
+				// Map staged prompt string to messages/input below instead of
+				// copying or deleting any caller-supplied Responses API `text`
+				// structured-output/verbosity configuration object.
+				continue
+			}
 			if _, exists := payload[k]; !exists {
 				payload[k] = v
 			}
 		}
-		if text, ok := obj["text"].(string); ok && strings.TrimSpace(text) != "" {
+		if hasStagedPromptText {
 			switch op {
 			case "createChatCompletion":
 				if _, hasMsgs := payload["messages"]; !hasMsgs {
 					payload["messages"] = []any{
-						map[string]any{"role": "user", "content": text},
+						map[string]any{"role": "user", "content": stagedText},
 					}
 				}
-				delete(payload, "text")
 			default:
 				if _, hasInput := payload["input"]; !hasInput {
-					payload["input"] = text
+					payload["input"] = stagedText
 				}
-				delete(payload, "text")
 			}
 		}
 		return
@@ -1197,6 +1204,21 @@ func checkBYOKBody(payload map[string]any) (field, msg string, rejected bool) {
 		}
 	}
 	return "", "", false
+}
+
+func parseStreamField(payload map[string]any, allowStream bool) (bool, *httpx.FieldError) {
+	rawStream, ok := payload["stream"]
+	if !ok {
+		return false, nil
+	}
+	b, isBool := rawStream.(bool)
+	if !isBool {
+		return false, &httpx.FieldError{Field: "/stream", Message: "stream must be a boolean"}
+	}
+	if b && !allowStream {
+		return false, &httpx.FieldError{Field: "/stream", Message: "streaming is not supported for embeddings"}
+	}
+	return b, nil
 }
 
 func validateEndpointPayload(spec endpointSpec, payload map[string]any) *httpx.FieldError {

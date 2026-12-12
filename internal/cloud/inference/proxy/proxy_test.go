@@ -2274,3 +2274,163 @@ func TestBugbot7_WireAppWiresRealAuditRecorderAndEmitsCrossTenantAuditRow(t *tes
 		t.Fatalf("audit_events count for cross-tenant refusal = %d, want >= 1", count)
 	}
 }
+
+// TestBugbotRound2_StagedPromptStreamAndResponsesTextConfig verifies:
+// (a) a staged prompt payload carrying "stream": true (and even "stream_options": {"include_usage": false})
+//     re-evaluates isStream after merge, forcing stream_options.include_usage=true,
+//     SSE streaming passthrough, accurate billing, and streaming 409 idempotency on replay;
+// (b) a staged {"text": "..."} prompt on /responses maps into "input" WITHOUT
+//     overwriting or deleting caller-supplied Responses API "text" structured-output
+//     / verbosity configuration objects.
+func TestBugbotRound2_StagedPromptStreamAndResponsesTextConfig(t *testing.T) {
+	t.Run("staged_stream_true_forces_include_usage_and_stream_idempotency", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			forwardedBody []byte
+			upHits        atomic.Int64
+		)
+		upstreamH := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upHits.Add(1)
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			forwardedBody = b
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-Request-Id", "up_staged_stream_1")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("data: {\"id\":\"up_staged_stream_1\",\"model\":\"openai/fake-fast\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"id\":\"up_staged_stream_1\",\"model\":\"openai/fake-fast\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		})
+
+		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000, upstreamHandler: upstreamH})
+		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+
+		selID := "01J000000000000000000STG10"
+		_, err := fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selID,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte(`{"stream":true,"stream_options":{"include_usage":false},"messages":[{"role":"user","content":"staged stream"}]}`),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put: %v", err)
+		}
+
+		reqBody := `{"selection_id":"` + selID + `","conversation_id":"` + testConvID + `"}`
+		req1 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(reqBody)), ownerPrincipal())
+		req1.Header.Set("Content-Type", "application/json")
+		req1.Header.Set(httpx.HeaderIdempotencyKey, "idem-staged-stream-1")
+		rec1 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("staged stream req1 status = %d, want 200; body=%s", rec1.Code, rec1.Body.String())
+		}
+		if ct := rec1.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+			t.Fatalf("staged stream Content-Type = %q, want text/event-stream", ct)
+		}
+
+		mu.Lock()
+		var fwd map[string]any
+		if err := json.Unmarshal(forwardedBody, &fwd); err != nil {
+			mu.Unlock()
+			t.Fatalf("unmarshal forwarded staged stream body: %v", err)
+		}
+		mu.Unlock()
+
+		if streamVal, ok := fwd["stream"].(bool); !ok || !streamVal {
+			t.Fatalf("forwarded stream = %#v, want true", fwd["stream"])
+		}
+		opts, ok := fwd["stream_options"].(map[string]any)
+		if !ok {
+			t.Fatalf("forwarded stream_options missing: %#v", fwd)
+		}
+		if inc, ok := opts["include_usage"].(bool); !ok || !inc {
+			t.Fatalf("forwarded stream_options.include_usage = %#v, want true", opts["include_usage"])
+		}
+
+		// Reusing the same Idempotency-Key after a staged streaming request MUST return 409 Conflict.
+		req2 := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/chat/completions", strings.NewReader(reqBody)), ownerPrincipal())
+		req2.Header.Set("Content-Type", "application/json")
+		req2.Header.Set(httpx.HeaderIdempotencyKey, "idem-staged-stream-1")
+		rec2 := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusConflict {
+			t.Fatalf("replayed staged stream status = %d, want 409; body=%s", rec2.Code, rec2.Body.String())
+		}
+		if upHits.Load() != 1 {
+			t.Fatalf("upstream hits = %d, want 1", upHits.Load())
+		}
+	})
+
+	t.Run("responses_preserves_caller_text_config_object_when_merging_staged_text_prompt", func(t *testing.T) {
+		var (
+			mu            sync.Mutex
+			forwardedBody []byte
+		)
+		upstreamH := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			forwardedBody = b
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Request-Id", "up_staged_resp_textcfg")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"up_staged_resp_textcfg","model":"openai/fake-fast","output":[{"type":"message","content":[{"type":"output_text","text":"{\"answer\":42}"}]}],"usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}`))
+		})
+
+		fx := newTestFixture(t, fixtureOpts{initialBalance: 10_000_000, upstreamHandler: upstreamH})
+		acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+
+		selID := "01J000000000000000000STG11"
+		_, err := fx.stageStore.Put(acctCtx, modelselect.StagedPrompt{
+			SelectionID:    selID,
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			ActorUserID:    testUserOwner,
+			ModeRequested:  modelselect.SelectionModeCloud,
+			ResolvedTarget: "cloud:hugo/fast",
+			PromptPayload:  []byte(`{"text":"return structured json"}`),
+		}, 60*time.Second)
+		if err != nil {
+			t.Fatalf("stage put: %v", err)
+		}
+
+		reqBody := `{"selection_id":"` + selID + `","conversation_id":"` + testConvID + `","text":{"format":{"type":"json_schema","name":"answer_schema","strict":true},"verbosity":"low"}}`
+		req := withPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/inference/responses", strings.NewReader(reqBody)), ownerPrincipal())
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		fx.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("responses staged text config status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		mu.Lock()
+		var fwd map[string]any
+		if err := json.Unmarshal(forwardedBody, &fwd); err != nil {
+			mu.Unlock()
+			t.Fatalf("unmarshal forwarded responses body: %v", err)
+		}
+		mu.Unlock()
+
+		if fwd["input"] != "return structured json" {
+			t.Fatalf("forwarded input = %#v, want %q", fwd["input"], "return structured json")
+		}
+		textCfg, ok := fwd["text"].(map[string]any)
+		if !ok {
+			t.Fatalf("caller Responses API text config object was lost or overwritten: %#v", fwd["text"])
+		}
+		if textCfg["verbosity"] != "low" {
+			t.Fatalf("forwarded text.verbosity = %#v, want %q", textCfg["verbosity"], "low")
+		}
+		fmtObj, ok := textCfg["format"].(map[string]any)
+		if !ok || fmtObj["type"] != "json_schema" || fmtObj["name"] != "answer_schema" {
+			t.Fatalf("forwarded text.format mismatch: %#v", textCfg["format"])
+		}
+	})
+}
