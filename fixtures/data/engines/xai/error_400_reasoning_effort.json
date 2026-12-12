@@ -1,0 +1,7 @@
+{
+  "error": {
+    "message": "Model grok-4 does not support parameter reasoning_effort.",
+    "type": "invalid_request_error",
+    "code": "unsupported_parameter"
+  }
+}
