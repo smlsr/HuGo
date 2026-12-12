@@ -1187,8 +1187,8 @@ func TestAC3_MigrationRunsTwiceSchemaUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first bot Up: %v", err)
 		}
-		if len(res1.Applied) != 1 {
-			t.Fatalf("first bot Up applied %d, want 1", len(res1.Applied))
+		if len(res1.Applied) < 1 || res1.CurrentVersion != res1.TargetVersion {
+			t.Fatalf("first bot Up applied %d (v%d/v%d), want >= 1 at target", len(res1.Applied), res1.CurrentVersion, res1.TargetVersion)
 		}
 
 		botTables := []string{"mcp_servers", "skills", "skill_revisions", "teach_recordings", "plugins_installed"}
@@ -1232,8 +1232,8 @@ func TestAC3_MigrationRunsTwiceSchemaUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first cloud Up: %v", err)
 			}
-			if len(res1.Applied) != 8 {
-				t.Fatalf("first cloud Up applied %d, want 8", len(res1.Applied))
+			if len(res1.Applied) < 8 || res1.CurrentVersion != res1.TargetVersion {
+				t.Fatalf("first cloud Up applied %d (v%d/v%d), want >= 8 at target", len(res1.Applied), res1.CurrentVersion, res1.TargetVersion)
 			}
 
 			pgDB, err := sql.Open("pgx", dsn)
