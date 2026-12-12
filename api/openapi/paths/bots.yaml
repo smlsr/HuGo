@@ -4,6 +4,16 @@
     tags:
     - bots
     summary: List bots
+    description: |
+      Returns a deterministically ordered, cursor-paginated page of active
+      (non-deleted) bots owned by the caller's active tenant account, served
+      from the cloud store copy (available when paired devices are offline per
+      `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+      when additional pages exist.
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+      - Supports optional exact-match filters via query parameters (`placement`,
+        `approval_mode`, `name`, `computer_id`, `memory_on`).
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -22,8 +32,16 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: Optional RFC 8288 pagination link (`<...>; rel="next"`).
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -38,7 +56,22 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000101
+                name: atlas
+                instructions: You are Atlas, Acme Robotics' primary operations assistant.
+                models:
+                  main:
+                    engine: hugo
+                    model: hugo/smart
+                default_selection:
+                  mode: cloud
+                  reasoning_effort: auto
+                placement: host_with_failover
+                approval_mode: auto
+                memory_on: true
+                version: 1
+                created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -62,6 +95,29 @@
     tags:
     - bots
     summary: Create bot
+    description: |
+      Creates a new bot in the caller's tenant account, validates optional
+      `default_selection` (`cloud | profile | manual`) against
+      `account_model_policies` (`403 model_policy_violation` on policy denial;
+      `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+      and enqueues an ordered `bot.create` command for the target device so
+      writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+
+      Accepted JSON fields:
+      - `name` (string, required, 1..128 chars)
+      - `id` (optional 26-char Crockford ULID)
+      - `avatar` (optional string)
+      - `instructions` (optional string, standing SOUL.md instructions)
+      - `models` (optional JSON object mapping roles to engine/model specs)
+      - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+      - `computer_id` (optional 26-char ULID)
+      - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+      - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+      - `memory_on` (optional boolean; default `true`)
+      - `device_id` (optional target device ULID for initial command routing)
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -75,25 +131,51 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Bot configuration fields; see operation description for validation rules.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: sales-ops
+            instructions: Keep the CRM accurate and prepare the weekly pipeline review.
+            placement: host_with_failover
+            approval_mode: auto
+            memory_on: true
+            default_selection:
+              mode: cloud
+              reasoning_effort: auto
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000105
+              name: sales-ops
+              instructions: Keep the CRM accurate and prepare the weekly pipeline review.
+              models: {}
+              default_selection:
+                mode: cloud
+                reasoning_effort: auto
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              command_cseq: 1
+              version: 1
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -118,6 +200,15 @@
     tags:
     - bots
     summary: Import bot
+    description: |
+      Imports a bot definition (flat template or `{bot, grants}` envelope) into
+      the caller's tenant account, excluding any credentials or cross-tenant
+      identifiers, validates optional `default_selection` against org policy,
+      atomically persists the bot and its non-secret `bot_grants`, and enqueues
+      an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -131,25 +222,60 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Flat bot export template or `{bot, grants}` bundle (secrets excluded).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            bot:
+              name: research-ops
+              instructions: Gather cited research summaries without external side effects.
+              placement: host_with_failover
+              approval_mode: ask
+              memory_on: true
+            grants:
+            - kind: skill
+              ref: export-leads
+            - kind: builtin
+              ref: browser
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000106
+              name: research-ops
+              instructions: Gather cited research summaries without external side effects.
+              models: {}
+              placement: host_with_failover
+              approval_mode: ask
+              memory_on: true
+              grants:
+              - id: 01J00000000000000000000201
+                bot_id: 01J00000000000000000000106
+                kind: skill
+                ref: export-leads
+              - id: 01J00000000000000000000202
+                bot_id: 01J00000000000000000000106
+                kind: builtin
+                ref: browser
+              command_cseq: 2
+              version: 1
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -174,6 +300,12 @@
     tags:
     - bots
     summary: Get bot
+    description: |
+      Fetches one active bot by ULID (or unique tenant-scoped name) from the
+      cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+      with no existence leak.
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -187,6 +319,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     responses:
@@ -195,13 +328,32 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models:
+                main:
+                  engine: hugo
+                  model: hugo/smart
+              default_selection:
+                mode: cloud
+                reasoning_effort: auto
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              version: 1
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -225,6 +377,18 @@
     tags:
     - bots
     summary: Update bot
+    description: |
+      Partially updates a bot in the caller's tenant account, enforcing
+      optimistic concurrency when `version` / `base_version` is supplied
+      (`409 conflict`), validating optional `default_selection` against
+      `account_model_policies` (`403 model_policy_violation` on policy denial;
+      `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+      enqueueing an ordered `bot.update` command for device sync
+      (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Cross-tenant `botId` returns `404 not_found`.
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -238,30 +402,57 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Partial bot update payload (`name`, `avatar`, `instructions`, `models`, `default_selection`, `computer_id`, `placement`, `approval_mode`, `memory_on`, optional `version`/`base_version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: atlas-ops
+            approval_mode: auto
+            default_selection:
+              mode: manual
+              model_ref: cloud:anthropic/claude-sonnet-4-5
+              reasoning_effort: medium
+            base_version: 1
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas-ops
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models: {}
+              default_selection:
+                mode: manual
+                model_ref: cloud:anthropic/claude-sonnet-4-5
+                reasoning_effort: medium
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              command_cseq: 3
+              version: 2
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -285,6 +476,14 @@
     tags:
     - bots
     summary: Delete bot
+    description: |
+      Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+      `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+        `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+      - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+      - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -298,6 +497,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
@@ -328,6 +528,14 @@
     tags:
     - bots
     summary: Put bot instructions
+    description: |
+      Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+      or `content`), optionally checks `version`/`base_version` for optimistic
+      concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+      `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Cross-tenant `botId` returns `404 not_found`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -341,30 +549,48 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Standing instructions payload (`instructions` string; optional `base_version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            instructions: You are Atlas. Always confirm before external sends.
+            base_version: 2
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas. Always confirm before external sends.
+              models: {}
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              command_cseq: 4
+              version: 3
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -389,6 +615,12 @@
     tags:
     - bots
     summary: Get bot grants
+    description: |
+      Returns the bot projection with its current non-secret `grants` array from
+      `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+      - Cross-tenant `botId` returns `404 not_found`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -402,6 +634,7 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     responses:
@@ -410,13 +643,31 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models: {}
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              grants:
+              - id: 01J00000000000000000000210
+                bot_id: 01J00000000000000000000101
+                kind: delegate
+                ref: scout
+              version: 3
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -440,6 +691,14 @@
     tags:
     - bots
     summary: Put bot grants
+    description: |
+      Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+      `version`, and enqueues an ordered `bot.grants.put` command for device
+      sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+      `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Cross-tenant `botId` returns `404 not_found`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -453,30 +712,61 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Full replacement grant set (`grants` array of `{kind, ref}` or category map; optional `base_version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            grants:
+            - kind: mcp
+              ref: acme-crm
+            - kind: delegate
+              ref: scout
+            base_version: 3
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models: {}
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              grants:
+              - id: 01J00000000000000000000211
+                bot_id: 01J00000000000000000000101
+                kind: mcp
+                ref: acme-crm
+              - id: 01J00000000000000000000212
+                bot_id: 01J00000000000000000000101
+                kind: delegate
+                ref: scout
+              command_cseq: 5
+              version: 4
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -501,6 +791,15 @@
     tags:
     - bots
     summary: Set bot placement
+    description: |
+      Updates a bot's execution placement (`host`, `companion`,
+      `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+      optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+      ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+      F5).
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+      - Cross-tenant `botId` or `device_id` returns `404 not_found`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -514,30 +813,50 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Placement update (`placement` required; optional `computer_id`, `device_id`, `base_version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            placement: host_with_failover
+            computer_id: 01J00000000000000000000301
+            base_version: 4
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models: {}
+              computer_id: 01J00000000000000000000301
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              command_cseq: 6
+              version: 5
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -562,6 +881,14 @@
     tags:
     - bots
     summary: Export bot
+    description: |
+      Exports a portable, secret-free bot definition (including standing
+      instructions, model role mappings, `default_selection`, non-secret
+      capability grants, and `exported_at` timestamp; credentials, API keys,
+      connections, and tenant IDs are strictly excluded) from the cloud copy.
+
+      - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+      - Cross-tenant `botId` returns `404 not_found`.
     x-audience: external
     x-status: implemented
     x-ticket: API-BOTS
@@ -575,30 +902,58 @@
     - name: botId
       in: path
       required: true
+      description: Bot ULID (or unique tenant-scoped bot name).
       schema:
         type: string
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Optional export options (`include_grants` boolean, default `true`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            include_grants: true
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Bot'
-            example: {}
+            example:
+              id: 01J00000000000000000000101
+              name: atlas
+              instructions: You are Atlas, Acme Robotics' primary operations assistant.
+              models:
+                main:
+                  engine: hugo
+                  model: hugo/smart
+              default_selection:
+                mode: cloud
+                reasoning_effort: auto
+              placement: host_with_failover
+              approval_mode: auto
+              memory_on: true
+              grants:
+              - id: 01J00000000000000000000211
+                bot_id: 01J00000000000000000000101
+                kind: mcp
+                ref: acme-crm
+              exported_at: '2026-12-12T00:05:00Z'
+              version: 5
+              created_at: '2026-12-12T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

@@ -4,6 +4,7 @@ import 'package:hugo_api/src/model/approval.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
+import 'package:hugo_api/src/model/bot_grant.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
@@ -35,6 +36,7 @@ import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/model_selection.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
@@ -94,6 +96,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotGrant':
+          return BotGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
@@ -156,6 +160,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelSelection':
+          return ModelSelection.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':

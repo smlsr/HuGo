@@ -23,6 +23,57 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ModelSelectionMode.
+const (
+	Cloud   ModelSelectionMode = "cloud"
+	Manual  ModelSelectionMode = "manual"
+	Profile ModelSelectionMode = "profile"
+)
+
+// Valid indicates whether the value is a known member of the ModelSelectionMode enum.
+func (e ModelSelectionMode) Valid() bool {
+	switch e {
+	case Cloud:
+		return true
+	case Manual:
+		return true
+	case Profile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModelSelectionReasoningEffort.
+const (
+	Auto   ModelSelectionReasoningEffort = "auto"
+	High   ModelSelectionReasoningEffort = "high"
+	Low    ModelSelectionReasoningEffort = "low"
+	Max    ModelSelectionReasoningEffort = "max"
+	Medium ModelSelectionReasoningEffort = "medium"
+	None   ModelSelectionReasoningEffort = "none"
+)
+
+// Valid indicates whether the value is a known member of the ModelSelectionReasoningEffort enum.
+func (e ModelSelectionReasoningEffort) Valid() bool {
+	switch e {
+	case Auto:
+		return true
+	case High:
+		return true
+	case Low:
+		return true
+	case Max:
+		return true
+	case Medium:
+		return true
+	case None:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -86,18 +137,45 @@ type Blob struct {
 
 // Bot Projection of table `bots` (secret and tenant columns never returned).
 type Bot struct {
-	ApprovalMode *string    `json:"approval_mode,omitempty"`
-	Avatar       *string    `json:"avatar,omitempty"`
-	ComputerId   *string    `json:"computer_id,omitempty"`
-	CreatedAt    *time.Time `json:"created_at,omitempty"`
-	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
-	Id           *string    `json:"id,omitempty"`
-	Instructions *string    `json:"instructions,omitempty"`
-	MemoryOn     *bool      `json:"memory_on,omitempty"`
-	Models       any        `json:"models,omitempty"`
-	Name         *string    `json:"name,omitempty"`
-	Placement    *string    `json:"placement,omitempty"`
-	Version      *int64     `json:"version,omitempty"`
+	ApprovalMode *string `json:"approval_mode,omitempty"`
+	Avatar       *string `json:"avatar,omitempty"`
+
+	// CommandCseq Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+	CommandCseq *int64     `json:"command_cseq,omitempty"`
+	ComputerId  *string    `json:"computer_id,omitempty"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+
+	// DefaultSelection Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+	DefaultSelection *ModelSelection `json:"default_selection,omitempty"`
+	DeletedAt        *time.Time      `json:"deleted_at,omitempty"`
+
+	// ExportedAt UTC export timestamp populated on `exportBot` responses.
+	ExportedAt *time.Time `json:"exported_at,omitempty"`
+
+	// Grants Attached non-secret capability grants returned by grants and export operations.
+	Grants       *[]BotGrant `json:"grants,omitempty"`
+	Id           *string     `json:"id,omitempty"`
+	Instructions *string     `json:"instructions,omitempty"`
+	MemoryOn     *bool       `json:"memory_on,omitempty"`
+	Models       any         `json:"models,omitempty"`
+	Name         *string     `json:"name,omitempty"`
+	Placement    *string     `json:"placement,omitempty"`
+	Version      *int64      `json:"version,omitempty"`
+}
+
+// BotGrant Non-secret capability grant attached to a bot (`bot_grants`).
+type BotGrant struct {
+	// BotId Owning bot ULID.
+	BotId *string `json:"bot_id,omitempty"`
+
+	// Id Unique grant ULID.
+	Id *string `json:"id,omitempty"`
+
+	// Kind Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`).
+	Kind string `json:"kind"`
+
+	// Ref Non-secret grant target reference within `kind`.
+	Ref string `json:"ref"`
 }
 
 // Channel Projection of table `channels` (secret and tenant columns never returned).
@@ -269,6 +347,30 @@ type MemoryFile struct {
 	Rev       *int64     `json:"rev,omitempty"`
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
+
+// ModelSelection Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+type ModelSelection struct {
+	// Mode Routing mode (`cloud`, `profile`, or `manual`).
+	Mode ModelSelectionMode `json:"mode"`
+
+	// ModelRef Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`).
+	ModelRef *string `json:"model_ref,omitempty"`
+
+	// ProfileId Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`).
+	ProfileId *string `json:"profile_id,omitempty"`
+
+	// ProfileText Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`).
+	ProfileText *string `json:"profile_text,omitempty"`
+
+	// ReasoningEffort Adaptive or explicit reasoning effort depth ceiling.
+	ReasoningEffort *ModelSelectionReasoningEffort `json:"reasoning_effort,omitempty"`
+}
+
+// ModelSelectionMode Routing mode (`cloud`, `profile`, or `manual`).
+type ModelSelectionMode string
+
+// ModelSelectionReasoningEffort Adaptive or explicit reasoning effort depth ceiling.
+type ModelSelectionReasoningEffort string
 
 // MyPermissions Effective Casbin `(obj, act)` capability pairs allowed for the authenticated caller in their active tenant domain, returned by `GET /api/v1/me/permissions`.
 type MyPermissions struct {
@@ -2013,10 +2115,43 @@ type ClientInterface interface {
 
 	// ListBots List bots
 	//
+	// Returns a deterministically ordered, cursor-paginated page of active
+	// (non-deleted) bots owned by the caller's active tenant account, served
+	// from the cloud store copy (available when paired devices are offline per
+	// `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+	// when additional pages exist.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Supports optional exact-match filters via query parameters (`placement`,
+	//   `approval_mode`, `name`, `computer_id`, `memory_on`).
+	//
 	// Corresponds with GET /api/v1/bots (the `ListBots` operationId).
 	ListBots(ctx context.Context, params *ListBotsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateBotWithBody Create bot
+	//
+	// Creates a new bot in the caller's tenant account, validates optional
+	// `default_selection` (`cloud | profile | manual`) against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+	// and enqueues an ordered `bot.create` command for the target device so
+	// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// Accepted JSON fields:
+	// - `name` (string, required, 1..128 chars)
+	// - `id` (optional 26-char Crockford ULID)
+	// - `avatar` (optional string)
+	// - `instructions` (optional string, standing SOUL.md instructions)
+	// - `models` (optional JSON object mapping roles to engine/model specs)
+	// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+	// - `computer_id` (optional 26-char ULID)
+	// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+	// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+	// - `memory_on` (optional boolean; default `true`)
+	// - `device_id` (optional target device ULID for initial command routing)
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2025,12 +2160,44 @@ type ClientInterface interface {
 
 	// CreateBot Create bot
 	//
+	// Creates a new bot in the caller's tenant account, validates optional
+	// `default_selection` (`cloud | profile | manual`) against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+	// and enqueues an ordered `bot.create` command for the target device so
+	// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// Accepted JSON fields:
+	// - `name` (string, required, 1..128 chars)
+	// - `id` (optional 26-char Crockford ULID)
+	// - `avatar` (optional string)
+	// - `instructions` (optional string, standing SOUL.md instructions)
+	// - `models` (optional JSON object mapping roles to engine/model specs)
+	// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+	// - `computer_id` (optional 26-char ULID)
+	// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+	// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+	// - `memory_on` (optional boolean; default `true`)
+	// - `device_id` (optional target device ULID for initial command routing)
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/bots (the `CreateBot` operationId).
 	CreateBot(ctx context.Context, params *CreateBotParams, body CreateBotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ImportBotWithBody Import bot
+	//
+	// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+	// the caller's tenant account, excluding any credentials or cross-tenant
+	// identifiers, validates optional `default_selection` against org policy,
+	// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+	// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2039,6 +2206,15 @@ type ClientInterface interface {
 
 	// ImportBot Import bot
 	//
+	// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+	// the caller's tenant account, excluding any credentials or cross-tenant
+	// identifiers, validates optional `default_selection` against org policy,
+	// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+	// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/bots/import (the `ImportBot` operationId).
@@ -2046,15 +2222,41 @@ type ClientInterface interface {
 
 	// DeleteBot Delete bot
 	//
+	// Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+	// `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+	//   `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+	// - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Corresponds with DELETE /api/v1/bots/{botId} (the `DeleteBot` operationId).
 	DeleteBot(ctx context.Context, botId string, params *DeleteBotParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetBot Get bot
 	//
+	// Fetches one active bot by ULID (or unique tenant-scoped name) from the
+	// cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+	// with no existence leak.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	//
 	// Corresponds with GET /api/v1/bots/{botId} (the `GetBot` operationId).
 	GetBot(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateBotWithBody Update bot
+	//
+	// Partially updates a bot in the caller's tenant account, enforcing
+	// optimistic concurrency when `version` / `base_version` is supplied
+	// (`409 conflict`), validating optional `default_selection` against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+	// enqueueing an ordered `bot.update` command for device sync
+	// (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2062,6 +2264,18 @@ type ClientInterface interface {
 	UpdateBotWithBody(ctx context.Context, botId string, params *UpdateBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateBot Update bot
+	//
+	// Partially updates a bot in the caller's tenant account, enforcing
+	// optimistic concurrency when `version` / `base_version` is supplied
+	// (`409 conflict`), validating optional `default_selection` against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+	// enqueueing an ordered `bot.update` command for device sync
+	// (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2089,12 +2303,28 @@ type ClientInterface interface {
 
 	// ExportBotWithBody Export bot
 	//
+	// Exports a portable, secret-free bot definition (including standing
+	// instructions, model role mappings, `default_selection`, non-secret
+	// capability grants, and `exported_at` timestamp; credentials, API keys,
+	// connections, and tenant IDs are strictly excluded) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/export (the `ExportBot` operationId).
 	ExportBotWithBody(ctx context.Context, botId string, params *ExportBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ExportBot Export bot
+	//
+	// Exports a portable, secret-free bot definition (including standing
+	// instructions, model role mappings, `default_selection`, non-secret
+	// capability grants, and `exported_at` timestamp; credentials, API keys,
+	// connections, and tenant IDs are strictly excluded) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2103,10 +2333,24 @@ type ClientInterface interface {
 
 	// GetBotGrants Get bot grants
 	//
+	// Returns the bot projection with its current non-secret `grants` array from
+	// `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Corresponds with GET /api/v1/bots/{botId}/grants (the `GetBotGrants` operationId).
 	GetBotGrants(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutBotGrantsWithBody Put bot grants
+	//
+	// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+	// `version`, and enqueues an ordered `bot.grants.put` command for device
+	// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+	// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2115,6 +2359,14 @@ type ClientInterface interface {
 
 	// PutBotGrants Put bot grants
 	//
+	// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+	// `version`, and enqueues an ordered `bot.grants.put` command for device
+	// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+	// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/grants (the `PutBotGrants` operationId).
@@ -2122,12 +2374,28 @@ type ClientInterface interface {
 
 	// PutBotInstructionsWithBody Put bot instructions
 	//
+	// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+	// or `content`), optionally checks `version`/`base_version` for optimistic
+	// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+	// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/instructions (the `PutBotInstructions` operationId).
 	PutBotInstructionsWithBody(ctx context.Context, botId string, params *PutBotInstructionsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutBotInstructions Put bot instructions
+	//
+	// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+	// or `content`), optionally checks `version`/`base_version` for optimistic
+	// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+	// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2174,12 +2442,30 @@ type ClientInterface interface {
 
 	// SetBotPlacementWithBody Set bot placement
 	//
+	// Updates a bot's execution placement (`host`, `companion`,
+	// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+	// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+	// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+	// F5).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/placement (the `SetBotPlacement` operationId).
 	SetBotPlacementWithBody(ctx context.Context, botId string, params *SetBotPlacementParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SetBotPlacement Set bot placement
+	//
+	// Updates a bot's execution placement (`host`, `companion`,
+	// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+	// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+	// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+	// F5).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4087,6 +4373,16 @@ func (c *Client) GetBlob(ctx context.Context, sha string, reqEditors ...RequestE
 
 // ListBots List bots
 //
+// Returns a deterministically ordered, cursor-paginated page of active
+// (non-deleted) bots owned by the caller's active tenant account, served
+// from the cloud store copy (available when paired devices are offline per
+// `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+// when additional pages exist.
+//
+//   - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+//   - Supports optional exact-match filters via query parameters (`placement`,
+//     `approval_mode`, `name`, `computer_id`, `memory_on`).
+//
 // Corresponds with GET /api/v1/bots (the `ListBots` operationId).
 func (c *Client) ListBots(ctx context.Context, params *ListBotsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListBotsRequest(c.Server, params)
@@ -4101,6 +4397,29 @@ func (c *Client) ListBots(ctx context.Context, params *ListBotsParams, reqEditor
 }
 
 // CreateBotWithBody Create bot
+//
+// Creates a new bot in the caller's tenant account, validates optional
+// `default_selection` (`cloud | profile | manual`) against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+// and enqueues an ordered `bot.create` command for the target device so
+// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+//
+// Accepted JSON fields:
+// - `name` (string, required, 1..128 chars)
+// - `id` (optional 26-char Crockford ULID)
+// - `avatar` (optional string)
+// - `instructions` (optional string, standing SOUL.md instructions)
+// - `models` (optional JSON object mapping roles to engine/model specs)
+// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+// - `computer_id` (optional 26-char ULID)
+// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+// - `memory_on` (optional boolean; default `true`)
+// - `device_id` (optional target device ULID for initial command routing)
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4119,6 +4438,29 @@ func (c *Client) CreateBotWithBody(ctx context.Context, params *CreateBotParams,
 
 // CreateBot Create bot
 //
+// Creates a new bot in the caller's tenant account, validates optional
+// `default_selection` (`cloud | profile | manual`) against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+// and enqueues an ordered `bot.create` command for the target device so
+// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+//
+// Accepted JSON fields:
+// - `name` (string, required, 1..128 chars)
+// - `id` (optional 26-char Crockford ULID)
+// - `avatar` (optional string)
+// - `instructions` (optional string, standing SOUL.md instructions)
+// - `models` (optional JSON object mapping roles to engine/model specs)
+// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+// - `computer_id` (optional 26-char ULID)
+// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+// - `memory_on` (optional boolean; default `true`)
+// - `device_id` (optional target device ULID for initial command routing)
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/bots (the `CreateBot` operationId).
@@ -4135,6 +4477,15 @@ func (c *Client) CreateBot(ctx context.Context, params *CreateBotParams, body Cr
 }
 
 // ImportBotWithBody Import bot
+//
+// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+// the caller's tenant account, excluding any credentials or cross-tenant
+// identifiers, validates optional `default_selection` against org policy,
+// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4153,6 +4504,15 @@ func (c *Client) ImportBotWithBody(ctx context.Context, params *ImportBotParams,
 
 // ImportBot Import bot
 //
+// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+// the caller's tenant account, excluding any credentials or cross-tenant
+// identifiers, validates optional `default_selection` against org policy,
+// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/bots/import (the `ImportBot` operationId).
@@ -4170,6 +4530,14 @@ func (c *Client) ImportBot(ctx context.Context, params *ImportBotParams, body Im
 
 // DeleteBot Delete bot
 //
+// Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+// `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+//     `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+//   - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+//   - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Corresponds with DELETE /api/v1/bots/{botId} (the `DeleteBot` operationId).
 func (c *Client) DeleteBot(ctx context.Context, botId string, params *DeleteBotParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteBotRequest(c.Server, botId, params)
@@ -4185,6 +4553,12 @@ func (c *Client) DeleteBot(ctx context.Context, botId string, params *DeleteBotP
 
 // GetBot Get bot
 //
+// Fetches one active bot by ULID (or unique tenant-scoped name) from the
+// cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+// with no existence leak.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+//
 // Corresponds with GET /api/v1/bots/{botId} (the `GetBot` operationId).
 func (c *Client) GetBot(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetBotRequest(c.Server, botId)
@@ -4199,6 +4573,18 @@ func (c *Client) GetBot(ctx context.Context, botId string, reqEditors ...Request
 }
 
 // UpdateBotWithBody Update bot
+//
+// Partially updates a bot in the caller's tenant account, enforcing
+// optimistic concurrency when `version` / `base_version` is supplied
+// (`409 conflict`), validating optional `default_selection` against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+// enqueueing an ordered `bot.update` command for device sync
+// (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4216,6 +4602,18 @@ func (c *Client) UpdateBotWithBody(ctx context.Context, botId string, params *Up
 }
 
 // UpdateBot Update bot
+//
+// Partially updates a bot in the caller's tenant account, enforcing
+// optimistic concurrency when `version` / `base_version` is supplied
+// (`409 conflict`), validating optional `default_selection` against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+// enqueueing an ordered `bot.update` command for device sync
+// (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4283,6 +4681,14 @@ func (c *Client) CreateConversation(ctx context.Context, botId string, params *C
 
 // ExportBotWithBody Export bot
 //
+// Exports a portable, secret-free bot definition (including standing
+// instructions, model role mappings, `default_selection`, non-secret
+// capability grants, and `exported_at` timestamp; credentials, API keys,
+// connections, and tenant IDs are strictly excluded) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/bots/{botId}/export (the `ExportBot` operationId).
@@ -4299,6 +4705,14 @@ func (c *Client) ExportBotWithBody(ctx context.Context, botId string, params *Ex
 }
 
 // ExportBot Export bot
+//
+// Exports a portable, secret-free bot definition (including standing
+// instructions, model role mappings, `default_selection`, non-secret
+// capability grants, and `exported_at` timestamp; credentials, API keys,
+// connections, and tenant IDs are strictly excluded) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4317,6 +4731,12 @@ func (c *Client) ExportBot(ctx context.Context, botId string, params *ExportBotP
 
 // GetBotGrants Get bot grants
 //
+// Returns the bot projection with its current non-secret `grants` array from
+// `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Corresponds with GET /api/v1/bots/{botId}/grants (the `GetBotGrants` operationId).
 func (c *Client) GetBotGrants(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetBotGrantsRequest(c.Server, botId)
@@ -4331,6 +4751,14 @@ func (c *Client) GetBotGrants(ctx context.Context, botId string, reqEditors ...R
 }
 
 // PutBotGrantsWithBody Put bot grants
+//
+// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+// `version`, and enqueues an ordered `bot.grants.put` command for device
+// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4349,6 +4777,14 @@ func (c *Client) PutBotGrantsWithBody(ctx context.Context, botId string, params 
 
 // PutBotGrants Put bot grants
 //
+// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+// `version`, and enqueues an ordered `bot.grants.put` command for device
+// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /api/v1/bots/{botId}/grants (the `PutBotGrants` operationId).
@@ -4366,6 +4802,14 @@ func (c *Client) PutBotGrants(ctx context.Context, botId string, params *PutBotG
 
 // PutBotInstructionsWithBody Put bot instructions
 //
+// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+// or `content`), optionally checks `version`/`base_version` for optimistic
+// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /api/v1/bots/{botId}/instructions (the `PutBotInstructions` operationId).
@@ -4382,6 +4826,14 @@ func (c *Client) PutBotInstructionsWithBody(ctx context.Context, botId string, p
 }
 
 // PutBotInstructions Put bot instructions
+//
+// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+// or `content`), optionally checks `version`/`base_version` for optimistic
+// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -4498,6 +4950,15 @@ func (c *Client) UndoMemoryChange(ctx context.Context, botId string, params *Und
 
 // SetBotPlacementWithBody Set bot placement
 //
+// Updates a bot's execution placement (`host`, `companion`,
+// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+// F5).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /api/v1/bots/{botId}/placement (the `SetBotPlacement` operationId).
@@ -4514,6 +4975,15 @@ func (c *Client) SetBotPlacementWithBody(ctx context.Context, botId string, para
 }
 
 // SetBotPlacement Set bot placement
+//
+// Updates a bot's execution placement (`host`, `companion`,
+// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+// F5).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -16744,12 +17214,45 @@ type ClientWithResponsesInterface interface {
 
 	// ListBotsWithResponse List bots
 	//
+	// Returns a deterministically ordered, cursor-paginated page of active
+	// (non-deleted) bots owned by the caller's active tenant account, served
+	// from the cloud store copy (available when paired devices are offline per
+	// `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+	// when additional pages exist.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Supports optional exact-match filters via query parameters (`placement`,
+	//   `approval_mode`, `name`, `computer_id`, `memory_on`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/bots (the `ListBots` operationId).
 	ListBotsWithResponse(ctx context.Context, params *ListBotsParams, reqEditors ...RequestEditorFn) (*ListBotsResponse, error)
 
 	// CreateBotWithBodyWithResponse Create bot
+	//
+	// Creates a new bot in the caller's tenant account, validates optional
+	// `default_selection` (`cloud | profile | manual`) against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+	// and enqueues an ordered `bot.create` command for the target device so
+	// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// Accepted JSON fields:
+	// - `name` (string, required, 1..128 chars)
+	// - `id` (optional 26-char Crockford ULID)
+	// - `avatar` (optional string)
+	// - `instructions` (optional string, standing SOUL.md instructions)
+	// - `models` (optional JSON object mapping roles to engine/model specs)
+	// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+	// - `computer_id` (optional 26-char ULID)
+	// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+	// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+	// - `memory_on` (optional boolean; default `true`)
+	// - `device_id` (optional target device ULID for initial command routing)
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16758,12 +17261,44 @@ type ClientWithResponsesInterface interface {
 
 	// CreateBotWithResponse Create bot
 	//
+	// Creates a new bot in the caller's tenant account, validates optional
+	// `default_selection` (`cloud | profile | manual`) against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+	// and enqueues an ordered `bot.create` command for the target device so
+	// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// Accepted JSON fields:
+	// - `name` (string, required, 1..128 chars)
+	// - `id` (optional 26-char Crockford ULID)
+	// - `avatar` (optional string)
+	// - `instructions` (optional string, standing SOUL.md instructions)
+	// - `models` (optional JSON object mapping roles to engine/model specs)
+	// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+	// - `computer_id` (optional 26-char ULID)
+	// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+	// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+	// - `memory_on` (optional boolean; default `true`)
+	// - `device_id` (optional target device ULID for initial command routing)
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/bots (the `CreateBot` operationId).
 	CreateBotWithResponse(ctx context.Context, params *CreateBotParams, body CreateBotJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateBotResponse, error)
 
 	// ImportBotWithBodyWithResponse Import bot
+	//
+	// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+	// the caller's tenant account, excluding any credentials or cross-tenant
+	// identifiers, validates optional `default_selection` against org policy,
+	// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+	// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16772,12 +17307,29 @@ type ClientWithResponsesInterface interface {
 
 	// ImportBotWithResponse Import bot
 	//
+	// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+	// the caller's tenant account, excluding any credentials or cross-tenant
+	// identifiers, validates optional `default_selection` against org policy,
+	// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+	// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/bots/import (the `ImportBot` operationId).
 	ImportBotWithResponse(ctx context.Context, params *ImportBotParams, body ImportBotJSONRequestBody, reqEditors ...RequestEditorFn) (*ImportBotResponse, error)
 
 	// DeleteBotWithResponse Delete bot
+	//
+	// Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+	// `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+	//   `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+	// - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -16786,6 +17338,12 @@ type ClientWithResponsesInterface interface {
 
 	// GetBotWithResponse Get bot
 	//
+	// Fetches one active bot by ULID (or unique tenant-scoped name) from the
+	// cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+	// with no existence leak.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/bots/{botId} (the `GetBot` operationId).
@@ -16793,12 +17351,36 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateBotWithBodyWithResponse Update bot
 	//
+	// Partially updates a bot in the caller's tenant account, enforcing
+	// optimistic concurrency when `version` / `base_version` is supplied
+	// (`409 conflict`), validating optional `default_selection` against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+	// enqueueing an ordered `bot.update` command for device sync
+	// (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/bots/{botId} (the `UpdateBot` operationId).
 	UpdateBotWithBodyWithResponse(ctx context.Context, botId string, params *UpdateBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateBotResponse, error)
 
 	// UpdateBotWithResponse Update bot
+	//
+	// Partially updates a bot in the caller's tenant account, enforcing
+	// optimistic concurrency when `version` / `base_version` is supplied
+	// (`409 conflict`), validating optional `default_selection` against
+	// `account_model_policies` (`403 model_policy_violation` on policy denial;
+	// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+	// enqueueing an ordered `bot.update` command for device sync
+	// (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16828,12 +17410,28 @@ type ClientWithResponsesInterface interface {
 
 	// ExportBotWithBodyWithResponse Export bot
 	//
+	// Exports a portable, secret-free bot definition (including standing
+	// instructions, model role mappings, `default_selection`, non-secret
+	// capability grants, and `exported_at` timestamp; credentials, API keys,
+	// connections, and tenant IDs are strictly excluded) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/export (the `ExportBot` operationId).
 	ExportBotWithBodyWithResponse(ctx context.Context, botId string, params *ExportBotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ExportBotResponse, error)
 
 	// ExportBotWithResponse Export bot
+	//
+	// Exports a portable, secret-free bot definition (including standing
+	// instructions, model role mappings, `default_selection`, non-secret
+	// capability grants, and `exported_at` timestamp; credentials, API keys,
+	// connections, and tenant IDs are strictly excluded) from the cloud copy.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16842,12 +17440,26 @@ type ClientWithResponsesInterface interface {
 
 	// GetBotGrantsWithResponse Get bot grants
 	//
+	// Returns the bot projection with its current non-secret `grants` array from
+	// `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/bots/{botId}/grants (the `GetBotGrants` operationId).
 	GetBotGrantsWithResponse(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*GetBotGrantsResponse, error)
 
 	// PutBotGrantsWithBodyWithResponse Put bot grants
+	//
+	// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+	// `version`, and enqueues an ordered `bot.grants.put` command for device
+	// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+	// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16856,6 +17468,14 @@ type ClientWithResponsesInterface interface {
 
 	// PutBotGrantsWithResponse Put bot grants
 	//
+	// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+	// `version`, and enqueues an ordered `bot.grants.put` command for device
+	// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+	// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/grants (the `PutBotGrants` operationId).
@@ -16863,12 +17483,28 @@ type ClientWithResponsesInterface interface {
 
 	// PutBotInstructionsWithBodyWithResponse Put bot instructions
 	//
+	// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+	// or `content`), optionally checks `version`/`base_version` for optimistic
+	// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+	// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/instructions (the `PutBotInstructions` operationId).
 	PutBotInstructionsWithBodyWithResponse(ctx context.Context, botId string, params *PutBotInstructionsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutBotInstructionsResponse, error)
 
 	// PutBotInstructionsWithResponse Put bot instructions
+	//
+	// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+	// or `content`), optionally checks `version`/`base_version` for optimistic
+	// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+	// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16919,12 +17555,30 @@ type ClientWithResponsesInterface interface {
 
 	// SetBotPlacementWithBodyWithResponse Set bot placement
 	//
+	// Updates a bot's execution placement (`host`, `companion`,
+	// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+	// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+	// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+	// F5).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/bots/{botId}/placement (the `SetBotPlacement` operationId).
 	SetBotPlacementWithBodyWithResponse(ctx context.Context, botId string, params *SetBotPlacementParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetBotPlacementResponse, error)
 
 	// SetBotPlacementWithResponse Set bot placement
+	//
+	// Updates a bot's execution placement (`host`, `companion`,
+	// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+	// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+	// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+	// F5).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+	// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -21653,6 +22307,8 @@ func (r GetBlobResponse) ContentType() string {
 
 // ListBotsResponse200Headers the declared response headers of an HTTP 200 response for ListBots
 type ListBotsResponse200Headers struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -21771,6 +22427,7 @@ func (r ListBotsResponse) ContentType() string {
 
 // CreateBotResponse200Headers the declared response headers of an HTTP 200 response for CreateBot
 type CreateBotResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -21883,6 +22540,7 @@ func (r CreateBotResponse) ContentType() string {
 
 // ImportBotResponse200Headers the declared response headers of an HTTP 200 response for ImportBot
 type ImportBotResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22092,6 +22750,7 @@ func (r DeleteBotResponse) ContentType() string {
 
 // GetBotResponse200Headers the declared response headers of an HTTP 200 response for GetBot
 type GetBotResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22204,6 +22863,7 @@ func (r GetBotResponse) ContentType() string {
 
 // UpdateBotResponse200Headers the declared response headers of an HTTP 200 response for UpdateBot
 type UpdateBotResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22546,6 +23206,7 @@ func (r CreateConversationResponse) ContentType() string {
 
 // ExportBotResponse200Headers the declared response headers of an HTTP 200 response for ExportBot
 type ExportBotResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22658,6 +23319,7 @@ func (r ExportBotResponse) ContentType() string {
 
 // GetBotGrantsResponse200Headers the declared response headers of an HTTP 200 response for GetBotGrants
 type GetBotGrantsResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22770,6 +23432,7 @@ func (r GetBotGrantsResponse) ContentType() string {
 
 // PutBotGrantsResponse200Headers the declared response headers of an HTTP 200 response for PutBotGrants
 type PutBotGrantsResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -22882,6 +23545,7 @@ func (r PutBotGrantsResponse) ContentType() string {
 
 // PutBotInstructionsResponse200Headers the declared response headers of an HTTP 200 response for PutBotInstructions
 type PutBotInstructionsResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -23448,6 +24112,7 @@ func (r UndoMemoryChangeResponse) ContentType() string {
 
 // SetBotPlacementResponse200Headers the declared response headers of an HTTP 200 response for SetBotPlacement
 type SetBotPlacementResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -37048,6 +37713,16 @@ func (c *ClientWithResponses) GetBlobWithResponse(ctx context.Context, sha strin
 
 // ListBotsWithResponse List bots
 //
+// Returns a deterministically ordered, cursor-paginated page of active
+// (non-deleted) bots owned by the caller's active tenant account, served
+// from the cloud store copy (available when paired devices are offline per
+// `DOMAIN-FLOWS.md` F4). Emits an RFC 8288 `Link: <...>; rel="next"` header
+// when additional pages exist.
+//
+//   - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+//   - Supports optional exact-match filters via query parameters (`placement`,
+//     `approval_mode`, `name`, `computer_id`, `memory_on`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/bots (the `ListBots` operationId).
@@ -37060,6 +37735,29 @@ func (c *ClientWithResponses) ListBotsWithResponse(ctx context.Context, params *
 }
 
 // CreateBotWithBodyWithResponse Create bot
+//
+// Creates a new bot in the caller's tenant account, validates optional
+// `default_selection` (`cloud | profile | manual`) against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+// and enqueues an ordered `bot.create` command for the target device so
+// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+//
+// Accepted JSON fields:
+// - `name` (string, required, 1..128 chars)
+// - `id` (optional 26-char Crockford ULID)
+// - `avatar` (optional string)
+// - `instructions` (optional string, standing SOUL.md instructions)
+// - `models` (optional JSON object mapping roles to engine/model specs)
+// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+// - `computer_id` (optional 26-char ULID)
+// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+// - `memory_on` (optional boolean; default `true`)
+// - `device_id` (optional target device ULID for initial command routing)
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37074,6 +37772,29 @@ func (c *ClientWithResponses) CreateBotWithBodyWithResponse(ctx context.Context,
 
 // CreateBotWithResponse Create bot
 //
+// Creates a new bot in the caller's tenant account, validates optional
+// `default_selection` (`cloud | profile | manual`) against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), persists the cloud copy,
+// and enqueues an ordered `bot.create` command for the target device so
+// writes succeed even when the bot is offline (`DOMAIN-FLOWS.md` F4).
+//
+// Accepted JSON fields:
+// - `name` (string, required, 1..128 chars)
+// - `id` (optional 26-char Crockford ULID)
+// - `avatar` (optional string)
+// - `instructions` (optional string, standing SOUL.md instructions)
+// - `models` (optional JSON object mapping roles to engine/model specs)
+// - `default_selection` (optional `ModelSelection`: `cloud | profile | manual`)
+// - `computer_id` (optional 26-char ULID)
+// - `placement` (optional: `host`, `companion`, `host_with_failover`, `local`, `cloud`, `hybrid`; default `host`)
+// - `approval_mode` (optional: `ask`, `auto`, `full`, `safe`, `normal`, `ask_all`, `full_auto`; default `ask`)
+// - `memory_on` (optional boolean; default `true`)
+// - `device_id` (optional target device ULID for initial command routing)
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/bots (the `CreateBot` operationId).
@@ -37086,6 +37807,15 @@ func (c *ClientWithResponses) CreateBotWithResponse(ctx context.Context, params 
 }
 
 // ImportBotWithBodyWithResponse Import bot
+//
+// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+// the caller's tenant account, excluding any credentials or cross-tenant
+// identifiers, validates optional `default_selection` against org policy,
+// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37100,6 +37830,15 @@ func (c *ClientWithResponses) ImportBotWithBodyWithResponse(ctx context.Context,
 
 // ImportBotWithResponse Import bot
 //
+// Imports a bot definition (flat template or `{bot, grants}` envelope) into
+// the caller's tenant account, excluding any credentials or cross-tenant
+// identifiers, validates optional `default_selection` against org policy,
+// atomically persists the bot and its non-secret `bot_grants`, and enqueues
+// an ordered `bot.import` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/bots/import (the `ImportBot` operationId).
@@ -37112,6 +37851,14 @@ func (c *ClientWithResponses) ImportBotWithResponse(ctx context.Context, params 
 }
 
 // DeleteBotWithResponse Delete bot
+//
+// Soft-deletes a bot in the caller's tenant account and enqueues an ordered
+// `bot.delete` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by Casbin (`x-authz: {obj: bot, act: admin}` — `owner` and
+//     `admin` allowed; `member`, `viewer`, `approver` receive `403 forbidden`).
+//   - Cross-tenant `botId` returns `404 not_found` with no existence leak.
+//   - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -37126,6 +37873,12 @@ func (c *ClientWithResponses) DeleteBotWithResponse(ctx context.Context, botId s
 
 // GetBotWithResponse Get bot
 //
+// Fetches one active bot by ULID (or unique tenant-scoped name) from the
+// cloud store copy. Cross-tenant bot identifiers return `404 not_found`
+// with no existence leak.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/bots/{botId} (the `GetBot` operationId).
@@ -37139,6 +37892,18 @@ func (c *ClientWithResponses) GetBotWithResponse(ctx context.Context, botId stri
 
 // UpdateBotWithBodyWithResponse Update bot
 //
+// Partially updates a bot in the caller's tenant account, enforcing
+// optimistic concurrency when `version` / `base_version` is supplied
+// (`409 conflict`), validating optional `default_selection` against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+// enqueueing an ordered `bot.update` command for device sync
+// (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/bots/{botId} (the `UpdateBot` operationId).
@@ -37151,6 +37916,18 @@ func (c *ClientWithResponses) UpdateBotWithBodyWithResponse(ctx context.Context,
 }
 
 // UpdateBotWithResponse Update bot
+//
+// Partially updates a bot in the caller's tenant account, enforcing
+// optimistic concurrency when `version` / `base_version` is supplied
+// (`409 conflict`), validating optional `default_selection` against
+// `account_model_policies` (`403 model_policy_violation` on policy denial;
+// `404` for cross-tenant or missing `profile_id`), bumping `version`, and
+// enqueueing an ordered `bot.update` command for device sync
+// (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37204,6 +37981,14 @@ func (c *ClientWithResponses) CreateConversationWithResponse(ctx context.Context
 
 // ExportBotWithBodyWithResponse Export bot
 //
+// Exports a portable, secret-free bot definition (including standing
+// instructions, model role mappings, `default_selection`, non-secret
+// capability grants, and `exported_at` timestamp; credentials, API keys,
+// connections, and tenant IDs are strictly excluded) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/bots/{botId}/export (the `ExportBot` operationId).
@@ -37216,6 +38001,14 @@ func (c *ClientWithResponses) ExportBotWithBodyWithResponse(ctx context.Context,
 }
 
 // ExportBotWithResponse Export bot
+//
+// Exports a portable, secret-free bot definition (including standing
+// instructions, model role mappings, `default_selection`, non-secret
+// capability grants, and `exported_at` timestamp; credentials, API keys,
+// connections, and tenant IDs are strictly excluded) from the cloud copy.
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37230,6 +38023,12 @@ func (c *ClientWithResponses) ExportBotWithResponse(ctx context.Context, botId s
 
 // GetBotGrantsWithResponse Get bot grants
 //
+// Returns the bot projection with its current non-secret `grants` array from
+// `bot_grants`, served from the cloud copy (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: read}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/bots/{botId}/grants (the `GetBotGrants` operationId).
@@ -37242,6 +38041,14 @@ func (c *ClientWithResponses) GetBotGrantsWithResponse(ctx context.Context, botI
 }
 
 // PutBotGrantsWithBodyWithResponse Put bot grants
+//
+// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+// `version`, and enqueues an ordered `bot.grants.put` command for device
+// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37256,6 +38063,14 @@ func (c *ClientWithResponses) PutBotGrantsWithBodyWithResponse(ctx context.Conte
 
 // PutBotGrantsWithResponse Put bot grants
 //
+// Atomically replaces the bot's non-secret `bot_grants` set, bumps the bot's
+// `version`, and enqueues an ordered `bot.grants.put` command for device
+// sync (`DOMAIN-FLOWS.md` F4). Accepts `grants` (or `items`) as an array of
+// `{kind, ref}` entries or a category map (`{mcp: [...], skills: [...]}`).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/bots/{botId}/grants (the `PutBotGrants` operationId).
@@ -37269,6 +38084,14 @@ func (c *ClientWithResponses) PutBotGrantsWithResponse(ctx context.Context, botI
 
 // PutBotInstructionsWithBodyWithResponse Put bot instructions
 //
+// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+// or `content`), optionally checks `version`/`base_version` for optimistic
+// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/bots/{botId}/instructions (the `PutBotInstructions` operationId).
@@ -37281,6 +38104,14 @@ func (c *ClientWithResponses) PutBotInstructionsWithBodyWithResponse(ctx context
 }
 
 // PutBotInstructionsWithResponse Put bot instructions
+//
+// Replaces a bot's standing `SOUL.md` instructions (`instructions`, `soul`,
+// or `content`), optionally checks `version`/`base_version` for optimistic
+// concurrency (`409 conflict`), bumps `version`, and enqueues an ordered
+// `bot.instructions.put` command for device sync (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37373,6 +38204,15 @@ func (c *ClientWithResponses) UndoMemoryChangeWithResponse(ctx context.Context, 
 
 // SetBotPlacementWithBodyWithResponse Set bot placement
 //
+// Updates a bot's execution placement (`host`, `companion`,
+// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+// F5).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/bots/{botId}/placement (the `SetBotPlacement` operationId).
@@ -37385,6 +38225,15 @@ func (c *ClientWithResponses) SetBotPlacementWithBodyWithResponse(ctx context.Co
 }
 
 // SetBotPlacementWithResponse Set bot placement
+//
+// Updates a bot's execution placement (`host`, `companion`,
+// `host_with_failover`, or local aliases `local`, `cloud`, `hybrid`),
+// optional `computer_id` and `device_id`, bumps `version`, and enqueues an
+// ordered `bot.placement.set` command for device sync (`DOMAIN-FLOWS.md` F4,
+// F5).
+//
+// - Enforced by Casbin (`x-authz: {obj: bot, act: write}`).
+// - Cross-tenant `botId` or `device_id` returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -43138,6 +43987,20 @@ func ParseListBotsResponse(rsp *http.Response) (*ListBotsResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListBotsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43247,6 +44110,13 @@ func ParseCreateBotResponse(rsp *http.Response) (*CreateBotResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers CreateBotResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43356,6 +44226,13 @@ func ParseImportBotResponse(rsp *http.Response) (*ImportBotResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ImportBotResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43550,6 +44427,13 @@ func ParseGetBotResponse(rsp *http.Response) (*GetBotResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetBotResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43659,6 +44543,13 @@ func ParseUpdateBotResponse(rsp *http.Response) (*UpdateBotResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers UpdateBotResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -43989,6 +44880,13 @@ func ParseExportBotResponse(rsp *http.Response) (*ExportBotResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ExportBotResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -44098,6 +44996,13 @@ func ParseGetBotGrantsResponse(rsp *http.Response) (*GetBotGrantsResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetBotGrantsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -44207,6 +45112,13 @@ func ParsePutBotGrantsResponse(rsp *http.Response) (*PutBotGrantsResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PutBotGrantsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -44316,6 +45228,13 @@ func ParsePutBotInstructionsResponse(rsp *http.Response) (*PutBotInstructionsRes
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PutBotInstructionsResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -44864,6 +45783,13 @@ func ParseSetBotPlacementResponse(rsp *http.Response) (*SetBotPlacementResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers SetBotPlacementResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -72189,6 +73115,8 @@ type ListBotsResponseObject interface {
 }
 
 type ListBots200ResponseHeaders struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -72208,6 +73136,24 @@ func (response ListBots200JSONResponse) VisitListBotsResponse(w http.ResponseWri
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -72385,6 +73331,7 @@ type CreateBotResponseObject interface {
 }
 
 type CreateBot200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -72401,6 +73348,15 @@ func (response CreateBot200JSONResponse) VisitCreateBotResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -72578,6 +73534,7 @@ type ImportBotResponseObject interface {
 }
 
 type ImportBot200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -72594,6 +73551,15 @@ func (response ImportBot200JSONResponse) VisitImportBotResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -72931,6 +73897,7 @@ type GetBotResponseObject interface {
 }
 
 type GetBot200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -72947,6 +73914,15 @@ func (response GetBot200JSONResponse) VisitGetBotResponse(w http.ResponseWriter)
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -73125,6 +74101,7 @@ type UpdateBotResponseObject interface {
 }
 
 type UpdateBot200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -73141,6 +74118,15 @@ func (response UpdateBot200JSONResponse) VisitUpdateBotResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -73709,6 +74695,7 @@ type ExportBotResponseObject interface {
 }
 
 type ExportBot200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -73725,6 +74712,15 @@ func (response ExportBot200JSONResponse) VisitExportBotResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -73901,6 +74897,7 @@ type GetBotGrantsResponseObject interface {
 }
 
 type GetBotGrants200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -73917,6 +74914,15 @@ func (response GetBotGrants200JSONResponse) VisitGetBotGrantsResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -74095,6 +75101,7 @@ type PutBotGrantsResponseObject interface {
 }
 
 type PutBotGrants200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -74111,6 +75118,15 @@ func (response PutBotGrants200JSONResponse) VisitPutBotGrantsResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -74289,6 +75305,7 @@ type PutBotInstructionsResponseObject interface {
 }
 
 type PutBotInstructions200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -74305,6 +75322,15 @@ func (response PutBotInstructions200JSONResponse) VisitPutBotInstructionsRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -75259,6 +76285,7 @@ type SetBotPlacementResponseObject interface {
 }
 
 type SetBotPlacement200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -75275,6 +76302,15 @@ func (response SetBotPlacement200JSONResponse) VisitSetBotPlacementResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -102984,220 +104020,279 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"fcnGPt7/vP8/AQAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

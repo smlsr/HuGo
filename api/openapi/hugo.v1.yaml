@@ -784,6 +784,59 @@ components:
         created_at:
           type: string
           format: date-time
+    BotGrant:
+      type: object
+      description: Non-secret capability grant attached to a bot (`bot_grants`).
+      required:
+        - kind
+        - ref
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Unique grant ULID.
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Owning bot ULID.
+        kind:
+          type: string
+          description: Grant category (`mcp`, `skill`, `builtin`, `delegate`, `browser`, `credential`, `connector`, `plugin`, `routine`, `tool`).
+        ref:
+          type: string
+          description: Non-secret grant target reference within `kind`.
+    ModelSelection:
+      type: object
+      description: Dynamic model selection mode (`cloud`, `profile`, or `manual`) carried on `bots.default_selection`, conversations, and chat prompts (`CR-010`, `D-065`).
+      required:
+        - mode
+      properties:
+        mode:
+          type: string
+          enum:
+            - cloud
+            - profile
+            - manual
+          description: Routing mode (`cloud`, `profile`, or `manual`).
+        profile_id:
+          type: string
+          description: Stored natural-language model profile ULID (valid only when `mode=profile`, mutually exclusive with `profile_text`).
+        profile_text:
+          type: string
+          description: Inline natural-language routing instructions (valid only when `mode=profile`, mutually exclusive with `profile_id`).
+        model_ref:
+          type: string
+          description: Canonical namespaced model reference (`cloud:<provider>/<model>` or `local:<engine>/<model>`, required when `mode=manual`).
+        reasoning_effort:
+          type: string
+          enum:
+            - auto
+            - none
+            - low
+            - medium
+            - high
+            - max
+          description: Adaptive or explicit reasoning effort depth ceiling.
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).
@@ -798,6 +851,8 @@ components:
         instructions:
           type: string
         models: {}
+        default_selection:
+          $ref: '#/components/schemas/ModelSelection'
         computer_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
@@ -807,6 +862,19 @@ components:
           type: string
         memory_on:
           type: boolean
+        grants:
+          type: array
+          description: Attached non-secret capability grants returned by grants and export operations.
+          items:
+            $ref: '#/components/schemas/BotGrant'
+        command_cseq:
+          type: integer
+          format: int64
+          description: Per-device monotonic cloud-to-bot command sequence number when a mutation queued a sync command.
+        exported_at:
+          type: string
+          format: date-time
+          description: UTC export timestamp populated on `exportBot` responses.
         version:
           type: integer
           format: int64
