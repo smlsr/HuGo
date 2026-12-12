@@ -638,7 +638,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List approvals */
+        /**
+         * List approvals
+         * @description Returns cursor-paginated approval cards belonging to the authenticated
+         *     caller's account. Served from the cloud PostgreSQL copy so reads continue
+         *     to work while the target bot device is offline (DOMAIN-FLOWS.md F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: approval, act: read}`) in domain
+         *       `acct:<account_id>`.
+         *     - Optional filters: `status`, `kind`, and `run_id`.
+         *     - When another page exists, the response includes `next_cursor` and an
+         *       RFC 8288 `Link: <...>; rel="next"` header.
+         */
         get: operations["listApprovals"];
         put?: never;
         post?: never;
@@ -655,7 +666,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get approval */
+        /**
+         * Get approval
+         * @description Returns a single approval card scoped to the authenticated caller's
+         *     account. Served from the cloud PostgreSQL copy so reads continue to work
+         *     while the bot is offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: approval, act: read}`) in domain
+         *       `acct:<account_id>`.
+         *     - Unknown or cross-tenant `approvalId` values return `404 not_found`
+         *       without leaking whether the ID exists in another tenant.
+         */
         get: operations["getApproval"];
         put?: never;
         post?: never;
@@ -674,7 +695,27 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Answer approval */
+        /**
+         * Answer approval
+         * @description Records a human-only answer (`allow_once`, `allow_conversation`,
+         *     `allow_always`, or `deny`) for an open approval card.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: approval, act: answer}`) in domain
+         *       `acct:<account_id>`. Callers without `approval:answer` (such as
+         *       `viewer`) receive `403 forbidden`; cross-tenant or unknown IDs receive
+         *       `404 not_found` without leaking existence.
+         *     - Enforces DOMAIN-FLOWS.md F2 human-only approval answers: bot, routine,
+         *       webhook, MCP, page, email, file, or tainted/untrusted answers are
+         *       rejected fail-closed with `403 forbidden` and a pre-refusal audit row.
+         *     - Per DOMAIN-FLOWS.md F4: forwards live through the bot's tunnel (`200 OK`)
+         *       when connected; when the bot is offline, enqueues an ordered
+         *       `approval.answer` command via the per-device command log and returns
+         *       `202 Accepted` (or `503 bot_offline` when no target device/command queue
+         *       is reachable).
+         *     - Supports `Idempotency-Key` for safe retries; invalid bodies return
+         *       `422 validation_failed` (`application/problem+json`) with an RFC 6901
+         *       JSON `pointer` to the offending field.
+         */
         post: operations["answerApproval"];
         delete?: never;
         options?: never;
@@ -4704,6 +4745,21 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /**
+                 * @description Filter approval cards by lifecycle status.
+                 * @example open
+                 */
+                status?: "open" | "answered" | "expired" | "cancelled";
+                /**
+                 * @description Filter approval cards by policy action kind.
+                 * @example send
+                 */
+                kind?: "read" | "change" | "send" | "publish" | "delete" | "share" | "pay" | "credential_change" | "account_setting" | "exec";
+                /**
+                 * @description Filter approval cards belonging to a specific run ULID.
+                 * @example 01J00000000000000000000201
+                 */
+                run_id?: string;
             };
             header?: never;
             path?: never;
@@ -4715,15 +4771,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 `rel="next"` link header emitted when more pages follow. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["Approval"][];
                         next_cursor?: string;
@@ -4746,6 +4801,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description ULID of the approval card to retrieve.
+                 * @example 01J00000000000000000000101
+                 */
                 approvalId: string;
             };
             cookie?: never;
@@ -4756,11 +4815,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Approval"];
                 };
             };
@@ -4782,28 +4842,53 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description ULID of the open approval card to answer.
+                 * @example 01J00000000000000000000101
+                 */
                 approvalId: string;
             };
             cookie?: never;
         };
+        /**
+         * @description Human approval decision payload. Required field `answer` (or `kind`)
+         *     must be one of `allow_once`, `allow_conversation`, `allow_always`, or
+         *     `deny`. Optional field `note` (string, max 1000 chars) records a brief
+         *     human rationale. Untrusted/bot/tainted source markers are refused.
+         */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK — approval answer applied live */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Accepted — bot is offline; approval answer queued as an ordered per-device command (DOMAIN-FLOWS.md F4) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Monotonic per-device command sequence number assigned to the queued `approval.answer` command. */
+                    "X-Hugo-Command-CSeq"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["Approval"];
                 };
             };

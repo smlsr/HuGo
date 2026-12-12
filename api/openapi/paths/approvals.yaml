@@ -4,8 +4,18 @@
     tags:
     - approvals
     summary: List approvals
+    description: |
+      Returns cursor-paginated approval cards belonging to the authenticated
+      caller's account. Served from the cloud PostgreSQL copy so reads continue
+      to work while the target bot device is offline (DOMAIN-FLOWS.md F4).
+
+      - Enforced by Casbin (`x-authz: {obj: approval, act: read}`) in domain
+        `acct:<account_id>`.
+      - Optional filters: `status`, `kind`, and `run_id`.
+      - When another page exists, the response includes `next_cursor` and an
+        RFC 8288 `Link: <...>; rel="next"` header.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-APPROVALS
     security:
     - session: []
@@ -16,14 +26,59 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: status
+      in: query
+      required: false
+      description: Filter approval cards by lifecycle status.
+      schema:
+        type: string
+        enum:
+        - open
+        - answered
+        - expired
+        - cancelled
+      example: open
+    - name: kind
+      in: query
+      required: false
+      description: Filter approval cards by policy action kind.
+      schema:
+        type: string
+        enum:
+        - read
+        - change
+        - send
+        - publish
+        - delete
+        - share
+        - pay
+        - credential_change
+        - account_setting
+        - exec
+      example: send
+    - name: run_id
+      in: query
+      required: false
+      description: Filter approval cards belonging to a specific run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000201
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Link:
+            description: RFC 8288 `rel="next"` link header emitted when more pages follow.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -37,8 +92,27 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/Approval'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              openApprovals:
+                summary: Page containing an open approval card
+                value:
+                  items:
+                  - id: 01J00000000000000000000101
+                    run_id: 01J00000000000000000000201
+                    tool_call_id: 01J00000000000000000000301
+                    kind: send
+                    summary: Send email to billing@acme.test with Q4 invoice summary
+                    detail:
+                      bot_id: 01J00000000000000000000020
+                      tool: mail_send
+                      recipients:
+                      - billing@acme.test
+                    status: open
+                    created_at: '2026-04-01T12:00:00Z'
+              emptyPage:
+                summary: Empty approval list
+                value:
+                  items: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +137,17 @@
     tags:
     - approvals
     summary: Get approval
+    description: |
+      Returns a single approval card scoped to the authenticated caller's
+      account. Served from the cloud PostgreSQL copy so reads continue to work
+      while the bot is offline.
+
+      - Enforced by Casbin (`x-authz: {obj: approval, act: read}`) in domain
+        `acct:<account_id>`.
+      - Unknown or cross-tenant `approvalId` values return `404 not_found`
+        without leaking whether the ID exists in another tenant.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-APPROVALS
     security:
     - session: []
@@ -76,21 +159,59 @@
     - name: approvalId
       in: path
       required: true
+      description: ULID of the approval card to retrieve.
       schema:
         type: string
+      example: 01J00000000000000000000101
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Approval'
-            example: {}
+            examples:
+              openApproval:
+                summary: Open approval card awaiting human answer
+                value:
+                  id: 01J00000000000000000000101
+                  run_id: 01J00000000000000000000201
+                  tool_call_id: 01J00000000000000000000301
+                  kind: send
+                  summary: Send email to billing@acme.test with Q4 invoice summary
+                  detail:
+                    bot_id: 01J00000000000000000000020
+                    tool: mail_send
+                    recipients:
+                    - billing@acme.test
+                  status: open
+                  created_at: '2026-04-01T12:00:00Z'
+              answeredApproval:
+                summary: Answered approval card
+                value:
+                  id: 01J00000000000000000000102
+                  run_id: 01J00000000000000000000201
+                  tool_call_id: 01J00000000000000000000302
+                  kind: pay
+                  summary: Pay $25.00 to cloud-vendor.example
+                  detail:
+                    bot_id: 01J00000000000000000000020
+                    tool: billing_pay
+                    amount_usd: 25
+                  status: answered
+                  answer: allow_once
+                  answered_by: 01J00000000000000000000001
+                  answered_at: '2026-04-01T12:02:00Z'
+                  created_at: '2026-04-01T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -115,8 +236,27 @@
     tags:
     - approvals
     summary: Answer approval
+    description: |
+      Records a human-only answer (`allow_once`, `allow_conversation`,
+      `allow_always`, or `deny`) for an open approval card.
+
+      - Enforced by Casbin (`x-authz: {obj: approval, act: answer}`) in domain
+        `acct:<account_id>`. Callers without `approval:answer` (such as
+        `viewer`) receive `403 forbidden`; cross-tenant or unknown IDs receive
+        `404 not_found` without leaking existence.
+      - Enforces DOMAIN-FLOWS.md F2 human-only approval answers: bot, routine,
+        webhook, MCP, page, email, file, or tainted/untrusted answers are
+        rejected fail-closed with `403 forbidden` and a pre-refusal audit row.
+      - Per DOMAIN-FLOWS.md F4: forwards live through the bot's tunnel (`200 OK`)
+        when connected; when the bot is offline, enqueues an ordered
+        `approval.answer` command via the per-device command log and returns
+        `202 Accepted` (or `503 bot_offline` when no target device/command queue
+        is reachable).
+      - Supports `Idempotency-Key` for safe retries; invalid bodies return
+        `422 validation_failed` (`application/problem+json`) with an RFC 6901
+        JSON `pointer` to the offending field.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-APPROVALS
     security:
     - session: []
@@ -128,30 +268,111 @@
     - name: approvalId
       in: path
       required: true
+      description: ULID of the open approval card to answer.
       schema:
         type: string
+      example: 01J00000000000000000000101
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: |
+        Human approval decision payload. Required field `answer` (or `kind`)
+        must be one of `allow_once`, `allow_conversation`, `allow_always`, or
+        `deny`. Optional field `note` (string, max 1000 chars) records a brief
+        human rationale. Untrusted/bot/tainted source markers are refused.
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            allowOnce:
+              summary: Allow this single action
+              value:
+                answer: allow_once
+                note: Approved for Q4 billing cycle
+            allowConversation:
+              summary: Allow matching actions for this conversation
+              value:
+                answer: allow_conversation
+            allowAlways:
+              summary: Persist a user allow rule for this action kind
+              value:
+                answer: allow_always
+            deny:
+              summary: Deny the proposed action
+              value:
+                answer: deny
+                note: Do not send externally yet
     responses:
       '200':
-        description: OK
+        description: OK — approval answer applied live
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Approval'
-            example: {}
+            examples:
+              answeredLive:
+                summary: Approval card answered live
+                value:
+                  id: 01J00000000000000000000101
+                  run_id: 01J00000000000000000000201
+                  tool_call_id: 01J00000000000000000000301
+                  kind: send
+                  summary: Send email to billing@acme.test with Q4 invoice summary
+                  detail:
+                    bot_id: 01J00000000000000000000020
+                    tool: mail_send
+                  status: answered
+                  answer: allow_once
+                  answered_by: 01J00000000000000000000001
+                  answered_at: '2026-04-01T12:02:00Z'
+                  created_at: '2026-04-01T12:00:00Z'
+      '202':
+        description: Accepted — bot is offline; approval answer queued as an ordered per-device command (DOMAIN-FLOWS.md F4)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Command-CSeq:
+            description: Monotonic per-device command sequence number assigned to the queued `approval.answer` command.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Approval'
+            examples:
+              queuedOffline:
+                summary: Approval answer queued while bot is offline
+                value:
+                  id: 01J00000000000000000000101
+                  run_id: 01J00000000000000000000201
+                  tool_call_id: 01J00000000000000000000301
+                  kind: send
+                  summary: Send email to billing@acme.test with Q4 invoice summary
+                  detail:
+                    bot_id: 01J00000000000000000000020
+                    queued_command_cseq: 42
+                    queued_device_id: 01J00000000000000000000099
+                  status: open
+                  answer: allow_once
+                  answered_by: 01J00000000000000000000001
+                  created_at: '2026-04-01T12:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
