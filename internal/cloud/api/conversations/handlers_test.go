@@ -1577,6 +1577,247 @@ func TestOnlineForwardPreservesCloudAssignedIDs(t *testing.T) {
 	}
 }
 
+// TestCreateConversationValidatesBeforeForwardOrQueue verifies repository
+// validation (ChannelID ownership, cross-tenant ID collisions) completes and
+// commits before any live tunnel POST or offline command enqueue happens.
+func TestCreateConversationValidatesBeforeForwardOrQueue(t *testing.T) {
+	devRes := conversations.DeviceResolverFunc(func(_ context.Context, botID string) (string, bool, error) {
+		if botID == atlasBotID {
+			return atlasDeviceID, true, nil
+		}
+		return "", false, nil
+	})
+
+	// Seed a Globex conversation ID we can attempt to collide with from Acme.
+	const globexConvID = "01J00000000000000000007701"
+	const missingChannelID = "01J00000000000000000007702"
+
+	// Subtest A: Online forwarder must receive ZERO live POST requests when
+	// ChannelID is unowned/missing or conversation ID collides cross-tenant.
+	t.Run("online_rejects_before_forward", func(t *testing.T) {
+		var postForwards atomic.Int32
+		onlineFwd := fakeForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, _ string) error {
+				if r.Method == http.MethodPost {
+					postForwards.Add(1)
+				}
+				w.WriteHeader(http.StatusOK)
+				return nil
+			},
+		}
+		env := setupTestEnv(t, envOptions{
+			forwarder:      onlineFwd,
+			deviceResolver: devRes,
+		})
+		globexCtx := ports.WithAccount(context.Background(), globexAccountID)
+		gb := globexBotID
+		if err := env.botsStore.Conversations().Put(globexCtx, bots.Conversation{
+			ID:        globexConvID,
+			AccountID: globexAccountID,
+			BotID:     &gb,
+			Kind:      "direct",
+			CreatedAt: env.clock.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed globex conv: %v", err)
+		}
+
+		ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"kind":       "channel",
+			"channel_id": missingChannelID,
+		}, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("invalid channel_id status=%d want 404 body=%s", resp.StatusCode, raw)
+		}
+		if got := postForwards.Load(); got != 0 {
+			t.Fatalf("expected 0 live POST forwards on invalid channel_id, got %d", got)
+		}
+
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"id":   globexConvID,
+			"kind": "direct",
+		}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("cross-tenant ID collision status=%d want 409 body=%s", resp.StatusCode, raw)
+		}
+		if got := postForwards.Load(); got != 0 {
+			t.Fatalf("expected 0 live POST forwards on cross-tenant ID collision, got %d", got)
+		}
+	})
+
+	// Subtest B: Offline queue must enqueue ZERO commands when repository
+	// validation fails inside inTx.
+	t.Run("offline_rejects_before_enqueue", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		cmds := fakes.NewMemoryCommands(clk)
+		offlineFwd := fakeForwarder{
+			fn: func(http.ResponseWriter, *http.Request, string) error {
+				return ports.ErrBotOffline
+			},
+		}
+		env := setupTestEnv(t, envOptions{
+			forwarder:      offlineFwd,
+			commands:       cmds,
+			deviceResolver: devRes,
+		})
+		globexCtx := ports.WithAccount(context.Background(), globexAccountID)
+		gb := globexBotID
+		if err := env.botsStore.Conversations().Put(globexCtx, bots.Conversation{
+			ID:        globexConvID,
+			AccountID: globexAccountID,
+			BotID:     &gb,
+			Kind:      "direct",
+			CreatedAt: env.clock.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed globex conv: %v", err)
+		}
+
+		ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"kind":       "channel",
+			"channel_id": missingChannelID,
+		}, nil)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("offline invalid channel_id status=%d want 404 body=%s", resp.StatusCode, raw)
+		}
+		if pending := cmds.List(acmeAccountID, atlasDeviceID); len(pending) != 0 {
+			t.Fatalf("expected 0 queued commands on invalid channel_id, got %d", len(pending))
+		}
+
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"id":   globexConvID,
+			"kind": "direct",
+		}, nil)
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("offline cross-tenant ID collision status=%d want 409 body=%s", resp.StatusCode, raw)
+		}
+		if pending := cmds.List(acmeAccountID, atlasDeviceID); len(pending) != 0 {
+			t.Fatalf("expected 0 queued commands on cross-tenant ID collision, got %d", len(pending))
+		}
+	})
+}
+
+// TestSendMessageCommitsBeforeLiveForwardAndFallsBackOnTOCTOU verifies:
+//   - Cloud Postgres commits msgRec + runRec BEFORE forwarder.Forward fires,
+//     so hugod sees committed parent rows and run status/fence transitions
+//     synced back during forward are NEVER clobbered back to queued/fence=0.
+//   - If the bot disconnects between pre-flight probe and post-commit Forward
+//     (TOCTOU ErrBotOffline), SendMessage falls back to Commands.Enqueue (202)
+//     so the committed message and run still deliver on reconnect.
+func TestSendMessageCommitsBeforeLiveForwardAndFallsBackOnTOCTOU(t *testing.T) {
+	devRes := conversations.DeviceResolverFunc(func(_ context.Context, botID string) (string, bool, error) {
+		if botID == atlasBotID {
+			return atlasDeviceID, true, nil
+		}
+		return "", false, nil
+	})
+
+	t.Run("commits_before_forward_no_fence_clobber", func(t *testing.T) {
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		var envRef *testEnv
+		var sawCommittedMsg, sawCommittedRun bool
+		var forwardedRunID string
+
+		fwd := fakeForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, _ string) error {
+				if r.Method == http.MethodGet && r.Header.Get(conversations.HeaderForwardProbe) == "1" {
+					w.WriteHeader(http.StatusOK)
+					return nil
+				}
+				msgID := r.Header.Get(conversations.HeaderMessageID)
+				runID := r.Header.Get(conversations.HeaderRunID)
+				forwardedRunID = runID
+
+				if _, err := envRef.botsStore.Messages().Get(acmeCtx, msgID); err == nil {
+					sawCommittedMsg = true
+				}
+				runRow, err := envRef.botsStore.Runs().Get(acmeCtx, runID)
+				if err == nil {
+					sawCommittedRun = true
+					// Simulate hugod immediately transitioning the run to running/fence=1
+					// in Cloud Postgres while Forward is in flight.
+					runRow.Status = "running"
+					runRow.Fence = 1
+					if putErr := envRef.botsStore.Runs().Put(acmeCtx, runRow); putErr != nil {
+						t.Errorf("simulate hugod run transition: %v", putErr)
+					}
+				}
+				w.WriteHeader(http.StatusOK)
+				return nil
+			},
+		}
+
+		env := setupTestEnv(t, envOptions{
+			forwarder:      fwd,
+			deviceResolver: devRes,
+		})
+		envRef = env
+		ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+			"text": "Commit before forward check",
+		}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("sendMessage status=%d want 200 body=%s", resp.StatusCode, raw)
+		}
+		if !sawCommittedMsg || !sawCommittedRun {
+			t.Fatalf("expected msg & run committed before Forward fired (msg=%v run=%v)", sawCommittedMsg, sawCommittedRun)
+		}
+		afterRun, err := env.botsStore.Runs().Get(acmeCtx, forwardedRunID)
+		if err != nil {
+			t.Fatalf("get run after sendMessage: %v", err)
+		}
+		if afterRun.Status != "running" || afterRun.Fence != 1 {
+			t.Fatalf("run transition clobbered! got status=%q fence=%d want running/1", afterRun.Status, afterRun.Fence)
+		}
+	})
+
+	t.Run("toctou_offline_after_commit_falls_back_to_commands_queue", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+		cmds := fakes.NewMemoryCommands(clk)
+		toctouFwd := fakeForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, _ string) error {
+				if r.Method == http.MethodGet && r.Header.Get(conversations.HeaderForwardProbe) == "1" {
+					// Pre-flight sees bot online.
+					w.WriteHeader(http.StatusOK)
+					return nil
+				}
+				// Bot disconnects right before post-commit live POST.
+				return ports.ErrBotOffline
+			},
+		}
+		env := setupTestEnv(t, envOptions{
+			forwarder:      toctouFwd,
+			commands:       cmds,
+			deviceResolver: devRes,
+		})
+		ownerTok := env.mintToken(t, "owner@acme.test", "acme")
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		resp, raw := env.doJSON(t, http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", ownerTok, map[string]any{
+			"text": "TOCTOU disconnect fallback",
+		}, nil)
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("TOCTOU fallback status=%d want 202 body=%s", resp.StatusCode, raw)
+		}
+		if resp.Header.Get(conversations.HeaderCommandID) == "" {
+			t.Fatalf("expected X-Hugo-Command-Id header on 202 TOCTOU fallback")
+		}
+		msgID := resp.Header.Get(conversations.HeaderMessageID)
+		runID := resp.Header.Get(conversations.HeaderRunID)
+		if _, err := env.botsStore.Messages().Get(acmeCtx, msgID); err != nil {
+			t.Fatalf("expected persisted message %s on TOCTOU fallback: %v", msgID, err)
+		}
+		if _, err := env.botsStore.Runs().Get(acmeCtx, runID); err != nil {
+			t.Fatalf("expected persisted run %s on TOCTOU fallback: %v", runID, err)
+		}
+		pending := cmds.List(acmeAccountID, atlasDeviceID)
+		if len(pending) != 1 || pending[0].Type != conversations.CommandKindSendMessage {
+			t.Fatalf("expected 1 queued send_message command on TOCTOU fallback, got %+v", pending)
+		}
+	})
+}
+
 // TestWireAppRegistersHandlerOnCloudApp verifies WireApp cleanly wires
 // conversations, default GORMDeviceResolver, and optional modelselect ports
 // into hugo-cloud's App when authz.enforcer is active.

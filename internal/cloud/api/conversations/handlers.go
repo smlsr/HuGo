@@ -52,6 +52,10 @@ const (
 	// resolved or consumed during createConversation / sendMessage.
 	HeaderSelectionID = "X-Hugo-Selection-Id"
 
+	// HeaderForwardProbe marks read-only pre-flight reachability probes sent
+	// through ports.Forwarder before mutating cloud state or consuming staged prompts.
+	HeaderForwardProbe = "X-Hugo-Forward-Probe"
+
 	// Problem codes for CR-010 model selection and stage lifecycle errors.
 	CodeStageExpired          = "stage_expired"
 	CodeStageAlreadyConsumed  = "stage_already_consumed"
@@ -412,6 +416,14 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		convID = bots.NewULID(h.clock)
 	}
 
+	// Pre-flight check target device reachability BEFORE consuming staged
+	// selection_id or persisting DB rows so unrouteable offline bots fail 503
+	// cleanly with zero side effects.
+	plan, handledPreflight := h.preflightRemoteDelivery(w, r, ctx, principal, bot, "createConversation")
+	if handledPreflight {
+		return
+	}
+
 	selResult, consumedStaged, handled := h.resolveConversationSelection(w, r, ctx, principal, bot.ID, convID, parsed.SelectionID, parsed.HasSelection, parsed.Selection, "createConversation")
 	if handled {
 		return
@@ -439,33 +451,7 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		rec.ParentID = &p
 	}
 
-	// Optional remote forward / offline command queue (F4 Sync) MUST run before
-	// persisting cloud rows so a 503 bot_offline refusal leaves zero persisted
-	// rows and restores any consumed selection_id.
-	fwdBody := map[string]any{
-		"id":   rec.ID,
-		"kind": rec.Kind,
-	}
-	if parsed.Title != "" {
-		fwdBody["title"] = parsed.Title
-	}
-	if parsed.ChannelID != "" {
-		fwdBody["channel_id"] = parsed.ChannelID
-	}
-	if parsed.ParentID != "" {
-		fwdBody["parent_id"] = parsed.ParentID
-	}
-	if selResult.HasActiveSelection {
-		fwdBody["selection"] = selectionToMap(selResult.ActiveSelection)
-	}
-	fwdHeaders := map[string]string{
-		HeaderConversationID: rec.ID,
-	}
-	if selResult.SelectionID != "" {
-		fwdHeaders[HeaderSelectionID] = selResult.SelectionID
-	}
-
-	cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindCreateConversation, fwdBody, fwdHeaders, CreateConversationCommandPayload{
+	cmdPayload := CreateConversationCommandPayload{
 		ConversationID:  rec.ID,
 		BotID:           bot.ID,
 		Kind:            rec.Kind,
@@ -474,12 +460,23 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		ParentID:        parsed.ParentID,
 		ActiveSelection: selResult.activeSelectionPtr(),
 		CreatedAt:       now,
-	}, "createConversation")
-	if handledErr {
-		h.restoreStagedPrompt(ctx, consumedStaged)
-		return
+	}
+	var cmdRaw []byte
+	if plan.mode == remoteDeliveryQueue || (plan.mode == remoteDeliveryOnline && h.commands != nil) {
+		var mErr error
+		cmdRaw, mErr = json.Marshal(cmdPayload)
+		if mErr != nil {
+			h.restoreStagedPrompt(ctx, consumedStaged)
+			httpx.FromError(w, r, mErr)
+			return
+		}
 	}
 
+	// Validate repository invariants (ChannelID ownership, cross-tenant ID
+	// collisions) and commit cloud rows (plus offline command enqueue inside the
+	// same transaction) BEFORE dispatching any live tunnel forward.
+	var cmdID string
+	queued := plan.mode == remoteDeliveryQueue
 	persist := func(txCtx context.Context) error {
 		if err := h.conversations.Put(txCtx, rec); err != nil {
 			return err
@@ -489,12 +486,59 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 				return err
 			}
 		}
+		if plan.mode == remoteDeliveryQueue {
+			cmd, err := h.commands.Enqueue(txCtx, plan.deviceID, CommandKindCreateConversation, cmdRaw)
+			if err != nil {
+				return err
+			}
+			cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
+		}
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
 		h.restoreStagedPrompt(ctx, consumedStaged)
+		if errors.Is(err, ports.ErrNotFound) {
+			h.handleLookupError(w, r, principal, "write", "createConversation", bot.ID, err)
+			return
+		}
 		httpx.FromError(w, r, err)
 		return
+	}
+
+	// Post-commit live forward (F4 Sync). If the bot disconnected after
+	// pre-flight (TOCTOU), fall back to Commands.Enqueue when configured so the
+	// committed conversation still delivers on reconnect.
+	if plan.mode == remoteDeliveryOnline {
+		fwdBody := map[string]any{
+			"id":   rec.ID,
+			"kind": rec.Kind,
+		}
+		if parsed.Title != "" {
+			fwdBody["title"] = parsed.Title
+		}
+		if parsed.ChannelID != "" {
+			fwdBody["channel_id"] = parsed.ChannelID
+		}
+		if parsed.ParentID != "" {
+			fwdBody["parent_id"] = parsed.ParentID
+		}
+		if selResult.HasActiveSelection {
+			fwdBody["selection"] = selectionToMap(selResult.ActiveSelection)
+		}
+		fwdHeaders := map[string]string{
+			HeaderConversationID: rec.ID,
+		}
+		if selResult.SelectionID != "" {
+			fwdHeaders[HeaderSelectionID] = selResult.SelectionID
+		}
+		fallbackCmdID, fellBack, handledErr := h.dispatchOnlineForward(w, r, ctx, principal, bot, plan.deviceID, CommandKindCreateConversation, fwdBody, fwdHeaders, cmdRaw, "createConversation")
+		if handledErr {
+			return
+		}
+		if fellBack {
+			cmdID = fallbackCmdID
+			queued = true
+		}
 	}
 
 	genConv := h.conversationToGen(ctx, rec)
@@ -637,6 +681,25 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		return
 	}
 
+	// Validate inline message blocks before pre-flight / selection resolution.
+	var inlineBlocks []gen.EventMessageBlock
+	if parsed.SelectionID == "" {
+		var blkErr *httpx.FieldError
+		inlineBlocks, blkErr = parseMessageBlocks(body)
+		if blkErr != nil {
+			writeFieldError(w, ctx, blkErr.Field, blkErr.Message)
+			return
+		}
+	}
+
+	// Pre-flight check target device reachability BEFORE consuming selection_id
+	// or persisting DB rows so unrouteable offline bots return 503 bot_offline
+	// with zero writes and without burning selection_id.
+	plan, handledPreflight := h.preflightRemoteDelivery(w, r, ctx, principal, bot, "sendMessage")
+	if handledPreflight {
+		return
+	}
+
 	var blocks []gen.EventMessageBlock
 	var activeSel modelselect.ModelSelection
 	var hasActiveSel bool
@@ -708,12 +771,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 			}
 		}
 	} else {
-		var blkErr *httpx.FieldError
-		blocks, blkErr = parseMessageBlocks(body)
-		if blkErr != nil {
-			writeFieldError(w, ctx, blkErr.Field, blkErr.Message)
-			return
-		}
+		blocks = inlineBlocks
 
 		var selToResolve modelselect.ModelSelection
 		var shouldResolve bool
@@ -849,33 +907,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		runRec.Usage = &j
 	}
 
-	// Remote forward / offline queue MUST run before persisting cloud rows so a
-	// 503 bot_offline refusal leaves zero persisted rows and restores any
-	// consumed selection_id for retry.
-	fwdBody := map[string]any{
-		"role":   parsed.Role,
-		"blocks": blocks,
-		"origin": parsed.Origin,
-	}
-	if parsed.ParentRun != "" {
-		fwdBody["parent_run"] = parsed.ParentRun
-	}
-	if hasActiveSel {
-		fwdBody["selection"] = selectionToMap(activeSel)
-	}
-	if !pin.IsZero() {
-		fwdBody["selection_pin"] = pin
-	}
-	fwdHeaders := map[string]string{
-		HeaderConversationID: conv.ID,
-		HeaderMessageID:      msgID,
-		HeaderRunID:          runID,
-	}
-	if pin.SelectionID != "" {
-		fwdHeaders[HeaderSelectionID] = pin.SelectionID
-	}
-
-	cmdID, queued, handledErr := h.maybeForwardOrQueue(w, r, ctx, principal, bot, CommandKindSendMessage, fwdBody, fwdHeaders, SendMessageCommandPayload{
+	cmdPayload := SendMessageCommandPayload{
 		ConversationID: conv.ID,
 		BotID:          bot.ID,
 		MessageID:      msgID,
@@ -886,12 +918,24 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		ParentRun:      parsed.ParentRun,
 		SelectionPin:   pinPtr(pin),
 		CreatedAt:      now,
-	}, "sendMessage")
-	if handledErr {
-		h.restoreStagedPrompt(ctx, consumedStaged)
-		return
+	}
+	var cmdRaw []byte
+	if plan.mode == remoteDeliveryQueue || (plan.mode == remoteDeliveryOnline && h.commands != nil) {
+		var mErr error
+		cmdRaw, mErr = json.Marshal(cmdPayload)
+		if mErr != nil {
+			h.restoreStagedPrompt(ctx, consumedStaged)
+			httpx.FromError(w, r, mErr)
+			return
+		}
 	}
 
+	// Commit message + queued run (and enqueue offline command inside the same
+	// transaction when offline) BEFORE dispatching a live tunnel forward so
+	// hugod's synced run transitions never get clobbered back to queued/fence=0
+	// and child FK rows always find the committed run.
+	var cmdID string
+	queued := plan.mode == remoteDeliveryQueue
 	persist := func(txCtx context.Context) error {
 		if err := h.messages.Put(txCtx, msgRec); err != nil {
 			return err
@@ -908,6 +952,13 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 			if err := h.runSelections.SetRunSelection(txCtx, runID, pin); err != nil {
 				return err
 			}
+		}
+		if plan.mode == remoteDeliveryQueue {
+			cmd, err := h.commands.Enqueue(txCtx, plan.deviceID, CommandKindSendMessage, cmdRaw)
+			if err != nil {
+				return err
+			}
+			cmdID = fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq)
 		}
 		return nil
 	}
@@ -930,6 +981,42 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 
 	if h.bus != nil {
 		h.publishMessageCreated(ctx, principal.AccountID, bot.ID, conv.ID, msgRec, blocks)
+	}
+
+	// Post-commit live forward (F4 Sync). If the bot disconnected after
+	// pre-flight (TOCTOU), fall back to Commands.Enqueue when configured so the
+	// committed message and run still deliver on reconnect.
+	if plan.mode == remoteDeliveryOnline {
+		fwdBody := map[string]any{
+			"role":   parsed.Role,
+			"blocks": blocks,
+			"origin": parsed.Origin,
+		}
+		if parsed.ParentRun != "" {
+			fwdBody["parent_run"] = parsed.ParentRun
+		}
+		if hasActiveSel {
+			fwdBody["selection"] = selectionToMap(activeSel)
+		}
+		if !pin.IsZero() {
+			fwdBody["selection_pin"] = pin
+		}
+		fwdHeaders := map[string]string{
+			HeaderConversationID: conv.ID,
+			HeaderMessageID:      msgID,
+			HeaderRunID:          runID,
+		}
+		if pin.SelectionID != "" {
+			fwdHeaders[HeaderSelectionID] = pin.SelectionID
+		}
+		fallbackCmdID, fellBack, handledErr := h.dispatchOnlineForward(w, r, ctx, principal, bot, plan.deviceID, CommandKindSendMessage, fwdBody, fwdHeaders, cmdRaw, "sendMessage")
+		if handledErr {
+			return
+		}
+		if fellBack {
+			cmdID = fallbackCmdID
+			queued = true
+		}
 	}
 
 	genConv := h.conversationToGen(ctx, conv)
@@ -1096,20 +1183,37 @@ func (h *Handler) recordPolicyRefusal(ctx context.Context, principal authzenforc
 	})
 }
 
-func (h *Handler) maybeForwardOrQueue(
+type remoteDeliveryMode int
+
+const (
+	remoteDeliveryNone remoteDeliveryMode = iota
+	remoteDeliveryOnline
+	remoteDeliveryQueue
+)
+
+type remoteDeliveryPlan struct {
+	mode     remoteDeliveryMode
+	deviceID string
+}
+
+type deviceOnlineChecker interface {
+	IsDeviceOnline(deviceID string) bool
+}
+
+// preflightRemoteDelivery resolves the bot's target device and verifies
+// reachability BEFORE consuming staged selection_ids or mutating DB state.
+// If the bot is offline and no Commands queue is configured, it writes
+// 503 bot_offline immediately and returns handled=true.
+func (h *Handler) preflightRemoteDelivery(
 	w http.ResponseWriter,
 	r *http.Request,
 	ctx context.Context,
 	principal authzenforcer.Principal,
 	bot bots.Bot,
-	kind string,
-	forwardBody any,
-	forwardHeaders map[string]string,
-	commandPayload any,
 	op string,
-) (cmdID string, queued bool, handledErr bool) {
+) (remoteDeliveryPlan, bool) {
 	if h.localMode || (h.forwarder == nil && h.commands == nil) {
-		return "", false, false
+		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
 	}
 
 	var deviceID string
@@ -1118,49 +1222,91 @@ func (h *Handler) maybeForwardOrQueue(
 		d, ok, err := h.deviceResolver.ResolveBotDevice(ctx, bot.ID)
 		if err != nil {
 			httpx.FromError(w, r, err)
-			return "", false, true
+			return remoteDeliveryPlan{}, true
 		}
 		deviceID, hasDevice = strings.TrimSpace(d), ok && strings.TrimSpace(d) != ""
 	}
 	if !hasDevice {
+		return remoteDeliveryPlan{mode: remoteDeliveryNone}, false
+	}
+
+	if h.forwarder == nil {
+		return remoteDeliveryPlan{mode: remoteDeliveryQueue, deviceID: deviceID}, false
+	}
+
+	pErr := h.probeDeviceOnline(ctx, deviceID)
+	if pErr == nil {
+		return remoteDeliveryPlan{mode: remoteDeliveryOnline, deviceID: deviceID}, false
+	}
+	if !errors.Is(pErr, ports.ErrBotOffline) {
+		httpx.FromError(w, r, pErr)
+		return remoteDeliveryPlan{}, true
+	}
+	if h.commands == nil {
+		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, "", httpx.CodeBotOffline, op, http.StatusServiceUnavailable)
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		return remoteDeliveryPlan{}, true
+	}
+	return remoteDeliveryPlan{mode: remoteDeliveryQueue, deviceID: deviceID}, false
+}
+
+func (h *Handler) probeDeviceOnline(ctx context.Context, deviceID string) error {
+	if checker, ok := h.forwarder.(deviceOnlineChecker); ok {
+		if checker.IsDeviceOnline(deviceID) {
+			return nil
+		}
+		return ports.ErrBotOffline
+	}
+	probeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://hugod.local/healthz", nil)
+	if err != nil {
+		return err
+	}
+	probeReq.Header.Set(HeaderForwardProbe, "1")
+	return h.forwarder.Forward(newDiscardResponseWriter(), probeReq, deviceID)
+}
+
+// dispatchOnlineForward forwards a committed mutation to hugod over the live
+// tunnel. If the bot disconnected after pre-flight (TOCTOU ErrBotOffline), it
+// falls back to Commands.Enqueue when configured so the already-persisted row
+// still delivers on reconnect.
+func (h *Handler) dispatchOnlineForward(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	principal authzenforcer.Principal,
+	bot bots.Bot,
+	deviceID string,
+	kind string,
+	forwardBody any,
+	forwardHeaders map[string]string,
+	cmdRaw []byte,
+	op string,
+) (cmdID string, fellBack bool, handledErr bool) {
+	fwdReq, err := buildForwardRequest(ctx, r, forwardBody, forwardHeaders)
+	if err != nil {
+		httpx.FromError(w, r, err)
+		return "", false, true
+	}
+	sink := newDiscardResponseWriter()
+	fErr := h.forwarder.Forward(sink, fwdReq, deviceID)
+	if fErr == nil {
 		return "", false, false
 	}
-
-	if h.forwarder != nil {
-		fwdReq, err := buildForwardRequest(ctx, r, forwardBody, forwardHeaders)
-		if err != nil {
-			httpx.FromError(w, r, err)
-			return "", false, true
-		}
-		sink := newDiscardResponseWriter()
-		fErr := h.forwarder.Forward(sink, fwdReq, deviceID)
-		if fErr == nil {
-			return "", false, false
-		}
-		if !errors.Is(fErr, ports.ErrBotOffline) {
-			httpx.FromError(w, r, fErr)
-			return "", false, true
-		}
-		// Bot is offline: queue command if Commands port is configured, else 503 bot_offline.
-		if h.commands == nil {
-			h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, "", httpx.CodeBotOffline, op, http.StatusServiceUnavailable)
-			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-			return "", false, true
-		}
-		rawPayload, mErr := json.Marshal(commandPayload)
-		if mErr != nil {
-			httpx.FromError(w, r, mErr)
-			return "", false, true
-		}
-		cmd, eErr := h.commands.Enqueue(ctx, deviceID, kind, rawPayload)
-		if eErr != nil {
-			httpx.FromError(w, r, eErr)
-			return "", false, true
-		}
-		return fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq), true, false
+	if !errors.Is(fErr, ports.ErrBotOffline) {
+		httpx.FromError(w, r, fErr)
+		return "", false, true
 	}
-
-	return "", false, false
+	if h.commands == nil {
+		h.logEvent(ctx, slog.LevelInfo, principal.AccountID, bot.ID, "", httpx.CodeBotOffline, op, http.StatusServiceUnavailable)
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		return "", false, true
+	}
+	cmd, eErr := h.commands.Enqueue(ctx, deviceID, kind, cmdRaw)
+	if eErr != nil {
+		httpx.FromError(w, r, eErr)
+		return "", false, true
+	}
+	return fmt.Sprintf("%s:%d", cmd.DeviceID, cmd.CSeq), true, false
 }
 
 func (h *Handler) restoreStagedPrompt(ctx context.Context, staged *modelselect.StagedPrompt) {
