@@ -252,6 +252,7 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [InferenceModel](doc/InferenceModel.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)

@@ -445,6 +445,42 @@ components:
             title: Bot offline or upstream unavailable
             status: 0
             code: bot_offline
+    PaymentRequired:
+      description: Insufficient prepaid credit balance or monthly budget exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Payment Required
+            status: 402
+            code: insufficient_credit
+            detail: insufficient credit balance
+    Gone:
+      description: Staged inference selection expired or already consumed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Gone
+            status: 410
+            code: stage_expired
+            detail: staged prompt expired
+    BadGateway:
+      description: Upstream inference gateway unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad Gateway
+            status: 502
+            code: upstream_unavailable
+            detail: inference upstream unavailable
   schemas:
     Problem:
       type: object
@@ -1472,8 +1508,119 @@ components:
           format: date-time
     InferenceModel:
       type: object
-      description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012).
+      required:
+      - id
+      - display_name
+      - provider
+      properties:
+        id:
+          type: string
+          description: Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID.
+        display_name:
+          type: string
+          description: Human-readable display name shown in clients and pickers.
+        provider:
+          type: string
+          enum:
+          - hugo
+          - openai
+          - anthropic
+          - google
+          - vertex
+          - xai
+          - compat
+          description: Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+        upstream_model:
+          type: string
+          description: Canonical upstream `<provider>/<model>` routed via Bifrost.
+        context_window:
+          type: integer
+          minimum: 1
+          description: Maximum context window size in tokens.
+        vision:
+          type: boolean
+          description: Whether the model supports image inputs.
+        tool_calls:
+          type: boolean
+          description: Whether the model supports function/tool calls.
+        structured_outputs:
+          type: boolean
+          description: Whether the model supports JSON schema structured outputs.
+        reasoning_effort:
+          type: boolean
+          description: Whether the model accepts the `reasoning_effort` parameter (CR-008).
+        supports_reasoning_effort:
+          type: boolean
+          description: CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`.
+        input_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        output_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+        cache_read_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-read input price in micro-dollars per 1M tokens (CR-012).
+        cache_write_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Cache-write input price in micro-dollars per 1M tokens (CR-012).
+        reasoning_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+        embedding_per_mtok_micros:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Embedding token price in micro-dollars per 1M tokens (CR-012).
+        input_per_mtok:
+          type: number
+          minimum: 0
+          description: Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`).
+        output_per_mtok:
+          type: number
+          minimum: 0
+          description: Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`).
+        aliases:
+          type: array
+          items:
+            type: string
+          description: CR-010 logical aliases resolving to this model.
+        cost_tier:
+          type: string
+          enum:
+          - economy
+          - standard
+          - flagship
+          - unlimited
+          description: CR-010 catalog cost tier for routing and policy evaluation.
+        router_eligible:
+          type: boolean
+          description: CR-010 flag indicating whether the model router may select this model.
+        sku_kind:
+          type: string
+          enum:
+          - llm
+          - router
+          - embedding
+          - multimodal
+          description: CR-012 rate-card SKU kind.
+        rate_card_version:
+          type: string
+          description: CR-012 rate-card version identifier.
+        enabled:
+          type: boolean
+          description: Whether this catalog entry is currently enabled.
     Balance:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'

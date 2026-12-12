@@ -15,6 +15,7 @@ import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/inference_model.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
@@ -130,6 +131,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'InferenceModel':
+          return InferenceModel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
           return ListApprovals200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListAuditEvents200Response':

@@ -7,7 +7,7 @@ part of 'list_inference_models200_response.dart';
 // **************************************************************************
 
 abstract class _$ListInferenceModels200ResponseCWProxy {
-  ListInferenceModels200Response items(List<Map<String, Object?>> items);
+  ListInferenceModels200Response items(List<InferenceModel> items);
 
   ListInferenceModels200Response nextCursor(String? nextCursor);
 
@@ -18,7 +18,7 @@ abstract class _$ListInferenceModels200ResponseCWProxy {
   /// ListInferenceModels200Response(...).copyWith(id: 12, name: "My name")
   /// ````
   ListInferenceModels200Response call({
-    List<Map<String, Object?>> items,
+    List<InferenceModel> items,
     String? nextCursor,
   });
 }
@@ -31,7 +31,7 @@ class _$ListInferenceModels200ResponseCWProxyImpl
   final ListInferenceModels200Response _value;
 
   @override
-  ListInferenceModels200Response items(List<Map<String, Object?>> items) =>
+  ListInferenceModels200Response items(List<InferenceModel> items) =>
       this(items: items);
 
   @override
@@ -53,7 +53,7 @@ class _$ListInferenceModels200ResponseCWProxyImpl
       items: items == const $CopyWithPlaceholder()
           ? _value.items
           // ignore: cast_nullable_to_non_nullable
-          : items as List<Map<String, Object?>>,
+          : items as List<InferenceModel>,
       nextCursor: nextCursor == const $CopyWithPlaceholder()
           ? _value.nextCursor
           // ignore: cast_nullable_to_non_nullable
@@ -84,8 +84,9 @@ ListInferenceModels200Response _$ListInferenceModels200ResponseFromJson(
     final val = ListInferenceModels200Response(
       items: $checkedConvert(
         'items',
-        (v) =>
-            (v as List<dynamic>).map((e) => e as Map<String, dynamic>).toList(),
+        (v) => (v as List<dynamic>)
+            .map((e) => InferenceModel.fromJson(e as Map<String, dynamic>))
+            .toList(),
       ),
       nextCursor: $checkedConvert('next_cursor', (v) => v as String?),
     );
@@ -97,6 +98,6 @@ ListInferenceModels200Response _$ListInferenceModels200ResponseFromJson(
 Map<String, dynamic> _$ListInferenceModels200ResponseToJson(
   ListInferenceModels200Response instance,
 ) => <String, dynamic>{
-  'items': instance.items,
+  'items': instance.items.map((e) => e.toJson()).toList(),
   'next_cursor': ?instance.nextCursor,
 };
