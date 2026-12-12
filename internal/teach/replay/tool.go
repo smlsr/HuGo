@@ -32,6 +32,9 @@ type GuidedTemplateResolver func(ctx context.Context, tc loop.ToolContext) (*loo
 
 // ToolConfig wires `skill_use` (fast vs guided selection) and `TestSkill`.
 type ToolConfig struct {
+	// AccountID optionally binds this Toolset and its Index to one tenant.
+	// When non-empty, cross-tenant SkillUse / TestSkill calls return ports.ErrNotFound.
+	AccountID string
 	// Index supplies loaded skills by name (required for RegisterSkillUseTool and SkillUse).
 	Index *loader.Index
 	// Runner executes fast replay, guided fallback, and testSkill runs (required for fast/test execution).
@@ -59,6 +62,7 @@ type SkillUseRequest struct {
 	KnownSecrets   []string
 	Target         *actions.Target
 	GuidedTemplate *loop.Run
+	ForceAsk       bool
 	SkipNavigate   bool
 	IdempotencyKey string
 }
@@ -70,6 +74,7 @@ type SkillUseResult struct {
 	Mode      Mode              `json:"mode"`
 	Guided    *loader.UseResult `json:"guided,omitempty"`
 	Replay    *RunResult        `json:"replay,omitempty"`
+	Steps     []StepRecord      `json:"steps,omitempty"`
 	Content   string            `json:"content"`
 	Summary   string            `json:"summary"`
 	Untrusted bool              `json:"untrusted,omitempty"`
@@ -97,6 +102,7 @@ type TestSkillRequest struct {
 
 // Toolset exposes the replay-aware `skill_use` tool and `TestSkill` entrypoint.
 type Toolset struct {
+	accountID     string
 	index         *loader.Index
 	runner        *Runner
 	resolveTarget TargetResolver
@@ -110,6 +116,7 @@ func NewToolset(cfg ToolConfig) (*Toolset, error) {
 		return nil, fmt.Errorf("%w: at least one of Index or Runner is required", ports.ErrInvalidInput)
 	}
 	return &Toolset{
+		accountID:     strings.TrimSpace(cfg.AccountID),
 		index:         cfg.Index,
 		runner:        cfg.Runner,
 		resolveTarget: cfg.ResolveTarget,
@@ -160,19 +167,67 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if t != nil && t.accountID != "" && t.accountID != acct {
+		return nil, ports.ErrNotFound
+	}
+	if reqAcct := strings.TrimSpace(req.AccountID); reqAcct != "" && reqAcct != acct {
+		return nil, ports.ErrNotFound
+	}
+	if req.Target != nil {
+		if tgtAcct := strings.TrimSpace(req.Target.AccountID); tgtAcct != "" && tgtAcct != acct {
+			return nil, ports.ErrNotFound
+		}
+	}
+	if req.GuidedTemplate != nil {
+		if tplAcct := strings.TrimSpace(req.GuidedTemplate.AccountID); tplAcct != "" && tplAcct != acct {
+			return nil, ports.ErrNotFound
+		}
+	}
+
+	fromIndex := req.Skill == nil
 	sk, err := t.resolveSkill(req.Skill, req.Name)
 	if err != nil {
 		return nil, err
 	}
 
-	hasBrowser := req.Target != nil && hasBrowserHandle(*req.Target)
-	chosen, err := t.ChooseMode(sk, req.Mode, hasBrowser)
-	if err != nil {
-		return nil, err
+	var runTarget actions.Target
+	hasBrowser := false
+	if req.Target != nil {
+		runTarget = *req.Target
+		hasBrowser = t.hasBrowserTarget(runTarget)
+	} else if t != nil && t.runner != nil && t.runner.hasBrowserRouter {
+		runTarget = actions.Target{
+			AccountID:      acct,
+			BotID:          req.BotID,
+			ConversationID: req.ConversationID,
+			RunID:          req.RunID,
+			Origin:         req.Origin,
+		}
+		hasBrowser = true
+	}
+
+	requested := Mode(strings.ToLower(strings.TrimSpace(string(req.Mode))))
+	if !requested.Valid() {
+		return nil, fmt.Errorf("%w: unsupported skill_use mode %q (valid: auto, fast, guided)", ports.ErrInvalidInput, req.Mode)
+	}
+
+	var chosen Mode
+	if inGuidedSkillContext(ctx) && (requested == "" || requested == ModeAuto || (requested == ModeFast && inGuidedSkill(ctx, sk.Name))) {
+		chosen = ModeGuided
+	} else {
+		chosen, err = t.ChooseMode(sk, req.Mode, hasBrowser)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if chosen == ModeGuided {
-		useRes := buildUseResult(ctx, t.index, sk)
+		useRes := buildUseResult(ctx, t.index, sk, fromIndex)
 		content := formatGuidedSkillUse(useRes, sk.Replay)
 		return &SkillUseResult{
 			SkillName: sk.Name,
@@ -184,32 +239,45 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 		}, nil
 	}
 
-	runRes, err := t.runner.Run(ctx, RunRequest{
-		AccountID:      req.AccountID,
+	forceAsk := req.ForceAsk || IsForceAsk(ctx)
+	runCtx := ports.WithAccount(ctx, acct)
+	if forceAsk {
+		runCtx = WithForceAsk(runCtx)
+		runTarget.Mode = ports.PolicyModeAsk
+	}
+	runTarget.AccountID = acct
+
+	runRes, err := t.runner.Run(runCtx, RunRequest{
+		AccountID:      acct,
 		BotID:          req.BotID,
 		ConversationID: req.ConversationID,
 		RunID:          req.RunID,
 		Origin:         req.Origin,
 		Skill:          sk,
-		Target:         *req.Target,
+		Target:         runTarget,
 		Params:         req.Params,
 		SecretParams:   req.SecretParams,
 		KnownSecrets:   req.KnownSecrets,
-		ForceAsk:       false,
+		ForceAsk:       forceAsk,
 		SkipNavigate:   req.SkipNavigate,
 		GuidedTemplate: req.GuidedTemplate,
 		IdempotencyKey: req.IdempotencyKey,
 	})
+	scrub := t.scrubberForRequest(req.Params, req.SecretParams, req.KnownSecrets)
 	if err != nil {
+		scrubbedErr := scrub(err.Error())
+		steps := scrubStepRecords(runRes, scrub)
+		retErr := wrapScrubbedError(err, scrubbedErr)
 		return &SkillUseResult{
 			SkillName: sk.Name,
 			Digest:    sk.Digest,
 			Mode:      ModeFast,
 			Replay:    runRes,
-			Content:   err.Error(),
+			Steps:     steps,
+			Content:   formatFailedFastSkillUse(sk.Name, runRes, steps, scrubbedErr, scrub),
 			Summary:   fmt.Sprintf("Fast replay of %s failed", sk.Name),
 			Untrusted: true,
-		}, err
+		}, retErr
 	}
 
 	summary := fmt.Sprintf("Ran skill %s in fast mode (%d steps, %d model calls)", sk.Name, len(runRes.Steps), runRes.ModelCalls)
@@ -221,6 +289,7 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 		Digest:    sk.Digest,
 		Mode:      ModeFast,
 		Replay:    runRes,
+		Steps:     scrubStepRecords(runRes, scrub),
 		Content:   formatFastSkillUse(runRes),
 		Summary:   summary,
 		Untrusted: true,
@@ -246,14 +315,29 @@ func (t *Toolset) TestSkill(ctx context.Context, req TestSkillRequest) (*RunResu
 	if err != nil {
 		return nil, err
 	}
+	if t.accountID != "" && t.accountID != acct {
+		return nil, ports.ErrNotFound
+	}
 	if reqAcct := strings.TrimSpace(req.AccountID); reqAcct != "" && reqAcct != acct {
 		return nil, ports.ErrNotFound
+	}
+	if tgtAcct := strings.TrimSpace(req.Target.AccountID); tgtAcct != "" && tgtAcct != acct {
+		return nil, ports.ErrNotFound
+	}
+	if req.GuidedTemplate != nil {
+		if tplAcct := strings.TrimSpace(req.GuidedTemplate.AccountID); tplAcct != "" && tplAcct != acct {
+			return nil, ports.ErrNotFound
+		}
 	}
 
 	sk, err := t.resolveSkill(req.Skill, req.SkillName)
 	if err != nil {
 		return nil, err
 	}
+
+	// Evaluate browser availability BEFORE backfilling req.Target.AccountID so
+	// an empty Target on a non-router runner is not misclassified as router-backed.
+	hasBrowser := t.hasBrowserTarget(req.Target)
 
 	req.AccountID = acct
 	req.Target.AccountID = acct
@@ -276,7 +360,6 @@ func (t *Toolset) TestSkill(ctx context.Context, req TestSkillRequest) (*RunResu
 		IdempotencyKey: req.IdempotencyKey,
 	}
 
-	hasBrowser := hasBrowserHandle(req.Target)
 	chosen, err := t.ChooseMode(sk, req.Mode, hasBrowser)
 	if err != nil {
 		return nil, err
@@ -301,6 +384,22 @@ func SkillUseToolSpec() ports.ToolSpec {
 // SkillUseHandler returns a loop.ToolHandler implementing replay-aware `skill_use`.
 func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 	return func(ctx context.Context, tc loop.ToolContext) (loop.ToolResult, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		tcAcct := strings.TrimSpace(tc.AccountID)
+		if ctxAcct, ok := ports.AccountFromContext(ctx); ok && strings.TrimSpace(ctxAcct) != "" {
+			if tcAcct != "" && strings.TrimSpace(ctxAcct) != tcAcct {
+				return loop.ToolResult{
+					Content: "skill not found",
+					IsError: true,
+					Summary: "skill_use tenant mismatch",
+				}, ports.ErrNotFound
+			}
+		} else if tcAcct != "" {
+			ctx = ports.WithAccount(ctx, tcAcct)
+		}
+
 		var args struct {
 			Name   string         `json:"name"`
 			Mode   Mode           `json:"mode"`
@@ -332,24 +431,34 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			}, fmt.Errorf("%w: unexpected trailing data in skill_use arguments", ports.ErrInvalidInput)
 		}
 
+		scrub := t.scrubberForRequest(args.Params, nil, nil)
+
 		var targetPtr *actions.Target
 		if t.resolveTarget != nil {
-			if tgt, err := t.resolveTarget(ctx, tc); err == nil && hasBrowserHandle(tgt) {
+			if tgt, err := t.resolveTarget(ctx, tc); err == nil && t.hasBrowserTarget(tgt) {
 				targetPtr = &tgt
 			} else if err != nil && args.Mode == ModeFast {
+				scrubbedErr := scrub(err.Error())
 				return loop.ToolResult{
-					Content: err.Error(),
+					Content: scrubbedErr,
 					IsError: true,
 					Summary: "skill_use failed to resolve browser target",
-				}, err
+				}, wrapScrubbedError(err, scrubbedErr)
 			}
 		}
 
 		var guidedTpl *loop.Run
 		if t.resolveGuided != nil {
-			if tpl, err := t.resolveGuided(ctx, tc); err == nil {
-				guidedTpl = tpl
+			tpl, err := t.resolveGuided(ctx, tc)
+			if err != nil {
+				scrubbedErr := scrub(err.Error())
+				return loop.ToolResult{
+					Content: scrubbedErr,
+					IsError: true,
+					Summary: "skill_use failed to resolve guided run template",
+				}, wrapScrubbedError(err, scrubbedErr)
 			}
+			guidedTpl = tpl
 		}
 
 		res, err := t.SkillUse(ctx, SkillUseRequest{
@@ -363,9 +472,11 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			Params:         args.Params,
 			Target:         targetPtr,
 			GuidedTemplate: guidedTpl,
+			ForceAsk:       IsForceAsk(ctx),
 		})
 		if err != nil {
-			content := err.Error()
+			scrubbedErr := scrub(err.Error())
+			content := scrubbedErr
 			summary := fmt.Sprintf("skill_use(%s) failed", strings.TrimSpace(args.Name))
 			untrusted := false
 			if res != nil {
@@ -382,7 +493,7 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			if untrusted {
 				out.Source = string(taint.SourceBrowser)
 			}
-			return out, err
+			return out, wrapScrubbedError(err, scrubbedErr)
 		}
 
 		meta := map[string]string{
@@ -445,12 +556,28 @@ func (t *Toolset) resolveSkill(direct *loader.Skill, name string) (*loader.Skill
 	return sk, nil
 }
 
-func hasBrowserHandle(t actions.Target) bool {
-	return t.BrowserSession != nil || t.CDPSession != nil || t.RouteDecision != nil || t.PreferredBackend != ""
+func (t *Toolset) hasBrowserTarget(tgt actions.Target) bool {
+	if hasBrowserHandle(tgt) {
+		return true
+	}
+	return t != nil && t.runner != nil && t.runner.hasBrowserRouter
 }
 
-func buildUseResult(ctx context.Context, idx *loader.Index, sk *loader.Skill) loader.UseResult {
-	if idx != nil {
+func hasBrowserHandle(t actions.Target) bool {
+	return t.BrowserSession != nil ||
+		t.CDPSession != nil ||
+		t.RouteDecision != nil ||
+		t.PreferredBackend != "" ||
+		strings.TrimSpace(t.BrowserID) != "" ||
+		t.RoutingMode != "" ||
+		strings.TrimSpace(t.Placement) != "" ||
+		strings.TrimSpace(t.CurrentURL) != "" ||
+		t.HostOnline != nil ||
+		(strings.TrimSpace(t.AccountID) != "" && strings.TrimSpace(t.BotID) != "")
+}
+
+func buildUseResult(ctx context.Context, idx *loader.Index, sk *loader.Skill, fromIndex bool) loader.UseResult {
+	if fromIndex && idx != nil {
 		if res, err := idx.Use(ctx, sk.Name); err == nil {
 			return res
 		}
@@ -475,6 +602,90 @@ func buildUseResult(ctx context.Context, idx *loader.Index, sk *loader.Skill) lo
 		Scripts:     scripts,
 		HasReplay:   sk.Replay != nil,
 	}
+}
+
+func (t *Toolset) scrubberForRequest(params map[string]any, secretParams, knownSecrets []string) func(string) string {
+	var scrubber ports.SecretScrubber
+	var runnerKnown []string
+	if t != nil && t.runner != nil {
+		scrubber = t.runner.scrubber
+		runnerKnown = t.runner.knownSecrets
+	}
+	_, secretValues := collectRunSecrets(params, secretParams, runnerKnown, knownSecrets)
+	return func(s string) string {
+		return scrubReplayText(s, scrubber, secretValues)
+	}
+}
+
+type scrubbedError struct {
+	msg   string
+	cause error
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+func (e *scrubbedError) Unwrap() error { return e.cause }
+
+func wrapScrubbedError(err error, scrubbedMsg string) error {
+	if err == nil || scrubbedMsg == err.Error() {
+		return err
+	}
+	return &scrubbedError{msg: scrubbedMsg, cause: err}
+}
+
+func scrubStepRecords(runRes *RunResult, scrub func(string) string) []StepRecord {
+	if runRes == nil || len(runRes.Steps) == 0 {
+		return nil
+	}
+	out := make([]StepRecord, len(runRes.Steps))
+	for i, st := range runRes.Steps {
+		cp := st
+		if scrub != nil && cp.Summary != "" {
+			cp.Summary = scrub(cp.Summary)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func formatFailedFastSkillUse(skillName string, res *RunResult, steps []StepRecord, scrubbedErr string, scrub func(string) string) string {
+	var sb strings.Builder
+	outcome := OutcomeFailed
+	if res != nil && strings.TrimSpace(res.Outcome) != "" {
+		outcome = res.Outcome
+	}
+	fmt.Fprintf(&sb, "# Skill: %s (mode: fast, outcome: %s)\n", skillName, outcome)
+	fmt.Fprintf(&sb, "Error: %s\n", scrubbedErr)
+	if res != nil && res.FellBack {
+		reason := string(res.FallbackReason)
+		if scrub != nil {
+			reason = scrub(reason)
+		}
+		fmt.Fprintf(&sb, "Fallback: step %q (%s)\n", res.FallbackStepID, reason)
+	}
+	if len(steps) > 0 {
+		sb.WriteString("\n## Steps Already Processed\n")
+		var noRetryDispatched []string
+		for _, st := range steps {
+			fmt.Fprintf(&sb, "- %s (%s): %s", st.StepID, st.Action, st.Outcome)
+			if st.Dispatched {
+				sb.WriteString(" [dispatched]")
+			}
+			if st.NoRetry {
+				sb.WriteString(" [no_retry]")
+				if st.Dispatched || st.Outcome == StepOK {
+					noRetryDispatched = append(noRetryDispatched, st.StepID)
+				}
+			}
+			if st.Summary != "" {
+				fmt.Fprintf(&sb, " — %s", st.Summary)
+			}
+			sb.WriteByte('\n')
+		}
+		if len(noRetryDispatched) > 0 {
+			fmt.Fprintf(&sb, "\nWARNING: The following no_retry steps were already dispatched and MUST NOT be retried: %s\n", strings.Join(noRetryDispatched, ", "))
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 func formatGuidedSkillUse(res loader.UseResult, replaySpec *loader.Replay) string {

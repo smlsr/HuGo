@@ -7,11 +7,15 @@ import (
 	"slices"
 	"strings"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/browser/snapshot"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/internal/skills/loader"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -24,6 +28,33 @@ type GuidedExecutor interface {
 }
 
 var _ GuidedExecutor = (*loop.Runner)(nil)
+
+// ForceAskGuided marks a GuidedExecutor whose underlying loop.Runner and tool
+// handlers are wired with ForceAskPolicy so testSkill approvals cannot be
+// bypassed by allow_always rules.
+type ForceAskGuided interface {
+	GuidedExecutor
+	EnforcesForceAsk() bool
+}
+
+type forceAskGuidedExecutor struct {
+	inner GuidedExecutor
+}
+
+// NewForceAskGuidedExecutor wraps a GuidedExecutor whose underlying loop.Runner
+// and browser actions are wired with NewForceAskPolicy / NewAlwaysForceAskPolicy.
+func NewForceAskGuidedExecutor(exec GuidedExecutor) ForceAskGuided {
+	if exec == nil {
+		return nil
+	}
+	return &forceAskGuidedExecutor{inner: exec}
+}
+
+func (f *forceAskGuidedExecutor) Execute(ctx context.Context, run *loop.Run) (*loop.RunResult, error) {
+	return f.inner.Execute(ctx, run)
+}
+
+func (f *forceAskGuidedExecutor) EnforcesForceAsk() bool { return f != nil && f.inner != nil }
 
 // FallbackContext carries the complete, secret-scrubbed step context handed to
 // the guided loop when fast replay cannot continue deterministically.
@@ -59,10 +90,7 @@ type FallbackResult struct {
 	Context    FallbackContext  `json:"context"`
 }
 
-// BuildGuidedPrompt formats a deterministic, secret-scrubbed handoff message
-// for the guided loop containing the skill playbook, completed steps, failure
-// diagnostics, remaining step hints, and the untrusted-wrapped live snapshot.
-func BuildGuidedPrompt(fc FallbackContext, scrub func(string) string) string {
+func buildGuidedPromptParts(fc FallbackContext, scrub func(string) string) (trusted string, untrustedPage string) {
 	if scrub == nil {
 		scrub = func(s string) string { return s }
 	}
@@ -122,6 +150,8 @@ func BuildGuidedPrompt(fc FallbackContext, scrub func(string) string) string {
 		}
 	}
 
+	b.WriteString("\nTake a fresh browser_snapshot if needed, adapt to any renamed or moved controls following SKILL.md, respect all approval boundaries, and complete the remaining steps.")
+
 	var pageBlock strings.Builder
 	if fc.CurrentURL != "" {
 		fmt.Fprintf(&pageBlock, "Current URL: %s\n", scrub(fc.CurrentURL))
@@ -132,14 +162,19 @@ func BuildGuidedPrompt(fc FallbackContext, scrub func(string) string) string {
 	if fc.CurrentSnapshot != "" {
 		pageBlock.WriteString(scrub(fc.CurrentSnapshot))
 	}
-	if pageBlock.Len() > 0 {
-		b.WriteString("\n## Current Page State\n")
-		b.WriteString(contextasm.WrapUntrusted("browser_snapshot", pageBlock.String()))
-		b.WriteByte('\n')
-	}
 
-	b.WriteString("\nTake a fresh browser_snapshot if needed, adapt to any renamed or moved controls following SKILL.md, respect all approval boundaries, and complete the remaining steps.")
-	return scrub(b.String())
+	return scrub(b.String()), scrub(pageBlock.String())
+}
+
+// BuildGuidedPrompt formats a deterministic, secret-scrubbed handoff message
+// for the guided loop containing the skill playbook, completed steps, failure
+// diagnostics, remaining step hints, and the untrusted-wrapped live snapshot.
+func BuildGuidedPrompt(fc FallbackContext, scrub func(string) string) string {
+	trusted, untrustedPage := buildGuidedPromptParts(fc, scrub)
+	if untrustedPage == "" {
+		return trusted
+	}
+	return trusted + "\n\n## Current Page State\n" + contextasm.WrapUntrusted("browser_snapshot", untrustedPage)
 }
 
 // BuildDirectGuidedPrompt formats a guided prompt for running a skill directly
@@ -172,17 +207,101 @@ func BuildDirectGuidedPrompt(skill *loader.Skill, sanitizedParams map[string]str
 	return scrub(b.String())
 }
 
+type guidedSkillCtxKey struct{}
+
+// withGuidedSkillContext marks ctx as executing inside a guided skill run or
+// guided fallback so re-entrant skill_use calls return guided instructions
+// instead of recursively re-entering fast replay from step 1.
+func withGuidedSkillContext(ctx context.Context, skillName string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimmed := strings.TrimSpace(skillName)
+	var stack []string
+	if prev, ok := ctx.Value(guidedSkillCtxKey{}).([]string); ok && len(prev) > 0 {
+		stack = make([]string, len(prev), len(prev)+1)
+		copy(stack, prev)
+	}
+	if trimmed != "" {
+		stack = append(stack, trimmed)
+	}
+	return context.WithValue(ctx, guidedSkillCtxKey{}, stack)
+}
+
+func inGuidedSkillContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, ok := ctx.Value(guidedSkillCtxKey{}).([]string)
+	return ok
+}
+
+func inGuidedSkill(ctx context.Context, skillName string) bool {
+	if ctx == nil {
+		return false
+	}
+	stack, ok := ctx.Value(guidedSkillCtxKey{}).([]string)
+	if !ok {
+		return false
+	}
+	want := strings.TrimSpace(skillName)
+	if want == "" {
+		return true
+	}
+	for _, active := range stack {
+		if strings.EqualFold(strings.TrimSpace(active), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) selectGuidedExecutor(forceAsk bool) (GuidedExecutor, error) {
+	if !forceAsk {
+		if r.guided == nil {
+			return nil, ErrGuidedUnavailable
+		}
+		return r.guided, nil
+	}
+	if r.guidedForceAsk != nil {
+		return r.guidedForceAsk, nil
+	}
+	if r.guided == nil {
+		return nil, ErrGuidedUnavailable
+	}
+	if r.guidedUsesForceAsk {
+		return r.guided, nil
+	}
+	if fg, ok := r.guided.(ForceAskGuided); ok && fg.EnforcesForceAsk() {
+		return r.guided, nil
+	}
+	return nil, ErrForceAskGuidedRequired
+}
+
 func (r *Runner) runGuidedFallback(
 	ctx context.Context,
 	req RunRequest,
 	fc FallbackContext,
 	scrub func(string) string,
 ) (*FallbackResult, error) {
-	if r.guided == nil {
-		return nil, ErrGuidedUnavailable
+	exec, err := r.selectGuidedExecutor(req.ForceAsk)
+	if err != nil {
+		return nil, err
 	}
-	prompt := BuildGuidedPrompt(fc, scrub)
-	guidedRun := buildGuidedRun(req, prompt, true, fc.FailedStep.ID)
+	trustedPrompt, untrustedPage := buildGuidedPromptParts(fc, scrub)
+	if untrustedPage == "" {
+		untrustedPage = "Browser page state was read during fast replay."
+	}
+	blocks := []ports.ContentBlock{
+		ports.TextBlock(trustedPrompt),
+		{
+			Kind:      ports.BlockKindText,
+			Text:      "## Current Page State\n" + untrustedPage,
+			Untrusted: true,
+			Source:    string(taint.SourceBrowser),
+		},
+	}
+	guidedRun := buildGuidedRun(req, blocks, true, fc.FailedStep.ID)
 
 	if r.taintTracker != nil && strings.TrimSpace(guidedRun.ID) != "" {
 		_, _ = r.taintTracker.RecordToolResult(ctx, taint.ToolObservation{
@@ -195,12 +314,12 @@ func (r *Runner) runGuidedFallback(
 		})
 	}
 
-	execCtx := ports.WithAccount(ctx, guidedRun.AccountID)
+	execCtx := withGuidedSkillContext(ports.WithAccount(ctx, guidedRun.AccountID), req.Skill.Name)
 	if req.ForceAsk {
 		execCtx = WithForceAsk(execCtx)
 	}
 
-	loopRes, err := r.guided.Execute(execCtx, guidedRun)
+	loopRes, err := exec.Execute(execCtx, guidedRun)
 	fbRes := toFallbackResult(guidedRun.ID, loopRes, fc, scrub)
 	if err != nil {
 		return fbRes, err
@@ -225,20 +344,28 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 	defer span.End()
 
 	if err := ctx.Err(); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "context_error")
 		return nil, err
 	}
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "missing_account")
 		return nil, err
 	}
 	if reqAcct := strings.TrimSpace(req.AccountID); reqAcct != "" && reqAcct != acct {
+		span.SetStatus(codes.Error, "cross_tenant_not_found")
 		return nil, ports.ErrNotFound
 	}
 	if req.Skill == nil {
 		return nil, fmt.Errorf("%w: skill is required", ports.ErrInvalidInput)
 	}
-	if r.guided == nil {
-		return nil, ErrGuidedUnavailable
+	exec, execSelErr := r.selectGuidedExecutor(req.ForceAsk)
+	if execSelErr != nil {
+		span.RecordError(execSelErr)
+		span.SetStatus(codes.Error, outcomeForError(execSelErr))
+		return nil, execSelErr
 	}
 
 	botID := firstNonEmpty(req.BotID, req.Target.BotID)
@@ -252,6 +379,21 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 	req.RunID = runID
 	req.Origin = firstNonEmpty(req.Origin, req.Target.Origin, "user")
 
+	idem := strings.TrimSpace(req.IdempotencyKey)
+	var reqHash string
+	if idem != "" {
+		reqHash = hashRunRequest(req, ModeGuided)
+		if cached, hit, conflict := r.lookupIdem(acct, idem, reqHash); conflict {
+			span.SetStatus(codes.Error, "conflict")
+			r.emitLog(ctx, acct, botID, runID, req.Skill.Name, ModeGuided, "conflict", 0, "", 0, req.ForceAsk)
+			return nil, fmt.Errorf("%w: idempotency key reused with different guided replay request", ports.ErrConflict)
+		} else if hit {
+			span.SetAttributes(attribute.Bool("teach.replay.idempotent_replay", true))
+			r.emitLog(ctx, acct, botID, runID, req.Skill.Name, cached.Mode, "idempotent_replay", len(cached.Steps), cached.FallbackStepID, cached.ModelCalls, req.ForceAsk)
+			return cloneRunResult(cached), nil
+		}
+	}
+
 	secretSet, secretValues := collectRunSecrets(req.Params, req.SecretParams, r.knownSecrets, req.KnownSecrets)
 	scrub := func(s string) string {
 		return scrubReplayText(s, r.scrubber, secretValues)
@@ -259,14 +401,14 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 
 	sanitizedParams := sanitizeParamsForFallback(req.Params, secretSet, scrub)
 	prompt := BuildDirectGuidedPrompt(req.Skill, sanitizedParams, req.ForceAsk, scrub)
-	guidedRun := buildGuidedRun(req, prompt, false, "")
+	guidedRun := buildGuidedRun(req, []ports.ContentBlock{ports.TextBlock(prompt)}, false, "")
 
-	execCtx := ports.WithAccount(ctx, acct)
+	execCtx := withGuidedSkillContext(ports.WithAccount(ctx, acct), req.Skill.Name)
 	if req.ForceAsk {
 		execCtx = WithForceAsk(execCtx)
 	}
 
-	loopRes, execErr := r.guided.Execute(execCtx, guidedRun)
+	loopRes, execErr := exec.Execute(execCtx, guidedRun)
 	fbRes := toFallbackResult(guidedRun.ID, loopRes, FallbackContext{
 		SkillName:       req.Skill.Name,
 		SkillDigest:     req.Skill.Digest,
@@ -276,6 +418,8 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 
 	if execErr != nil {
 		outcome := outcomeForError(execErr)
+		span.RecordError(execErr)
+		span.SetStatus(codes.Error, outcome)
 		r.emitLog(execCtx, acct, botID, runID, req.Skill.Name, ModeGuided, outcome, 0, "", fbRes.ModelCalls, req.ForceAsk)
 		return &RunResult{
 			RunID:        runID,
@@ -298,6 +442,8 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 			code = loopRes.ErrorCode
 		}
 		err := fmt.Errorf("teach replay: guided run ended with status %s (%s)", status, code)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, OutcomeFailed)
 		r.emitLog(execCtx, acct, botID, runID, req.Skill.Name, ModeGuided, OutcomeFailed, 0, "", fbRes.ModelCalls, req.ForceAsk)
 		return &RunResult{
 			RunID:        runID,
@@ -313,8 +459,7 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 		}, err
 	}
 
-	r.emitLog(execCtx, acct, botID, runID, req.Skill.Name, ModeGuided, OutcomeGuidedOK, 0, "", fbRes.ModelCalls, req.ForceAsk)
-	return &RunResult{
+	res := &RunResult{
 		RunID:        runID,
 		SkillName:    req.Skill.Name,
 		SkillDigest:  req.Skill.Digest,
@@ -327,10 +472,18 @@ func (r *Runner) RunGuided(ctx context.Context, req RunRequest) (*RunResult, err
 		FinalText:    fbRes.FinalText,
 		Usage:        fbRes.Usage,
 		Duration:     r.clock.Now().UTC().Sub(startedAt),
-	}, nil
+	}
+	if idem != "" {
+		if err := r.storeIdem(acct, idem, reqHash, *res); err != nil {
+			return nil, err
+		}
+	}
+	span.SetStatus(codes.Ok, OutcomeGuidedOK)
+	r.emitLog(execCtx, acct, botID, runID, req.Skill.Name, ModeGuided, OutcomeGuidedOK, 0, "", fbRes.ModelCalls, req.ForceAsk)
+	return res, nil
 }
 
-func buildGuidedRun(req RunRequest, prompt string, isFallback bool, failedStepID string) *loop.Run {
+func buildGuidedRun(req RunRequest, blocks []ports.ContentBlock, isFallback bool, failedStepID string) *loop.Run {
 	var run loop.Run
 	if req.GuidedTemplate != nil {
 		run = *req.GuidedTemplate
@@ -344,16 +497,23 @@ func buildGuidedRun(req RunRequest, prompt string, isFallback bool, failedStepID
 
 	run.AccountID = req.AccountID
 	run.BotID = firstNonEmpty(run.BotID, req.BotID)
-	run.ConversationID = firstNonEmpty(run.ConversationID, req.ConversationID, "conv_"+req.RunID)
-	if run.ID == "" {
-		if isFallback {
-			run.ID = boundedRunID(req.RunID, "_fb")
-			if run.ParentRunID == "" {
-				run.ParentRunID = req.RunID
-			}
+	run.ConversationID = firstNonEmpty(run.ConversationID, req.ConversationID)
+	if run.ConversationID == "" {
+		run.ConversationID = corestore.NewULID()
+	}
+
+	parentRunID := strings.TrimSpace(firstNonEmpty(req.RunID, req.Target.RunID))
+	if strings.TrimSpace(run.ID) == "" {
+		if parentRunID != "" {
+			// Preserve the persisted parent run's 26-char RunID so approvals.run_id
+			// foreign-key constraints and audit/taint correlation stay anchored to
+			// the real runs row without truncating or synthesizing a detached ID.
+			run.ID = parentRunID
 		} else {
-			run.ID = req.RunID
+			run.ID = corestore.NewULID()
 		}
+	} else if isFallback && parentRunID != "" && run.ID != parentRunID && run.ParentRunID == "" {
+		run.ParentRunID = parentRunID
 	}
 	run.Origin = firstNonEmpty(run.Origin, req.Origin, "user")
 
@@ -382,19 +542,9 @@ func buildGuidedRun(req RunRequest, prompt string, isFallback bool, failedStepID
 
 	run.History = append(run.History, ports.Message{
 		Role:   ports.RoleUser,
-		Blocks: []ports.ContentBlock{ports.TextBlock(prompt)},
+		Blocks: blocks,
 	})
 	return &run
-}
-
-func boundedRunID(base, suffix string) string {
-	const maxIDLen = 26
-	trimmed := strings.TrimSpace(base)
-	if len(trimmed)+len(suffix) <= maxIDLen {
-		return trimmed + suffix
-	}
-	keep := max(maxIDLen-len(suffix), 1)
-	return trimmed[:keep] + suffix
 }
 
 func firstNonEmptyPolicyMode(modes ...ports.PolicyMode) ports.PolicyMode {
@@ -441,17 +591,111 @@ func completedStepRecords(in []StepRecord) []StepRecord {
 	return out
 }
 
+func isSecretParamKey(key string, secretSet map[string]struct{}) bool {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if _, ok := secretSet[lower]; ok {
+		return true
+	}
+	if reSensitiveKeyName.MatchString(trimmed) {
+		return true
+	}
+	for _, part := range strings.Split(trimmed, ".") {
+		pLower := strings.ToLower(strings.TrimSpace(part))
+		if _, ok := secretSet[pLower]; ok {
+			return true
+		}
+		if reSensitiveKeyName.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// redactSecretPlaceholders replaces any `{{ param | ... }}` placeholder referencing
+// a secret parameter with [REDACTED] BEFORE template rendering or pipe filtering,
+// ensuring short secrets (<4 chars) and pipe-transformed secrets (truncate/lower/upper)
+// never leak into summaries or fallback prompts.
+func redactSecretPlaceholders(tpl string, secretSet map[string]struct{}) string {
+	if !strings.Contains(tpl, "{{") {
+		return tpl
+	}
+	return reTemplateExpr.ReplaceAllStringFunc(tpl, func(match string) string {
+		inner := strings.TrimSpace(match[2 : len(match)-2])
+		if sr, isSec := extractSecretRef(inner); isSec {
+			return "{{" + sr + "}}"
+		}
+		head := strings.TrimSpace(strings.Split(inner, "|")[0])
+		if isSecretParamKey(head, secretSet) {
+			return telemetry.RedactedPlaceholder
+		}
+		return match
+	})
+}
+
+func redactParamsForDisplay(params map[string]any, secretSet map[string]struct{}, scrub func(string) string) map[string]any {
+	if len(params) == 0 {
+		return nil
+	}
+	return redactParamMap("", params, secretSet, scrub)
+}
+
+func redactParamMap(prefix string, params map[string]any, secretSet map[string]struct{}, scrub func(string) string) map[string]any {
+	out := make(map[string]any, len(params))
+	for k, v := range params {
+		fullKey := k
+		if prefix != "" {
+			fullKey = prefix + "." + k
+		}
+		if isSecretParamKey(fullKey, secretSet) {
+			out[k] = telemetry.RedactedPlaceholder
+			continue
+		}
+		switch typed := v.(type) {
+		case map[string]any:
+			out[k] = redactParamMap(fullKey, typed, secretSet, scrub)
+		case string:
+			if sr, isSec := extractSecretRef(typed); isSec {
+				out[k] = "[" + sr + "]"
+			} else if scrub != nil {
+				out[k] = scrub(typed)
+			} else {
+				out[k] = typed
+			}
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// renderRedactedTemplate safely renders tpl for human-visible summaries or
+// fallback prompts: secret placeholders are replaced with [REDACTED] before
+// pipe filters run, display params redact all secret values regardless of length,
+// and scrub is applied to the final string.
+func renderRedactedTemplate(tpl string, params map[string]any, secretSet map[string]struct{}, scrub func(string) string) (string, error) {
+	safeTpl := redactSecretPlaceholders(tpl, secretSet)
+	displayParams := redactParamsForDisplay(params, secretSet, scrub)
+	rendered, err := renderTemplate(safeTpl, displayParams)
+	if err != nil {
+		return "", err
+	}
+	if scrub != nil {
+		return scrub(rendered), nil
+	}
+	return rendered, nil
+}
+
 func sanitizeParamsForFallback(params map[string]any, secretSet map[string]struct{}, scrub func(string) string) map[string]string {
 	if len(params) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(params))
-	for k, v := range params {
-		lower := strings.ToLower(strings.TrimSpace(k))
-		if _, isSec := secretSet[lower]; isSec || reSensitiveKeyName.MatchString(k) {
-			out[k] = telemetry.RedactedPlaceholder
-			continue
-		}
+	display := redactParamsForDisplay(params, secretSet, scrub)
+	out := make(map[string]string, len(display))
+	for k, v := range display {
 		if v == nil {
 			continue
 		}
@@ -460,7 +704,11 @@ func sanitizeParamsForFallback(params map[string]any, secretSet map[string]struc
 			out[k] = "[" + sr + "]"
 			continue
 		}
-		out[k] = scrub(formatted)
+		if scrub != nil {
+			out[k] = scrub(formatted)
+		} else {
+			out[k] = formatted
+		}
 	}
 	return out
 }
@@ -493,24 +741,24 @@ func sanitizeStepForFallback(st loader.ReplayStep, params map[string]any, secret
 			cp.Value = "{{" + sr + "}}"
 		} else if referencesSecretParam(cp.Value, secretSet) {
 			cp.Value = telemetry.RedactedPlaceholder
-		} else if rendered, err := renderTemplate(cp.Value, params); err == nil {
-			cp.Value = scrub(rendered)
+		} else if rendered, err := renderRedactedTemplate(cp.Value, params, secretSet, scrub); err == nil {
+			cp.Value = rendered
 		} else {
-			cp.Value = scrub(cp.Value)
+			cp.Value = scrub(redactSecretPlaceholders(cp.Value, secretSet))
 		}
 	}
 	if cp.Summary != "" {
-		if rendered, err := renderTemplate(cp.Summary, params); err == nil {
-			cp.Summary = scrub(rendered)
+		if rendered, err := renderRedactedTemplate(cp.Summary, params, secretSet, scrub); err == nil {
+			cp.Summary = rendered
 		} else {
-			cp.Summary = scrub(cp.Summary)
+			cp.Summary = scrub(redactSecretPlaceholders(cp.Summary, secretSet))
 		}
 	}
 	return cp
 }
 
 func referencesSecretParam(tpl string, secretSet map[string]struct{}) bool {
-	if len(secretSet) == 0 || !strings.Contains(tpl, "{{") {
+	if !strings.Contains(tpl, "{{") {
 		return false
 	}
 	for _, m := range reTemplateExpr.FindAllStringSubmatch(tpl, -1) {
@@ -518,7 +766,7 @@ func referencesSecretParam(tpl string, secretSet map[string]struct{}) bool {
 			continue
 		}
 		head := strings.TrimSpace(strings.Split(m[1], "|")[0])
-		if _, isSec := secretSet[strings.ToLower(head)]; isSec || reSensitiveKeyName.MatchString(head) {
+		if isSecretParamKey(head, secretSet) {
 			return true
 		}
 	}

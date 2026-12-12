@@ -55,6 +55,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/policy/kinds"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/internal/skills/loader"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -155,6 +156,10 @@ var (
 	ErrGuidedUnavailable = errors.New("teach replay: guided fallback executor is not configured")
 	// ErrPolicyRequired indicates Runner was configured without a ports.Policy (fail closed).
 	ErrPolicyRequired = errors.New("teach replay: policy engine is required")
+	// ErrForceAskGuidedRequired indicates testSkill (ForceAsk) was invoked on a guided
+	// path without a ForceAskPolicy-wrapped guided executor (fail closed so allow_always
+	// rules in an unwrapped loop.Runner cannot bypass forced approvals).
+	ErrForceAskGuidedRequired = fmt.Errorf("%w: testSkill guided execution requires a ForceAskPolicy-wrapped guided executor", ErrPolicyRequired)
 	// ErrAuditRequired indicates Runner was configured without a fail-closed audit recorder.
 	ErrAuditRequired = fmt.Errorf("%w: teach replay audit recorder is required", audit.ErrAuditUnavailable)
 	// ErrPolicyDenied wraps actions.ErrPolicyDenied for policy refusals.
@@ -283,6 +288,13 @@ type RunnerConfig struct {
 	Audit actions.AuditRecorder
 	// Guided executes remaining steps when fast replay encounters a missing target or failed expect.
 	Guided GuidedExecutor
+	// GuidedForceAsk optionally supplies a dedicated GuidedExecutor wired with
+	// ForceAskPolicy for ForceAsk / testSkill runs. When nil, ForceAsk guided runs
+	// require GuidedUsesForceAsk=true or a GuidedExecutor implementing ForceAskGuided.
+	GuidedForceAsk GuidedExecutor
+	// GuidedUsesForceAsk explicitly attests that Guided (and its tool registry) is
+	// wired with ForceAskPolicy so ForceAsk / testSkill cannot be bypassed by allow_always rules.
+	GuidedUsesForceAsk bool
 	// DOMLocator optionally resolves `test_id` and `css` strategies to live snapshot refs.
 	DOMLocator DOMLocator
 	// TaintTracker propagates sticky untrusted-DOM taint into fast replay and guided fallback runs.
@@ -291,10 +303,13 @@ type RunnerConfig struct {
 	Scrubber ports.SecretScrubber
 	// KnownSecrets registers additional raw secret strings to scrub defensively.
 	KnownSecrets []string
-	// ActionsUsesForceAsk indicates Actions was constructed with NewForceAskPolicy so
-	// Runner does not run a duplicate pre-check before Actions methods during ForceAsk.
-	// Automatically inferred as true when Policy is a *ForceAskPolicy.
+	// ActionsUsesForceAsk explicitly attests that Actions was constructed with
+	// NewForceAskPolicy so Runner does not run an extra pre-dispatch approval prompt
+	// before Actions methods during ForceAsk. Never inferred from RunnerConfig.Policy.
 	ActionsUsesForceAsk bool
+	// HasBrowserRouter explicitly indicates that Actions is backed by a ports.BrowserRouter
+	// so router-backed fast replay targets are accepted even without a pre-opened BrowserSession.
+	HasBrowserRouter bool
 	// ExpectPollInterval overrides DefaultExpectPollInterval when > 0.
 	ExpectPollInterval time.Duration
 	// Clock overrides wall time (defaults to ports.RealClock{}).
@@ -396,11 +411,14 @@ type Runner struct {
 	approvals           ports.Approvals
 	audit               actions.AuditRecorder
 	guided              GuidedExecutor
+	guidedForceAsk      GuidedExecutor
+	guidedUsesForceAsk  bool
 	domLocator          DOMLocator
 	taintTracker        *taint.Tracker
 	scrubber            ports.SecretScrubber
 	knownSecrets        []string
 	actionsUsesForceAsk bool
+	hasBrowserRouter    bool
 	expectPollInterval  time.Duration
 	clock               ports.Clock
 	logger              *slog.Logger
@@ -432,24 +450,20 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	}
 	logger, tracer := resolveTelemetry(cfg.Telemetry, cfg.Logger, cfg.Tracer)
 
-	actionsUsesForceAsk := cfg.ActionsUsesForceAsk
-	if !actionsUsesForceAsk {
-		if _, ok := cfg.Policy.(*ForceAskPolicy); ok {
-			actionsUsesForceAsk = true
-		}
-	}
-
 	return &Runner{
 		actions:             cfg.Actions,
 		policy:              cfg.Policy,
 		approvals:           cfg.Approvals,
 		audit:               cfg.Audit,
 		guided:              cfg.Guided,
+		guidedForceAsk:      cfg.GuidedForceAsk,
+		guidedUsesForceAsk:  cfg.GuidedUsesForceAsk,
 		domLocator:          cfg.DOMLocator,
 		taintTracker:        cfg.TaintTracker,
 		scrubber:            cfg.Scrubber,
 		knownSecrets:        slices.Clone(cfg.KnownSecrets),
-		actionsUsesForceAsk: actionsUsesForceAsk,
+		actionsUsesForceAsk: cfg.ActionsUsesForceAsk,
+		hasBrowserRouter:    cfg.HasBrowserRouter,
 		expectPollInterval:  poll,
 		clock:               clk,
 		logger:              logger,
@@ -527,7 +541,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	idem := strings.TrimSpace(req.IdempotencyKey)
 	var reqHash string
 	if idem != "" {
-		reqHash = hashRunRequest(req)
+		reqHash = hashRunRequest(req, ModeFast)
 		if cached, hit, conflict := r.lookupIdem(acct, idem, reqHash); conflict {
 			span.SetStatus(codes.Error, "conflict")
 			r.emitLog(ctx, acct, botID, runID, req.Skill.Name, ModeFast, "conflict", 0, "", 0, req.ForceAsk)
@@ -627,7 +641,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			),
 		)
 
-		outcome, nextSnap, err := r.executeStep(stepCtx, req, &target, snap, idx, step, scrub)
+		outcome, nextSnap, err := r.executeStep(stepCtx, req, &target, snap, idx, step, secretSet, scrub)
 		stepSpan.SetAttributes(attribute.String("teach.replay.step_outcome", string(outcome.record.Outcome)))
 		if err != nil {
 			stepSpan.RecordError(err)
@@ -810,6 +824,7 @@ func (r *Runner) executeStep(
 	snap snapshot.Snapshot,
 	idx int,
 	step loader.ReplayStep,
+	secretSet map[string]struct{},
 	scrub func(string) string,
 ) (stepExecution, *snapshot.Snapshot, error) {
 	rec := StepRecord{
@@ -821,7 +836,7 @@ func (r *Runner) executeStep(
 
 	switch step.Do {
 	case loader.ReplayApprove:
-		auditID, approvalID, err := r.executeApproveStep(ctx, req, *target, idx, step, scrub)
+		auditID, approvalID, err := r.executeApproveStep(ctx, req, *target, idx, step, secretSet, scrub)
 		if err != nil {
 			rec.Outcome = StepDenied
 			return stepExecution{record: rec, fallbackEligible: false}, nil, err
@@ -1132,15 +1147,16 @@ func (r *Runner) executeApproveStep(
 	target actions.Target,
 	idx int,
 	step loader.ReplayStep,
+	secretSet map[string]struct{},
 	scrub func(string) string,
 ) (auditID, approvalID string, err error) {
 	summary := ""
 	if strings.TrimSpace(step.Summary) != "" {
-		rendered, tErr := renderTemplate(step.Summary, req.Params)
+		rendered, tErr := renderRedactedTemplate(step.Summary, req.Params, secretSet, scrub)
 		if tErr != nil {
 			return "", "", tErr
 		}
-		summary = scrub(rendered)
+		summary = rendered
 	}
 
 	kind := classifyApproveStepKind(req.Skill, idx, step)
@@ -1155,7 +1171,7 @@ func (r *Runner) executeApproveStep(
 		"kind":    string(kind),
 	})
 	call := ports.ToolCall{
-		ID:        fmt.Sprintf("replay_%s_%d", step.ID, idx),
+		ID:        corestore.NewULID(),
 		Name:      ApproveStepToolName,
 		Arguments: callArgs,
 	}
@@ -1327,8 +1343,12 @@ func (r *Runner) enforceUnwrappedForceAsk(
 		argsMap["ref"] = matched.Ref
 	}
 	callArgs, _ := json.Marshal(argsMap)
+	callID := strings.TrimSpace(target.CallID)
+	if callID == "" || len(callID) > 26 {
+		callID = corestore.NewULID()
+	}
 	call := ports.ToolCall{
-		ID:        target.CallID,
+		ID:        callID,
 		Name:      toolName,
 		Arguments: callArgs,
 	}
@@ -1384,13 +1404,10 @@ func (r *Runner) enforceUnwrappedForceAsk(
 			Reason:  scrub(dec.Reason),
 		}
 	}
-	// If policy already returned PolicyOutcomeAsk, actions.Service will prompt
-	// via its own Approvals.Await + Audit.Record once; avoid double-prompting.
-	if dec.Outcome == ports.PolicyOutcomeAsk {
-		return nil
-	}
 
-	// Policy returned Allow (e.g. allow_always rule or permissive fake): escalate to Ask here.
+	// ActionsUsesForceAsk is false: do NOT assume cfg.Actions will ask (it may hold
+	// an unwrapped policy or allow_always rule). Always enforce explicit human
+	// approval and pre-dispatch audit before invoking cfg.Actions.
 	dec.Outcome = ports.PolicyOutcomeAsk
 	dec.Step = "test_skill"
 	dec.Reason = "testSkill forces approvals to ask"
@@ -1674,21 +1691,14 @@ func (r *Runner) resolveFinders(
 			continue
 		}
 		if loc.TestID != "" || loc.CSS != "" {
-			ref, ok, err := r.resolveDOMLocator(ctx, target, snap, loc)
+			node, ok, err := r.resolveDOMNode(ctx, target, snap, loc, requireRef)
 			if err != nil {
 				return snapshot.Node{}, -1, false, err
 			}
-			if !ok || strings.TrimSpace(ref) == "" {
+			if !ok {
 				continue
 			}
-			node, exists := snap.FindByRef(ref)
-			if !exists {
-				continue
-			}
-			if !nodeMatchesAccessibilityConstraints(*node, loc, false) {
-				continue
-			}
-			return *node, i, true, nil
+			return node, i, true, nil
 		}
 
 		// Accessibility pass 1: exact trimmed name/label/text match.
@@ -1703,72 +1713,154 @@ func (r *Runner) resolveFinders(
 	return snapshot.Node{}, -1, false, nil
 }
 
-func (r *Runner) resolveDOMLocator(
+func (r *Runner) resolveDOMNode(
 	ctx context.Context,
 	target actions.Target,
 	snap snapshot.Snapshot,
 	loc loader.ReplayLocator,
-) (string, bool, error) {
+	requireRef bool,
+) (snapshot.Node, bool, error) {
 	if r.domLocator != nil {
-		return r.domLocator.ResolveLocator(ctx, target, snap, loc)
+		ref, ok, err := r.domLocator.ResolveLocator(ctx, target, snap, loc)
+		if err != nil || !ok {
+			return snapshot.Node{}, false, err
+		}
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			if requireRef || hasAccessibilityConstraints(loc) {
+				return snapshot.Node{}, false, nil
+			}
+			return snapshot.Node{}, true, nil
+		}
+		node, exists := snap.FindByRef(ref)
+		if !exists {
+			return snapshot.Node{}, false, nil
+		}
+		if !nodeMatchesAccessibilityConstraints(*node, loc, false) {
+			return snapshot.Node{}, false, nil
+		}
+		return *node, true, nil
 	}
 	if target.CDPSession != nil {
-		return resolveCDPDOMLocator(ctx, target.CDPSession, snap, loc)
+		return resolveCDPDOMNode(ctx, target.CDPSession, snap, loc, requireRef)
 	}
-	return "", false, nil
+	return snapshot.Node{}, false, nil
 }
 
-func resolveCDPDOMLocator(
+func buildTestIDSelector(testID string) string {
+	q := strconv.Quote(strings.TrimSpace(testID))
+	return fmt.Sprintf(`[data-testid=%s], [data-test=%s], [data-test-id=%s], [data-cy=%s]`, q, q, q, q)
+}
+
+func hasAccessibilityConstraints(loc loader.ReplayLocator) bool {
+	return strings.TrimSpace(loc.Role) != "" ||
+		strings.TrimSpace(loc.Name) != "" ||
+		strings.TrimSpace(loc.NameContains) != "" ||
+		strings.TrimSpace(loc.Label) != "" ||
+		strings.TrimSpace(loc.Text) != "" ||
+		strings.TrimSpace(loc.TextContains) != ""
+}
+
+type cdpSelectorQuerier interface {
+	QuerySelector(ctx context.Context, selector string) (backendID cdp.BackendNodeID, attributes []string, found bool, err error)
+}
+
+func resolveCDPDOMNode(
 	ctx context.Context,
 	cdpRunner snapshot.CDPRunner,
 	snap snapshot.Snapshot,
 	loc loader.ReplayLocator,
-) (string, bool, error) {
+	requireRef bool,
+) (snapshot.Node, bool, error) {
 	selector := strings.TrimSpace(loc.CSS)
 	if selector == "" && strings.TrimSpace(loc.TestID) != "" {
-		selector = fmt.Sprintf(`[data-testid=%s]`, strconv.Quote(strings.TrimSpace(loc.TestID)))
+		selector = buildTestIDSelector(loc.TestID)
 	}
 	if selector == "" {
-		return "", false, nil
+		return snapshot.Node{}, false, nil
 	}
 
-	var backendID cdp.BackendNodeID
-	err := cdpRunner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
-		doc, dErr := chromedp.Call(tCtx, dom.GetDocument, dom.GetDocumentParams{})
-		if dErr != nil || doc.Root == nil {
-			return dErr
-		}
-		qRes, qErr := chromedp.Call(tCtx, dom.QuerySelector, dom.QuerySelectorParams{
-			NodeID:   doc.Root.NodeID,
-			Selector: selector,
-		})
-		if qErr != nil || qRes.NodeID == 0 {
-			return qErr
-		}
-		depth := int64(0)
-		desc, descErr := chromedp.Call(tCtx, dom.DescribeNode, dom.DescribeNodeParams{
-			NodeID: qRes.NodeID,
-			Depth:  &depth,
-		})
-		if descErr != nil || desc.Node == nil {
-			return descErr
-		}
-		backendID = desc.Node.BackendNodeID
-		return nil
-	}))
+	var (
+		backendID  cdp.BackendNodeID
+		foundNode  bool
+		attributes []string
+		err        error
+	)
+	if q, ok := cdpRunner.(cdpSelectorQuerier); ok {
+		backendID, attributes, foundNode, err = q.QuerySelector(ctx, selector)
+	} else {
+		err = cdpRunner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
+			doc, dErr := chromedp.Call(tCtx, dom.GetDocument, dom.GetDocumentParams{})
+			if dErr != nil || doc.Root == nil {
+				return dErr
+			}
+			qRes, qErr := chromedp.Call(tCtx, dom.QuerySelector, dom.QuerySelectorParams{
+				NodeID:   doc.Root.NodeID,
+				Selector: selector,
+			})
+			if qErr != nil || qRes.NodeID == 0 {
+				return qErr
+			}
+			depth := int64(0)
+			desc, descErr := chromedp.Call(tCtx, dom.DescribeNode, dom.DescribeNodeParams{
+				NodeID: qRes.NodeID,
+				Depth:  &depth,
+			})
+			if descErr != nil || desc.Node == nil {
+				return descErr
+			}
+			foundNode = true
+			backendID = desc.Node.BackendNodeID
+			attributes = desc.Node.Attributes
+			return nil
+		}))
+	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", false, ctx.Err()
+			return snapshot.Node{}, false, ctx.Err()
 		}
-		return "", false, nil
+		return snapshot.Node{}, false, nil
 	}
-	if backendID == 0 {
-		return "", false, nil
+	if !foundNode {
+		return snapshot.Node{}, false, nil
 	}
-	if node, ok := findNodeByBackendID(snap.Nodes, backendID); ok && node.Ref != "" {
-		return node.Ref, true, nil
+	// If both CSS and TestID were specified, verify the matched element carries the expected test_id.
+	if strings.TrimSpace(loc.CSS) != "" && strings.TrimSpace(loc.TestID) != "" {
+		if !cdpAttributesMatchTestID(attributes, strings.TrimSpace(loc.TestID)) {
+			return snapshot.Node{}, false, nil
+		}
 	}
-	return "", false, nil
+
+	if backendID != 0 {
+		if node, ok := findNodeByBackendID(snap.Nodes, backendID); ok {
+			if requireRef && strings.TrimSpace(node.Ref) == "" {
+				return snapshot.Node{}, false, nil
+			}
+			if !nodeMatchesAccessibilityConstraints(node, loc, false) {
+				return snapshot.Node{}, false, nil
+			}
+			return node, true, nil
+		}
+	}
+
+	// Ref-less DOM-only match (e.g. `expect: {css: ".toast-banner"}` on a
+	// non-interactive container element absent from interactive AX nodes).
+	if !requireRef && !hasAccessibilityConstraints(loc) {
+		return snapshot.Node{BackendNodeID: backendID}, true, nil
+	}
+	return snapshot.Node{}, false, nil
+}
+
+func cdpAttributesMatchTestID(attrs []string, want string) bool {
+	for i := 0; i+1 < len(attrs); i += 2 {
+		switch strings.ToLower(strings.TrimSpace(attrs[i])) {
+		case "data-testid", "data-test", "data-test-id", "data-cy":
+			if strings.TrimSpace(attrs[i+1]) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func findNodeByBackendID(nodes []snapshot.Node, id cdp.BackendNodeID) (snapshot.Node, bool) {
@@ -2077,12 +2169,20 @@ func evalWhen(whenExpr string, params map[string]any) (bool, error) {
 
 	var truthy bool
 	if strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}") && strings.Count(trimmed, "{{") == 1 {
-		key := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
-		if !reParamPath.MatchString(key) {
-			return false, fmt.Errorf("%w: invalid when expression %q", ErrInvalidTemplate, whenExpr)
+		inner := strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+		if !strings.Contains(inner, "|") {
+			if !reParamPath.MatchString(inner) {
+				return false, fmt.Errorf("%w: invalid when expression %q", ErrInvalidTemplate, whenExpr)
+			}
+			val, ok := lookupParam(params, inner)
+			truthy = ok && isTruthy(val)
+		} else {
+			rendered, err := renderTemplateOptional(trimmed, params)
+			if err != nil {
+				return false, err
+			}
+			truthy = isTruthy(rendered)
 		}
-		val, ok := lookupParam(params, key)
-		truthy = ok && isTruthy(val)
 	} else {
 		rendered, err := renderTemplateOptional(trimmed, params)
 		if err != nil {
@@ -2490,6 +2590,7 @@ func isNonFallbackError(err error) bool {
 		errors.Is(err, ErrMissingParameter) ||
 		errors.Is(err, ErrInvalidTemplate) ||
 		errors.Is(err, ErrPolicyRequired) ||
+		errors.Is(err, ErrForceAskGuidedRequired) ||
 		errors.Is(err, ErrAuditRequired) ||
 		errors.Is(err, ports.ErrInvalidInput)
 }
@@ -2575,7 +2676,7 @@ func (r *Runner) failRun(
 
 // --- Idempotency helpers ---
 
-func hashRunRequest(req RunRequest) string {
+func hashRunRequest(req RunRequest, mode Mode) string {
 	h := sha256.New()
 	skillName := ""
 	skillDigest := ""
@@ -2583,8 +2684,8 @@ func hashRunRequest(req RunRequest) string {
 		skillName = req.Skill.Name
 		skillDigest = req.Skill.Digest
 	}
-	_, _ = fmt.Fprintf(h, "teach-replay\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\n",
-		req.BotID, req.ConversationID, skillName, skillDigest, req.ForceAsk, req.SkipNavigate)
+	_, _ = fmt.Fprintf(h, "teach-replay\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%t\n",
+		mode, req.BotID, req.ConversationID, skillName, skillDigest, req.ForceAsk, req.SkipNavigate)
 	if len(req.Params) > 0 {
 		keys := make([]string, 0, len(req.Params))
 		for k := range req.Params {
