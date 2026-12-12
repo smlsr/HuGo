@@ -1,0 +1,14 @@
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[{"index":0,"delta":{"content":"Hello "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[{"index":0,"delta":{"content":"from HUGO "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[{"index":0,"delta":{"content":"Inference."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-hugo-text-1","object":"chat.completion.chunk","created":1700000000,"model":"hugo/fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19,"prompt_tokens_details":{"cached_tokens":4}}}
+
+data: [DONE]
+

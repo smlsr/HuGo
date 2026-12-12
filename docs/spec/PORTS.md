@@ -44,4 +44,8 @@ Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go` (append-only, o
 - Engines missing required secret credentials remain registered with `StatusUnavailable` and `ReasonNoKey` (`"no_key"`) and a `nil` model list rather than appearing as an empty available catalog; disabled engines report `StatusUnavailable` with `ReasonDisabled` (`"disabled"`) and return `engine.ErrDisabled` from `For`.
 - `ValidateRoles` and `DriverForRole` enforce per-role capability requirements (`main` requires `tool_calls`; `computer` requires `vision`) and return structured `RoleValidationError` failures naming the role and missing capability, while `ResolveRole` applies the fallback rules (`computer` and `upkeep` fall back to `main` when unset; `approval` unset always asks and never falls back to `main`).
 
+## Engine driver adapters
+
+- **HUGO Inference (`internal/engine/hugoinference`, `ENG-HUGOINF`)**: `ports.Driver` (`ports.KindHugo`, ID `hugo`) calling `hugo-cloud`'s OpenAI-compatible `GET /api/v1/inference/models` (supporting both HUGO `items`/`next_cursor` and OpenAI `data` envelopes) and `POST /api/v1/inference/chat/completions` (`stream: true`, `stream_options.include_usage: true`) with the device/API `Authorization: Bearer` token and `X-Hugo-Run` metering header. Maps system blocks, user text/images (inline base64 data URLs and external URLs), assistant tool calls, tool results, reasoning effort, and token usage; maps HTTP `402` (`insufficient_credit`) directly to `engine.ErrNoCredit` without retrying, `401`/`403` to `engine.ErrAuth`, `429` to `*engine.RateLimitError`, and `422 no_tool_support` to `engine.ErrNoToolSupport`.
+
 

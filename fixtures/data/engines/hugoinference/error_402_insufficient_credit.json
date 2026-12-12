@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Payment Required",
+  "status": 402,
+  "code": "insufficient_credit",
+  "detail": "insufficient credit balance"
+}
