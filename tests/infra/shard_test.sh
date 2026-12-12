@@ -253,7 +253,15 @@ PYEOF
       python3 "$py_script" "origin/main" "$gomod_segs_json" "$gomod_out" >/dev/null
   )
 
-  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" <<'PYEOF'
+  local gomod_infra_segs_json gomod_infra_out="${repo}/github_output_gomod_infra.txt"
+  gomod_infra_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files go.mod scripts/ci/infra-segment.sh)"
+  (
+    cd "$repo"
+    HUGO_SKIP_CI="" INPUT_HUGO_SKIP_CI="" PR_BODY="" PR_LABELS_JSON="[]" \
+      python3 "$py_script" "origin/main" "$gomod_infra_segs_json" "$gomod_infra_out" >/dev/null
+  )
+
+  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" <<'PYEOF'
 import json, sys
 
 def load_kv(path):
@@ -295,7 +303,7 @@ for lane in all_matrix:
 assert sorted(covered) == sorted(s for s in all_segs if s != "spec"), (
     f"4-lane plan must cover every non-spec segment exactly once: got {sorted(covered)}"
 )
-assert all_timeouts == {"go": 28, "clients": 22, "openapi": 22, "infra": 25}, (
+assert all_timeouts == {"go": 30, "clients": 25, "openapi": 25, "infra": 25}, (
     f"unexpected all-segments lane timeouts: {all_timeouts}"
 )
 
@@ -306,7 +314,15 @@ assert len(flutter_matrix) == 1 and flutter_matrix[0]["lane"] == "flutter" and f
 gomod_kv = load_kv(sys.argv[5])
 gomod_matrix = json.loads(gomod_kv["matrix"])
 assert len(gomod_matrix) == 2, f"go.mod must pack into 2 pure-Go lanes, got {gomod_matrix}"
-assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 22 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 22m timeout: {gomod_matrix}"
+assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 25 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 25m timeout: {gomod_matrix}"
+
+gomod_infra_kv = load_kv(sys.argv[6])
+gomod_infra_matrix = json.loads(gomod_infra_kv["matrix"])
+assert len(gomod_infra_matrix) == 4, f"go.mod + infra must use 4 lanes (2 Go + 2 infra shards), got {gomod_infra_matrix}"
+gi_go = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",go,"]
+gi_infra = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",infra,"]
+assert len(gi_go) == 2 and all(l["timeout_minutes"] == 25 for l in gi_go), f"expected 2 Go lanes @25m: {gi_go}"
+assert len(gi_infra) == 2 and all(l["timeout_minutes"] == 18 for l in gi_infra), f"expected 2 infra shards @18m: {gi_infra}"
 PYEOF
 }
 
