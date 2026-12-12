@@ -299,13 +299,17 @@ func (m *MemorySiteListStore) SetBotLists(accountID, botID string, lists SiteLis
 
 // SiteListsFor merges org-level and bot-level lists for (accountID, botID).
 // Strictest-wins evaluation ensures org blocks and asks are never weakened by bot allows.
+// Fails closed with ports.ErrMissingAccount when no tenant account can be resolved.
 func (m *MemorySiteListStore) SiteListsFor(ctx context.Context, accountID, botID string) (SiteLists, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return SiteLists{}, err
 		}
 	}
-	acct := strings.TrimSpace(accountID)
+	acct, err := resolveAccountIDStrict(ctx, accountID)
+	if err != nil {
+		return SiteLists{}, err
+	}
 	bot := strings.TrimSpace(botID)
 
 	m.mu.RLock()
@@ -564,7 +568,8 @@ func New(cfg Config) (*Evaluator, error) {
 }
 
 // IsBlocked implements internal/policy/engine.SiteBlocker. It checks site
-// against the non-overridable built-in defaults blocklist and OrgBlocklist.
+// against the non-overridable built-in defaults blocklist and OrgBlocklist,
+// failing closed whenever site cannot be parsed to a valid non-empty host.
 func (e *Evaluator) IsBlocked(ctx context.Context, site string) (bool, string, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -578,20 +583,21 @@ func (e *Evaluator) IsBlocked(ctx context.Context, site string) (bool, string, e
 		return true, reason, nil
 	}
 	_, host, _ := SanitizeURL(site)
-	if host != "" {
-		for _, cp := range e.orgBlocklist {
-			if cp.matches(host) {
-				return true, "blocked by organization blocklist", nil
-			}
+	if host == "" {
+		return true, "invalid_url: malformed or unparseable site is blocked", nil
+	}
+	for _, cp := range e.orgBlocklist {
+		if cp.matches(host) {
+			return true, "blocked by organization blocklist", nil
 		}
 	}
 	return false, "", nil
 }
 
 // CheckBuiltInBlock checks rawURL against the non-overridable built-in blocklist
-// (restricted schemes, banking, password managers, health portals, cloud metadata
-// hosts/IPs, and ports.IsSensitiveBrowserURL). Bot allow lists can never override
-// a positive result.
+// (restricted schemes, malformed/hostless URLs, embedded credentials, banking,
+// password managers, health portals, cloud metadata hosts/IPs, and
+// ports.IsSensitiveBrowserURL). Bot allow lists can never override a positive result.
 func (e *Evaluator) CheckBuiltInBlock(rawURL string) (blocked bool, category string, reason string) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -599,6 +605,9 @@ func (e *Evaluator) CheckBuiltInBlock(rawURL string) (blocked bool, category str
 	}
 	if containsControlChars(trimmed) {
 		return true, "invalid_url", "url contains control characters"
+	}
+	if strings.HasPrefix(trimmed, "//") {
+		return true, "invalid_url", "protocol-relative navigation url is blocked"
 	}
 
 	// Check restricted schemes before and after unwrapping view-source:.
@@ -627,10 +636,19 @@ func (e *Evaluator) CheckBuiltInBlock(rawURL string) (blocked bool, category str
 		}
 	}
 
-	// Reject any explicit non-http/https scheme (e.g. mailto:, ws:, vbscript:, gopher:).
+	// Reject any explicit non-http/https scheme (including single-colon forms like
+	// file:, chrome:, edge:, devtools:, ftp:, javascript:, data:, blob:) and reject
+	// malformed http:/ or http: URLs missing the "//" authority separator.
 	if scheme, hasScheme := extractExplicitScheme(candidate); hasScheme {
 		if scheme != "http" && scheme != "https" {
-			return true, "restricted_scheme", fmt.Sprintf("disallowed browser scheme %q is blocked", scheme)
+			if isKnownScheme(scheme) {
+				return true, "restricted_scheme", fmt.Sprintf("disallowed browser scheme %q is blocked", scheme)
+			}
+			// Never echo unknown colon prefixes back — they may be userinfo/tokens.
+			return true, "restricted_scheme", "disallowed browser scheme is blocked"
+		}
+		if !hasHTTPAuthoritySeparator(candidate, scheme) {
+			return true, "invalid_url", "malformed http/https url without authority separator is blocked"
 		}
 	}
 
@@ -640,17 +658,23 @@ func (e *Evaluator) CheckBuiltInBlock(rawURL string) (blocked bool, category str
 	}
 
 	_, host, _ := SanitizeURL(candidate)
-	if host != "" {
-		if isBlockedMetadataIPHost(host) {
-			return true, "cloud_metadata", "cloud metadata IP address is blocked"
-		}
-		for _, cat := range e.defaults.compiledCategories {
-			for _, pat := range cat.patterns {
-				if pat.matches(host) {
-					return true, cat.name, fmt.Sprintf("site belongs to non-overridable %s blocklist", cat.name)
-				}
+	if host == "" {
+		return true, "invalid_url", "malformed or unparseable navigation url is blocked"
+	}
+	if isBlockedMetadataIPHost(host) {
+		return true, "cloud_metadata", "cloud metadata IP address is blocked"
+	}
+	for _, cat := range e.defaults.compiledCategories {
+		for _, pat := range cat.patterns {
+			if pat.matches(host) {
+				return true, cat.name, fmt.Sprintf("site belongs to non-overridable %s blocklist", cat.name)
 			}
 		}
+	}
+
+	// Reject embedded URL userinfo (username:password@) without echoing credentials.
+	if hasEmbeddedUserinfo(candidate) {
+		return true, "credentials_in_url", "embedded url credentials are blocked"
 	}
 
 	// Defense-in-depth parity with pkg/ports.IsSensitiveBrowserURL.
@@ -676,7 +700,11 @@ func (p siteListRuleProvider) RulesFor(ctx context.Context, req ports.PolicyRequ
 	if p.eval == nil || p.eval.siteLists == nil {
 		return nil, nil
 	}
-	lists, err := p.eval.siteLists.SiteListsFor(ctx, req.AccountID, req.BotID)
+	accountID, err := resolveAccountIDStrict(ctx, req.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	lists, err := p.eval.siteLists.SiteListsFor(ctx, accountID, req.BotID)
 	if err != nil {
 		return nil, err
 	}
@@ -863,8 +891,20 @@ func (e *Evaluator) Evaluate(ctx context.Context, req Request) (Decision, error)
 		}
 	}
 
-	// Step 3: Load per-bot / org site lists (fail-closed on provider error).
-	accountID := resolveAccountID(ctx, req.AccountID)
+	// Step 3: Resolve tenant account (fail-closed when empty or mismatched) and load per-bot / org site lists.
+	accountID, acctErr := resolveAccountIDStrict(ctx, req.AccountID)
+	if acctErr != nil {
+		e.logOutcome(ctx, req, host, op, ErrCodePolicyDenied, "missing_account")
+		return Decision{
+			Allowed:      false,
+			Outcome:      ports.PolicyOutcomeDeny,
+			Site:         host,
+			SanitizedURL: cleanURL,
+			BackendKind:  req.BackendKind,
+			ErrorCode:    ErrCodePolicyDenied,
+			Reason:       "valid tenant account_id is required for site policy evaluation",
+		}, fmt.Errorf("%w: %w", ErrPolicyDenied, acctErr)
+	}
 	var lists SiteLists
 	if e.siteLists != nil {
 		var listErr error
@@ -879,7 +919,7 @@ func (e *Evaluator) Evaluate(ctx context.Context, req Request) (Decision, error)
 				BackendKind:  req.BackendKind,
 				ErrorCode:    ErrCodePolicyDenied,
 				Reason:       "failed to load site policy lists",
-			}, fmt.Errorf("%w: load site lists: %v", ErrPolicyDenied, listErr)
+			}, fmt.Errorf("%w: load site lists: %w", ErrPolicyDenied, listErr)
 		}
 	}
 
@@ -1169,15 +1209,6 @@ func (e *Evaluator) EnforceRedirect(ctx context.Context, req Request, finalURL s
 	ctx, span := e.tracer.Start(ctx, "browser.sitepolicy.enforce_redirect")
 	defer span.End()
 
-	trimmedFinal := strings.TrimSpace(finalURL)
-	if trimmedFinal == "" {
-		// No redirect reported; nothing further to block.
-		return Decision{Allowed: true, Outcome: ports.PolicyOutcomeAllow, BackendKind: req.BackendKind}, nil
-	}
-
-	_, origHost, _ := SanitizeURL(req.URL)
-	cleanFinal, finalHost, _ := SanitizeURL(trimmedFinal)
-
 	closeTab := func() bool {
 		if closer == nil {
 			return false
@@ -1185,7 +1216,11 @@ func (e *Evaluator) EnforceRedirect(ctx context.Context, req Request, finalURL s
 		return closer.Close() == nil
 	}
 
-	// 1. Check built-in non-overridable blocklist and restricted schemes.
+	trimmedFinal := strings.TrimSpace(finalURL)
+	_, origHost, _ := SanitizeURL(req.URL)
+	cleanFinal, finalHost, _ := SanitizeURL(trimmedFinal)
+
+	// 1. Check built-in non-overridable blocklist, restricted schemes, and malformed/empty URLs.
 	if blocked, cat, reason := e.CheckBuiltInBlock(trimmedFinal); blocked {
 		closed := closeTab()
 		e.notifyPolicyBlocked(ctx, req, OpNavigate, finalHost, cleanFinal, cat)
@@ -1215,9 +1250,38 @@ func (e *Evaluator) EnforceRedirect(ctx context.Context, req Request, finalURL s
 		return dec, err
 	}
 
+	// Defense-in-depth: fail closed whenever SanitizeURL cannot extract a valid host.
+	if finalHost == "" {
+		closed := closeTab()
+		reason := "redirect landed on unparseable or hostless url"
+		e.notifyPolicyBlocked(ctx, req, OpNavigate, "", cleanFinal, "invalid_url")
+		dec := Decision{
+			Allowed:         false,
+			Outcome:         ports.PolicyOutcomeDeny,
+			ListMatch:       ListActionBlock,
+			SanitizedURL:    cleanFinal,
+			BackendKind:     req.BackendKind,
+			BlockedCategory: "invalid_url",
+			ErrorCode:       ErrCodeBlockedSite,
+			Reason:          reason,
+			TabClosed:       closed,
+		}
+		err := &BlockedError{
+			Code:        ErrCodeBlockedSite,
+			Category:    "invalid_url",
+			BackendKind: req.BackendKind,
+			Reason:      reason,
+			TabClosed:   closed,
+			Cause:       ports.ErrSiteBlocked,
+		}
+		span.SetStatus(codes.Error, ErrCodeBlockedSite)
+		e.logOutcome(ctx, req, "", OpNavigate, ErrCodeBlockedSite, "redirect_invalid_url")
+		return dec, err
+	}
+
 	// 2. Check org non-overridable blocklist.
 	for _, cp := range e.orgBlocklist {
-		if finalHost != "" && cp.matches(finalHost) {
+		if cp.matches(finalHost) {
 			closed := closeTab()
 			e.notifyPolicyBlocked(ctx, req, OpNavigate, finalHost, cleanFinal, "org_blocklist")
 			dec := Decision{
@@ -1247,8 +1311,23 @@ func (e *Evaluator) EnforceRedirect(ctx context.Context, req Request, finalURL s
 		}
 	}
 
-	// 3. Check per-bot blocklist (fail-closed on provider error).
-	accountID := resolveAccountID(ctx, req.AccountID)
+	// 3. Resolve tenant account (fail-closed when empty or mismatched) and check per-bot blocklist.
+	accountID, acctErr := resolveAccountIDStrict(ctx, req.AccountID)
+	if acctErr != nil {
+		closed := closeTab()
+		reason := "valid tenant account_id is required for redirect site policy enforcement"
+		e.logOutcome(ctx, req, finalHost, OpNavigate, ErrCodePolicyDenied, "redirect_missing_account")
+		return Decision{
+			Allowed:      false,
+			Outcome:      ports.PolicyOutcomeDeny,
+			Site:         finalHost,
+			SanitizedURL: cleanFinal,
+			BackendKind:  req.BackendKind,
+			ErrorCode:    ErrCodePolicyDenied,
+			Reason:       reason,
+			TabClosed:    closed,
+		}, fmt.Errorf("%w: %w", ErrPolicyDenied, acctErr)
+	}
 	var lists SiteLists
 	if e.siteLists != nil {
 		var err error
@@ -1432,7 +1511,7 @@ func (e *Evaluator) EnforceRedirect(ctx context.Context, req Request, finalURL s
 
 // Navigate performs a full guarded navigation against sess:
 //  1. Evaluates pre-navigation site policy (built-in blocklist, per-bot lists, IntegrationRouter, policy.Engine, approvals).
-//  2. Executes sess.Navigate(ctx, req.URL, opts).
+//  2. Canonicalizes req.URL into a safe http/https URL (stripping userinfo and rejecting ambiguous syntax) and executes sess.Navigate(ctx, canonicalURL, opts).
 //  3. Enforces post-navigation redirect policy on the resulting pageInfo.URL, closing the tab and returning `blocked_site` if redirected to a blocked domain (AC-2).
 func (e *Evaluator) Navigate(
 	ctx context.Context,
@@ -1453,11 +1532,30 @@ func (e *Evaluator) Navigate(
 		return NavigateResult{Decision: dec}, err
 	}
 
-	pageInfo, navErr := sess.Navigate(ctx, req.URL, opts)
+	canonicalURL, ok := canonicalizeNavigateURL(req.URL)
+	if !ok {
+		reason := "navigation url failed canonicalization"
+		dec.Allowed = false
+		dec.Outcome = ports.PolicyOutcomeDeny
+		dec.BlockedCategory = "invalid_url"
+		dec.ErrorCode = ErrCodeBlockedSite
+		dec.Reason = reason
+		e.logOutcome(ctx, req, dec.Site, OpNavigate, ErrCodeBlockedSite, "invalid_url")
+		return NavigateResult{Decision: dec}, &BlockedError{
+			Code:        ErrCodeBlockedSite,
+			Site:        dec.Site,
+			Category:    "invalid_url",
+			BackendKind: req.BackendKind,
+			Reason:      reason,
+			Cause:       ports.ErrSiteBlocked,
+		}
+	}
+
+	pageInfo, navErr := sess.Navigate(ctx, canonicalURL, opts)
 	if navErr != nil {
 		if errors.Is(navErr, ports.ErrSiteBlocked) {
 			_ = sess.Close()
-			_, host, _ := SanitizeURL(req.URL)
+			_, host, _ := SanitizeURL(canonicalURL)
 			dec.Allowed = false
 			dec.Outcome = ports.PolicyOutcomeDeny
 			dec.ErrorCode = ErrCodeBlockedSite
@@ -1468,7 +1566,7 @@ func (e *Evaluator) Navigate(
 				Site:        host,
 				Category:    "session_blocked",
 				BackendKind: req.BackendKind,
-				Reason:      navErr.Error(),
+				Reason:      "browser session blocked navigation to site",
 				TabClosed:   true,
 				Cause:       ports.ErrSiteBlocked,
 			}
@@ -1476,7 +1574,9 @@ func (e *Evaluator) Navigate(
 		return NavigateResult{Decision: dec}, navErr
 	}
 
-	if redirDec, redirErr := e.EnforceRedirect(ctx, req, pageInfo.URL, sess); redirErr != nil {
+	redirReq := req
+	redirReq.URL = canonicalURL
+	if redirDec, redirErr := e.EnforceRedirect(ctx, redirReq, pageInfo.URL, sess); redirErr != nil {
 		return NavigateResult{Decision: redirDec}, redirErr
 	}
 
@@ -1580,11 +1680,30 @@ func buildPolicyRequest(
 			meta["browser_tier"] = string(tier)
 		}
 	}
-	if req.FieldName != "" {
-		meta["field_name"] = req.FieldName
+	fieldName := strings.TrimSpace(req.FieldName)
+	fieldType := strings.TrimSpace(req.FieldType)
+	if fieldType == "" {
+		if v := strings.TrimSpace(meta["field_type"]); v != "" {
+			fieldType = v
+		} else if v := strings.TrimSpace(meta["input_type"]); v != "" {
+			fieldType = v
+		}
 	}
-	if req.FieldType != "" {
-		meta["field_type"] = req.FieldType
+	if fieldName != "" {
+		meta["field_name"] = fieldName
+	}
+	if fieldType != "" {
+		meta["field_type"] = strings.ToLower(fieldType)
+	}
+	credType := isCredentialTypeRequest(op, fieldType, fieldName, meta)
+	if credType {
+		isPasswordType := strings.EqualFold(fieldType, "password") ||
+			strings.EqualFold(strings.TrimSpace(meta["field_type"]), "password") ||
+			strings.EqualFold(strings.TrimSpace(meta["input_type"]), "password")
+		if isPasswordType && meta["field_type"] == "" {
+			meta["field_type"] = "password"
+		}
+		meta["field_names"] = mergeFieldNames(meta["field_names"], fieldName, isPasswordType)
 	}
 	if siteBlocked {
 		meta["site_blocked"] = "true"
@@ -1614,6 +1733,11 @@ func buildPolicyRequest(
 		mode = ports.PolicyModeAsk
 	}
 
+	kind := defaultKindForOp(op, req.Kind)
+	if credType && !kind.AlwaysAsks() {
+		kind = ports.ActionKindCredentialChange
+	}
+
 	return ports.PolicyRequest{
 		AccountID:      accountID,
 		BotID:          strings.TrimSpace(req.BotID),
@@ -1627,12 +1751,97 @@ func buildPolicyRequest(
 			Name:      op.ToolName(),
 			Arguments: rawArgs,
 		},
-		Kind:         defaultKindForOp(op, req.Kind),
+		Kind:         kind,
 		Site:         host,
 		Target:       cleanURL,
 		ReadOnlyHint: req.ReadOnlyHint,
 		Metadata:     meta,
 	}
+}
+
+var credentialFieldTokens = map[string]struct{}{
+	"password":    {},
+	"passwd":      {},
+	"passcode":    {},
+	"passphrase":  {},
+	"pwd":         {},
+	"pin":         {},
+	"otp":         {},
+	"totp":        {},
+	"mfa":         {},
+	"2fa":         {},
+	"secret":      {},
+	"token":       {},
+	"apikey":      {},
+	"credential":  {},
+	"credentials": {},
+	"cvv":         {},
+	"cvc":         {},
+	"ssn":         {},
+}
+
+func isCredentialTypeRequest(op OperationKind, fieldType, fieldName string, meta map[string]string) bool {
+	if op != OpType {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(fieldType), "password") ||
+		strings.EqualFold(strings.TrimSpace(meta["field_type"]), "password") ||
+		strings.EqualFold(strings.TrimSpace(meta["input_type"]), "password") {
+		return true
+	}
+	return hasCredentialFieldName(fieldName, meta["field_name"], meta["field_names"])
+}
+
+func hasCredentialFieldName(values ...string) bool {
+	for _, raw := range values {
+		for _, entry := range strings.Split(raw, ",") {
+			tokens := splitFieldTokens(entry)
+			for _, tok := range tokens {
+				if _, ok := credentialFieldTokens[tok]; ok {
+					return true
+				}
+			}
+			for i := 0; i+1 < len(tokens); i++ {
+				if (tokens[i] == "api" && tokens[i+1] == "key") ||
+					(tokens[i] == "access" && tokens[i+1] == "token") ||
+					(tokens[i] == "security" && tokens[i+1] == "code") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func splitFieldTokens(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(strings.TrimSpace(s)), func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+}
+
+func mergeFieldNames(existing, fieldName string, includePassword bool) string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		key := strings.ToLower(v)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, v)
+	}
+	for _, part := range strings.Split(existing, ",") {
+		add(part)
+	}
+	add(fieldName)
+	if includePassword {
+		add("password")
+	}
+	return strings.Join(out, ",")
 }
 
 func defaultKindForOp(op OperationKind, explicit ports.ActionKind) ports.ActionKind {
@@ -1666,50 +1875,81 @@ func (e *Evaluator) logOutcome(ctx context.Context, req Request, site string, op
 }
 
 func resolveAccountID(ctx context.Context, explicit string) string {
-	if acct := strings.TrimSpace(explicit); acct != "" {
-		return acct
+	acct, err := resolveAccountIDStrict(ctx, explicit)
+	if err != nil {
+		return ""
 	}
+	return acct
+}
+
+func resolveAccountIDStrict(ctx context.Context, explicit string) (string, error) {
+	exp := strings.TrimSpace(explicit)
+	var ctxAcct string
 	if ctx != nil {
-		if acct, ok := ports.AccountFromContext(ctx); ok {
-			return strings.TrimSpace(acct)
+		if a, ok := ports.AccountFromContext(ctx); ok {
+			ctxAcct = strings.TrimSpace(a)
 		}
 	}
-	return ""
+	if ctxAcct != "" && exp != "" && exp != ctxAcct {
+		return "", ports.ErrNotFound
+	}
+	if exp != "" {
+		return exp, nil
+	}
+	if ctxAcct != "" {
+		return ctxAcct, nil
+	}
+	return "", ports.ErrMissingAccount
 }
 
 // SanitizeURL strips embedded userinfo, query strings, and fragments from
 // rawURL and returns (cleanURL, normalizedLowercaseHost, lowercaseScheme).
-// Secrets in query strings or userinfo are never returned.
+// Secrets in query strings, userinfo, or unknown scheme prefixes are never returned.
 func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" || containsControlChars(trimmed) {
+	if trimmed == "" || containsControlChars(trimmed) || strings.HasPrefix(trimmed, "//") {
 		return "", "", ""
 	}
 	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
 		trimmed = strings.TrimSpace(trimmed[:idx])
 	}
-	if trimmed == "" {
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") {
 		return "", "", ""
 	}
 
 	if explicit, hasScheme := extractExplicitScheme(trimmed); hasScheme {
 		scheme = explicit
 		if scheme != "http" && scheme != "https" {
-			return scheme + "://[redacted]", "", scheme
+			if isKnownScheme(scheme) {
+				return scheme + "://[redacted]", "", scheme
+			}
+			// Never echo unknown prefixes that could carry credentials/tokens.
+			return "[redacted]", "", scheme
+		}
+		if !hasHTTPAuthoritySeparator(trimmed, scheme) {
+			return "", "", scheme
 		}
 		u, err := url.Parse(trimmed)
 		if err != nil {
 			return "", "", scheme
 		}
-		u.User = nil
-		u.RawQuery = ""
-		u.ForceQuery = false
-		u.Fragment = ""
-		u.RawFragment = ""
+		if u.Opaque != "" || u.Host == "" {
+			return "", "", scheme
+		}
+		if !validOptionalPort(u.Port()) {
+			return "", "", scheme
+		}
 		host = normalizeHostname(u.Hostname())
 		if host == "" {
 			return "", "", scheme
 		}
+		u.Scheme = scheme
+		u.User = nil
+		u.Host = formatCanonicalHostPort(host, u.Port())
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		u.RawFragment = ""
 		return u.String(), host, scheme
 	}
 
@@ -1727,16 +1967,157 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 	if err != nil {
 		return "", "", ""
 	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	u.RawFragment = ""
+	if u.Opaque != "" || u.Host == "" {
+		return "", "", ""
+	}
+	if !validOptionalPort(u.Port()) {
+		return "", "", ""
+	}
 	host = normalizeHostname(u.Hostname())
 	if host == "" {
 		return "", "", ""
 	}
+	u.Scheme = "https"
+	u.User = nil
+	u.Host = formatCanonicalHostPort(host, u.Port())
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
 	return u.String(), host, "https"
+}
+
+// canonicalizeNavigateURL produces a canonical safe http/https URL suitable for
+// passing to ports.BrowserSession.Navigate. It enforces explicit or defaulted
+// http/https with "//", rejects protocol-relative URLs, authority backslashes,
+// embedded userinfo, invalid ports, and unparseable URLs, and normalizes scheme
+// and host while preserving legitimate path/query/fragment components.
+func canonicalizeNavigateURL(rawURL string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || containsControlChars(trimmed) || strings.HasPrefix(trimmed, "//") {
+		return "", false
+	}
+	if hasAuthorityBackslash(trimmed) || hasEmbeddedUserinfo(trimmed) {
+		return "", false
+	}
+
+	var parseTarget string
+	if explicit, hasScheme := extractExplicitScheme(trimmed); hasScheme {
+		if explicit != "http" && explicit != "https" {
+			return "", false
+		}
+		if !hasHTTPAuthoritySeparator(trimmed, explicit) {
+			return "", false
+		}
+		parseTarget = trimmed
+	} else if addr, err := netip.ParseAddr(strings.Trim(trimmed, "[]")); err == nil {
+		norm := normalizeHostname(addr.String())
+		if addr.Is6() {
+			return "https://[" + norm + "]", true
+		}
+		return "https://" + norm, true
+	} else {
+		parseTarget = "https://" + trimmed
+	}
+
+	u, err := url.Parse(parseTarget)
+	if err != nil {
+		return "", false
+	}
+	if u.User != nil || u.Opaque != "" || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	if !validOptionalPort(u.Port()) {
+		return "", false
+	}
+	host := normalizeHostname(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	u.Scheme = scheme
+	u.User = nil
+	u.Host = formatCanonicalHostPort(host, u.Port())
+	return u.String(), true
+}
+
+func hasHTTPAuthoritySeparator(raw, scheme string) bool {
+	if len(raw) <= len(scheme)+1 {
+		return false
+	}
+	return strings.HasPrefix(raw[len(scheme)+1:], "//")
+}
+
+func hasEmbeddedUserinfo(raw string) bool {
+	candidate := strings.TrimSpace(raw)
+	if candidate == "" {
+		return false
+	}
+	if idx := strings.IndexAny(candidate, "?#"); idx >= 0 {
+		candidate = strings.TrimSpace(candidate[:idx])
+	}
+	if candidate == "" || strings.HasPrefix(candidate, "//") {
+		return false
+	}
+	if explicit, hasScheme := extractExplicitScheme(candidate); hasScheme {
+		if explicit != "http" && explicit != "https" {
+			return false
+		}
+		if !hasHTTPAuthoritySeparator(candidate, explicit) {
+			return false
+		}
+		rest := candidate[len(explicit)+3:]
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			rest = rest[:slash]
+		}
+		if strings.ContainsRune(rest, '@') {
+			return true
+		}
+		if u, err := url.Parse(candidate); err == nil && u.User != nil {
+			return true
+		}
+		return false
+	}
+	// Bare IPv6 literals cannot carry userinfo.
+	if _, err := netip.ParseAddr(strings.Trim(candidate, "[]")); err == nil {
+		return false
+	}
+	authority := candidate
+	if slash := strings.IndexByte(authority, '/'); slash >= 0 {
+		authority = authority[:slash]
+	}
+	if strings.ContainsRune(authority, '@') {
+		return true
+	}
+	if u, err := url.Parse("https://" + candidate); err == nil && u.User != nil {
+		return true
+	}
+	return false
+}
+
+func validOptionalPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	if !isAllDigits(port) {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func formatCanonicalHostPort(normHost, port string) string {
+	hostPart := normHost
+	if strings.ContainsRune(hostPart, ':') {
+		hostPart = "[" + hostPart + "]"
+	}
+	if port != "" {
+		return hostPart + ":" + port
+	}
+	return hostPart
 }
 
 // NormalizeHost extracts the canonical lowercase hostname without port,
@@ -1750,16 +2131,38 @@ func normalizeHostname(h string) string {
 	s := strings.ToLower(strings.TrimSpace(h))
 	s = strings.Trim(s, "[]")
 	if idx := strings.IndexByte(s, '%'); idx >= 0 {
-		s = s[:idx]
+		// Only strip zone IDs from valid IPv6 literals (e.g. fe80::1%eth0).
+		// Percent characters in DNS hostnames are malformed and must fail closed.
+		prefix := s[:idx]
+		if addr, err := netip.ParseAddr(prefix); err == nil && addr.Is6() {
+			s = prefix
+		} else {
+			return ""
+		}
 	}
 	s = strings.TrimRight(s, ".")
-	if s == "" || strings.ContainsAny(s, " \t\r\n/\\") {
+	if s == "" || strings.ContainsAny(s, " \t\r\n/\\@") {
 		return ""
 	}
 	return s
 }
 
+func isKnownScheme(lower string) bool {
+	switch lower {
+	case "http", "https",
+		"file", "chrome", "chrome-extension", "chrome-untrusted",
+		"devtools", "edge", "about", "javascript", "data", "blob",
+		"filesystem", "ftp", "mailto", "tel", "view-source", "vbscript",
+		"ws", "wss", "gopher":
+		return true
+	}
+	return false
+}
+
 func extractExplicitScheme(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "//") {
+		return "", false
+	}
 	// Bare IPv6 literals (e.g. "fd00:ec2::254" or "[fd00:ec2::254]") contain colons
 	// and must not be mistaken for a URL scheme.
 	if _, err := netip.ParseAddr(strings.Trim(raw, "[]")); err == nil {
@@ -1769,10 +2172,7 @@ func extractExplicitScheme(raw string) (string, bool) {
 	if colon <= 0 {
 		return "", false
 	}
-	// Distinguish host:port (e.g. "example.com:8443/path") from scheme:rest.
-	// RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), and a bare
-	// host:port has digits right after ":" whereas a URL scheme either has "://"
-	// or a non-port suffix (e.g. "about:blank", "javascript:alert(1)", "data:text/html").
+	// RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
 	prefix := raw[:colon]
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
@@ -1787,21 +2187,38 @@ func extractExplicitScheme(raw string) (string, bool) {
 	if strings.HasPrefix(rest, "//") {
 		return strings.ToLower(prefix), true
 	}
-	// If prefix contains a dot (like "example.com:8080") and rest starts with a
-	// port number, treat as host:port rather than a scheme.
+	// Recognize all known single-colon schemes BEFORE host:port / userinfo heuristics
+	// so forms like "http:80", "http:/host", "file:123", "chrome:9222", "edge:80",
+	// "devtools:80", "ftp:21", "javascript:123", "data:123", and "blob:80" are never
+	// mistaken for schemeless host:port values.
+	lowerPrefix := strings.ToLower(prefix)
+	if isKnownScheme(lowerPrefix) {
+		return lowerPrefix, true
+	}
+	// Distinguish schemeless userinfo ("user:pass@host/path") from unknown schemes so
+	// userinfo is handled by authority parsing and scrubbed rather than misread as a scheme.
+	authority := raw
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
+	}
+	if colon >= len(authority) {
+		return "", false
+	}
+	if at := strings.IndexByte(authority, '@'); at > colon {
+		return "", false
+	}
+	// If prefix contains a dot (like "example.com:8080") and authority is valid host:port,
+	// treat as schemeless host:port rather than a scheme.
 	if strings.ContainsRune(prefix, '.') {
-		if _, _, err := net.SplitHostPort(strings.SplitN(raw, "/", 2)[0]); err == nil {
+		if _, port, err := net.SplitHostPort(authority); err == nil && isAllDigits(port) {
 			return "", false
 		}
 	}
-	// Known colon-only schemes or non-numeric suffix after colon.
-	lowerPrefix := strings.ToLower(prefix)
-	switch lowerPrefix {
-	case "about", "javascript", "data", "blob", "mailto", "tel", "view-source", "vbscript", "filesystem":
-		return lowerPrefix, true
+	// If rest starts with digits only up to slash/query/fragment (e.g. "localhost:8080?p=1"), it's host:port.
+	portPart := rest
+	if end := strings.IndexAny(portPart, "/?#"); end >= 0 {
+		portPart = portPart[:end]
 	}
-	// If rest starts with digits only up to slash (e.g. localhost:8080), it's host:port.
-	portPart := strings.SplitN(rest, "/", 2)[0]
 	if portPart != "" && isAllDigits(portPart) {
 		return "", false
 	}
@@ -1810,12 +2227,14 @@ func extractExplicitScheme(raw string) (string, bool) {
 
 func hasAuthorityBackslash(raw string) bool {
 	idx := strings.Index(raw, "://")
+	var rest string
 	if idx < 0 {
-		return strings.ContainsRune(raw, '\\')
+		rest = raw
+	} else {
+		rest = raw[idx+3:]
 	}
-	rest := raw[idx+3:]
-	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-		rest = rest[:slash]
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
 	}
 	return strings.ContainsRune(rest, '\\')
 }
@@ -1944,18 +2363,39 @@ func compilePattern(raw string, allowBareWildcard bool) (compiledPattern, bool) 
 	if pat == "" || containsControlChars(pat) {
 		return compiledPattern{}, false
 	}
-	// Strip scheme/path if a caller passed a full URL in a site list.
+	// Strip scheme/path/port if a caller passed a full URL or schemeless host:port[/path].
 	if strings.Contains(pat, "://") {
 		if u, err := url.Parse(pat); err == nil && u.Hostname() != "" {
 			pat = strings.ToLower(u.Hostname())
 		} else {
 			return compiledPattern{}, false
 		}
-	} else if slash := strings.IndexAny(pat, "/?#"); slash >= 0 {
-		pat = pat[:slash]
+	} else {
+		if slash := strings.IndexAny(pat, "/?#"); slash >= 0 {
+			pat = pat[:slash]
+		}
+		if at := strings.LastIndexByte(pat, '@'); at >= 0 {
+			pat = pat[at+1:]
+		}
+		// Preserve bare IPv6 literals (e.g. "fd00:ec2::254" or "[::1]"), while
+		// stripping ":port" from schemeless host:port, *.domain:port, and [ipv6]:port.
+		if addr, err := netip.ParseAddr(strings.Trim(pat, "[]")); err == nil {
+			pat = normalizeHostname(addr.String())
+		} else if h, port, err := net.SplitHostPort(pat); err == nil {
+			if port == "" || !validOptionalPort(port) {
+				return compiledPattern{}, false
+			}
+			pat = h
+		}
 	}
-	pat = strings.TrimRight(pat, ".")
+	pat = strings.Trim(strings.TrimRight(pat, "."), "[]")
 	if pat == "" {
+		return compiledPattern{}, false
+	}
+	if addr, err := netip.ParseAddr(pat); err == nil {
+		pat = normalizeHostname(addr.String())
+	} else if strings.ContainsRune(pat, ':') {
+		// Any remaining colon on a non-IPv6 pattern indicates an invalid port/scheme.
 		return compiledPattern{}, false
 	}
 	if pat == "*" {

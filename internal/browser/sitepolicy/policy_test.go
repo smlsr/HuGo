@@ -9,10 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/hugo-ai/hugo/internal/browser/sitepolicy"
-	"github.com/hugo-ai/hugo/internal/mcp/discovery"
 	"github.com/hugo-ai/hugo/internal/policy/cel"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -89,6 +87,7 @@ type fakeRedirectSession struct {
 	closed      bool
 	closeCount  int
 	navCount    int
+	lastNavURL  string
 }
 
 func (f *fakeRedirectSession) ID() string                            { return f.id }
@@ -97,6 +96,7 @@ func (f *fakeRedirectSession) Navigate(_ context.Context, rawURL string, _ ports
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.navCount++
+	f.lastNavURL = rawURL
 	if f.navErr != nil {
 		return ports.BrowserPageInfo{}, f.navErr
 	}
@@ -156,6 +156,16 @@ func (f *fakeRedirectSession) CloseCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.closeCount
+}
+func (f *fakeRedirectSession) NavCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.navCount
+}
+func (f *fakeRedirectSession) LastNavURL() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastNavURL
 }
 
 var _ ports.BrowserSession = (*fakeRedirectSession)(nil)
@@ -723,9 +733,54 @@ func TestAC4_CR007_NonOverridableSensitiveBlocklistAcrossAllBackends(t *testing.
 	}
 }
 
+// stubIntegrationRouter is a local ports-only prodcap.IntegrationRouter fake
+// used to test sitepolicy's IntegrationRouter consultation without coupling
+// sitepolicy tests to internal/mcp/discovery.
+type stubIntegrationRouter struct {
+	mu     sync.RWMutex
+	routes map[string]prodcap.RouteResult
+}
+
+func newStubIntegrationRouter() *stubIntegrationRouter {
+	return &stubIntegrationRouter{routes: make(map[string]prodcap.RouteResult)}
+}
+
+func (s *stubIntegrationRouter) Set(accountID, domain string, res prodcap.RouteResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routes[strings.ToLower(strings.TrimSpace(accountID))+"|"+strings.ToLower(strings.TrimSpace(domain))] = res
+}
+
+func (s *stubIntegrationRouter) ResolveRoute(ctx context.Context, accountID, _ string, domain string) (prodcap.RouteResult, error) {
+	if err := ctx.Err(); err != nil {
+		return prodcap.RouteResult{}, err
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return prodcap.RouteResult{}, ports.ErrMissingAccount
+	}
+	norm := strings.ToLower(strings.TrimSpace(domain))
+	s.mu.RLock()
+	res, ok := s.routes[strings.ToLower(strings.TrimSpace(accountID))+"|"+norm]
+	s.mu.RUnlock()
+	if !ok {
+		return prodcap.RouteResult{
+			Domain:   norm,
+			Decision: prodcap.RouteForceBrowser,
+			Mode:     prodcap.RoutingModeDigitalPreferred,
+			Reason:   "no digital connector discovered; fallback to browser",
+		}, nil
+	}
+	if res.Domain == "" {
+		res.Domain = norm
+	}
+	return res, nil
+}
+
+var _ prodcap.IntegrationRouter = (*stubIntegrationRouter)(nil)
+
 // TestAC5_CR009_IntegrationRouterForceBrowserAndDigitalOnly verifies CR-009 AC-CR009-1:
-// Site policy consults `ports.IntegrationRouter` (`integration_domain_policies`) before
-// browser navigation:
+// Site policy consults `prodcap.IntegrationRouter` (`integration_domain_policies`) before
+// browser navigation via the ports interface:
 //   - `force_browser` (and `denied_connectors[]`) permits browser navigation even when a cloud-known MCP exists
 //   - `digital_preferred` hints the approved digital MCP connector
 //   - `digital_only` refuses browser automation with explicit reason
@@ -733,103 +788,45 @@ func TestAC4_CR007_NonOverridableSensitiveBlocklistAcrossAllBackends(t *testing.
 func TestAC5_CR009_IntegrationRouterForceBrowserAndDigitalOnly(t *testing.T) {
 	ctx := context.Background()
 
-	// Part A: Test with the real CAP-MCP-DISCOVERY Router (discovery.NewRouter).
-	routerStore := discovery.NewMemoryRouterStore()
-	// Seed a cloud-known / approved connector on legacy-portal.example.test,
-	// linear.app, denied-conn.example.test, and strict-api.acme.test.
-	now := time.Now().UTC()
-	for _, conn := range []discovery.ApprovedConnector{
-		{
-			AccountID:   "acme",
-			Domain:      "legacy-portal.example.test",
-			ConnectorID: "legacy-mcp",
-			EndpointURL: "https://mcp.legacy-portal.example.test/v1",
-			Protocol:    prodcap.ProtocolCloudDirectory,
-			TrustTier:   "verified_vendor",
-			ApprovedBy:  "owner@acme.test",
-			ApprovedAt:  now,
-		},
-		{
-			AccountID:   "acme",
-			Domain:      "linear.app",
-			ConnectorID: "linear",
-			EndpointURL: "https://mcp.linear.app/mcp",
-			Protocol:    prodcap.ProtocolCloudDirectory,
-			TrustTier:   "verified_first_party",
-			ApprovedBy:  "owner@acme.test",
-			ApprovedAt:  now,
-		},
-		{
-			AccountID:   "acme",
-			Domain:      "denied-conn.example.test",
-			ConnectorID: "flaky-mcp",
-			EndpointURL: "https://mcp.denied-conn.example.test/mcp",
-			Protocol:    prodcap.ProtocolCloudDirectory,
-			TrustTier:   "verified_vendor",
-			ApprovedBy:  "owner@acme.test",
-			ApprovedAt:  now,
-		},
-		{
-			AccountID:   "acme",
-			Domain:      "strict-api.acme.test",
-			ConnectorID: "strict-mcp",
-			EndpointURL: "https://mcp.strict-api.acme.test/mcp",
-			Protocol:    prodcap.ProtocolCloudDirectory,
-			TrustTier:   "verified_first_party",
-			ApprovedBy:  "owner@acme.test",
-			ApprovedAt:  now,
-		},
-	} {
-		if err := routerStore.SaveApprovedConnector(ctx, conn); err != nil {
-			t.Fatalf("SaveApprovedConnector(%s): %v", conn.Domain, err)
-		}
-	}
-
-	for _, pol := range []discovery.DomainPolicyRecord{
-		{
-			AccountID: "acme",
-			Domain:    "legacy-portal.example.test",
-			Mode:      prodcap.RoutingModeForceBrowser,
-			Reason:    "vendor MCP misses invoice export; use Browser MCP",
-		},
-		{
-			AccountID: "acme",
-			Domain:    "linear.app",
-			Mode:      prodcap.RoutingModeDigitalPreferred,
-		},
-		{
-			AccountID:        "acme",
-			Domain:           "denied-conn.example.test",
-			Mode:             prodcap.RoutingModeDigitalPreferred,
-			DeniedConnectors: []string{"flaky-mcp"},
-		},
-		{
-			AccountID: "acme",
-			Domain:    "strict-api.acme.test",
-			Mode:      prodcap.RoutingModeDigitalOnly,
-			Reason:    "compliance mandates digital_only API access",
-		},
-		{
-			AccountID: "acme",
-			Domain:    "no-conn-digital-only.acme.test",
-			Mode:      prodcap.RoutingModeDigitalOnly,
-			Reason:    "browser automation forbidden on digital_only domain",
-		},
-		{
-			AccountID: "acme",
-			Domain:    "chase.com",
-			Mode:      prodcap.RoutingModeForceBrowser,
-			Reason:    "attempted override on banking site",
-		},
-	} {
-		if err := routerStore.SetPolicy(pol); err != nil {
-			t.Fatalf("SetPolicy(%s): %v", pol.Domain, err)
-		}
-	}
-
-	intRouter := discovery.NewRouter(discovery.RouterConfig{
-		Policies: routerStore,
-		Approved: routerStore,
+	// Part A: Test via a local prodcap.IntegrationRouter fake covering all routing
+	// decisions including ConnectorID hints and denied_connectors fallback.
+	intRouter := newStubIntegrationRouter()
+	intRouter.Set("acme", "legacy-portal.example.test", prodcap.RouteResult{
+		Decision: prodcap.RouteForceBrowser,
+		Mode:     prodcap.RoutingModeForceBrowser,
+		Reason:   "vendor MCP misses invoice export; use Browser MCP",
+	})
+	intRouter.Set("acme", "linear.app", prodcap.RouteResult{
+		Decision:    prodcap.RouteDigital,
+		Mode:        prodcap.RoutingModeDigitalPreferred,
+		ConnectorID: "linear",
+		EndpointURL: "https://mcp.linear.app/mcp",
+		Protocol:    prodcap.ProtocolCloudDirectory,
+		TrustTier:   "verified_first_party",
+	})
+	intRouter.Set("acme", "denied-conn.example.test", prodcap.RouteResult{
+		Decision: prodcap.RouteForceBrowser,
+		Mode:     prodcap.RoutingModeDigitalPreferred,
+		Reason:   "approved connector denied by denied_connectors[]; fallback to browser",
+	})
+	intRouter.Set("acme", "strict-api.acme.test", prodcap.RouteResult{
+		Decision:    prodcap.RouteDigital,
+		Mode:        prodcap.RoutingModeDigitalOnly,
+		ConnectorID: "strict-mcp",
+		EndpointURL: "https://mcp.strict-api.acme.test/mcp",
+		Protocol:    prodcap.ProtocolCloudDirectory,
+		TrustTier:   "verified_first_party",
+		Reason:      "compliance mandates digital_only API access",
+	})
+	intRouter.Set("acme", "no-conn-digital-only.acme.test", prodcap.RouteResult{
+		Decision: prodcap.RouteDenied,
+		Mode:     prodcap.RoutingModeDigitalOnly,
+		Reason:   "browser automation forbidden on digital_only domain",
+	})
+	intRouter.Set("acme", "chase.com", prodcap.RouteResult{
+		Decision: prodcap.RouteForceBrowser,
+		Mode:     prodcap.RoutingModeForceBrowser,
+		Reason:   "attempted override on banking site",
 	})
 
 	siteStore := sitepolicy.NewMemorySiteListStore()
@@ -989,8 +986,52 @@ func TestAC5_CR009_IntegrationRouterForceBrowserAndDigitalOnly(t *testing.T) {
 		t.Fatalf("loopback IP with IntegrationRouter: dec=%+v err=%v, want Allowed=true Integration=nil", ipDec, err)
 	}
 
-	// Part B: Verify compatibility with pkg/ports/prodcap/fake.MemoryIntegrationRouter.
-	fakeRouter := prodcapfake.NewIntegrationRouter()
+	// Part B: Verify full end-to-end compatibility with pkg/ports/prodcap/fake.MemoryIntegrationRouter
+	// (force_browser, denied_connectors[], digital_preferred, and digital_only).
+	det := prodcapfake.NewIntegrationDetector("cloud-dir")
+	det.SetCandidates("linear.app", prodcap.DiscoveredCandidate{
+		Domain:         "linear.app",
+		EndpointURL:    "https://mcp.linear.app/mcp",
+		Protocol:       prodcap.ProtocolCloudDirectory,
+		VendorName:     "linear",
+		TrustTier:      "verified_first_party",
+		OriginVerified: true,
+	})
+	det.SetCandidates("denied-conn.example.test", prodcap.DiscoveredCandidate{
+		Domain:         "denied-conn.example.test",
+		EndpointURL:    "https://mcp.denied-conn.example.test/mcp",
+		Protocol:       prodcap.ProtocolCloudDirectory,
+		VendorName:     "flaky-mcp",
+		TrustTier:      "verified_vendor",
+		OriginVerified: true,
+	})
+	det.SetCandidates("legacy-portal.example.test", prodcap.DiscoveredCandidate{
+		Domain:         "legacy-portal.example.test",
+		EndpointURL:    "https://mcp.legacy-portal.example.test/v1",
+		Protocol:       prodcap.ProtocolCloudDirectory,
+		VendorName:     "legacy-mcp",
+		TrustTier:      "verified_vendor",
+		OriginVerified: true,
+	})
+	fakeRouter := prodcapfake.NewIntegrationRouter(det)
+	fakeRouter.SetPolicy(prodcapfake.DomainPolicySpec{
+		AccountID:   "acme",
+		Domain:      "legacy-portal.example.test",
+		RoutingMode: prodcap.RoutingModeForceBrowser,
+		Reason:      "fake router force_browser policy",
+	})
+	fakeRouter.SetPolicy(prodcapfake.DomainPolicySpec{
+		AccountID:        "acme",
+		Domain:           "denied-conn.example.test",
+		RoutingMode:      prodcap.RoutingModeDigitalPreferred,
+		DeniedConnectors: []string{"flaky-mcp"},
+	})
+	fakeRouter.SetPolicy(prodcapfake.DomainPolicySpec{
+		AccountID:          "acme",
+		Domain:             "linear.app",
+		RoutingMode:        prodcap.RoutingModeDigitalPreferred,
+		ApprovedConnectors: []string{"linear"},
+	})
 	fakeRouter.SetPolicy(prodcapfake.DomainPolicySpec{
 		AccountID:   "acme",
 		Domain:      "fake-digital-only.acme.test",
@@ -1005,11 +1046,644 @@ func TestAC5_CR009_IntegrationRouterForceBrowserAndDigitalOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sitepolicy.New(fakeRouter): %v", err)
 	}
+	if dec, err := fakeEval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		URL:       "https://legacy-portal.example.test/",
+	}); err != nil || !dec.Allowed || dec.Integration == nil || !dec.Integration.BypassDigitalMCP {
+		t.Fatalf("fake MemoryIntegrationRouter force_browser: dec=%+v err=%v", dec, err)
+	}
+	if dec, err := fakeEval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		URL:       "https://denied-conn.example.test/",
+	}); err != nil || !dec.Allowed || dec.Integration == nil || !dec.Integration.BypassDigitalMCP {
+		t.Fatalf("fake MemoryIntegrationRouter denied_connectors: dec=%+v err=%v", dec, err)
+	}
+	if dec, err := fakeEval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		URL:       "https://linear.app/",
+	}); err != nil || !dec.Allowed || dec.Integration == nil || dec.Integration.Decision != prodcap.RouteDigital {
+		t.Fatalf("fake MemoryIntegrationRouter digital_preferred: dec=%+v err=%v", dec, err)
+	}
 	if _, err := fakeEval.Evaluate(ctx, sitepolicy.Request{
 		AccountID: "acme",
 		BotID:     "atlas",
 		URL:       "https://fake-digital-only.acme.test/",
 	}); !errors.Is(err, sitepolicy.ErrDigitalOnly) {
 		t.Fatalf("fake MemoryIntegrationRouter digital_only: got %v, want ErrDigitalOnly", err)
+	}
+}
+
+// TestBugbotRound1_EnforceRedirectAndIsBlockedFailClosedOnUnparsedHosts verifies
+// Round 1 Finding 1: IsBlocked and EnforceRedirect fail closed whenever SanitizeURL
+// fails to parse or produces an empty hostname (unescaped %, protocol-relative //host,
+// single-slash http:/host, colon-only http:host, empty URL).
+func TestBugbotRound1_EnforceRedirectAndIsBlockedFailClosedOnUnparsedHosts(t *testing.T) {
+	ctx := context.Background()
+
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Allow: []string{"crm.acme.test"},
+	})
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists: store,
+		Policy:    ports.AllowAllPolicy{},
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+
+	malformedURLs := []string{
+		"",
+		"   ",
+		"https://chase.com/bad%zz",
+		"https://crm.acme.test/path%zz",
+		"//chase.com/login",
+		"//crm.acme.test/leads",
+		"http:/chase.com/login",
+		"https:/crm.acme.test/leads",
+		"http:chase.com",
+		"https:crm.acme.test",
+		"https://",
+		"https://crm.acme.test%252f.evil.com/path",
+	}
+
+	for _, bad := range malformedURLs {
+		blocked, _, err := eval.IsBlocked(ctx, bad)
+		if err != nil {
+			t.Fatalf("IsBlocked(%q) unexpected error: %v", bad, err)
+		}
+		if !blocked {
+			t.Fatalf("IsBlocked(%q) = false, want true (fail closed)", bad)
+		}
+
+		sess := &fakeRedirectSession{
+			id:   "sess-bad-redir",
+			kind: ports.BrowserBackendPlaywrightMCP,
+		}
+		dec, redirErr := eval.EnforceRedirect(ctx, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-f1",
+			Mode:        ports.PolicyModeFull,
+			URL:         "https://crm.acme.test/start",
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, bad, sess)
+		if !errors.Is(redirErr, ports.ErrSiteBlocked) {
+			t.Fatalf("EnforceRedirect(%q) err = %v, want ports.ErrSiteBlocked", bad, redirErr)
+		}
+		if dec.Allowed || dec.Outcome != ports.PolicyOutcomeDeny || dec.ErrorCode != sitepolicy.ErrCodeBlockedSite {
+			t.Fatalf("EnforceRedirect(%q) dec = %+v, want Allowed=false Outcome=deny ErrorCode=blocked_site", bad, dec)
+		}
+		if !sess.Closed() || !dec.TabClosed {
+			t.Fatalf("EnforceRedirect(%q) did not close tab: sess.Closed=%v dec.TabClosed=%v", bad, sess.Closed(), dec.TabClosed)
+		}
+	}
+
+	// End-to-end Navigate: redirect onto a malformed URL must close the tab and block.
+	redirSess := &fakeRedirectSession{
+		id:          "sess-nav-bad-redir",
+		kind:        ports.BrowserBackendPlaywrightMCP,
+		redirectURL: "http:/chase.com/accounts",
+	}
+	res, err := eval.Navigate(ctx, redirSess, sitepolicy.Request{
+		AccountID:   "acme",
+		BotID:       "atlas",
+		RunID:       "run-f1-nav",
+		Mode:        ports.PolicyModeFull,
+		URL:         "https://crm.acme.test/go",
+		BackendKind: ports.BrowserBackendPlaywrightMCP,
+	}, ports.BrowserNavigateOpts{})
+	if !errors.Is(err, ports.ErrSiteBlocked) || !redirSess.Closed() || res.Decision.Allowed {
+		t.Fatalf("Navigate malformed redirect: res=%+v err=%v closed=%v, want ErrSiteBlocked + tab closed", res, err, redirSess.Closed())
+	}
+}
+
+// TestBugbotRound1_SchemePortAmbiguityUserinfoAndCanonicalNavigate verifies
+// Round 1 Finding 2: single-colon schemes (including numeric suffixes like
+// file:123, chrome:9222, http:80) are blocked, embedded userinfo is rejected
+// without leaking credentials anywhere, and Evaluator.Navigate passes a
+// canonicalized safe URL to sess.Navigate.
+func TestBugbotRound1_SchemePortAmbiguityUserinfoAndCanonicalNavigate(t *testing.T) {
+	ctx := context.Background()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Allow: []string{"crm.acme.test"},
+	})
+
+	helperEval, err := sitepolicy.New(sitepolicy.Config{SiteLists: store})
+	if err != nil {
+		t.Fatalf("sitepolicy.New helper: %v", err)
+	}
+	spyPol := &spyPolicy{
+		inner: policyengine.New(
+			policyengine.WithSiteBlocker(helperEval),
+			policyengine.WithRuleProvider(helperEval.RuleProvider()),
+		),
+	}
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists: store,
+		Policy:    spyPol,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+
+	// 1. Single-colon schemes (including numeric suffixes that resemble host:port).
+	ambiguousSchemes := []string{
+		"http:chase.com",
+		"http:80/login",
+		"http:/chase.com/login",
+		"https:443/vault",
+		"https:/crm.acme.test/leads",
+		"file:123",
+		"file:/etc/passwd",
+		"chrome:9222/settings",
+		"chrome:settings",
+		"edge:80/settings",
+		"edge:settings",
+		"devtools:80/bundled",
+		"ftp:21/pub",
+		"ftp://files.acme.test/pub",
+		"javascript:123",
+		"data:123",
+		"blob:80",
+	}
+	for _, raw := range ambiguousSchemes {
+		blocked, _, err := eval.IsBlocked(ctx, raw)
+		if err != nil || !blocked {
+			t.Fatalf("IsBlocked(%q) = (%v, %v), want (true, nil)", raw, blocked, err)
+		}
+		sess := &fakeRedirectSession{id: "sess-scheme", kind: ports.BrowserBackendPlaywrightMCP}
+		_, navErr := eval.Navigate(ctx, sess, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-f2-scheme",
+			Mode:        ports.PolicyModeFull,
+			URL:         raw,
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, ports.BrowserNavigateOpts{})
+		if !errors.Is(navErr, ports.ErrSiteBlocked) {
+			t.Fatalf("Navigate(%q) err = %v, want ports.ErrSiteBlocked", raw, navErr)
+		}
+		if sess.NavCount() != 0 {
+			t.Fatalf("Navigate(%q) must not call sess.Navigate, got navCount=%d", raw, sess.NavCount())
+		}
+	}
+
+	// 2. Embedded userinfo and unknown-prefix credentials must be rejected with ZERO credential leakage.
+	secretCases := []struct {
+		raw     string
+		secrets []string
+	}{
+		{
+			raw:     "https://aliceUser99:s3cr3tPass88@crm.acme.test/leads?token=tokQuery77",
+			secrets: []string{"aliceUser99", "s3cr3tPass88", "tokQuery77"},
+		},
+		{
+			raw:     "https://bankUser99:bankPass88@chase.com/login",
+			secrets: []string{"bankUser99", "bankPass88"},
+		},
+		{
+			raw:     "bareUser99:barePass88@crm.acme.test/leads",
+			secrets: []string{"bareUser99", "barePass88"},
+		},
+		{
+			raw:     "numPassUser99:8080@crm.acme.test/leads",
+			secrets: []string{"numPassUser99"},
+		},
+		{
+			raw:     "https://userOnly99@crm.acme.test/leads",
+			secrets: []string{"userOnly99"},
+		},
+		{
+			raw:     "secretPrefix99:secretBody88",
+			secrets: []string{"secretPrefix99", "secretBody88"},
+		},
+	}
+
+	for _, tc := range secretCases {
+		clean, _, _ := sitepolicy.SanitizeURL(tc.raw)
+		for _, sec := range tc.secrets {
+			if strings.Contains(clean, sec) {
+				t.Fatalf("SanitizeURL(%q) leaked %q in %q", tc.raw, sec, clean)
+			}
+		}
+
+		sess := &fakeRedirectSession{id: "sess-cred", kind: ports.BrowserBackendPlaywrightMCP}
+		dec, navErr := eval.Navigate(ctx, sess, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-f2-cred",
+			Mode:        ports.PolicyModeFull,
+			URL:         tc.raw,
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, ports.BrowserNavigateOpts{})
+		if !errors.Is(navErr, ports.ErrSiteBlocked) {
+			t.Fatalf("Navigate(%q) err = %v, want ports.ErrSiteBlocked", tc.raw, navErr)
+		}
+		if sess.NavCount() != 0 {
+			t.Fatalf("Navigate(%q) must not call sess.Navigate, got navCount=%d", tc.raw, sess.NavCount())
+		}
+		toolRes := sitepolicy.ToolResultFromError("call-cred", navErr)
+		for _, sec := range tc.secrets {
+			if strings.Contains(navErr.Error(), sec) {
+				t.Fatalf("BlockedError(%q) leaked %q: %s", tc.raw, sec, navErr.Error())
+			}
+			if strings.Contains(string(toolRes.Content), sec) {
+				t.Fatalf("ToolResultFromError(%q) leaked %q: %s", tc.raw, sec, string(toolRes.Content))
+			}
+			if strings.Contains(dec.Decision.SanitizedURL, sec) || strings.Contains(dec.Decision.Reason, sec) {
+				t.Fatalf("Decision(%q) leaked %q: %+v", tc.raw, sec, dec.Decision)
+			}
+		}
+	}
+
+	for _, req := range spyPol.Requests() {
+		for _, tc := range secretCases {
+			for _, sec := range tc.secrets {
+				if strings.Contains(req.Target, sec) || strings.Contains(req.Site, sec) || strings.Contains(string(req.Call.Arguments), sec) {
+					t.Fatalf("PolicyRequest leaked %q: %+v", sec, req)
+				}
+			}
+		}
+	}
+	logged := logBuf.String()
+	for _, tc := range secretCases {
+		for _, sec := range tc.secrets {
+			if strings.Contains(logged, sec) {
+				t.Fatalf("logs leaked %q: %s", sec, logged)
+			}
+		}
+	}
+
+	// 3. Evaluator.Navigate passes canonicalized safe URL (never raw untrimmed/mixed-case/schemeless req.URL).
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "  HTTPS://CRM.ACME.TEST/leads?page=2  ", want: "https://crm.acme.test/leads?page=2"},
+		{raw: "CRM.ACME.TEST/accounts", want: "https://crm.acme.test/accounts"},
+	} {
+		sess := &fakeRedirectSession{id: "sess-canon", kind: ports.BrowserBackendPlaywrightMCP}
+		res, navErr := eval.Navigate(ctx, sess, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-f2-canon",
+			Mode:        ports.PolicyModeAsk,
+			URL:         tc.raw,
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, ports.BrowserNavigateOpts{})
+		if navErr != nil || !res.Decision.Allowed {
+			t.Fatalf("Navigate(%q) failed: res=%+v err=%v", tc.raw, res, navErr)
+		}
+		if sess.LastNavURL() != tc.want {
+			t.Fatalf("Navigate(%q) passed %q to sess.Navigate, want canonical %q", tc.raw, sess.LastNavURL(), tc.want)
+		}
+	}
+}
+
+// TestBugbotRound1_AccountIDContextAndEmptyTenantFailClosed verifies Round 1 Finding 4:
+// siteListRuleProvider.RulesFor resolves AccountID from context, and empty AccountID
+// fails closed across RulesFor, SiteListsFor, Evaluate, and EnforceRedirect.
+func TestBugbotRound1_AccountIDContextAndEmptyTenantFailClosed(t *testing.T) {
+	ctx := context.Background()
+
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Block: []string{"tenant-blocked.acme.test"},
+		Ask:   []string{"tenant-ask.acme.test"},
+		Allow: []string{"crm.acme.test"},
+	})
+
+	// 1. MemorySiteListStore.SiteListsFor fails closed on empty account and honors context account.
+	if _, err := store.SiteListsFor(ctx, "", "atlas"); !errors.Is(err, ports.ErrMissingAccount) {
+		t.Fatalf("SiteListsFor empty account err = %v, want ports.ErrMissingAccount", err)
+	}
+	acmeCtx := ports.WithAccount(ctx, "acme")
+	lists, err := store.SiteListsFor(acmeCtx, "", "atlas")
+	if err != nil || len(lists.Block) != 1 || lists.Block[0] != "tenant-blocked.acme.test" {
+		t.Fatalf("SiteListsFor context account = (%+v, %v), want acme lists", lists, err)
+	}
+	// Cross-tenant mismatch fails closed with ErrNotFound.
+	if _, err := store.SiteListsFor(acmeCtx, "globex", "atlas"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("SiteListsFor cross-tenant err = %v, want ports.ErrNotFound", err)
+	}
+
+	helperEval, err := sitepolicy.New(sitepolicy.Config{SiteLists: store})
+	if err != nil {
+		t.Fatalf("sitepolicy.New helper: %v", err)
+	}
+
+	// 2. RuleProvider.RulesFor fails closed on empty account (no context, empty req.AccountID).
+	if _, err := helperEval.RuleProvider().RulesFor(ctx, ports.PolicyRequest{
+		BotID: "atlas",
+		Site:  "tenant-blocked.acme.test",
+	}); !errors.Is(err, ports.ErrMissingAccount) {
+		t.Fatalf("RuleProvider.RulesFor empty account err = %v, want ports.ErrMissingAccount", err)
+	}
+
+	// 3. RuleProvider.RulesFor resolves AccountID from ctx when req.AccountID is empty
+	// so tenant-scoped Block and Ask lists are enforced through policy.Engine.
+	polEngine := policyengine.New(
+		policyengine.WithSiteBlocker(helperEval),
+		policyengine.WithRuleProvider(helperEval.RuleProvider()),
+	)
+	blockDec, err := polEngine.Decide(acmeCtx, ports.PolicyRequest{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeFull,
+		Site:  "tenant-blocked.acme.test",
+		Call:  ports.ToolCall{ID: "c1", Name: sitepolicy.ToolBrowserNavigate},
+		Kind:  ports.ActionKindChange,
+	})
+	if err != nil || blockDec.Outcome != ports.PolicyOutcomeDeny {
+		t.Fatalf("policy.Engine with context AccountID on blocked site = (%+v, %v), want deny", blockDec, err)
+	}
+	askDec, err := polEngine.Decide(acmeCtx, ports.PolicyRequest{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeFull,
+		Site:  "tenant-ask.acme.test",
+		Call:  ports.ToolCall{ID: "c2", Name: sitepolicy.ToolBrowserNavigate},
+		Kind:  ports.ActionKindChange,
+	})
+	if err != nil || askDec.Outcome != ports.PolicyOutcomeAsk {
+		t.Fatalf("policy.Engine with context AccountID on ask site = (%+v, %v), want ask", askDec, err)
+	}
+
+	// 4. Evaluator.Evaluate and EnforceRedirect fail closed when AccountID is empty in both req and ctx.
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists: store,
+		Policy:    polEngine,
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+	evalDec, evalErr := eval.Evaluate(ctx, sitepolicy.Request{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeFull,
+		URL:   "https://tenant-blocked.acme.test/",
+	})
+	if !errors.Is(evalErr, sitepolicy.ErrPolicyDenied) || !errors.Is(evalErr, ports.ErrMissingAccount) || evalDec.Allowed {
+		t.Fatalf("Evaluate empty account = (%+v, %v), want ErrPolicyDenied + ErrMissingAccount", evalDec, evalErr)
+	}
+
+	redirSess := &fakeRedirectSession{id: "sess-empty-acct", kind: ports.BrowserBackendPlaywrightMCP}
+	redirDec, redirErr := eval.EnforceRedirect(ctx, sitepolicy.Request{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeFull,
+		URL:   "https://crm.acme.test/",
+	}, "https://tenant-blocked.acme.test/", redirSess)
+	if !errors.Is(redirErr, sitepolicy.ErrPolicyDenied) || !errors.Is(redirErr, ports.ErrMissingAccount) || redirDec.Allowed || !redirSess.Closed() {
+		t.Fatalf("EnforceRedirect empty account = (%+v, %v, closed=%v), want fail-closed + tab closed", redirDec, redirErr, redirSess.Closed())
+	}
+
+	// Context-only AccountID succeeds on allow-listed site and blocks tenant-blocked site.
+	okDec, err := eval.Evaluate(acmeCtx, sitepolicy.Request{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeAsk,
+		URL:   "https://crm.acme.test/leads",
+	})
+	if err != nil || !okDec.Allowed {
+		t.Fatalf("Evaluate with context AccountID on allow-listed site = (%+v, %v), want Allowed=true", okDec, err)
+	}
+	if _, err := eval.Evaluate(acmeCtx, sitepolicy.Request{
+		BotID: "atlas",
+		Mode:  ports.PolicyModeFull,
+		URL:   "https://tenant-blocked.acme.test/",
+	}); !errors.Is(err, ports.ErrSiteBlocked) {
+		t.Fatalf("Evaluate with context AccountID on tenant-blocked site err = %v, want ErrSiteBlocked", err)
+	}
+}
+
+// TestBugbotRound1_CompilePatternStripsPortOnSchemelessHostPort verifies Round 1 Finding 5:
+// schemeless host:port and host:port/path patterns in OrgBlocklist, SiteLists.Block,
+// SiteLists.Ask, and SiteLists.Allow strip :port so they match normalized hosts.
+func TestBugbotRound1_CompilePatternStripsPortOnSchemelessHostPort(t *testing.T) {
+	ctx := context.Background()
+
+	// Unit checks on MatchPattern.
+	for _, tc := range []struct {
+		host    string
+		pattern string
+		want    bool
+	}{
+		{host: "blocked.acme.test", pattern: "blocked.acme.test:8443", want: true},
+		{host: "sub.blocked.acme.test", pattern: "blocked.acme.test:8443/login", want: true},
+		{host: "app.acme.test", pattern: "*.acme.test:8443", want: true},
+		{host: "app.acme.test", pattern: "*.acme.test:8443/admin?x=1", want: true},
+		{host: "::1", pattern: "[::1]:8080/health", want: true},
+		{host: "fd00:ec2::254", pattern: "fd00:ec2::254", want: true},
+		{host: "blocked.acme.test", pattern: "blocked.acme.test:notaport", want: false},
+	} {
+		if got := sitepolicy.MatchPattern(tc.host, tc.pattern, true); got != tc.want {
+			t.Fatalf("MatchPattern(%q, %q) = %v, want %v", tc.host, tc.pattern, got, tc.want)
+		}
+	}
+
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Block: []string{"port-bot-blocked.acme.test:8443", "port-bot-path.acme.test:9000/secret"},
+		Ask:   []string{"port-ask.acme.test:8443/app"},
+		Allow: []string{"*.port-allow.acme.test:8443/home"},
+	})
+
+	approvals := &spyApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	helperEval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists:    store,
+		OrgBlocklist: []string{"port-org-blocked.acme.test:8443", "port-org-path.acme.test:9000/admin"},
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New helper: %v", err)
+	}
+	polEngine := policyengine.New(
+		policyengine.WithSiteBlocker(helperEval),
+		policyengine.WithRuleProvider(helperEval.RuleProvider()),
+	)
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists:    store,
+		OrgBlocklist: []string{"port-org-blocked.acme.test:8443", "port-org-path.acme.test:9000/admin"},
+		Policy:       polEngine,
+		Approvals:    approvals,
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+
+	// OrgBlocklist with host:port and host:port/path blocks normalized target hosts.
+	for _, u := range []string{
+		"https://port-org-blocked.acme.test/login",
+		"https://sub.port-org-path.acme.test:443/other",
+	} {
+		if _, err := eval.Evaluate(ctx, sitepolicy.Request{
+			AccountID: "acme",
+			BotID:     "atlas",
+			Mode:      ports.PolicyModeFull,
+			URL:       u,
+		}); !errors.Is(err, ports.ErrSiteBlocked) {
+			t.Fatalf("OrgBlocklist host:port(%q) err = %v, want ErrSiteBlocked", u, err)
+		}
+	}
+
+	// SiteLists.Block with host:port and host:port/path blocks normalized target hosts.
+	for _, u := range []string{
+		"https://port-bot-blocked.acme.test/",
+		"https://port-bot-path.acme.test/",
+	} {
+		if _, err := eval.Evaluate(ctx, sitepolicy.Request{
+			AccountID: "acme",
+			BotID:     "atlas",
+			Mode:      ports.PolicyModeFull,
+			URL:       u,
+		}); !errors.Is(err, ports.ErrSiteBlocked) {
+			t.Fatalf("SiteLists.Block host:port(%q) err = %v, want ErrSiteBlocked", u, err)
+		}
+	}
+
+	// SiteLists.Ask with host:port/path triggers approval card even in PolicyModeFull.
+	askDec, err := eval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		Mode:      ports.PolicyModeFull,
+		URL:       "https://port-ask.acme.test/other",
+	})
+	if err != nil || !askDec.Allowed || !askDec.ApprovalShown || askDec.ListMatch != sitepolicy.ListActionAsk {
+		t.Fatalf("SiteLists.Ask host:port = (%+v, %v), want Allowed=true ApprovalShown=true ListMatch=ask", askDec, err)
+	}
+
+	// SiteLists.Allow with *.domain:port/path allows matching subdomain without prompt.
+	allowDec, err := eval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		Mode:      ports.PolicyModeAsk,
+		URL:       "https://app.port-allow.acme.test/dashboard",
+	})
+	if err != nil || !allowDec.Allowed || allowDec.ApprovalShown {
+		t.Fatalf("SiteLists.Allow host:port = (%+v, %v), want Allowed=true ApprovalShown=false", allowDec, err)
+	}
+}
+
+// TestBugbotRound1_PasswordFieldTypeTriggersCredentialChangeApproval verifies
+// Round 1 Finding 6: OpType with FieldType == "password" (case-insensitive) or
+// credential metadata ALWAYS sets Kind = credential_change and triggers the
+// mandatory approval card on an allow-listed site even when FieldName is empty.
+func TestBugbotRound1_PasswordFieldTypeTriggersCredentialChangeApproval(t *testing.T) {
+	ctx := context.Background()
+
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Allow: []string{"crm.acme.test"},
+	})
+
+	approvals := &spyApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	helperEval, err := sitepolicy.New(sitepolicy.Config{SiteLists: store})
+	if err != nil {
+		t.Fatalf("sitepolicy.New helper: %v", err)
+	}
+	spyPol := &spyPolicy{
+		inner: policyengine.New(
+			policyengine.WithSiteBlocker(helperEval),
+			policyengine.WithRuleProvider(helperEval.RuleProvider()),
+		),
+	}
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists: store,
+		Policy:    spyPol,
+		Approvals: approvals,
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		mode      ports.PolicyMode
+		fieldType string
+		fieldName string
+		meta      map[string]string
+	}{
+		{
+			name:      "lowercase password FieldType with empty FieldName in ask mode",
+			mode:      ports.PolicyModeAsk,
+			fieldType: "password",
+		},
+		{
+			name:      "uppercase PASSWORD FieldType with empty FieldName in full mode",
+			mode:      ports.PolicyModeFull,
+			fieldType: "PASSWORD",
+		},
+		{
+			name: "metadata input_type=Password with empty FieldType and FieldName",
+			mode: ports.PolicyModeFull,
+			meta: map[string]string{"input_type": "Password"},
+		},
+	}
+
+	for _, tc := range cases {
+		beforeApprovals := approvals.Count()
+		dec, err := eval.Evaluate(ctx, sitepolicy.Request{
+			AccountID: "acme",
+			BotID:     "atlas",
+			RunID:     "run-f6",
+			Mode:      tc.mode,
+			Operation: sitepolicy.OpType,
+			URL:       "https://crm.acme.test/settings",
+			FieldType: tc.fieldType,
+			FieldName: tc.fieldName,
+			Metadata:  tc.meta,
+		})
+		if err != nil {
+			t.Fatalf("%s: Evaluate err = %v", tc.name, err)
+		}
+		if !dec.Allowed || !dec.ApprovalShown || approvals.Count() != beforeApprovals+1 {
+			t.Fatalf("%s: dec=%+v approvals=%d, want Allowed=true ApprovalShown=true", tc.name, dec, approvals.Count())
+		}
+		reqs := spyPol.Requests()
+		lastReq := reqs[len(reqs)-1]
+		if lastReq.Kind != ports.ActionKindCredentialChange {
+			t.Fatalf("%s: PolicyRequest.Kind = %q, want %q", tc.name, lastReq.Kind, ports.ActionKindCredentialChange)
+		}
+		if lastReq.Metadata["field_type"] != "password" {
+			t.Fatalf("%s: Metadata[field_type] = %q, want %q", tc.name, lastReq.Metadata["field_type"], "password")
+		}
+		if !strings.Contains(strings.ToLower(lastReq.Metadata["field_names"]), "password") {
+			t.Fatalf("%s: Metadata[field_names] = %q, want to include password", tc.name, lastReq.Metadata["field_names"])
+		}
+	}
+
+	// Denied approval on password input with empty FieldName must block typing.
+	approvals.answer = ports.ApprovalAnswer{Kind: ports.ApprovalDeny, Allowed: false, Note: "user declined password entry"}
+	denyDec, denyErr := eval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		RunID:     "run-f6-deny",
+		Mode:      ports.PolicyModeFull,
+		Operation: sitepolicy.OpType,
+		URL:       "https://crm.acme.test/settings",
+		FieldType: "password",
+	})
+	if !errors.Is(denyErr, sitepolicy.ErrApprovalDenied) || denyDec.Allowed || !denyDec.ApprovalShown {
+		t.Fatalf("denied password typing = (%+v, %v), want ErrApprovalDenied + ApprovalShown=true", denyDec, denyErr)
+	}
+
+	// Non-credential text field ("shipping_address") must NOT falsely trigger credential_change.
+	nonCredDec, err := eval.Evaluate(ctx, sitepolicy.Request{
+		AccountID: "acme",
+		BotID:     "atlas",
+		RunID:     "run-f6-noncred",
+		Mode:      ports.PolicyModeAsk,
+		Operation: sitepolicy.OpType,
+		URL:       "https://crm.acme.test/orders",
+		FieldType: "text",
+		FieldName: "shipping_address",
+	})
+	if err != nil || !nonCredDec.Allowed || nonCredDec.ApprovalShown {
+		t.Fatalf("non-credential shipping_address = (%+v, %v), want Allowed=true ApprovalShown=false", nonCredDec, err)
 	}
 }
