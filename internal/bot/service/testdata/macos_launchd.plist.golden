@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.hugo.hugod</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/hugod</string>
+		<string>serve</string>
+		<string>--listen</string>
+		<string>127.0.0.1:7717</string>
+		<string>--socket</string>
+		<string>/Users/alice/.hugo/hugod.sock</string>
+		<string>--data-dir</string>
+		<string>/Users/alice/.hugo</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HUGO_DATA_DIR</key>
+		<string>/Users/alice/.hugo</string>
+		<key>HUGOD_LISTEN_ADDR</key>
+		<string>127.0.0.1:7717</string>
+		<key>HUGOD_SOCKET</key>
+		<string>/Users/alice/.hugo/hugod.sock</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Users/alice/.hugo/logs/hugod.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/alice/.hugo/logs/hugod.err.log</string>
+</dict>
+</plist>
