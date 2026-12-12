@@ -9,6 +9,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHARD_SCRIPT="${REPO_ROOT}/scripts/ci/shard.sh"
 FAST_YML="${REPO_ROOT}/.github/workflows/fast.yml"
 SEGMENT_YML="${REPO_ROOT}/.github/workflows/_segment.yml"
+CACHE_WARM_YML="${REPO_ROOT}/.github/workflows/cache-warm.yml"
 MERGE_QUEUE_YML="${REPO_ROOT}/.github/merge-queue.yml"
 FAST_PATH_DOC="${REPO_ROOT}/docs/ci/FAST-PATH.md"
 
@@ -22,7 +23,8 @@ make_temp_repo() {
   cp "${REPO_ROOT}/scripts/ci/segments.yaml" "$dir/scripts/ci/segments.yaml"
   cp "${REPO_ROOT}/scripts/ci/affected.sh" "$dir/scripts/ci/affected.sh"
   cp "${REPO_ROOT}/scripts/ci/plan.py" "$dir/scripts/ci/plan.py"
-  chmod +x "$dir/scripts/ci/affected.sh" "$dir/scripts/ci/plan.py"
+  cp "${REPO_ROOT}/scripts/ci/go-race-split.py" "$dir/scripts/ci/go-race-split.py"
+  chmod +x "$dir/scripts/ci/affected.sh" "$dir/scripts/ci/plan.py" "$dir/scripts/ci/go-race-split.py"
   mkdir -p "$dir/internal/mcp" "$dir/docs/spec" "$dir/api/openapi" "$dir/HUGO/tickets"
   printf 'package mcp\n' > "$dir/internal/mcp/base.go"
   printf '# Domain Flows\n' > "$dir/docs/spec/DOMAIN-FLOWS.md"
@@ -140,6 +142,7 @@ test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only() {
 
   python3 - "$out_file" "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" <<'PYEOF'
 import json, sys, yaml
+import re
 
 out_path, fast_path, seg_path, mq_path = sys.argv[1:5]
 kv = {}
@@ -162,27 +165,54 @@ assert all(lane["kinds_csv"] == ",go," and lane["segments_csv"] == ",go-bot," an
 assert kv["has_segments"] == "true"
 
 fast = yaml.safe_load(open(fast_path, encoding="utf-8"))
+fast_on = fast.get("on") if "on" in fast else fast.get(True)
+pr_types = ((fast_on or {}).get("pull_request") or {}).get("types") or []
+assert pr_types == ["opened", "synchronize", "reopened", "ready_for_review"], (
+    f"fast.yml pull_request.types must include ready_for_review: got {pr_types!r}"
+)
 jobs = fast["jobs"]
-assert set(jobs.keys()) == {"plan", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert set(jobs.keys()) == {"plan", "cloud-build", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert jobs["plan"]["runs-on"] == "ubuntu-slim"
+assert jobs["cloud-build"]["runs-on"] == "ubuntu-slim"
+assert "plan" in jobs["cloud-build"]["needs"]
 assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 assert jobs["fast-required"]["name"] == "fast-required"
-assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
+assert jobs["fast-required"]["runs-on"] == "ubuntu-slim"
+assert set(jobs["fast-required"]["needs"]) == {"plan", "cloud-build", "segment"}
 
-# Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push).
-def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", plan_res="success", has_segs="true"):
+# Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push),
+# draft PRs skip plan/cloud-build/segment (0 Cloud Build jobs, 0 segment VMs) while running
+# fast-required on ubuntu-slim with exit 1 (failure, never skipped), and ready PRs route to
+# cloud-build when ci_backend == 'cloudbuild' and _segment.yml only when ci_backend == 'github'.
+def _eval_fast_if(
+    expr,
+    *,
+    event_name="pull_request",
+    main_ci="",
+    draft=False,
+    plan_res="success",
+    has_segs="true",
+    ci_backend="cloudbuild",
+):
     s = str(expr).strip()
     if s.startswith("${{") and s.endswith("}}"):
         s = s[3:-2].strip()
     s = s.replace("always()", "True")
+    s = s.replace("github.event.pull_request.draft", repr(draft))
     s = s.replace("github.event_name", repr(event_name))
     s = s.replace("vars.HUGO_MAIN_CI_ENABLED", repr(main_ci))
     s = s.replace("needs.plan.result", repr(plan_res))
     s = s.replace("needs.plan.outputs.has_segments", repr(has_segs))
+    s = s.replace("needs.plan.outputs.ci_backend", repr(ci_backend))
+    s = re.sub(r"!\s*\(", " not (", s)
+    s = re.sub(r"\btrue\b", "True", s)
+    s = re.sub(r"\bfalse\b", "False", s)
     s = s.replace("&&", " and ").replace("||", " or ")
     return bool(eval(s, {"__builtins__": {}}, {}))
 
 plan_if = jobs["plan"].get("if", "")
+cb_if = jobs["cloud-build"].get("if", "")
 req_if = jobs["fast-required"].get("if", "")
 seg_if = jobs["segment"].get("if", "")
 assert "vars.HUGO_MAIN_CI_ENABLED == 'true'" in plan_if, f"plan job must gate push behind HUGO_MAIN_CI_ENABLED: {plan_if!r}"
@@ -190,17 +220,37 @@ assert "always()" in req_if and "vars.HUGO_MAIN_CI_ENABLED == 'true'" in req_if,
 for ev in ("pull_request", "merge_group", "workflow_dispatch"):
     assert _eval_fast_if(plan_if, event_name=ev) is True
     assert _eval_fast_if(req_if, event_name=ev) is True
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="cloudbuild") is True
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="cloudbuild") is False, "segment must NOT run when ci_backend=cloudbuild"
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="github") is False, "cloud-build must NOT run when ci_backend=github"
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="github") is True
 assert _eval_fast_if(plan_if, event_name="push", main_ci="") is False, "push to main must skip plan when HUGO_MAIN_CI_ENABLED unset"
 assert _eval_fast_if(req_if, event_name="push", main_ci="") is False, "push to main must skip fast-required when HUGO_MAIN_CI_ENABLED unset"
+assert _eval_fast_if(cb_if, event_name="push", main_ci="", plan_res="skipped") is False, "cloud-build must skip when plan is skipped"
 assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") is False, "segment must skip when plan is skipped"
 assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
+assert _eval_fast_if(plan_if, event_name="pull_request", draft=True) is False, "draft PR must skip plan"
+assert _eval_fast_if(cb_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip cloud-build (0 Cloud Build jobs)"
+assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment (0 segment VMs)"
+assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is True, "draft PR must run fast-required on ubuntu-slim and fail closed (not skipped)"
+assert _eval_fast_if(req_if, event_name="pull_request", draft=False) is True, "ready PR must run fast-required"
+req_step_run = "\n".join(str(s.get("run", "")) for s in jobs["fast-required"]["steps"])
+assert "Draft PR: segment VMs deferred until ready_for_review or Integration Train" in req_step_run, (
+    "fast-required step must emit clear deferred notice and exit 1 on draft PRs"
+)
+assert "exit 1" in req_step_run, "fast-required step must exit 1 on draft PRs"
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
-        assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
+        if jname == "cloud-build":
+            assert 45 <= int(jdef["timeout-minutes"]) <= 60, f"cloud-build timeout out of expected 45..60m range: {jdef['timeout-minutes']}"
+        else:
+            assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
+seg_inputs = (((seg_wf.get("on") or seg_wf.get(True)) or {}).get("workflow_call") or {}).get("inputs") or {}
+assert "caller_event_name" in seg_inputs, "reusable segment workflow must accept caller_event_name"
 assert str(seg_wf["jobs"]["run"]["timeout-minutes"]).strip() == "${{ inputs.timeout_minutes }}"
 
 mq = yaml.safe_load(open(mq_path, encoding="utf-8"))
@@ -211,7 +261,7 @@ PYEOF
 
   # Also verify:
   #  - docs-only PR (spec only) runs spec inline in `plan` with 0 downstream runner lanes
-  #  - infra-only PR splits infra into 2 shards (<=4 lanes) with spec inline
+  #  - infra-only PR keeps infra single-shard on the PR fast path with spec inline
   #  - all-10-segments PR packs into AT MOST 4 combined runner lanes covering every non-spec segment
   local docs_segs_json docs_out="${repo}/github_output_docs.txt"
   docs_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files docs/spec/DOMAIN-FLOWS.md)"
@@ -261,7 +311,7 @@ PYEOF
       python3 "$py_script" "origin/main" "$gomod_infra_segs_json" "$gomod_infra_out" >/dev/null
   )
 
-  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" <<'PYEOF'
+  python3 - "$docs_out" "$infra_out_file" "$all_out_file" "$flutter_out" "$gomod_out" "$gomod_infra_out" "${REPO_ROOT}/scripts/ci/plan.py" <<'PYEOF'
 import json, sys
 
 def load_kv(path):
@@ -282,11 +332,10 @@ infra_kv = load_kv(sys.argv[2])
 assert json.loads(infra_kv["segments"]) == ["infra", "spec"]
 assert infra_kv["run_spec"] == "true"
 infra_matrix = json.loads(infra_kv["matrix"])
-assert len(infra_matrix) == 2, f"expected 2 infra shards, got {len(infra_matrix)}: {infra_matrix}"
+assert len(infra_matrix) == 1, f"expected single-shard infra lane, got {len(infra_matrix)}: {infra_matrix}"
 infra_entries = [e for lane in infra_matrix for e in json.loads(lane["segments_json"])]
-assert sorted(e["shard"] for e in infra_entries) == [1, 2]
-assert all(e["segment"] == "infra" and e["total_shards"] == 2 and e["kind"] == "infra" for e in infra_entries)
-assert all(lane["timeout_minutes"] == 18 for lane in infra_matrix)
+assert infra_entries == [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 1}], infra_entries
+assert infra_matrix[0]["timeout_minutes"] == 25
 
 all_kv = load_kv(sys.argv[3])
 all_segs = json.loads(all_kv["segments"])
@@ -303,7 +352,7 @@ for lane in all_matrix:
 assert sorted(covered) == sorted(s for s in all_segs if s != "spec"), (
     f"4-lane plan must cover every non-spec segment exactly once: got {sorted(covered)}"
 )
-assert all_timeouts == {"go": 30, "clients": 25, "openapi": 25, "infra": 25}, (
+assert all_timeouts == {"go": 45, "clients": 25, "openapi": 25, "infra": 25}, (
     f"unexpected all-segments lane timeouts: {all_timeouts}"
 )
 
@@ -314,15 +363,29 @@ assert len(flutter_matrix) == 1 and flutter_matrix[0]["lane"] == "flutter" and f
 gomod_kv = load_kv(sys.argv[5])
 gomod_matrix = json.loads(gomod_kv["matrix"])
 assert len(gomod_matrix) == 2, f"go.mod must pack into 2 pure-Go lanes, got {gomod_matrix}"
-assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 25 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 25m timeout: {gomod_matrix}"
+assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 35 for lane in gomod_matrix), f"go.mod lanes must be pure Go with 35m timeout: {gomod_matrix}"
 
 gomod_infra_kv = load_kv(sys.argv[6])
 gomod_infra_matrix = json.loads(gomod_infra_kv["matrix"])
-assert len(gomod_infra_matrix) == 4, f"go.mod + infra must use 4 lanes (2 Go + 2 infra shards), got {gomod_infra_matrix}"
+assert len(gomod_infra_matrix) == 3, f"go.mod + infra must use 3 lanes (2 Go + 1 infra), got {gomod_infra_matrix}"
 gi_go = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",go,"]
 gi_infra = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",infra,"]
-assert len(gi_go) == 2 and all(l["timeout_minutes"] == 25 for l in gi_go), f"expected 2 Go lanes @25m: {gi_go}"
-assert len(gi_infra) == 2 and all(l["timeout_minutes"] == 18 for l in gi_infra), f"expected 2 infra shards @18m: {gi_infra}"
+assert len(gi_go) == 2 and all(l["timeout_minutes"] == 35 for l in gi_go), f"expected 2 Go lanes @35m: {gi_go}"
+assert len(gi_infra) == 1 and gi_infra[0]["timeout_minutes"] == 25, f"expected 1 infra lane @25m: {gi_infra}"
+
+import importlib.util
+_plan_spec = importlib.util.spec_from_file_location("ci_plan", sys.argv[7])
+_ci_plan = importlib.util.module_from_spec(_plan_spec)
+_plan_spec.loader.exec_module(_ci_plan)
+assert _ci_plan.compute_timeout([
+    {"segment": "go-core", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-cloud", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-bot", "kind": "go", "shard": 1, "total_shards": 1},
+]) == 45, "3-segment combined Go lane must get 45m timeout"
+assert _ci_plan.compute_timeout([
+    {"segment": "go-core", "kind": "go", "shard": 1, "total_shards": 1},
+    {"segment": "go-cloud", "kind": "go", "shard": 1, "total_shards": 1},
+]) == 35, "2-segment combined Go lane must get 35m timeout"
 PYEOF
 }
 
@@ -653,11 +716,11 @@ SHEOF
   # 6. Workflow YAML validity, security check, BASE_REF isolation, pinned OpenAPI tools,
   #    merge_group squash config, JUnit phase merging, and doc check.
   [ -f "$FAST_PATH_DOC" ] || { printf 'FAIL [AC4 docs]: missing %s\n' "$FAST_PATH_DOC" >&2; exit 1; }
-  python3 - "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" "$FAST_PATH_DOC" "$tmp_dir" <<'PYEOF'
+  python3 - "$FAST_YML" "$SEGMENT_YML" "$CACHE_WARM_YML" "$MERGE_QUEUE_YML" "$FAST_PATH_DOC" "$tmp_dir" <<'PYEOF'
 import os, re, subprocess, sys, xml.etree.ElementTree as ET, yaml
 
-fast_path, seg_path, mq_path, doc_path, tmp_dir = sys.argv[1:6]
-for p in (fast_path, seg_path, mq_path):
+fast_path, seg_path, cache_warm_path, mq_path, doc_path, tmp_dir = sys.argv[1:7]
+for p in (fast_path, seg_path, cache_warm_path, mq_path):
     doc = yaml.safe_load(open(p, encoding="utf-8"))
     assert isinstance(doc, dict), f"{p} is not a YAML mapping"
 
@@ -671,16 +734,27 @@ for p in (fast_path, seg_path):
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
 fast_wf = yaml.safe_load(open(fast_path, encoding="utf-8"))
+cache_warm_wf = yaml.safe_load(open(cache_warm_path, encoding="utf-8"))
 assert (fast_wf.get("permissions") or {}).get("pull-requests") == "read", "fast.yml must grant pull-requests: read"
 assert (seg_wf.get("permissions") or {}).get("pull-requests") == "read", "_segment.yml must grant pull-requests: read"
+assert fast_wf["jobs"]["plan"]["runs-on"] == "ubuntu-slim", "plan must run on ubuntu-slim"
+assert fast_wf["jobs"]["fast-required"]["runs-on"] == "ubuntu-slim", "fast-required must run on ubuntu-slim"
 
-# CR-004: fast.yml cancels superseded PR and main push runs while never cancelling merge_group runs.
+# CR-004 + CR-013: fast.yml cancels superseded PR and main push runs while never cancelling
+# merge_group runs, and isolates draft vs ready PRs into distinct concurrency groups so an
+# out-of-order draft synchronize event can never cancel a ready_for_review run.
 fast_conc = fast_wf.get("concurrency") or {}
 assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_group' }}", (
     f"fast.yml cancel-in-progress mismatch: got {fast_conc.get('cancel-in-progress')!r}"
 )
+conc_group = str(fast_conc.get("group", ""))
+assert "github.event.pull_request.draft == true" in conc_group and "'draft'" in conc_group and "'ready'" in conc_group, (
+    f"fast.yml concurrency.group must isolate draft vs ready PR runs: got {conc_group!r}"
+)
 
 steps = seg_wf["jobs"]["run"]["steps"]
+go_step = next(s for s in steps if s.get("name") == "Set up Go 1.26.12")
+go_restore_step = next(s for s in steps if s.get("name") == "Restore main Go build cache")
 node_idx, node_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up Node.js 22")
 pnpm_idx, pnpm_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up pnpm")
 store_idx, store_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Ensure pnpm store directory exists")
@@ -693,6 +767,12 @@ assert store_step.get("if") == pnpm_step.get("if"), (
 assert 'mkdir -p "$(pnpm store path --silent)"' in str(store_step.get("run", "")), (
     f"Ensure pnpm store directory exists missing mkdir guard: {store_step.get('run')!r}"
 )
+assert str(go_step["with"]["cache"]).strip() == "${{ inputs.caller_event_name != 'pull_request' }}"
+assert go_restore_step["uses"] == "actions/cache/restore@v4"
+assert "inputs.caller_event_name == 'pull_request'" in str(go_restore_step.get("if", ""))
+go_restore_prefix = "${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-"
+assert go_restore_prefix in str((go_restore_step.get("with") or {}).get("key", ""))
+assert go_restore_prefix in str((go_restore_step.get("with") or {}).get("restore-keys", ""))
 
 def _eval_gh_cond(expr, kinds_csv, segs_csv, kind="", segment=""):
     py = (
@@ -777,6 +857,27 @@ spec_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "
 assert "commits/{sha}/pulls" in spec_step["run"], "spec-sync must query associated PR bodies on push"
 assert "pulls/{pr_num}" in spec_step["run"], "spec-sync must query PR numbers on merge_group"
 
+cache_on = cache_warm_wf.get("on") if "on" in cache_warm_wf else cache_warm_wf.get(True)
+assert "push" in cache_on and "schedule" in cache_on and "workflow_dispatch" in cache_on
+push_cfg = cache_on["push"] or {}
+assert push_cfg.get("branches") == ["main"]
+assert push_cfg.get("paths") == ["go.mod", "go.sum", ".github/workflows/cache-warm.yml"]
+warm_job = cache_warm_wf["jobs"]["warm-go-cache"]
+warm_steps = warm_job["steps"]
+assert warm_job["runs-on"] == "ubuntu-latest"
+warm_restore = next(s for s in warm_steps if s.get("uses") == "actions/cache/restore@v4")
+warm_save = next(s for s in warm_steps if s.get("uses") == "actions/cache/save@v4")
+assert warm_save.get("if") == "success()", f"cache-warm save must use if: success(), got {warm_save.get('if')!r}"
+warm_save_key = str((warm_save.get("with") or {}).get("key", ""))
+assert warm_save_key.startswith(go_restore_prefix), f"cache-warm save key must share prefix with _segment.yml: {warm_save_key!r}"
+assert "${{ github.sha }}" in warm_save_key and "${{ github.run_id }}" in warm_save_key, (
+    f"cache-warm save key must be unique per run to avoid immutable key collisions: {warm_save_key!r}"
+)
+assert go_restore_prefix in str((warm_restore.get("with") or {}).get("restore-keys", ""))
+warm_run = "\n".join(str(s.get("run", "")) for s in warm_steps)
+for token in ("go mod download", "go build ./...", "go test -run '^$' ./..."):
+    assert token in warm_run, f"cache-warm missing {token}"
+
 # Exercise BOTH the real Go `go test -json` JUnit writer AND `merge_phase_junit` with ANSI + NUL/BEL control bytes.
 run_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Run segment checks and emit JUnit XML")
 m_go = re.search(r'"\$go_json_log" "\$JUNIT_FILE" <<\x27PYEOF\x27\n(.*?)\nPYEOF', run_step["run"], re.DOTALL)
@@ -819,7 +920,7 @@ assert any("badbytehere" in (n.text or "") for n in fail_nodes), "Go failure tex
 assert any("contract check failed: openapi breaking change" in (n.text or "") for n in fail_nodes), "contract failure text not sanitized/preserved"
 
 fast_doc = open(doc_path, encoding="utf-8").read()
-for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "CR-004", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
+for token in ("fast.yml", "_segment.yml", "cache-warm.yml", "shard.sh", "shard.sh infra", "ubuntu-slim", "CR-001", "CR-004", "CR-013", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
     assert token in fast_doc, f"docs/ci/FAST-PATH.md missing reference to {token}"
 PYEOF
 
@@ -829,8 +930,8 @@ PYEOF
   local std_out="${tmp_dir}/std.pkgs"
   (cd "$REPO_ROOT" && go list ./internal/buildinfo/... ./cmd/hugo-healthshim/... ./pkg/ports/...) > "$race_pkgs_in"
 
-  # On pull_request touching internal/buildinfo: buildinfo + reverse-dependent cmd/hugo-healthshim get -race;
-  # untouched pkg/ports stays in standard go test.
+  # On pull_request touching internal/buildinfo: buildinfo + reverse-dependent cmd/hugo-healthshim are selected,
+  # and untouched pkg/ports is skipped entirely.
   (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
     --event-name pull_request \
     --changed-dirs-json '["internal/buildinfo"]' \
@@ -839,10 +940,10 @@ PYEOF
     --std-out "$std_out")
   assert_contains "internal/buildinfo" "$(cat "$race_out")" "AC4 pull_request changed pkg gets -race"
   assert_contains "cmd/hugo-healthshim" "$(cat "$race_out")" "AC4 pull_request reverse-dependent gets -race"
-  assert_contains "pkg/ports" "$(cat "$std_out")" "AC4 pull_request untouched pkg runs standard go test"
+  assert_eq "" "$(cat "$std_out")" "AC4 pull_request skips untouched packages instead of running standard go test"
 
-  # On merge_group and workflow_dispatch: ALL shard packages run with -race.
-  for full_ev in merge_group workflow_dispatch; do
+  # On merge_group, workflow_dispatch, and slow-full: ALL shard packages run with -race.
+  for full_ev in merge_group workflow_dispatch slow-full; do
     (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
       --event-name "$full_ev" \
       --changed-dirs-json '["internal/buildinfo"]' \
@@ -852,6 +953,91 @@ PYEOF
     assert_eq "$(cat "$race_pkgs_in")" "$(cat "$race_out")" "AC4 ${full_ev} runs full -race on all shard packages"
     assert_eq "" "$(cat "$std_out")" "AC4 ${full_ev} leaves zero packages out of -race"
   done
+
+  # `--print-changed-dirs` resolves package-local asset/testdata changes and fails safe to full
+  # on all_triggers, go-bot asset dirs, deleted .go files, and shared inputs.
+  local changed_dirs_json
+  changed_dirs_json="$(cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-files-json '["internal/buildinfo/testdata/sample.txt"]' \
+    --print-changed-dirs)"
+  assert_eq '["internal/buildinfo"]' "$changed_dirs_json" "AC4 package-local testdata change maps back to package dir"
+
+  changed_dirs_json="$(cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-files-json '["internal/buildinfo/testdata/fixture.go"]' \
+    --print-changed-dirs)"
+  assert_eq '["*"]' "$changed_dirs_json" "AC4 deleted/missing .go path falls back to full Go execution"
+
+  for full_path in \
+    "Makefile" \
+    "make/ci/ci.mk" \
+    "scripts/ci/go-segment.sh" \
+    "examples/skills/demo/manifest.yaml" \
+    "plugins/demo/plugin.yaml" \
+    "seed/manifests/001-accounts.yaml" \
+    "internal/buildinfo/deleted_nonexistent.go"; do
+    changed_dirs_json="$(cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+      --event-name pull_request \
+      --changed-files-json "[\"${full_path}\"]" \
+      --print-changed-dirs)"
+    assert_eq '["*"]' "$changed_dirs_json" "AC4 ${full_path} falls back to full Go execution"
+  done
+
+  # Verify fail-safe partition_packages behavior: empty changed_dirs, missing dir, non-Go dir,
+  # and go list failures fall back safely to ALL shard_pkgs (never fail open with []).
+  for bad_dirs in '[]' '["internal/does-not-exist"]' '["docs/spec"]'; do
+    (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+      --event-name pull_request \
+      --changed-dirs-json "$bad_dirs" \
+      --shard-pkgs-file "$race_pkgs_in" \
+      --race-out "$race_out" \
+      --std-out "$std_out" 2>/dev/null)
+    assert_eq "$(cat "$race_pkgs_in")" "$(cat "$race_out")" "AC4 fail-safe fallback to full shard on ${bad_dirs}"
+    assert_eq "" "$(cat "$std_out")" "AC4 fail-safe fallback keeps std empty on ${bad_dirs}"
+  done
+
+  # Positively resolved package in another unrelated segment legitimately yields 0 packages for this shard.
+  (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-dirs-json '["cmd/hugo-healthshim"]' \
+    --shard-pkgs-file <(cd "$REPO_ROOT" && go list ./pkg/ports/...) \
+    --race-out "$race_out" \
+    --std-out "$std_out")
+  assert_eq "" "$(cat "$race_out")" "AC4 positively resolved unrelated package skips untouched shard"
+
+  # Build-constrained dir alongside a real Go package must not poison resolution,
+  # while a build-constrained-only change or testdata/.go file inside a real package behaves safely.
+  local bt_repo="${tmp_dir}/bt_go_repo"
+  mkdir -p "${bt_repo}/pkg/a/testdata" "${bt_repo}/pkg/b" "${bt_repo}/pkg/winonly"
+  printf 'module example.com/bt\n\ngo 1.26.12\n' > "${bt_repo}/go.mod"
+  printf 'package a\nfunc A() int { return 1 }\n' > "${bt_repo}/pkg/a/a.go"
+  printf 'package testdata\n' > "${bt_repo}/pkg/a/testdata/fix.go"
+  printf 'package b\nfunc B() int { return 2 }\n' > "${bt_repo}/pkg/b/b.go"
+  printf '//go:build windows\n\npackage winonly\nfunc W() int { return 3 }\n' > "${bt_repo}/pkg/winonly/w.go"
+  (cd "$bt_repo" && go list ./pkg/a ./pkg/b) > "${bt_repo}/shard.pkgs"
+
+  changed_dirs_json="$(cd "$bt_repo" && python3 "${REPO_ROOT}/scripts/ci/go-race-split.py" \
+    --event-name pull_request \
+    --changed-files-json '["pkg/a/testdata/fix.go"]' \
+    --print-changed-dirs)"
+  assert_eq '["pkg/a"]' "$changed_dirs_json" "AC4 existing .go inside testdata maps to enclosing Go package, not testdata"
+
+  (cd "$bt_repo" && python3 "${REPO_ROOT}/scripts/ci/go-race-split.py" \
+    --event-name pull_request \
+    --changed-dirs-json '["pkg/a","pkg/winonly"]' \
+    --shard-pkgs-file "${bt_repo}/shard.pkgs" \
+    --race-out "$race_out" \
+    --std-out "$std_out" 2>/dev/null)
+  assert_eq "example.com/bt/pkg/a" "$(cat "$race_out")" "AC4 build-constrained dir does not poison sibling Go package resolution"
+
+  (cd "$bt_repo" && python3 "${REPO_ROOT}/scripts/ci/go-race-split.py" \
+    --event-name pull_request \
+    --changed-dirs-json '["pkg/winonly"]' \
+    --shard-pkgs-file "${bt_repo}/shard.pkgs" \
+    --race-out "$race_out" \
+    --std-out "$std_out" 2>/dev/null)
+  assert_eq "$(cat "${bt_repo}/shard.pkgs")" "$(cat "$race_out")" "AC4 build-constrained-only dir falls back safely to full shard"
 }
 
 run_test test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only
