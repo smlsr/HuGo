@@ -1,0 +1,202 @@
+# Slow-path Windows desktop packaging and Authenticode signing (PKG-WINDOWS).
+# Runs ONLY when:
+#   - a PR receives the `build:clients` label (`pull_request` `labeled`),
+#   - dispatched manually (`workflow_dispatch`), or
+#   - invoked by the 3-hour full build (`slow-full.yml` via `workflow_call`).
+# NEVER runs on `push`, `merge_group`, or plain `pull_request` opened/synchronize (docs/spec/CICD.md §3).
+name: slow-pkg-windows
+
+on:
+  pull_request:
+    types:
+      - labeled
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target Windows architecture (amd64 or arm64)"
+        required: false
+        default: "amd64"
+        type: choice
+        options:
+          - amd64
+          - arm64
+      dry_run:
+        description: "Run hermetic dry-run packaging without live Authenticode secrets"
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      version:
+        description: "5-part version computed once by caller"
+        required: false
+        default: ""
+        type: string
+      base_version:
+        description: "Base 3-part version"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Build number"
+        required: false
+        default: ""
+        type: string
+      commit_hash:
+        description: "Full 40-char commit SHA"
+        required: false
+        default: ""
+        type: string
+      build_date:
+        description: "UTC RFC 3339 build date"
+        required: false
+        default: ""
+        type: string
+      arch:
+        description: "Target Windows architecture (amd64 or arm64)"
+        required: false
+        default: "amd64"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && (
+        github.event.label.name == 'build:clients' &&
+        format('slow-pkg-windows-pr-{0}', github.event.pull_request.number) ||
+        format('slow-pkg-windows-noop-{0}', github.run_id)
+      ) ||
+      format('slow-pkg-windows-{0}', github.ref)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.label.name == 'build:clients' }}
+
+jobs:
+  version:
+    name: Resolve 5-part build version
+    if: github.event_name != 'pull_request' || github.event.label.name == 'build:clients'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    env:
+      CALLER_VERSION: ${{ inputs.version }}
+      CALLER_BASE_VERSION: ${{ inputs.base_version }}
+      CALLER_BUILD_NUMBER: ${{ inputs.build_number }}
+      CALLER_COMMIT_HASH: ${{ inputs.commit_hash }}
+      CALLER_BUILD_DATE: ${{ inputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute or forward buildinfo
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          if [ -n "${CALLER_VERSION:-}" ]; then
+            {
+              echo "version=${CALLER_VERSION}"
+              echo "base_version=${CALLER_BASE_VERSION}"
+              echo "build_number=${CALLER_BUILD_NUMBER}"
+              echo "commit_hash=${CALLER_COMMIT_HASH}"
+              echo "build_date=${CALLER_BUILD_DATE}"
+            } >> "$GITHUB_OUTPUT"
+            ver="$CALLER_VERSION"
+          else
+            env_out="$(make --no-print-directory buildinfo-env)"
+            printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+            ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-pkg-windows:version] version=$ver"
+
+  package-windows:
+    name: Package and sign Windows desktop (MSIX + EXE)
+    needs:
+      - version
+    if: >-
+      needs.version.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'build:clients')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      TARGET_ARCH: ${{ inputs.arch || 'amd64' }}
+      DRY_RUN_MODE: ${{ inputs.dry_run == true && '1' || '0' }}
+      WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+      WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+      WINDOWS_SIGN_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_CERT_THUMBPRINT }}
+      WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+      WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Flutter and Dart SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter config --enable-windows-desktop
+          (cd apps/hugo_app && flutter pub get)
+
+      - name: Build and Authenticode-sign MSIX, EXE installer, and WinSparkle feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_args=(--arch "${TARGET_ARCH}" --out-dir "dist/windows")
+          if [ "${DRY_RUN_MODE}" = "1" ]; then
+            build_args+=(--dry-run)
+          fi
+          bash apps/hugo_app/packaging/windows/build.sh "${build_args[@]}"
+
+      - name: Verify Authenticode signatures, manifest, WinSparkle feed, and sidecar health
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_args=(--artifact-dir "dist/windows" --arch "${TARGET_ARCH}" --version "${VERSION}" --out "dist/windows/verify-${VERSION}.json")
+          if [ "${DRY_RUN_MODE}" = "1" ]; then
+            verify_args+=(--dry-run)
+          fi
+          bash apps/hugo_app/packaging/windows/verify.sh "${verify_args[@]}"
+
+      - name: Upload Windows packaging artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hugo-windows-${{ needs.version.outputs.version }}
+          path: |
+            dist/windows/hugo-${{ needs.version.outputs.version }}-windows-*.msix
+            dist/windows/hugo-${{ needs.version.outputs.version }}-windows-*-setup.exe
+            dist/windows/appcast-windows-*.xml
+            dist/windows/windows-package-${{ needs.version.outputs.version }}.json
+            dist/windows/verify-${{ needs.version.outputs.version }}.json
+          if-no-files-found: warn
+          retention-days: 14
