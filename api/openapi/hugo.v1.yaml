@@ -14,6 +14,7 @@ tags:
 - name: me
 - name: accounts
 - name: apikeys
+- name: credentials
 - name: devices
 - name: bots
 - name: conversations
@@ -76,6 +77,14 @@ paths:
     $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys
   /api/v1/api-keys/{keyId}:
     $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys~1{keyId}
+  /api/v1/credentials:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials
+  /api/v1/credentials/{credentialId}:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}
+  /api/v1/credentials/{credentialId}/rotate:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}~1rotate
+  /api/v1/credentials/{credentialId}/grants:
+    $ref: paths/credentials.yaml#/~1api~1v1~1credentials~1{credentialId}~1grants
   /api/v1/devices:
     $ref: paths/devices.yaml#/~1api~1v1~1devices
   /api/v1/devices/link/start:
@@ -1260,3 +1269,196 @@ components:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    CredentialScope:
+      type: string
+      enum:
+      - user
+      - bot
+      - account
+      description: Ownership scope of a vault credential (`user`, `bot`, or `account`). Account-scoped mutations require `credential:admin`.
+    CredentialKind:
+      type: string
+      enum:
+      - login
+      - password
+      - api_token
+      - totp_seed
+      - header_bundle
+      description: Kind of secret material sealed in the encrypted credential vault.
+    Credential:
+      type: object
+      description: Metadata-only projection of table `credentials` (secret payload, ciphertext, wrapped DEK, and tenant columns are never returned).
+      required:
+      - id
+      - scope
+      - name
+      - kind
+      - site_patterns
+      - key_version
+      - allowed_tools
+      - allowed_bot_ids
+      - created_by
+      - version
+      - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          $ref: '#/components/schemas/CredentialScope'
+        owner_user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/CredentialKind'
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+        key_version:
+          type: string
+        allowed_tools:
+          type: array
+          items:
+            type: string
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        rotated_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+    CredentialList:
+      type: object
+      description: Paginated list of metadata-only vault credentials.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Credential'
+        next_cursor:
+          type: string
+    CreateCredentialRequest:
+      type: object
+      description: Write-only request to seal a new credential into the encrypted vault. Secret payload fields are never returned.
+      required:
+      - name
+      - kind
+      - payload
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        scope:
+          $ref: '#/components/schemas/CredentialScope'
+        kind:
+          $ref: '#/components/schemas/CredentialKind'
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        payload:
+          type: object
+          description: Write-only secret key/value pairs sealed with a fresh AES-256-GCM DEK; never returned by any HTTP response, error, event, or log.
+          minProperties: 1
+          additionalProperties:
+            type: string
+    UpdateCredentialRequest:
+      type: object
+      description: Metadata-only update for an existing vault credential under optimistic concurrency (`expected_version`).
+      required:
+      - expected_version
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+    RotateCredentialRequest:
+      type: object
+      description: Rotate a credential's secret payload (fresh DEK + ciphertext) or re-wrap its existing DEK under the active KEK under optimistic concurrency.
+      required:
+      - expected_version
+      properties:
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+        payload:
+          type: object
+          description: Optional write-only replacement secret key/value pairs; omit to perform a zero-downtime KEK re-wrap.
+          minProperties: 1
+          additionalProperties:
+            type: string
+        site_patterns:
+          type: array
+          items:
+            type: string
+        username_hint:
+          type: string
+          maxLength: 256
+        allowed_tools:
+          type: array
+          items:
+            type: string
+    PutCredentialGrantsRequest:
+      type: object
+      description: Atomically replaces the set of bot IDs authorized to resolve a vault credential during daemon-side dispatch.
+      required:
+      - allowed_bot_ids
+      properties:
+        allowed_bot_ids:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$

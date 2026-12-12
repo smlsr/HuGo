@@ -96,6 +96,12 @@ channels:
         $ref: '#/components/messages/UsageRecorded'
       FleetDrift:
         $ref: '#/components/messages/FleetDrift'
+      CredentialUsed:
+        $ref: '#/components/messages/CredentialUsed'
+      CredentialRotated:
+        $ref: '#/components/messages/CredentialRotated'
+      CredentialRevoked:
+        $ref: '#/components/messages/CredentialRevoked'
 
 operations:
   receiveEvents:
@@ -1195,6 +1201,114 @@ components:
           type: string
           format: date-time
 
+    CredentialUsedData:
+      type: object
+      description: Payload for credential.used emitted by a bot after domain-verified credential dispatch (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - bot_id
+        - target_origin
+        - action
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        tool:
+          type: string
+        used_at:
+          type: string
+          format: date-time
+
+    CredentialRotatedData:
+      type: object
+      description: Payload for credential.rotated emitted by cloud when a credential secret is rotated or its DEK is re-wrapped (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - action
+        - version
+        - key_version
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        version:
+          type: integer
+          format: int64
+        key_version:
+          type: string
+        actor:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+
+    CredentialRevokedData:
+      type: object
+      description: Payload for credential.revoked emitted by cloud when a credential is revoked and barred from further dispatch (strictly metadata, zero secret material).
+      required:
+        - credential_id
+        - name
+        - kind
+        - action
+      properties:
+        credential_id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum:
+            - login
+            - password
+            - api_token
+            - totp_seed
+            - header_bundle
+        bot_id:
+          type: string
+        target_origin:
+          type: string
+        action:
+          type: string
+        actor:
+          type: string
+        revoked_at:
+          type: string
+          format: date-time
+
   messages:
     MessageCreated:
       name: message.created
@@ -1964,3 +2078,66 @@ components:
               hugo-cloud-api: 0.1.0.24.abcdef123
               hugo-cloud-worker: 0.1.0.23.987654321
             detected_at: "2026-12-10T15:10:00Z"
+
+    CredentialUsed:
+      name: credential.used
+      title: Credential Used
+      summary: Emitted by a bot when a vault credential is dispatched for a domain-verified action (metadata only).
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialUsedData'
+      examples:
+        - name: default
+          summary: Atlas dispatched Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            bot_id: 01J00000000000000000000020
+            target_origin: https://portal.acme.test
+            action: browser.type_secret
+            tool: browser.type_secret
+            used_at: "2026-12-10T15:12:00Z"
+
+    CredentialRotated:
+      name: credential.rotated
+      title: Credential Rotated
+      summary: Emitted by cloud when a vault credential secret is rotated or its DEK is re-wrapped (metadata only).
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialRotatedData'
+      examples:
+        - name: default
+          summary: Owner rotated Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            target_origin: https://portal.acme.test
+            action: rotate
+            version: 2
+            key_version: kek-v2
+            actor: user:01J00000000000000000000001
+            rotated_at: "2026-12-10T15:15:00Z"
+
+    CredentialRevoked:
+      name: credential.revoked
+      title: Credential Revoked
+      summary: Emitted by cloud when a vault credential is revoked (metadata only).
+      x-publisher: cloud
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/CredentialRevokedData'
+      examples:
+        - name: default
+          summary: Owner revoked Acme Portal login credential
+          payload:
+            credential_id: 01J00000000000000000000031
+            name: acme-portal-login
+            kind: login
+            target_origin: https://portal.acme.test
+            action: revoke
+            actor: user:01J00000000000000000000001
+            revoked_at: "2026-12-10T15:20:00Z"

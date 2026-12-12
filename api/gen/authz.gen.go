@@ -125,6 +125,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "conversation",
 		Act:         "write",
 	},
+	"createCredential": {
+		OperationID: "createCredential",
+		Method:      "POST",
+		Path:        "/api/v1/credentials",
+		Obj:         "credential",
+		Act:         "write",
+	},
 	"createEmbedding": {
 		OperationID: "createEmbedding",
 		Method:      "POST",
@@ -180,6 +187,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/computers/{computerId}",
 		Obj:         "computer",
 		Act:         "admin",
+	},
+	"deleteCredential": {
+		OperationID: "deleteCredential",
+		Method:      "DELETE",
+		Path:        "/api/v1/credentials/{credentialId}",
+		Obj:         "credential",
+		Act:         "write",
 	},
 	"deleteMcpServer": {
 		OperationID: "deleteMcpServer",
@@ -291,6 +305,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/conversations/{conversationId}",
 		Obj:         "conversation",
+		Act:         "read",
+	},
+	"getCredential": {
+		OperationID: "getCredential",
+		Method:      "GET",
+		Path:        "/api/v1/credentials/{credentialId}",
+		Obj:         "credential",
 		Act:         "read",
 	},
 	"getDevice": {
@@ -496,6 +517,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "conversation",
 		Act:         "read",
 	},
+	"listCredentials": {
+		OperationID: "listCredentials",
+		Method:      "GET",
+		Path:        "/api/v1/credentials",
+		Obj:         "credential",
+		Act:         "read",
+	},
 	"listDevices": {
 		OperationID: "listDevices",
 		Method:      "GET",
@@ -699,6 +727,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "channel",
 		Act:         "write",
 	},
+	"putCredentialGrants": {
+		OperationID: "putCredentialGrants",
+		Method:      "PUT",
+		Path:        "/api/v1/credentials/{credentialId}/grants",
+		Obj:         "credential",
+		Act:         "write",
+	},
 	"putEntitlementOverrides": {
 		OperationID: "putEntitlementOverrides",
 		Method:      "PUT",
@@ -802,6 +837,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "POST",
 		Path:        "/api/v1/skills/{skillId}/rollback",
 		Obj:         "skill",
+		Act:         "write",
+	},
+	"rotateCredential": {
+		OperationID: "rotateCredential",
+		Method:      "POST",
+		Path:        "/api/v1/credentials/{credentialId}/rotate",
+		Obj:         "credential",
 		Act:         "write",
 	},
 	"rotateRoutineWebhook": {
@@ -1028,6 +1070,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "computer",
 		Act:         "write",
 	},
+	"updateCredential": {
+		OperationID: "updateCredential",
+		Method:      "PATCH",
+		Path:        "/api/v1/credentials/{credentialId}",
+		Obj:         "credential",
+		Act:         "write",
+	},
 	"updateMcpServer": {
 		OperationID: "updateMcpServer",
 		Method:      "PATCH",
@@ -1244,6 +1293,13 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/conversations/{conversationId}"}:                     OperationAuthzTable["getConversation"],
 	{method: "GET", path: "/api/v1/conversations/{conversationId}/messages"}:            OperationAuthzTable["listMessages"],
 	{method: "POST", path: "/api/v1/conversations/{conversationId}/messages"}:           OperationAuthzTable["sendMessage"],
+	{method: "GET", path: "/api/v1/credentials"}:                                        OperationAuthzTable["listCredentials"],
+	{method: "POST", path: "/api/v1/credentials"}:                                       OperationAuthzTable["createCredential"],
+	{method: "DELETE", path: "/api/v1/credentials/{credentialId}"}:                      OperationAuthzTable["deleteCredential"],
+	{method: "GET", path: "/api/v1/credentials/{credentialId}"}:                         OperationAuthzTable["getCredential"],
+	{method: "PATCH", path: "/api/v1/credentials/{credentialId}"}:                       OperationAuthzTable["updateCredential"],
+	{method: "PUT", path: "/api/v1/credentials/{credentialId}/grants"}:                  OperationAuthzTable["putCredentialGrants"],
+	{method: "POST", path: "/api/v1/credentials/{credentialId}/rotate"}:                 OperationAuthzTable["rotateCredential"],
 	{method: "GET", path: "/api/v1/devices"}:                                            OperationAuthzTable["listDevices"],
 	{method: "POST", path: "/api/v1/devices/link/approve"}:                              OperationAuthzTable["approveDeviceLink"],
 	{method: "GET", path: "/api/v1/devices/{deviceId}"}:                                 OperationAuthzTable["getDevice"],

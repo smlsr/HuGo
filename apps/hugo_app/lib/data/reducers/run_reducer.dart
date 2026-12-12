@@ -834,6 +834,9 @@ class RunStreamState {
       case ComputerStateEvent():
       case ConfigChangedEvent():
       case ConfigConflictEvent():
+      case CredentialRevokedEvent():
+      case CredentialRotatedEvent():
+      case CredentialUsedEvent():
       case DeviceRevokedEvent():
       case FleetDriftEvent():
       case LeaseGrantedEvent():

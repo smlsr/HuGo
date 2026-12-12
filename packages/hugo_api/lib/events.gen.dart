@@ -22,6 +22,9 @@ const List<String> hugoEventTypes = <String>[
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -65,6 +68,9 @@ const Set<String> _hugoEventTypeSet = <String>{
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -262,6 +268,42 @@ sealed class HugoEvent {
           conversationId: conversationId,
           runId: runId,
           data: ConfigConflictData.fromJson(rawData),
+        );
+      case 'credential.revoked':
+        return CredentialRevokedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialRevokedData.fromJson(rawData),
+        );
+      case 'credential.rotated':
+        return CredentialRotatedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialRotatedData.fromJson(rawData),
+        );
+      case 'credential.used':
+        return CredentialUsedEvent(
+          accountId: accountId,
+          deviceId: deviceId,
+          seq: seq,
+          fence: fence,
+          at: at,
+          botId: botId,
+          conversationId: conversationId,
+          runId: runId,
+          data: CredentialUsedData.fromJson(rawData),
         );
       case 'device.revoked':
         return DeviceRevokedEvent(
@@ -1228,6 +1270,218 @@ final class ConfigConflictEvent extends HugoEvent {
   String get type => eventType;
 
   final ConfigConflictData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialRevokedData {
+  const CredentialRevokedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.action,
+    this.actor,
+    this.botId,
+    this.revokedAt,
+    this.targetOrigin,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String action;
+  final String? actor;
+  final String? botId;
+  final String? revokedAt;
+  final String? targetOrigin;
+
+  factory CredentialRevokedData.fromJson(Map<String, dynamic> json) => CredentialRevokedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        action: _reqString(json, 'action'),
+        actor: _optString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        revokedAt: _optString(json, 'revoked_at'),
+        targetOrigin: _optString(json, 'target_origin'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'action': action,
+        if (actor != null) 'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (revokedAt != null) 'revoked_at': revokedAt,
+        if (targetOrigin != null) 'target_origin': targetOrigin,
+      };
+}
+
+final class CredentialRevokedEvent extends HugoEvent {
+  const CredentialRevokedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.revoked';
+
+  @override
+  String get type => eventType;
+
+  final CredentialRevokedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialRotatedData {
+  const CredentialRotatedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.action,
+    required this.version,
+    required this.keyVersion,
+    this.actor,
+    this.botId,
+    this.rotatedAt,
+    this.targetOrigin,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String action;
+  final int version;
+  final String keyVersion;
+  final String? actor;
+  final String? botId;
+  final String? rotatedAt;
+  final String? targetOrigin;
+
+  factory CredentialRotatedData.fromJson(Map<String, dynamic> json) => CredentialRotatedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        action: _reqString(json, 'action'),
+        version: _reqInt(json, 'version'),
+        keyVersion: _reqString(json, 'key_version'),
+        actor: _optString(json, 'actor'),
+        botId: _optString(json, 'bot_id'),
+        rotatedAt: _optString(json, 'rotated_at'),
+        targetOrigin: _optString(json, 'target_origin'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'action': action,
+        'version': version,
+        'key_version': keyVersion,
+        if (actor != null) 'actor': actor,
+        if (botId != null) 'bot_id': botId,
+        if (rotatedAt != null) 'rotated_at': rotatedAt,
+        if (targetOrigin != null) 'target_origin': targetOrigin,
+      };
+}
+
+final class CredentialRotatedEvent extends HugoEvent {
+  const CredentialRotatedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.rotated';
+
+  @override
+  String get type => eventType;
+
+  final CredentialRotatedData data;
+
+  @override
+  Map<String, Object?> dataToJson() => data.toJson();
+}
+
+class CredentialUsedData {
+  const CredentialUsedData({
+    required this.credentialId,
+    required this.name,
+    required this.kind,
+    required this.botId,
+    required this.targetOrigin,
+    required this.action,
+    this.tool,
+    this.usedAt,
+  });
+
+  final String credentialId;
+  final String name;
+  final String kind;
+  final String botId;
+  final String targetOrigin;
+  final String action;
+  final String? tool;
+  final String? usedAt;
+
+  factory CredentialUsedData.fromJson(Map<String, dynamic> json) => CredentialUsedData(
+        credentialId: _reqString(json, 'credential_id'),
+        name: _reqString(json, 'name'),
+        kind: _reqString(json, 'kind'),
+        botId: _reqString(json, 'bot_id'),
+        targetOrigin: _reqString(json, 'target_origin'),
+        action: _reqString(json, 'action'),
+        tool: _optString(json, 'tool'),
+        usedAt: _optString(json, 'used_at'),
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'credential_id': credentialId,
+        'name': name,
+        'kind': kind,
+        'bot_id': botId,
+        'target_origin': targetOrigin,
+        'action': action,
+        if (tool != null) 'tool': tool,
+        if (usedAt != null) 'used_at': usedAt,
+      };
+}
+
+final class CredentialUsedEvent extends HugoEvent {
+  const CredentialUsedEvent({
+    required super.accountId,
+    required super.deviceId,
+    required super.seq,
+    required super.fence,
+    required super.at,
+    super.botId,
+    super.conversationId,
+    super.runId,
+    required this.data,
+  });
+
+  static const String eventType = 'credential.used';
+
+  @override
+  String get type => eventType;
+
+  final CredentialUsedData data;
 
   @override
   Map<String, Object?> dataToJson() => data.toJson();

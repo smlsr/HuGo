@@ -302,6 +302,135 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List credential metadata
+         * @description Returns metadata-only records for vault credentials scoped to the
+         *     authenticated caller's active tenant account (`acct:<account_id>`).
+         *
+         *     - Never returns plaintext secret payloads, passwords, API tokens, TOTP
+         *       seeds, ciphertext blobs, or wrapped DEKs.
+         *     - Enforced by Casbin (`x-authz: {obj: credential, act: read}`). Callers
+         *       without `credential:admin` see only account/bot credentials and their
+         *       own user-scoped credentials.
+         */
+        get: operations["listCredentials"];
+        put?: never;
+        /**
+         * Create an encrypted credential
+         * @description Seals write-only secret material with a fresh per-record AES-256-GCM DEK
+         *     wrapped by the active KEK, records a secret-free audit entry before
+         *     persisting, and returns strictly metadata-only fields.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: credential, act: write}`).
+         *     - Creating an `account`-scoped credential additionally requires Casbin
+         *       `credential:admin` (`owner` or `admin`).
+         */
+        post: operations["createCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/credentials/{credentialId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get credential metadata
+         * @description Returns strictly metadata-only fields for a single credential within the
+         *     caller's active tenant account. Another tenant's credential identifier
+         *     always returns `404 not_found`.
+         */
+        get: operations["getCredential"];
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a credential
+         * @description Revokes a credential, records a secret-free audit entry first, and emits
+         *     `credential.revoked` (metadata only). Subsequent daemon-side dispatch
+         *     resolution fails closed.
+         *
+         *     - Account-scoped credentials and another user's `user`-scoped credentials
+         *       require Casbin `credential:admin`.
+         */
+        delete: operations["deleteCredential"];
+        options?: never;
+        head?: never;
+        /**
+         * Update credential metadata
+         * @description Updates metadata-only fields (`name`, `site_patterns`, `username_hint`,
+         *     `allowed_tools`) under optimistic concurrency (`expected_version`) after
+         *     recording a secret-free audit row. Secret payloads cannot be modified via
+         *     PATCH; use `POST /api/v1/credentials/{credentialId}/rotate` instead.
+         *
+         *     - Account-scoped credentials and another user's `user`-scoped credentials
+         *       require Casbin `credential:admin`.
+         */
+        patch: operations["updateCredential"];
+        trace?: never;
+    };
+    "/api/v1/credentials/{credentialId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate credential secret or wrap key
+         * @description Re-seals a credential with a fresh per-record AES-256-GCM DEK (when
+         *     `payload` is supplied) or re-wraps the existing DEK under the current
+         *     active KEK (when `payload` is omitted), under optimistic version
+         *     concurrency (`expected_version`). Records a secret-free audit entry first,
+         *     emits `credential.rotated` (metadata only), and returns updated metadata.
+         *
+         *     - Account-scoped credentials and another user's `user`-scoped credentials
+         *       require Casbin `credential:admin`.
+         */
+        post: operations["rotateCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/credentials/{credentialId}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace per-bot credential grants
+         * @description Atomically replaces the set of bots authorized to resolve this credential
+         *     during daemon-side dispatch, after recording a secret-free audit entry.
+         *
+         *     - Account-scoped credentials and another user's `user`-scoped credentials
+         *       require Casbin `credential:admin`.
+         */
+        put: operations["putCredentialGrants"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -2712,6 +2841,84 @@ export interface components {
         Tunnel: {
             [key: string]: unknown;
         };
+        /**
+         * @description Ownership scope of a vault credential (`user`, `bot`, or `account`). Account-scoped mutations require `credential:admin`.
+         * @enum {string}
+         */
+        CredentialScope: "user" | "bot" | "account";
+        /**
+         * @description Kind of secret material sealed in the encrypted credential vault.
+         * @enum {string}
+         */
+        CredentialKind: "login" | "password" | "api_token" | "totp_seed" | "header_bundle";
+        /** @description Metadata-only projection of table `credentials` (secret payload, ciphertext, wrapped DEK, and tenant columns are never returned). */
+        Credential: {
+            id: string;
+            scope: components["schemas"]["CredentialScope"];
+            owner_user_id?: string;
+            name: string;
+            kind: components["schemas"]["CredentialKind"];
+            site_patterns: string[];
+            username_hint?: string;
+            key_version: string;
+            allowed_tools: string[];
+            allowed_bot_ids: string[];
+            created_by: string;
+            /** Format: date-time */
+            rotated_at?: string;
+            /** Format: date-time */
+            last_used_at?: string;
+            /** Format: date-time */
+            revoked_at?: string;
+            /** Format: int64 */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+        };
+        /** @description Paginated list of metadata-only vault credentials. */
+        CredentialList: {
+            items: components["schemas"]["Credential"][];
+            next_cursor?: string;
+        };
+        /** @description Write-only request to seal a new credential into the encrypted vault. Secret payload fields are never returned. */
+        CreateCredentialRequest: {
+            name: string;
+            scope?: components["schemas"]["CredentialScope"];
+            kind: components["schemas"]["CredentialKind"];
+            site_patterns?: string[];
+            username_hint?: string;
+            allowed_tools?: string[];
+            allowed_bot_ids?: string[];
+            /** @description Write-only secret key/value pairs sealed with a fresh AES-256-GCM DEK; never returned by any HTTP response, error, event, or log. */
+            payload: {
+                [key: string]: string;
+            };
+        };
+        /** @description Metadata-only update for an existing vault credential under optimistic concurrency (`expected_version`). */
+        UpdateCredentialRequest: {
+            /** Format: int64 */
+            expected_version: number;
+            name?: string;
+            site_patterns?: string[];
+            username_hint?: string;
+            allowed_tools?: string[];
+        };
+        /** @description Rotate a credential's secret payload (fresh DEK + ciphertext) or re-wrap its existing DEK under the active KEK under optimistic concurrency. */
+        RotateCredentialRequest: {
+            /** Format: int64 */
+            expected_version: number;
+            /** @description Optional write-only replacement secret key/value pairs; omit to perform a zero-downtime KEK re-wrap. */
+            payload?: {
+                [key: string]: string;
+            };
+            site_patterns?: string[];
+            username_hint?: string;
+            allowed_tools?: string[];
+        };
+        /** @description Atomically replaces the set of bot IDs authorized to resolve a vault credential during daemon-side dispatch. */
+        PutCredentialGrantsRequest: {
+            allowed_bot_ids: string[];
+        };
     };
     responses: {
         /** @description Bad request */
@@ -3687,6 +3894,316 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listCredentials: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional filter by credential ownership scope (`user`, `bot`, or `account`). */
+                scope?: components["schemas"]["CredentialScope"];
+                /** @description Optional filter by credential kind (`login`, `password`, `api_token`, `totp_seed`, `header_bundle`). */
+                kind?: components["schemas"]["CredentialKind"];
+                /** @description Optional exact-name filter within the active tenant account. */
+                name?: string;
+                /** @description When `true`, includes revoked credentials alongside active credentials. */
+                include_revoked?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CredentialList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createCredential: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description ULID of the vault credential.
+                 * @example 01J00000000000000000000031
+                 */
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteCredential: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the vault credential.
+                 * @example 01J00000000000000000000031
+                 */
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault mutations. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateCredential: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the vault credential.
+                 * @example 01J00000000000000000000031
+                 */
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    rotateCredential: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the vault credential.
+                 * @example 01J00000000000000000000031
+                 */
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateCredentialRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putCredentialGrants: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description ULID of the vault credential.
+                 * @example 01J00000000000000000000031
+                 */
+                credentialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutCredentialGrantsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache vault metadata. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credential"];
+                };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

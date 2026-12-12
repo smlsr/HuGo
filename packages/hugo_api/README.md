@@ -130,6 +130,13 @@ Class | Method | HTTP request | Description
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listConversations**](doc/ConversationsApi.md#listconversations) | **GET** /api/v1/bots/{botId}/conversations | List conversations
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listMessages**](doc/ConversationsApi.md#listmessages) | **GET** /api/v1/conversations/{conversationId}/messages | List messages
 [*ConversationsApi*](doc/ConversationsApi.md) | [**sendMessage**](doc/ConversationsApi.md#sendmessage) | **POST** /api/v1/conversations/{conversationId}/messages | Send message
+[*CredentialsApi*](doc/CredentialsApi.md) | [**createCredential**](doc/CredentialsApi.md#createcredential) | **POST** /api/v1/credentials | Create an encrypted credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**deleteCredential**](doc/CredentialsApi.md#deletecredential) | **DELETE** /api/v1/credentials/{credentialId} | Revoke a credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**getCredential**](doc/CredentialsApi.md#getcredential) | **GET** /api/v1/credentials/{credentialId} | Get credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**listCredentials**](doc/CredentialsApi.md#listcredentials) | **GET** /api/v1/credentials | List credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**putCredentialGrants**](doc/CredentialsApi.md#putcredentialgrants) | **PUT** /api/v1/credentials/{credentialId}/grants | Replace per-bot credential grants
+[*CredentialsApi*](doc/CredentialsApi.md) | [**rotateCredential**](doc/CredentialsApi.md#rotatecredential) | **POST** /api/v1/credentials/{credentialId}/rotate | Rotate credential secret or wrap key
+[*CredentialsApi*](doc/CredentialsApi.md) | [**updateCredential**](doc/CredentialsApi.md#updatecredential) | **PATCH** /api/v1/credentials/{credentialId} | Update credential metadata
 [*DevicesApi*](doc/DevicesApi.md) | [**approveDeviceLink**](doc/DevicesApi.md#approvedevicelink) | **POST** /api/v1/devices/link/approve | Approve device link
 [*DevicesApi*](doc/DevicesApi.md) | [**getDevice**](doc/DevicesApi.md#getdevice) | **GET** /api/v1/devices/{deviceId} | Get device
 [*DevicesApi*](doc/DevicesApi.md) | [**listDevices**](doc/DevicesApi.md#listdevices) | **GET** /api/v1/devices | List devices
@@ -243,6 +250,11 @@ Class | Method | HTTP request | Description
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [Credential](doc/Credential.md)
+ - [CredentialKind](doc/CredentialKind.md)
+ - [CredentialList](doc/CredentialList.md)
+ - [CredentialScope](doc/CredentialScope.md)
  - [Device](doc/Device.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
@@ -279,13 +291,16 @@ Class | Method | HTTP request | Description
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 

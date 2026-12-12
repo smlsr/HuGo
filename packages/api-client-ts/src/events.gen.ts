@@ -10,6 +10,9 @@ export const EVENT_TYPES = [
   'computer.state',
   'config.changed',
   'config.conflict',
+  'credential.revoked',
+  'credential.rotated',
+  'credential.used',
   'device.revoked',
   'fleet.drift',
   'lease.granted',
@@ -209,6 +212,56 @@ export interface ConfigConflictData {
 export interface ConfigConflictEvent extends EventEnvelopeBase {
   readonly type: 'config.conflict';
   data: ConfigConflictData;
+}
+
+export interface CredentialRevokedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  action: string;
+  actor?: string;
+  bot_id?: string;
+  revoked_at?: string;
+  target_origin?: string;
+}
+
+export interface CredentialRevokedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.revoked';
+  data: CredentialRevokedData;
+}
+
+export interface CredentialRotatedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  action: string;
+  version: number;
+  key_version: string;
+  actor?: string;
+  bot_id?: string;
+  rotated_at?: string;
+  target_origin?: string;
+}
+
+export interface CredentialRotatedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.rotated';
+  data: CredentialRotatedData;
+}
+
+export interface CredentialUsedData {
+  credential_id: string;
+  name: string;
+  kind: 'login' | 'password' | 'api_token' | 'totp_seed' | 'header_bundle';
+  bot_id: string;
+  target_origin: string;
+  action: string;
+  tool?: string;
+  used_at?: string;
+}
+
+export interface CredentialUsedEvent extends EventEnvelopeBase {
+  readonly type: 'credential.used';
+  data: CredentialUsedData;
 }
 
 export interface DeviceRevokedData {
@@ -631,6 +684,9 @@ export type HugoEvent =
   | ComputerStateEvent
   | ConfigChangedEvent
   | ConfigConflictEvent
+  | CredentialRevokedEvent
+  | CredentialRotatedEvent
+  | CredentialUsedEvent
   | DeviceRevokedEvent
   | FleetDriftEvent
   | LeaseGrantedEvent
@@ -673,6 +729,9 @@ export interface EventDataByType {
   'computer.state': ComputerStateData;
   'config.changed': ConfigChangedData;
   'config.conflict': ConfigConflictData;
+  'credential.revoked': CredentialRevokedData;
+  'credential.rotated': CredentialRotatedData;
+  'credential.used': CredentialUsedData;
   'device.revoked': DeviceRevokedData;
   'fleet.drift': FleetDriftData;
   'lease.granted': LeaseGrantedData;
@@ -734,6 +793,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['config.changed'](event);
     case 'config.conflict':
       return handlers['config.conflict'](event);
+    case 'credential.revoked':
+      return handlers['credential.revoked'](event);
+    case 'credential.rotated':
+      return handlers['credential.rotated'](event);
+    case 'credential.used':
+      return handlers['credential.used'](event);
     case 'device.revoked':
       return handlers['device.revoked'](event);
     case 'fleet.drift':

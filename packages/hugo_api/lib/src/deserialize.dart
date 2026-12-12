@@ -7,6 +7,9 @@ import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
+import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/credential.dart';
+import 'package:hugo_api/src/model/credential_list.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
@@ -43,13 +46,16 @@ import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
+import 'package:hugo_api/src/model/rotate_credential_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/update_credential_request.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
@@ -100,6 +106,18 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateCredentialRequest':
+          return CreateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Credential':
+          return Credential.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CredentialKind':
+          
+          
+        case 'CredentialList':
+          return CredentialList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CredentialScope':
+          
+          
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
@@ -172,8 +190,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutCredentialGrantsRequest':
+          return PutCredentialGrantsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RotateCredentialRequest':
+          return RotateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
@@ -186,6 +208,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateCredentialRequest':
+          return UpdateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:
