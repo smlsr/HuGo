@@ -1270,10 +1270,17 @@ func TestBugbotRound1_SchemePortAmbiguityUserinfoAndCanonicalNavigate(t *testing
 	}
 
 	for _, tc := range secretCases {
-		clean, _, _ := sitepolicy.SanitizeURL(tc.raw)
+		clean, host, scheme := sitepolicy.SanitizeURL(tc.raw)
 		for _, sec := range tc.secrets {
-			if strings.Contains(clean, sec) {
-				t.Fatalf("SanitizeURL(%q) leaked %q in %q", tc.raw, sec, clean)
+			secLower := strings.ToLower(sec)
+			if strings.Contains(strings.ToLower(clean), secLower) {
+				t.Fatalf("SanitizeURL(%q) leaked %q in cleanURL %q", tc.raw, sec, clean)
+			}
+			if strings.Contains(strings.ToLower(host), secLower) {
+				t.Fatalf("SanitizeURL(%q) leaked %q in host %q", tc.raw, sec, host)
+			}
+			if strings.Contains(strings.ToLower(scheme), secLower) {
+				t.Fatalf("SanitizeURL(%q) leaked %q in scheme %q", tc.raw, sec, scheme)
 			}
 		}
 
@@ -1685,5 +1692,205 @@ func TestBugbotRound1_PasswordFieldTypeTriggersCredentialChangeApproval(t *testi
 	})
 	if err != nil || !nonCredDec.Allowed || nonCredDec.ApprovalShown {
 		t.Fatalf("non-credential shipping_address = (%+v, %v), want Allowed=true ApprovalShown=false", nonCredDec, err)
+	}
+}
+
+// TestBugbotRound2_IPv6CanonicalizationAndBracketedHostValidation verifies
+// Round 2 Finding 1: expanded/zero-padded IPv6 and IPv4-mapped IPv6 hosts
+// canonicalize identically to compilePattern so blocklists and SSRF/metadata
+// checks cannot be bypassed, and malformed bracketed hosts (e.g. [example.com:443],
+// [chase.com], [127.0.0.1]) fail closed everywhere.
+func TestBugbotRound2_IPv6CanonicalizationAndBracketedHostValidation(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Direct NormalizeHost / SanitizeURL canonicalization checks.
+	for _, tc := range []struct {
+		raw      string
+		wantHost string
+		wantURL  string
+	}{
+		{raw: "https://[0:0:0:0:0:0:0:1]:8443/admin", wantHost: "::1", wantURL: "https://[::1]:8443/admin"},
+		{raw: "https://[2001:0db8:0000::0001]/app", wantHost: "2001:db8::1", wantURL: "https://[2001:db8::1]/app"},
+		{raw: "https://[::ffff:127.0.0.1]:8080/status", wantHost: "127.0.0.1", wantURL: "https://127.0.0.1:8080/status"},
+		{raw: "https://[::ffff:7f00:0001]/status", wantHost: "127.0.0.1", wantURL: "https://127.0.0.1/status"},
+		{raw: "https://[::ffff:169.254.169.254]/latest/meta-data/", wantHost: "169.254.169.254", wantURL: "https://169.254.169.254/latest/meta-data/"},
+		{raw: "https://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/", wantHost: "169.254.169.254", wantURL: "https://169.254.169.254/latest/meta-data/"},
+		{raw: "https://[fd00:0ec2:0000:0000:0000:0000:0000:0254]/latest/", wantHost: "fd00:ec2::254", wantURL: "https://[fd00:ec2::254]/latest/"},
+		{raw: "[0:0:0:0:0:0:0:1]", wantHost: "::1", wantURL: "https://[::1]"},
+		{raw: "::ffff:127.0.0.1", wantHost: "127.0.0.1", wantURL: "https://127.0.0.1"},
+		// Malformed bracketed hosts must fail closed (empty host).
+		{raw: "https://[example.com:443]/", wantHost: "", wantURL: ""},
+		{raw: "https://[chase.com:443]/login", wantHost: "", wantURL: ""},
+		{raw: "https://[chase.com]/login", wantHost: "", wantURL: ""},
+		{raw: "https://[127.0.0.1]/", wantHost: "", wantURL: ""},
+		{raw: "[example.com:443]/login", wantHost: "", wantURL: ""},
+		{raw: "[127.0.0.1]", wantHost: "", wantURL: ""},
+		{raw: "https://[2001::db8::1]/", wantHost: "", wantURL: ""},
+	} {
+		clean, host, _ := sitepolicy.SanitizeURL(tc.raw)
+		if host != tc.wantHost || clean != tc.wantURL {
+			t.Fatalf("SanitizeURL(%q) = (clean=%q, host=%q), want (clean=%q, host=%q)", tc.raw, clean, host, tc.wantURL, tc.wantHost)
+		}
+	}
+
+	// 2. MatchPattern matches canonicalized IPv6 / IPv4-mapped IPv6 rules and rejects malformed bracketed patterns.
+	for _, tc := range []struct {
+		host    string
+		pattern string
+		want    bool
+	}{
+		{host: "0:0:0:0:0:0:0:1", pattern: "::1", want: true},
+		{host: "::1", pattern: "[0:0:0:0:0:0:0:1]:8080", want: true},
+		{host: "2001:0db8:0000::0001", pattern: "2001:db8::1", want: true},
+		{host: "::ffff:127.0.0.1", pattern: "127.0.0.1", want: true},
+		{host: "127.0.0.1", pattern: "[::ffff:7f00:1]:8080", want: true},
+		{host: "example.com", pattern: "[example.com:443]", want: false},
+		{host: "example.com", pattern: "https://[example.com:443]/", want: false},
+	} {
+		if got := sitepolicy.MatchPattern(tc.host, tc.pattern, true); got != tc.want {
+			t.Fatalf("MatchPattern(%q, %q) = %v, want %v", tc.host, tc.pattern, got, tc.want)
+		}
+	}
+
+	// 3. End-to-end Evaluator: OrgBlocklist, Bot Blocklist, built-in SSRF/metadata,
+	//    IsBlocked, Navigate, and EnforceRedirect all block uncanonicalized IPv6 and
+	//    malformed bracketed host:port variants.
+	store := sitepolicy.NewMemorySiteListStore()
+	store.SetBotLists("acme", "atlas", sitepolicy.SiteLists{
+		Block: []string{"2001:db8::1", "127.0.0.1"},
+		Allow: []string{"crm.acme.test", "2001:db8::2"},
+	})
+
+	helperEval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists:    store,
+		OrgBlocklist: []string{"::1"},
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New helper: %v", err)
+	}
+	polEngine := policyengine.New(
+		policyengine.WithSiteBlocker(helperEval),
+		policyengine.WithRuleProvider(helperEval.RuleProvider()),
+	)
+	eval, err := sitepolicy.New(sitepolicy.Config{
+		SiteLists:    store,
+		OrgBlocklist: []string{"::1"},
+		Policy:       polEngine,
+	})
+	if err != nil {
+		t.Fatalf("sitepolicy.New: %v", err)
+	}
+
+	mustBlockURLs := []string{
+		// OrgBlocklist "::1" matched via expanded IPv6
+		"https://[0:0:0:0:0:0:0:1]/secret",
+		"https://[0000:0000:0000:0000:0000:0000:0000:0001]:8443/secret",
+		// Bot blocklist "2001:db8::1" matched via expanded/zero-padded IPv6
+		"https://[2001:0db8:0000::0001]/api",
+		// Bot blocklist "127.0.0.1" matched via IPv4-mapped IPv6
+		"http://[::ffff:127.0.0.1]:8080/admin",
+		"http://[::ffff:7f00:0001]/admin",
+		// Built-in cloud metadata / link-local / unspecified SSRF via expanded & IPv4-mapped IPv6
+		"http://[::ffff:169.254.169.254]/latest/meta-data/",
+		"http://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/",
+		"http://[fd00:0ec2:0000:0000:0000:0000:0000:0254]/latest/meta-data/",
+		"http://[::ffff:100.100.100.200]/latest/meta-data/",
+		"http://[::ffff:192.0.0.192]/opc/v2/instance/",
+		"http://[0:0:0:0:0:0:0:0]/",
+		"http://[::ffff:0.0.0.0]/",
+		"http://[fe80:0000:0000:0000::0001%25eth0]/",
+		// Malformed bracketed hosts must fail closed
+		"https://[example.com:443]/",
+		"https://[chase.com:443]/accounts",
+		"https://[chase.com]/accounts",
+		"https://[crm.acme.test:443]/leads",
+		"https://[127.0.0.1]/",
+	}
+	for _, target := range mustBlockURLs {
+		sess := &fakeRedirectSession{id: "sess-r2-ipv6", kind: ports.BrowserBackendPlaywrightMCP}
+		_, navErr := eval.Navigate(ctx, sess, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-r2-ipv6",
+			Mode:        ports.PolicyModeFull,
+			URL:         target,
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, ports.BrowserNavigateOpts{})
+		if !errors.Is(navErr, ports.ErrSiteBlocked) {
+			t.Fatalf("Navigate(%q) err = %v, want ports.ErrSiteBlocked", target, navErr)
+		}
+		if sess.NavCount() != 0 {
+			t.Fatalf("Navigate(%q) must not call sess.Navigate, got navCount=%d", target, sess.NavCount())
+		}
+
+		// Redirect onto the same target must close tab and return ErrSiteBlocked.
+		redirSess := &fakeRedirectSession{id: "sess-r2-redir", kind: ports.BrowserBackendPlaywrightMCP}
+		redirDec, redirErr := eval.EnforceRedirect(ctx, sitepolicy.Request{
+			AccountID:   "acme",
+			BotID:       "atlas",
+			RunID:       "run-r2-redir",
+			Mode:        ports.PolicyModeFull,
+			URL:         "https://crm.acme.test/start",
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+		}, target, redirSess)
+		if !errors.Is(redirErr, ports.ErrSiteBlocked) || !redirSess.Closed() || redirDec.Allowed {
+			t.Fatalf("EnforceRedirect(%q) = (dec=%+v, err=%v, closed=%v), want ErrSiteBlocked + tab closed", target, redirDec, redirErr, redirSess.Closed())
+		}
+	}
+
+	// Valid allow-listed expanded IPv6 navigates using compressed canonical IPv6 URL.
+	okSess := &fakeRedirectSession{id: "sess-r2-ok-v6", kind: ports.BrowserBackendPlaywrightMCP}
+	okRes, err := eval.Navigate(ctx, okSess, sitepolicy.Request{
+		AccountID:   "acme",
+		BotID:       "atlas",
+		RunID:       "run-r2-ok-v6",
+		Mode:        ports.PolicyModeAsk,
+		URL:         "https://[2001:0db8:0000::0002]:8443/dashboard",
+		BackendKind: ports.BrowserBackendPlaywrightMCP,
+	}, ports.BrowserNavigateOpts{})
+	if err != nil || !okRes.Decision.Allowed {
+		t.Fatalf("allowed expanded IPv6 Navigate failed: res=%+v err=%v", okRes, err)
+	}
+	if okSess.LastNavURL() != "https://[2001:db8::2]:8443/dashboard" {
+		t.Fatalf("Navigate canonical IPv6 URL = %q, want %q", okSess.LastNavURL(), "https://[2001:db8::2]:8443/dashboard")
+	}
+}
+
+// TestBugbotRound2_SanitizeURLRedactsUnknownSchemeReturn verifies Round 2 Finding 2:
+// unrecognized colon-prefixed schemes return "" for scheme (never leaking raw
+// token/credential prefixes) while known restricted schemes still return their
+// static scheme name with redacted cleanURL.
+func TestBugbotRound2_SanitizeURLRedactsUnknownSchemeReturn(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		token string
+	}{
+		{raw: "secretToken42:superPass99", token: "secrettoken42"},
+		{raw: "api-key-alpha://payload", token: "api-key-alpha"},
+		{raw: "BearerToken77:opaque/value", token: "bearertoken77"},
+	} {
+		clean, host, scheme := sitepolicy.SanitizeURL(tc.raw)
+		if clean != "[redacted]" || host != "" || scheme != "" {
+			t.Fatalf("SanitizeURL(%q) = (clean=%q, host=%q, scheme=%q), want (\"[redacted]\", \"\", \"\")", tc.raw, clean, host, scheme)
+		}
+		if strings.Contains(strings.ToLower(clean+host+scheme), tc.token) {
+			t.Fatalf("SanitizeURL(%q) leaked %q across outputs (%q, %q, %q)", tc.raw, tc.token, clean, host, scheme)
+		}
+	}
+
+	// Known restricted schemes still return their static scheme name with redacted URL.
+	for _, tc := range []struct {
+		raw        string
+		wantClean  string
+		wantScheme string
+	}{
+		{raw: "chrome://settings/passwords", wantClean: "chrome://[redacted]", wantScheme: "chrome"},
+		{raw: "file:///etc/passwd", wantClean: "file://[redacted]", wantScheme: "file"},
+		{raw: "javascript:alert(1)", wantClean: "javascript://[redacted]", wantScheme: "javascript"},
+	} {
+		clean, host, scheme := sitepolicy.SanitizeURL(tc.raw)
+		if clean != tc.wantClean || host != "" || scheme != tc.wantScheme {
+			t.Fatalf("SanitizeURL(%q) = (clean=%q, host=%q, scheme=%q), want (%q, \"\", %q)", tc.raw, clean, host, scheme, tc.wantClean, tc.wantScheme)
+		}
 	}
 }

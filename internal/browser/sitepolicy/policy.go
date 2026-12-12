@@ -1924,7 +1924,7 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 				return scheme + "://[redacted]", "", scheme
 			}
 			// Never echo unknown prefixes that could carry credentials/tokens.
-			return "[redacted]", "", scheme
+			return "[redacted]", "", ""
 		}
 		if !hasHTTPAuthoritySeparator(trimmed, scheme) {
 			return "", "", scheme
@@ -1933,7 +1933,7 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 		if err != nil {
 			return "", "", scheme
 		}
-		if u.Opaque != "" || u.Host == "" {
+		if u.Opaque != "" || u.Host == "" || hasInvalidHostBrackets(u.Host) {
 			return "", "", scheme
 		}
 		if !validOptionalPort(u.Port()) {
@@ -1953,13 +1953,9 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 		return u.String(), host, scheme
 	}
 
-	// Bare IPv6 literal (e.g. "fd00:ec2::254" or "::ffff:169.254.169.254").
-	if addr, err := netip.ParseAddr(strings.Trim(trimmed, "[]")); err == nil {
-		norm := normalizeHostname(addr.String())
-		if addr.Is6() {
-			return "https://[" + norm + "]", norm, "https"
-		}
-		return "https://" + norm, norm, "https"
+	// Bare IPv6 literal (e.g. "fd00:ec2::254", "[0:0:0:0:0:0:0:1]", or "::ffff:169.254.169.254").
+	if norm, ok := parseBareIPLiteral(trimmed); ok {
+		return "https://" + formatCanonicalHostPort(norm, ""), norm, "https"
 	}
 
 	// Bare domain or host[:port][/path] form.
@@ -1967,7 +1963,7 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 	if err != nil {
 		return "", "", ""
 	}
-	if u.Opaque != "" || u.Host == "" {
+	if u.Opaque != "" || u.Host == "" || hasInvalidHostBrackets(u.Host) {
 		return "", "", ""
 	}
 	if !validOptionalPort(u.Port()) {
@@ -1990,8 +1986,8 @@ func SanitizeURL(rawURL string) (cleanURL, host, scheme string) {
 // canonicalizeNavigateURL produces a canonical safe http/https URL suitable for
 // passing to ports.BrowserSession.Navigate. It enforces explicit or defaulted
 // http/https with "//", rejects protocol-relative URLs, authority backslashes,
-// embedded userinfo, invalid ports, and unparseable URLs, and normalizes scheme
-// and host while preserving legitimate path/query/fragment components.
+// embedded userinfo, invalid brackets/ports, and unparseable URLs, and normalizes
+// scheme and host while preserving legitimate path/query/fragment components.
 func canonicalizeNavigateURL(rawURL string) (string, bool) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" || containsControlChars(trimmed) || strings.HasPrefix(trimmed, "//") {
@@ -2010,12 +2006,8 @@ func canonicalizeNavigateURL(rawURL string) (string, bool) {
 			return "", false
 		}
 		parseTarget = trimmed
-	} else if addr, err := netip.ParseAddr(strings.Trim(trimmed, "[]")); err == nil {
-		norm := normalizeHostname(addr.String())
-		if addr.Is6() {
-			return "https://[" + norm + "]", true
-		}
-		return "https://" + norm, true
+	} else if norm, ok := parseBareIPLiteral(trimmed); ok {
+		return "https://" + formatCanonicalHostPort(norm, ""), true
 	} else {
 		parseTarget = "https://" + trimmed
 	}
@@ -2024,7 +2016,7 @@ func canonicalizeNavigateURL(rawURL string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if u.User != nil || u.Opaque != "" || u.Host == "" {
+	if u.User != nil || u.Opaque != "" || u.Host == "" || hasInvalidHostBrackets(u.Host) {
 		return "", false
 	}
 	scheme := strings.ToLower(u.Scheme)
@@ -2127,9 +2119,82 @@ func NormalizeHost(raw string) string {
 	return host
 }
 
+func parseBareIPLiteral(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	bracketed := false
+	if strings.ContainsAny(s, "[]") {
+		if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			return "", false
+		}
+		s = s[1 : len(s)-1]
+		if strings.ContainsAny(s, "[]") {
+			return "", false
+		}
+		bracketed = true
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return "", false
+	}
+	if bracketed && !addr.Is6() {
+		return "", false
+	}
+	return addr.WithZone("").Unmap().String(), true
+}
+
+// hasInvalidHostBrackets reports whether u.Host contains square brackets that
+// do not enclose a valid RFC 3986 IPv6 literal (e.g. "[example.com:443]",
+// "[example.com]", "[127.0.0.1]", or malformed brackets).
+func hasInvalidHostBrackets(rawHost string) bool {
+	if !strings.ContainsAny(rawHost, "[]") {
+		return false
+	}
+	if !strings.HasPrefix(rawHost, "[") {
+		return true
+	}
+	closeIdx := strings.IndexByte(rawHost, ']')
+	if closeIdx <= 1 {
+		return true
+	}
+	inner := rawHost[1:closeIdx]
+	rest := rawHost[closeIdx+1:]
+	if strings.ContainsAny(inner, "[]") || strings.ContainsAny(rest, "[]") {
+		return true
+	}
+	if rest != "" {
+		if !strings.HasPrefix(rest, ":") || !validOptionalPort(rest[1:]) || len(rest) == 1 {
+			return true
+		}
+	}
+	if pct := strings.IndexByte(inner, '%'); pct >= 0 {
+		if pct == len(inner)-1 {
+			return true
+		}
+		inner = inner[:pct]
+	}
+	addr, err := netip.ParseAddr(inner)
+	return err != nil || !addr.Is6()
+}
+
 func normalizeHostname(h string) string {
 	s := strings.ToLower(strings.TrimSpace(h))
-	s = strings.Trim(s, "[]")
+	if s == "" {
+		return ""
+	}
+	bracketed := false
+	if strings.ContainsAny(s, "[]") {
+		if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
+			return ""
+		}
+		s = s[1 : len(s)-1]
+		if s == "" || strings.ContainsAny(s, "[]") {
+			return ""
+		}
+		bracketed = true
+	}
 	if idx := strings.IndexByte(s, '%'); idx >= 0 {
 		// Only strip zone IDs from valid IPv6 literals (e.g. fe80::1%eth0).
 		// Percent characters in DNS hostnames are malformed and must fail closed.
@@ -2140,9 +2205,25 @@ func normalizeHostname(h string) string {
 			return ""
 		}
 	}
+	if strings.ContainsRune(s, ':') {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			// Colon-containing host that is not a valid IPv6 literal (e.g. "[example.com:443]")
+			// must fail closed rather than bypassing blocklists.
+			return ""
+		}
+		return addr.WithZone("").Unmap().String()
+	}
+	if bracketed {
+		// RFC 3986 brackets are only valid around IPv6 literals.
+		return ""
+	}
 	s = strings.TrimRight(s, ".")
 	if s == "" || strings.ContainsAny(s, " \t\r\n/\\@") {
 		return ""
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr.WithZone("").Unmap().String()
 	}
 	return s
 }
@@ -2365,8 +2446,11 @@ func compilePattern(raw string, allowBareWildcard bool) (compiledPattern, bool) 
 	}
 	// Strip scheme/path/port if a caller passed a full URL or schemeless host:port[/path].
 	if strings.Contains(pat, "://") {
-		if u, err := url.Parse(pat); err == nil && u.Hostname() != "" {
-			pat = strings.ToLower(u.Hostname())
+		if u, err := url.Parse(pat); err == nil && u.Hostname() != "" && !hasInvalidHostBrackets(u.Host) {
+			pat = normalizeHostname(u.Hostname())
+			if pat == "" {
+				return compiledPattern{}, false
+			}
 		} else {
 			return compiledPattern{}, false
 		}
@@ -2377,23 +2461,29 @@ func compilePattern(raw string, allowBareWildcard bool) (compiledPattern, bool) 
 		if at := strings.LastIndexByte(pat, '@'); at >= 0 {
 			pat = pat[at+1:]
 		}
-		// Preserve bare IPv6 literals (e.g. "fd00:ec2::254" or "[::1]"), while
+		// Preserve bare IPv6 literals (e.g. "fd00:ec2::254" or "[0:0:0:0:0:0:0:1]"), while
 		// stripping ":port" from schemeless host:port, *.domain:port, and [ipv6]:port.
-		if addr, err := netip.ParseAddr(strings.Trim(pat, "[]")); err == nil {
-			pat = normalizeHostname(addr.String())
+		if norm, ok := parseBareIPLiteral(pat); ok {
+			pat = norm
 		} else if h, port, err := net.SplitHostPort(pat); err == nil {
 			if port == "" || !validOptionalPort(port) {
+				return compiledPattern{}, false
+			}
+			if hasInvalidHostBrackets(pat) {
 				return compiledPattern{}, false
 			}
 			pat = h
 		}
 	}
-	pat = strings.Trim(strings.TrimRight(pat, "."), "[]")
+	if strings.ContainsAny(pat, "[]") {
+		return compiledPattern{}, false
+	}
+	pat = strings.TrimRight(pat, ".")
 	if pat == "" {
 		return compiledPattern{}, false
 	}
 	if addr, err := netip.ParseAddr(pat); err == nil {
-		pat = normalizeHostname(addr.String())
+		pat = addr.WithZone("").Unmap().String()
 	} else if strings.ContainsRune(pat, ':') {
 		// Any remaining colon on a non-IPv6 pattern indicates an invalid port/scheme.
 		return compiledPattern{}, false
