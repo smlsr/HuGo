@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${HUGO_SKIP_PREPUSH_GATE:-0}" = "1" ] || { [ "${CI:-}" = "true" ] && [ "${GITHUB_ACTIONS:-}" = "true" ]; }; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+exec bash scripts/ci/prepush-gate.sh "$@"
