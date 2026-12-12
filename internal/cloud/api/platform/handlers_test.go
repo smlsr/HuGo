@@ -3495,9 +3495,11 @@ func TestBugbotRound3_StagedPromotionRetirementLookupAndWildcardSync(t *testing.
 		}
 
 		// Case C: Wildcard operator with unregistered device and no target account NEVER
-		// queues a dead command under sentinel platformAuditAccountID.
+		// queues a dead command under sentinel platformAuditAccountID — including when
+		// Idempotency-Key binds platformAuditAccountID onto the request context!
 		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-unknown", wildcardOp, map[string]string{
 			platformapi.HeaderTargetDevice: "dev-unregistered",
+			httpx.HeaderIdempotencyKey:     "idem-wildcard-unregistered-1",
 		}, map[string]any{
 			"name":         "Wildcard Unknown Device Plan",
 			"entitlements": map[string]any{"max_bots": 1},
@@ -3505,7 +3507,38 @@ func TestBugbotRound3_StagedPromotionRetirementLookupAndWildcardSync(t *testing.
 			t.Fatalf("Case C status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 		}
 		if cmds := env.commands.List(sentinelAcct, "dev-unregistered"); len(cmds) != 0 {
-			t.Fatalf("Case C must not enqueue under sentinel account, got %+v", cmds)
+			t.Fatalf("Case C must not enqueue under sentinel account (even with Idempotency-Key), got %+v", cmds)
+		}
+
+		// Case D: Mixed-case slug ("GLOBEX") resolves case-insensitively via NewCoreAccountLookup,
+		// while an unknown target slug fails closed and NEVER enqueues under the unverified raw slug.
+		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-upper", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-globex-upper",
+			enforcer.HeaderTargetAccount:   "GLOBEX",
+		}, map[string]any{
+			"name":         "Wildcard Upper Slug Plan",
+			"entitlements": map[string]any{"max_bots": 2},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case D (GLOBEX) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List(globexAccountID, "dev-globex-upper"); len(cmds) != 1 {
+			t.Fatalf("Case D expected 1 command under globexAccountID for GLOBEX slug, got %+v", cmds)
+		}
+
+		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-bad-slug", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-bad-slug",
+			enforcer.HeaderTargetAccount:   "unknown-slug",
+		}, map[string]any{
+			"name":         "Wildcard Unknown Slug Plan",
+			"entitlements": map[string]any{"max_bots": 2},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case D (unknown-slug) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List("unknown-slug", "dev-bad-slug"); len(cmds) != 0 {
+			t.Fatalf("Case D must not enqueue under unverified raw slug, got %+v", cmds)
+		}
+		if cmds := env.commands.List(sentinelAcct, "dev-bad-slug"); len(cmds) != 0 {
+			t.Fatalf("Case D must not enqueue under sentinel account, got %+v", cmds)
 		}
 	})
 }

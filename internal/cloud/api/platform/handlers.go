@@ -1590,15 +1590,35 @@ func (h *Handler) maybeForwardRead(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
+func isValidSyncAccountID(acct string) bool {
+	acct = strings.TrimSpace(acct)
+	return acct != "" && acct != platformAuditAccountID
+}
+
+func isCanonicalAccountID(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) != 26 || s == platformAuditAccountID {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+			return false
+		}
+	}
+	return true
+}
+
 // resolveDeviceSyncAccount resolves the owning tenant account ID for a
 // cloud-to-bot sync command. Precedence:
 //  1. Explicit target account from request header/query (X-Hugo-Account /
-//     account_id / account), resolving account slugs via AccountLookup when wired.
+//     account_id / account), resolving account slugs via AccountLookup when wired
+//     (failing closed on unknown accounts so unverified slugs are never queued).
 //  2. Owning account_id of deviceID looked up via DeviceAccountLookup (`devices`).
-//  3. Authenticated principal.AccountID or account already bound to ctx.
+//  3. Authenticated principal.AccountID or non-sentinel account bound to ctx.
 //
 // Never falls back to platformAuditAccountID so bot commands are never queued
-// under the non-existent sentinel account.
+// under the non-existent sentinel account (including under Idempotency-Key).
 func (h *Handler) resolveDeviceSyncAccount(r *http.Request, principal authzenforcer.Principal, deviceID string) string {
 	ctx := context.Background()
 	if r != nil {
@@ -1607,26 +1627,31 @@ func (h *Handler) resolveDeviceSyncAccount(r *http.Request, principal authzenfor
 
 	if target := targetAccountFromRequest(r); target != "" {
 		normalized := strings.TrimSpace(strings.TrimPrefix(target, authzenforcer.AccountDomainPrefix))
-		if normalized != "" {
-			if h != nil && h.accountLookup != nil {
-				if resolved, err := h.accountLookup(ctx, normalized); err == nil && strings.TrimSpace(resolved) != "" {
-					return strings.TrimSpace(resolved)
-				}
+		if normalized == "" {
+			return ""
+		}
+		if h != nil && h.accountLookup != nil {
+			if resolved, err := h.accountLookup(ctx, normalized); err == nil && isValidSyncAccountID(resolved) {
+				return strings.TrimSpace(resolved)
 			}
+			return ""
+		}
+		if isCanonicalAccountID(normalized) {
 			return normalized
 		}
+		return ""
 	}
 
 	if h != nil && h.deviceAccountLookup != nil {
-		if ownerAcct, err := h.deviceAccountLookup(ctx, strings.TrimSpace(deviceID)); err == nil && strings.TrimSpace(ownerAcct) != "" {
+		if ownerAcct, err := h.deviceAccountLookup(ctx, strings.TrimSpace(deviceID)); err == nil && isValidSyncAccountID(ownerAcct) {
 			return strings.TrimSpace(ownerAcct)
 		}
 	}
 
-	if acct := strings.TrimSpace(principal.AccountID); acct != "" {
+	if acct := strings.TrimSpace(principal.AccountID); isValidSyncAccountID(acct) {
 		return acct
 	}
-	if acct, err := ports.RequireAccount(ctx); err == nil && strings.TrimSpace(acct) != "" {
+	if acct, err := ports.RequireAccount(ctx); err == nil && isValidSyncAccountID(acct) {
 		return strings.TrimSpace(acct)
 	}
 	return ""
@@ -3016,17 +3041,10 @@ func WireApp(a *app.App) {
 				}
 			}
 			if cfg.AccountLookup == nil {
-				accounts := cs.Accounts()
+				acctLookup := authzenforcer.NewCoreAccountLookup(cs.Accounts())
 				cfg.AccountLookup = func(ctx context.Context, idOrSlug string) (string, error) {
-					key := strings.TrimSpace(idOrSlug)
-					if key == "" {
-						return "", ports.ErrNotFound
-					}
-					if acct, err := accounts.Get(ctx, key); err == nil {
-						return strings.TrimSpace(acct.ID), nil
-					}
-					if acct, err := accounts.GetBySlug(ctx, key); err == nil {
-						return strings.TrimSpace(acct.ID), nil
+					if id, _, ok := acctLookup.ResolveAccountID(ctx, idOrSlug); ok && strings.TrimSpace(id) != "" {
+						return strings.TrimSpace(id), nil
 					}
 					return "", ports.ErrNotFound
 				}
