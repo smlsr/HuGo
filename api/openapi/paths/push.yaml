@@ -4,8 +4,23 @@
     tags:
     - push
     summary: Register push token
+    description: |
+      Registers a device push notification token (`apns`, `fcm`, or `web`) for
+      the authenticated caller in their active tenant account (`push_tokens`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: write}`)
+        in domain `acct:<account_id>`.
+      - The secret `token` value is write-only: it is stored in `push_tokens`,
+        never returned in `PushToken`, and never logged or written to command or
+        event logs.
+      - Re-registering the same token for the same `(account_id, user_id)` is
+        idempotent and returns the existing record; `Idempotency-Key` replays
+        the first non-5xx response for 24 hours.
+      - When `device_id` is supplied, the cloud persists the token and enqueues
+        a durable `push.token.register` command for the paired bot device so
+        offline bots sync on reconnect.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-PUSH
     security:
     - session: []
@@ -17,25 +32,51 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Push notification platform and device registration token.
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/RegisterPushTokenRequest'
+          examples:
+            webPush:
+              summary: Register a Web Push subscription token
+              value:
+                platform: web
+                token: web-push-endpoint-token-01J00000000000000000000001
+            apnsMobile:
+              summary: Register an APNs token with paired device sync
+              value:
+                platform: apns
+                token: apns-device-token-01J00000000000000000000002
+                device_id: 01J00000000000000000000099
     responses:
       '200':
-        description: OK
+        description: Push token registered
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache push registration metadata.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/PushToken'
-            example: {}
+            examples:
+              registeredWebToken:
+                summary: Registered Web Push token projection
+                value:
+                  id: 01J00000000000000000000101
+                  user_id: 01J00000000000000000000001
+                  platform: web
+                  created_at: '2026-12-12T15:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -60,8 +101,18 @@
     tags:
     - push
     summary: Delete push token
+    description: |
+      Deletes a registered push notification token belonging to the authenticated
+      caller in their active tenant account.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: self, act: write}`)
+        in domain `acct:<account_id>`.
+      - Addressing a token belonging to another tenant account (or another user)
+        returns `404 not_found` with zero existence leak and records a cross-tenant
+        refusal audit row omitting the target name.
+      - Supports `Idempotency-Key` for safe retry replay.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-PUSH
     security:
     - session: []
@@ -73,12 +124,25 @@
     - name: tokenId
       in: path
       required: true
+      description: Push token record ULID to delete.
       schema:
         type: string
+      example: 01J00000000000000000000101
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '204':
-        description: Deleted
+        description: Push token deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

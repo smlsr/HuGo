@@ -20,60 +20,64 @@ class PushToken {
   /// Returns a new [PushToken] instance.
   PushToken({
 
-     this.id,
+    required  this.id,
 
-     this.userId,
+    required  this.userId,
 
-     this.platform,
+    required  this.platform,
 
-     this.createdAt,
+    required  this.createdAt,
   });
 
+      /// Canonical push token record ULID.
   @JsonKey(
     
     name: r'id',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? id;
+  final String id;
 
 
 
+      /// Owner user ULID.
   @JsonKey(
     
     name: r'user_id',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? userId;
+  final String userId;
 
 
 
+      /// Push notification transport platform (`apns`, `fcm`, or `web`).
   @JsonKey(
     
     name: r'platform',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? platform;
+  final PushTokenPlatformEnum platform;
 
 
 
+      /// UTC timestamp when the push token was registered.
   @JsonKey(
     
     name: r'created_at',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final DateTime? createdAt;
+  final DateTime createdAt;
 
 
 
@@ -103,4 +107,22 @@ class PushToken {
   }
 
 }
+
+/// Push notification transport platform (`apns`, `fcm`, or `web`).
+enum PushTokenPlatformEnum {
+@JsonValue(r'apns')
+apns(r'apns'),
+@JsonValue(r'fcm')
+fcm(r'fcm'),
+@JsonValue(r'web')
+web(r'web');
+
+const PushTokenPlatformEnum(this.value);
+
+final String value;
+
+@override
+String toString() => value;
+}
+
 

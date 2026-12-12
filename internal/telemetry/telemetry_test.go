@@ -1083,6 +1083,7 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		inst.UsageStorageBytes.Add(ctx, 4096, attribute.String("op", "upload"), attribute.String("provider", "gcs"), attribute.String("hosted_by", "hugo_cloud"))
 		inst.BillingBudgetEvents.Add(ctx, 1, attribute.String("event", "threshold"), attribute.Bool("hard_stop", false))
 		inst.BillingReconDriftBPS.Record(ctx, 12, attribute.String("kind", "llm"))
+		inst.InferenceStageOps.Add(ctx, 1, attribute.String("op", "put"))
 
 		var rm metricdata.ResourceMetrics
 		if err := reader.Collect(ctx, &rm); err != nil {

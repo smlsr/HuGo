@@ -426,6 +426,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "run",
 		Act:         "read",
 	},
+	"getRunUsage": {
+		OperationID: "getRunUsage",
+		Method:      "GET",
+		Path:        "/api/v1/runs/{runId}/usage",
+		Obj:         "run",
+		Act:         "read",
+	},
 	"getSharedMemory": {
 		OperationID: "getSharedMemory",
 		Method:      "GET",
@@ -1509,6 +1516,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/runs/{runId}"}:                                       OperationAuthzTable["getRun"],
 	{method: "POST", path: "/api/v1/runs/{runId}/cancel"}:                               OperationAuthzTable["cancelRun"],
 	{method: "GET", path: "/api/v1/runs/{runId}/events"}:                                OperationAuthzTable["streamRunEvents"],
+	{method: "GET", path: "/api/v1/runs/{runId}/usage"}:                                 OperationAuthzTable["getRunUsage"],
 	{method: "GET", path: "/api/v1/sign-in-requests"}:                                   OperationAuthzTable["listSignInRequests"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/cancel"}:               OperationAuthzTable["cancelSignIn"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/finish"}:               OperationAuthzTable["finishSignIn"],

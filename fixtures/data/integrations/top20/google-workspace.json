@@ -1,0 +1,80 @@
+{
+  "id": "google-workspace",
+  "rank": 11,
+  "display_name": "Google Workspace (Drive / Docs / Sheets)",
+  "vendor_name": "Google",
+  "category": "productivity",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "drive": "Acme Shared Drive",
+    "files": [
+      { "id": "gd-doc-001", "name": "Q4 Operating Plan", "mime_type": "application/vnd.google-apps.document" },
+      { "id": "gd-sht-002", "name": "2026 Budget Forecast", "mime_type": "application/vnd.google-apps.spreadsheet" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_files",
+      "title": "List Drive Files",
+      "description": "Search and list Google Drive files and folders visible to the authorized user.",
+      "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "file_ids": ["gd-doc-001", "gd-sht-002"] }
+    },
+    {
+      "name": "read_document",
+      "title": "Read Google Doc",
+      "description": "Extract structured text and outline headings from a Google Doc.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["file_id"],
+        "properties": { "file_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "file_id": "gd-doc-001", "title": "Q4 Operating Plan", "sections": 4 }
+    },
+    {
+      "name": "read_sheet",
+      "title": "Read Google Sheet",
+      "description": "Read cell ranges and tab names from a Google Sheets spreadsheet.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["file_id"],
+        "properties": { "file_id": { "type": "string" }, "range": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "file_id": "gd-sht-002", "tabs": ["Summary", "Headcount"] }
+    },
+    {
+      "name": "share_file",
+      "title": "Share Drive File",
+      "description": "Grant external or internal access permissions on a Google Drive file (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["file_id", "email", "role"],
+        "properties": { "file_id": { "type": "string" }, "email": { "type": "string" }, "role": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "file_id": "gd-doc-001", "status": "shared_offline" }
+    },
+    {
+      "name": "delete_file",
+      "title": "Delete Drive File",
+      "description": "Trash or permanently delete a Google Drive file (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["file_id"],
+        "properties": { "file_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "file_id": "gd-doc-001", "status": "trashed_offline" }
+    }
+  ]
+}

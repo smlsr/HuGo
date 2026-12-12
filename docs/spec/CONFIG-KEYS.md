@@ -17,6 +17,8 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE` | build env only (VERSIONING.md) | build | no |
 | `inference.bifrost_url` | `http://hugo-bifrost:8080` | cloud | no |
 | `inference.vk_header` | `x-bf-vk` (verified on `maximhq/bifrost:v2.9.0`, `D-021`) | cloud | no |
+| `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no |
+| `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no |
 | `BIFROST_ADMIN_KEY` | generated | cloud | yes |
 | `BIFROST_LOCAL_DEV_VK` | bootstrapped into `config/local.env` by `scripts/stack/bifrost_bootstrap.sh` | local | yes |
 | `GOOGLE_GEMINI_BACKEND_MODE` | `google_vertex` | cloud / bot | no |
@@ -92,14 +94,12 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 
 ## Planned model selection & staging keys (`CR-010`, `D-065..D-069`)
 
-Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-SELECTOR` and `CAP-MDL-STAGE` land (kept separate from the Wave 0..7 baseline table above until wired):
+Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-SELECTOR` lands (kept separate from the active table above until wired):
 
 | Key | Default | Scope | Secret | Owner ticket |
 | --- | --- | --- | --- | --- |
 | `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no | `CAP-MDL-SELECTOR` |
 | `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no | `CAP-MDL-SELECTOR` |
-| `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no | `CAP-MDL-STAGE` |
-| `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no | `CAP-MDL-STAGE` |
 
 ## Planned usage metering & budget keys (`CR-012`, `D-070`..`D-073`)
 

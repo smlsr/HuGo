@@ -363,6 +363,13 @@ cases:
   deny:
   - approver
   cross_tenant: '404'
+- operationId: getRunUsage
+  method: GET
+  path: /api/v1/runs/{runId}/usage
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
 - operationId: listApprovals
   method: GET
   path: /api/v1/approvals

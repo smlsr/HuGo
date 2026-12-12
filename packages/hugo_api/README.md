@@ -228,6 +228,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**updateRoutine**](doc/RoutinesApi.md#updateroutine) | **PATCH** /api/v1/routines/{routineId} | Update routine
 [*RunsApi*](doc/RunsApi.md) | [**cancelRun**](doc/RunsApi.md#cancelrun) | **POST** /api/v1/runs/{runId}/cancel | Cancel run
 [*RunsApi*](doc/RunsApi.md) | [**getRun**](doc/RunsApi.md#getrun) | **GET** /api/v1/runs/{runId} | Get run
+[*RunsApi*](doc/RunsApi.md) | [**getRunUsage**](doc/RunsApi.md#getrunusage) | **GET** /api/v1/runs/{runId}/usage | Get run usage receipt
 [*RunsApi*](doc/RunsApi.md) | [**streamRunEvents**](doc/RunsApi.md#streamrunevents) | **GET** /api/v1/runs/{runId}/events | Stream run events
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateGroup**](doc/ScimApi.md#scimcreategroup) | **POST** /scim/v2/Groups | Scim create group
 [*ScimApi*](doc/ScimApi.md) | [**scimCreateUser**](doc/ScimApi.md#scimcreateuser) | **POST** /scim/v2/Users | Scim create user
@@ -262,18 +263,21 @@ Class | Method | HTTP request | Description
 
  - [Account](doc/Account.md)
  - [ApiKey](doc/ApiKey.md)
+ - [ApiKeyCreated](doc/ApiKeyCreated.md)
+ - [ApiKeyList](doc/ApiKeyList.md)
  - [Approval](doc/Approval.md)
  - [AuditEvent](doc/AuditEvent.md)
+ - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [Device](doc/Device.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
- - [ListApiKeys200Response](doc/ListApiKeys200Response.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -315,15 +319,26 @@ Class | Method | HTTP request | Description
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
+ - [PolicyRuleInput](doc/PolicyRuleInput.md)
+ - [PolicyRulesPutInput](doc/PolicyRulesPutInput.md)
+ - [PolicyRulesPutResult](doc/PolicyRulesPutResult.md)
+ - [PolicyTestAction](doc/PolicyTestAction.md)
+ - [PolicyTestInput](doc/PolicyTestInput.md)
+ - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
+ - [RunUsageBucket](doc/RunUsageBucket.md)
+ - [RunUsageItem](doc/RunUsageItem.md)
+ - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 
