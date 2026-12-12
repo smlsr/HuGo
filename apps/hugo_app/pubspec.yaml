@@ -18,6 +18,10 @@ dependencies:
   rive: ^0.14.11
   hugo_api:
     path: ../../packages/hugo_api
+  hugo_ui:
+    path: ../../packages/hugo_ui
+  hugo_chat:
+    path: ../../packages/hugo_chat
   meta: ^1.19.0
   path: ^1.9.1
   uuid: ^4.7.0

@@ -1,9 +1,40 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../platform/build_info.dart';
+import 'router.dart';
 import 'version_footer.dart';
+
+/// Controls the active HUGO theme mode (`dark` by default per `DESIGN.md` §18.7).
+class AppThemeModeController extends Notifier<HugoThemeMode> {
+  @override
+  HugoThemeMode build() => HugoThemeMode.dark;
+
+  void setMode(HugoThemeMode mode) {
+    state = mode;
+  }
+}
+
+final appThemeModeProvider =
+    NotifierProvider<AppThemeModeController, HugoThemeMode>(
+  AppThemeModeController.new,
+);
+
+/// Controls the active per-bot identity accent hue (`DESIGN.md` §18.7).
+class ActiveBotAccentController extends Notifier<HugoBotAccent> {
+  @override
+  HugoBotAccent build() => HugoBotAccent.teal;
+
+  void setAccent(HugoBotAccent accent) {
+    state = accent;
+  }
+}
+
+final activeBotAccentProvider =
+    NotifierProvider<ActiveBotAccentController, HugoBotAccent>(
+  ActiveBotAccentController.new,
+);
 
 /// Root HUGO Flutter application widget.
 class HugoApp extends StatelessWidget {
@@ -25,85 +56,30 @@ class HugoApp extends StatelessWidget {
   }
 }
 
-class _HugoAppView extends ConsumerStatefulWidget {
+class _HugoAppView extends ConsumerWidget {
   const _HugoAppView();
 
   @override
-  ConsumerState<_HugoAppView> createState() => _HugoAppViewState();
-}
-
-class _HugoAppViewState extends ConsumerState<_HugoAppView> {
-  late final GoRouter _router;
-
-  @override
-  void initState() {
-    super.initState();
-    _router = GoRouter(
-      initialLocation: '/',
-      routes: <RouteBase>[
-        ShellRoute(
-          builder: (BuildContext context, GoRouterState state, Widget child) {
-            return Scaffold(
-              appBar: AppBar(title: const Text('HUGO')),
-              body: child,
-              bottomNavigationBar: const VersionFooter(),
-            );
-          },
-          routes: <RouteBase>[
-            GoRoute(
-              path: '/',
-              builder: (BuildContext context, GoRouterState state) {
-                return const Center(
-                  child: Text('HUGO — Ready'),
-                );
-              },
-            ),
-            GoRoute(
-              path: '/health',
-              builder: (BuildContext context, GoRouterState state) {
-                return const _HealthPlaceholderView();
-              },
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  @override
-  void dispose() {
-    _router.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp.router(
-      title: 'HUGO',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-        useMaterial3: true,
-      ),
-      routerConfig: _router,
-    );
-  }
-}
-
-class _HealthPlaceholderView extends ConsumerWidget {
-  const _HealthPlaceholderView();
-
-  @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final info = ref.watch(buildInfoProvider);
-    return Center(
-      key: const Key('system-health-page'),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          const Text('System Health & Build Versions'),
-          const SizedBox(height: 8),
-          Text('Build #${info.build} · Commit ${info.shortHash}'),
-        ],
+    final router = ref.watch(hugoRouterProvider);
+    final selectedMode = ref.watch(appThemeModeProvider);
+    final botAccent = ref.watch(activeBotAccentProvider);
+    final reloadEpoch = ref.watch(shellReloadCounterProvider);
+
+    final platformHighContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
+    final effectiveMode = platformHighContrast
+        ? HugoThemeMode.highContrast
+        : selectedMode;
+
+    return KeyedSubtree(
+      key: ValueKey<int>(reloadEpoch),
+      child: MaterialApp.router(
+        title: 'HUGO',
+        theme: HugoTheme.build(
+          mode: effectiveMode,
+          botAccent: botAccent,
+        ),
+        routerConfig: router,
       ),
     );
   }
