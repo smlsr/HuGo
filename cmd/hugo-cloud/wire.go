@@ -9,6 +9,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/routines/ingress"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -58,4 +59,5 @@ func init() {
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
 	register(blobs.WireApp)
+	register(ingress.WireApp)
 }

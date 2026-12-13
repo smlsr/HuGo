@@ -847,7 +847,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get routine webhook */
+        /**
+         * Get routine webhook
+         * @description Returns the tenant-scoped incoming webhook endpoint metadata for a routine
+         *     (`id`, `routine_id`, `url`, `signature_header`, `created_at`). The signing
+         *     secret and stored secret hash are never returned on read.
+         *
+         *     Enforced by Casbin (`x-authz: {obj: routine, act: read}`). Cross-tenant or
+         *     unknown routines always return `404 not_found` without leaking existence.
+         */
         get: operations["getRoutineWebhook"];
         put?: never;
         post?: never;
@@ -866,7 +874,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate routine webhook */
+        /**
+         * Rotate routine webhook
+         * @description Creates or rotates the per-endpoint HMAC-SHA256 signing secret for a
+         *     routine's incoming webhook endpoint. Returns the newly generated plaintext
+         *     `secret` once only in the response body while storing an encrypted,
+         *     integrity-hashed secret in `webhook_endpoints`. Any prior secret is
+         *     immediately invalidated.
+         *
+         *     Enforced by Casbin (`x-authz: {obj: routine, act: write}`). Cross-tenant
+         *     or unknown routines always return `404 not_found`.
+         */
         post: operations["rotateRoutineWebhook"];
         delete?: never;
         options?: never;
@@ -883,7 +901,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Receive webhook */
+        /**
+         * Receive webhook
+         * @description Accepts an external webhook POST authenticated by `X-Hugo-Signature:
+         *     sha256=<hmac-sha256>` over the raw request body (max 1 MiB).
+         *
+         *     - Invalid or missing signatures return `401 bad_signature`, store nothing,
+         *       and are rate limited per endpoint.
+         *     - Payloads over 1 MiB return `413 payload_too_large` and store nothing.
+         *     - Valid deliveries store the raw body in content-addressed blob storage,
+         *       derive `event_id` from `Idempotency-Key` (or `X-Hugo-Delivery` / body
+         *       SHA-256 hash), claim a deterministic `fire_id`, and dispatch one routine
+         *       run with the payload wrapped and marked as untrusted input (`F2`).
+         *     - Replayed deliveries with the same `event_id` return `200 OK` with
+         *       `duplicate: true` and `dispatched: false` without dispatching a second run.
+         */
         post: operations["receiveWebhook"];
         delete?: never;
         options?: never;
@@ -900,7 +932,20 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Receive inbound email */
+        /**
+         * Receive inbound email
+         * @description Accepts an inbound email provider webhook authenticated through
+         *     `ports.InboundMailVerifier`, maps the recipient address to a tenant bot,
+         *     stores the email payload and all attachments as content-addressed blobs,
+         *     persists an `inbound_emails` row, and dispatches matching `email`-triggered
+         *     routines with the email marked and wrapped as untrusted input (`F2`).
+         *
+         *     - Invalid or missing provider signatures return `401 bad_signature` and
+         *       store nothing.
+         *     - Payloads over 1 MiB return `413 payload_too_large` and store nothing.
+         *     - Replayed deliveries with the same `Idempotency-Key`, `message_id`, or
+         *       body hash return `200 OK` with `duplicate: true` and `dispatched: false`.
+         */
         post: operations["receiveInboundEmail"];
         delete?: never;
         options?: never;
@@ -2780,12 +2825,41 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
-        /** @description Projection of table `webhook_endpoints` (secret and tenant columns never returned). */
+        /** @description Projection of table `webhook_endpoints` plus ingress delivery receipt fields (tenant columns and stored secret hashes are never returned; plaintext `secret` is returned once only by `rotateRoutineWebhook`). */
         WebhookEndpoint: {
+            /** @description Webhook endpoint ULID (or inbound email ULID for `receiveInboundEmail`). */
             id?: string;
+            /** @description Owning routine ULID (primary triggered routine ULID on `receiveInboundEmail`). */
             routine_id?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the endpoint was created or the ingress delivery was accepted.
+             */
             created_at?: string;
+            /** @description Target bot ULID resolved for the routine or inbound email address. */
+            bot_id?: string;
+            /** @description Webhook ingress URL (`POST /api/v1/hooks/{endpointId}`) returned by `getRoutineWebhook` and `rotateRoutineWebhook`. */
+            url?: string;
+            /** @description HTTP header name used to carry the HMAC-SHA256 request signature (`X-Hugo-Signature`). */
+            signature_header?: string;
+            /** @description Newly generated plaintext HMAC signing secret returned once only on `rotateRoutineWebhook` and never on `getRoutineWebhook` or ingress receipts. */
+            secret?: string;
+            /** @description Deterministic event identifier derived from `Idempotency-Key`, delivery/message header, or payload SHA-256 hash. */
+            event_id?: string;
+            /** @description Deterministic 32-character lowercase hex routine fire ID claimed for this delivery. */
+            fire_id?: string;
+            /** @description All deterministic routine fire IDs claimed when an inbound email matches one or more routines. */
+            fire_ids?: string[];
+            /** @description Lowercase 64-character hex SHA-256 digest of the stored raw webhook body or inbound email payload blob. */
+            blob_sha?: string;
+            /** @description Lowercase 64-character hex SHA-256 digests of stored inbound email attachment blobs. */
+            attachment_shas?: string[];
+            /** @description True when a new routine fire was claimed and dispatched (or queued pending); false on replayed deliveries. */
+            dispatched?: boolean;
+            /** @description True when the delivery matched a previously processed `event_id`/`fire_id` and was deduplicated without dispatching a second run. */
+            duplicate?: boolean;
+            /** @description Delivery or routine run status (`dispatched`, `pending`, `duplicate`, `accepted`, `skipped_late`). */
+            status?: string;
         };
         /** @description Projection of table `push_tokens` (secret and tenant columns never returned). */
         PushToken: {
@@ -2904,6 +2978,23 @@ export interface components {
                  *       "title": "Validation failed",
                  *       "status": 0,
                  *       "code": "validation_failed"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Payload too large */
+        PayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Payload too large",
+                 *       "status": 413,
+                 *       "code": "payload_too_large"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -5471,21 +5562,38 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Routine ULID whose webhook endpoint metadata is requested.
+                 * @example 01J00000000000000000000401
+                 */
                 routineId: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Webhook endpoint metadata for the routine (secret omitted). */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "routine_id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000201",
+                     *       "url": "https://hugo.localtest.me/api/v1/hooks/01J00000000000000000000501",
+                     *       "signature_header": "X-Hugo-Signature",
+                     *       "created_at": "2026-12-12T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["WebhookEndpoint"];
                 };
             };
@@ -5507,10 +5615,15 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Routine ULID whose webhook endpoint secret should be created or rotated.
+                 * @example 01J00000000000000000000401
+                 */
                 routineId: string;
             };
             cookie?: never;
         };
+        /** @description Empty JSON object (`{}`) confirming rotation. */
         requestBody: {
             content: {
                 /** @example {} */
@@ -5520,15 +5633,29 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Rotated webhook endpoint metadata including the one-time plaintext signing secret. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so the one-time signing secret is never cached. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "routine_id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000201",
+                     *       "url": "https://hugo.localtest.me/api/v1/hooks/01J00000000000000000000501",
+                     *       "signature_header": "X-Hugo-Signature",
+                     *       "secret": "whsec_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *       "created_at": "2026-12-12T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["WebhookEndpoint"];
                 };
             };
@@ -5548,30 +5675,63 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /**
+                 * @description HMAC-SHA256 signature of the raw request body (`sha256=<lowercase hex>`).
+                 * @example sha256=8f1e6b3f9d4c2a1b0e7d6c5a4b3f2e1d0c9b8a7f6e5d4c3b2a1908f7e6d5c4b3
+                 */
+                "X-Hugo-Signature"?: string;
             };
             path: {
+                /**
+                 * @description Webhook endpoint ULID.
+                 * @example 01J00000000000000000000501
+                 */
                 endpointId: string;
             };
             cookie?: never;
         };
+        /** @description External webhook event payload (maximum 1 MiB raw body). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "event": "build.failed",
+                 *       "repo": "acme/firmware",
+                 *       "commit": "abc123def"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Webhook verified, body stored as blob, and routine fire claimed or deduplicated. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000501",
+                     *       "routine_id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000201",
+                     *       "event_id": "delivery-2026-12-12-001",
+                     *       "fire_id": "9b2c4e6f8a0d1c3e5f7a9b1c3d5e7f90",
+                     *       "blob_sha": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                     *       "dispatched": true,
+                     *       "duplicate": false,
+                     *       "status": "dispatched",
+                     *       "created_at": "2026-12-12T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["WebhookEndpoint"];
                 };
             };
@@ -5579,6 +5739,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -5590,28 +5751,74 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /**
+                 * @description Mail provider HMAC-SHA256 signature over the raw request body (`sha256=<lowercase hex>`).
+                 * @example sha256=8f1e6b3f9d4c2a1b0e7d6c5a4b3f2e1d0c9b8a7f6e5d4c3b2a1908f7e6d5c4b3
+                 */
+                "X-Hugo-Signature"?: string;
             };
             path?: never;
             cookie?: never;
         };
+        /** @description Provider-encoded inbound email payload verified through `ports.InboundMailVerifier`. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "message_id": "<msg-001@partner.example>",
+                 *       "from": "sender@partner.example",
+                 *       "to": [
+                 *         "atlas@acme.inbound.hugo.localtest.me"
+                 *       ],
+                 *       "subject": "Weekly build summary",
+                 *       "text_body": "All nightly checks passed.",
+                 *       "attachments": [
+                 *         {
+                 *           "filename": "report.txt",
+                 *           "content_type": "text/plain",
+                 *           "content": "SGVsbG8gd29ybGQ="
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Inbound email verified, body and attachments stored as blobs, and matching routines dispatched or deduplicated. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000601",
+                     *       "routine_id": "01J00000000000000000000402",
+                     *       "bot_id": "01J00000000000000000000201",
+                     *       "event_id": "msg:<msg-001@partner.example>",
+                     *       "fire_id": "4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d",
+                     *       "fire_ids": [
+                     *         "4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d"
+                     *       ],
+                     *       "blob_sha": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                     *       "attachment_shas": [
+                     *         "64ec88ca00b268e5ba1a35678a1b5316d212f4f366b2477232534a8aeca37f3c"
+                     *       ],
+                     *       "dispatched": true,
+                     *       "duplicate": false,
+                     *       "status": "dispatched",
+                     *       "created_at": "2026-12-12T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["WebhookEndpoint"];
                 };
             };
@@ -5619,6 +5826,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

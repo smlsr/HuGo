@@ -332,7 +332,7 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		{http.MethodPost, "/api/v1/computers"},
 		{http.MethodGet, "/api/v1/computers/01J00000000000000000000000"},
 		{http.MethodPost, "/api/v1/oidc-providers/01J00000000000000000000000:test"},
-		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/webhook:rotate"},
+		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/run"},
 		{http.MethodGet, "/scim/v2/Users"},
 		{http.MethodGet, "/api/v1/audit/events?limit=10"},
 	}
