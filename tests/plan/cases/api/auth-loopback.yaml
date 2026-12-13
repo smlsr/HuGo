@@ -1,0 +1,141 @@
+# Contract cases for CAP-AUTH-WEB-LOOPBACK (Web-login-first app auth with
+# 127.0.0.1 loopback POST, PKCE S256, and one-time manual code fallback).
+cases:
+  - id: CAP-AUTH-WEB-LOOPBACK-AC1-start-loopback
+    name: startAppAuthHandoff accepts http://127.0.0.1:<port>/auth/callback with S256 PKCE
+    operationId: startAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC1]
+    method: POST
+    path: /api/v1/auth/app/handoffs
+    persona: anonymous
+    body:
+      client_kind: desktop
+      callback_mode: loopback_post
+      callback_url: http://127.0.0.1:49215/auth/callback
+      code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+      code_challenge_method: S256
+      state_key: st_contract_test_state_key_001
+      token_class: interactive_app
+    expected_status: 201
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-start-reject-external-host
+    name: startAppAuthHandoff rejects non-loopback external callback_url with 422
+    operationId: startAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs
+    persona: anonymous
+    body:
+      client_kind: desktop
+      callback_mode: loopback_post
+      callback_url: https://attacker.example/auth/callback
+      code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+      code_challenge_method: S256
+      state_key: st_contract_test_state_key_002
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      status: 422
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-start-reject-plain-pkce
+    name: startAppAuthHandoff rejects non-S256 code_challenge_method with 422
+    operationId: startAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs
+    persona: anonymous
+    body:
+      client_kind: desktop
+      callback_mode: loopback_post
+      callback_url: http://127.0.0.1:49215/auth/callback
+      code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+      code_challenge_method: plain
+      state_key: st_contract_test_state_key_003
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      status: 422
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-complete-anonymous-deny
+    name: completeAppAuthHandoff rejects anonymous caller with 401 invalid_credentials
+    operationId: completeAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs/01J00000000000000000000999/complete
+    persona: anonymous
+    body: {}
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+      status: 401
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-complete-operator-deny
+    name: completeAppAuthHandoff denies platform operator lacking self:write with 403 forbidden
+    operationId: completeAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs/01J00000000000000000000999/complete
+    persona: operator@hugo.test
+    account: acme
+    body: {}
+    expected_status: 403
+    expected_json:
+      code: forbidden
+      status: 403
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC2-start-deep-link
+    name: startAppAuthHandoff accepts hugo://auth/callback for mobile deep_link handoffs
+    operationId: startAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC2]
+    method: POST
+    path: /api/v1/auth/app/handoffs
+    persona: anonymous
+    body:
+      client_kind: mobile_ios
+      callback_mode: deep_link
+      callback_url: hugo://auth/callback
+      code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+      code_challenge_method: S256
+      state_key: st_contract_test_state_key_mobile
+      token_class: interactive_app
+    expected_status: 201
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-complete-override-cross-tenant-404
+    name: completeAppAuthHandoff returns 404 when account_id override targets a foreign tenant
+    operationId: completeAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs/01J00000000000000000000999/complete
+    persona: owner@acme.test
+    account: acme
+    body:
+      account_id: 01J00000000000000000000020
+    expected_status: 404
+    expected_json:
+      code: not_found
+      status: 404
+
+  - id: CAP-AUTH-WEB-LOOPBACK-AC3-exchange-uniform-refusal
+    name: exchangeAppAuthHandoff returns uniform 401 invalid_credentials for invalid/replayed handoff
+    operationId: exchangeAppAuthHandoff
+    area: auth
+    tags: [auth, CAP-AUTH-WEB-LOOPBACK, AC3]
+    method: POST
+    path: /api/v1/auth/app/handoffs/exchange
+    persona: anonymous
+    body:
+      handoff_id: 01J00000000000000000099999
+      exchange_code: exc_invalid_code_000000000000
+      code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+      state_key: st_contract_test_state_key_999
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+      status: 401

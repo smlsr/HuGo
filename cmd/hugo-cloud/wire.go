@@ -19,6 +19,7 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	"github.com/hugo-ai/hugo/internal/cloud/api/authloopback"
 	cloudauthproviders "github.com/hugo-ai/hugo/internal/cloud/api/authproviders"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
@@ -159,4 +160,5 @@ func init() {
 	register(profileapi.WireApp)
 	register(googlejitauth.WireApp)
 	register(cloudauthproviders.WireApp)
+	register(authloopback.WireApp)
 }
