@@ -477,7 +477,7 @@ clickables:
 - screen: S23
   route: /portal/billing
   testid: usage-range
-  expect: usage table updates
+  expect: usage table and summary cards update for the selected window
   persona: owner@acme.test
 - screen: S23
   route: /portal/billing
@@ -638,4 +638,670 @@ clickables:
   route: /portal/token-policies
   testid: token-policy-save
   expect: saves class policy via putTokenPolicy and shows confirmation
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-search
+  expect: filters bots and channels by search query
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-channel
+  expect: opens the channel conversation
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: run-usage-receipt
+  expect: expands per-run cost and token breakdown
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: bot-panel-open
+  expect: opens the bot panel
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: composer-mode-research
+  expect: toggles Special Research Mode and shows Gatherer progress card
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-selector-pill
+  expect: opens the inline model selection popover or shows read-only CLOUD (Managed) under Auto Lockdown
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-cloud
+  expect: sets active selection to CLOUD auto routing
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-profile
+  expect: opens saved profiles and custom profile text editor
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-mode-manual
+  expect: opens searchable cloud:* and local:* manual model picker
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-pick
+  expect: selects a saved model profile
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-custom-input
+  expect: enters ad-hoc routing profile text
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-profile-save-inline
+  expect: saves ad-hoc profile text inline
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-manual-pick
+  expect: selects a manual cloud:* or local:* model
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-effort-pick
+  expect: sets reasoning effort within policy cap
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: model-manage-profiles
+  expect: navigates to /models/profiles
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-selection-default
+  expect: saves the bot default model selection or shows lock badge under Auto Lockdown
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-instructions-save
+  expect: saves standing bot instructions
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: perm-toggle
+  expect: updates non-secret capability grants
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-browser-routing
+  expect: navigates to /browser-backends with bot context
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-input
+  expect: accepts masked 6-digit MFA quick-entry code and clears immediately on submit
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-code-submit
+  expect: submits MFA code via submitSignInMFACode and clears input
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: mfa-takeover-fallback
+  expect: initiates interactive browser takeover via takeOverSignIn
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: routine-batch-approve
+  expect: answers bundled routine approvals with per-item Idempotency-Key
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-use-mcp
+  expect: approves discovered digital/MCP connector via decideDiscoveredIntegration
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-deny-browser
+  expect: denies discovered connector and sets force_browser policy via decideDiscoveredIntegration
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: discovery-browser-once
+  expect: denies discovered connector for this run without changing persistent domain policy
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-cancel
+  expect: cancels active sign-in handoff and clears any mounted provider Live View URL
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-workflow-mode-dag
+  expect: switches routine editor to multi-step DAG mode
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-add
+  expect: adds a DAG step row
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-step-depends
+  expect: updates DAG step dependency edges
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-dag-preview
+  expect: displays parallel topological execution waves
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-briefing-open
+  expect: opens consolidated Morning Briefing drawer
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-add
+  expect: adds or uploads a file under scripts/, references/, or assets/ and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-file-delete
+  expect: removes the file and bumps revision
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-script-approve
+  expect: records digest-pinned consent for the script SHA-256
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-bot-attach
+  expect: attaches or detaches the skill on the selected bot
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-deny-force-browser
+  expect: saves force_browser domain routing policy denying MCP connector
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-open-integrations-hub
+  expect: navigates to /integrations hub (S37)
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: engine-google-mode-pick
+  expect: switches Google Gemini backend between google_vertex and google_ai_studio with visible status label
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: models-profiles-tab
+  expect: opens S38 model profiles and governance (/models/profiles)
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-layer-tab
+  expect: switches between agent_knowledge, task_knowledge, and global_knowledge layers with knowledge:admin gating on global
+    writes
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-journal-open
+  expect: opens learning revision changelog and diff with run provenance and one-click undo
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: billing-scope-filter
+  expect: switches view between All, HuGo Cloud (Billed), and BYOK / Local ($0 Cloud)
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: usage-group-by
+  expect: switches grouped breakdown between Model / SKU, Call Kind, Capability, Bot, Run, and Day
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: usage-export
+  expect: downloads filtered usage ledger as CSV or JSON
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: budget-save
+  expect: saves monthly hugo_cloud spend limit, alert threshold %, and optional hard-stop toggle
+  persona: owner@acme.test
+- screen: S29
+  route: /operator
+  testid: sku-price-save
+  expect: new versioned price_list effective window saved without rewriting historical ledger rows
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-min-version-save
+  expect: updates client version policy minimum and recommended versions
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-force-update-toggle
+  expect: toggles mandatory force-update lock for selected platform
+  persona: operator@hugo.test
+- screen: S29
+  route: /operator
+  testid: operator-directory-save
+  expect: saves signed known connector directory entry
+  persona: operator@hugo.test
+- screen: S31
+  route: /assignments
+  testid: assignment-filter-status
+  expect: filters assignments by status
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-row
+  expect: opens delegation tree, structured payload/artifact refs, and audit trail
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-cancel
+  expect: cancels an active assignment with visible confirmation
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-new
+  expect: opens masked create form
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-save
+  expect: saves encrypted credential; list shows metadata only, never plaintext
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-rotate
+  expect: replaces secret ciphertext and updates rotated_at
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-grants-save
+  expect: saves bot access bindings
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-revoke
+  expect: marks credential revoked after confirm
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-layer-filter
+  expect: filters entries by agent_knowledge, task_knowledge, or global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-save
+  expect: saves entry revision with optimistic baseRev conflict handling
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-approve
+  expect: activates a proposed global_knowledge learning
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-reject
+  expect: marks proposal rejected with reason
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-promote
+  expect: promotes a validated entry to global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-undo
+  expect: restores the selected prior revision
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-add
+  expect: opens backend configuration modal
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-save
+  expect: saves backend config and encrypted BYOK secret with input cleared
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-toggle
+  expect: enables or disables backend
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-test
+  expect: probes backend health and displays status badge and latency with text label
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-optin-toggle
+  expect: toggles local hugod Chrome DevTools MCP consent with loopback and allowlist warning
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-revoke-tabs
+  expect: revokes all active Chrome DevTools MCP tab consents on local hugod
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-scope-pick
+  expect: switches between Org Default and per-bot override
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-mode-pick
+  expect: selects routing mode
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-add
+  expect: adds an ordered domain-pattern routing rule with D-046 local_only validation
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-save
+  expect: saves routing policy and rules with optimistic version check
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-preview-run
+  expect: simulates URL and host online/offline state and shows winning tier, backend, and fallback action
+  persona: owner@acme.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-mode-toggle
+  expect: enables or disables maintenance mode with a visible status label
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-drain-run
+  expect: starts a drain or quiesce action and shows the queued operation
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-cache-reconcile
+  expect: triggers background reconciliation and cache refresh
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-fleet-refresh
+  expect: refetches fleet health and version state
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-add
+  expect: opens the add or promote Platform Admin flow
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-promote
+  expect: grants Platform Admin access to the selected user
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-revoke
+  expect: revokes Platform Admin access unless it would remove the last active admin
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-audit-open
+  expect: opens immutable audit detail for the selected admin change
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-create
+  expect: opens a write-only create form and stores only a secret ref and fingerprint
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-rotate
+  expect: rotates the selected platform secret and updates rotation metadata
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-revoke
+  expect: revokes the selected platform secret version
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-filter
+  expect: filters secret metadata by service or provider
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-config-validate
+  expect: validates the edited collector config and shows inline errors or success
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-config-save
+  expect: atomically writes collector config and shows new revision metadata
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-reload
+  expect: requests hot reload and reports post-reload health
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-restart
+  expect: performs supervised restart and reports post-restart health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-filter
+  expect: filters provider pool rows by provider, mode, or health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-google-mode-pick
+  expect: switches platform Gemini backend mode between google_vertex and google_ai_studio
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-secret-rotate
+  expect: rotates a platform-owned upstream provider secret without revealing plaintext
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-test
+  expect: runs a provider health probe and shows the result
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-config-validate
+  expect: validates Bifrost routing and fallback config before save
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-config-save
+  expect: atomically saves Bifrost routing config and updates revision metadata
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-reload
+  expect: requests Bifrost hot reload and shows post-reload health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-restart
+  expect: performs supervised restart and shows post-restart health
+  persona: operator@hugo.test
+- screen: S35
+  route: /research
+  testid: research-new-btn
+  expect: opens the Special Research Mode launch dialog
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-new-run
+  expect: creates and dispatches a research bundle via createResearchBundle
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-bundle-row
+  expect: selects a research bundle and loads its sub-questions, tainted sources, notes, and contradictions
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-source-inspect
+  expect: opens the read-only tainted source snapshot metadata panel
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-md
+  expect: exports the compiled cited research deliverable in Markdown format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-html
+  expect: exports the compiled cited research deliverable in HTML format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-export-pdf
+  expect: exports the compiled cited research deliverable in PDF format
+  persona: owner@acme.test
+- screen: S35
+  route: /research
+  testid: research-cancel-btn
+  expect: cancels an active research bundle via cancelResearchBundle
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-tier-default-select
+  expect: selects default storage tier (cloud or host)
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-cap-input
+  expect: edits the per-device local cache quota cap in GB
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-cache-save-btn
+  expect: persists storage tier and quota cap via putStoragePolicy
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-category-filter-artifacts
+  expect: filters tiered storage objects to the artifacts category
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-object-pin
+  expect: toggles object pin protection via pinStorageObject or unpinStorageObject
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-cache-btn
+  expect: clears safe managed local cache categories while keeping browser_auth_profiles protected
+  persona: owner@acme.test
+- screen: S36
+  route: /storage
+  testid: storage-clear-category
+  expect: clears only the currently filtered safe cache category
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-card
+  expect: displays Top-20 connector card metadata and trust tier
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-connect-btn
+  expect: opens guided connector onboarding dialog with vault references or OAuth PKCE
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-top20-connect
+  expect: registers the selected connector and starts OAuth when applicable
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-input
+  expect: enters a domain to probe for digital connector candidates
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-discover-btn
+  expect: probes domain candidates via discoverDomainIntegrations without auto-installing
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-approve
+  expect: records explicit approval for a discovered integration candidate
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-consent-force-browser
+  expect: denies the digital connector candidate and sets Force Browser policy for the domain
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-mode
+  expect: updates per-domain routing mode via putDomainRoutingPolicy
+  persona: owner@acme.test
+- screen: S37
+  route: /integrations
+  testid: integration-policy-force-browser
+  expect: creates or updates a Force Browser routing policy for the entered domain
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-new
+  expect: starts creating a new natural-language model profile
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-scope-pick
+  expect: selects model profile ownership scope (user, bot, or account)
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-save
+  expect: saves profile via createModelProfile or updateModelProfile with optimistic version check
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-delete
+  expect: deletes the selected model profile via deleteModelProfile
+  persona: owner@acme.test
+- screen: S38
+  route: /models/profiles
+  testid: profile-test-run
+  expect: dry-runs the profile against a sample prompt via testModelProfile
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-lock-mode-pick
+  expect: selects account model governance lock mode
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-locked-profile-pick
+  expect: picks the mandatory org account profile when lock mode is profile_locked
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-allow-local-toggle
+  expect: toggles whether local and BYOK models are allowed by org policy
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-allow-custom-toggle
+  expect: toggles whether users can author custom natural-language profile text
+  persona: owner@acme.test
+- screen: S38
+  route: /portal/model-governance
+  testid: policy-save
+  expect: saves account model governance policy via putAccountModelPolicy
   persona: owner@acme.test
