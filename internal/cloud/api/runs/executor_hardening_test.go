@@ -1524,6 +1524,501 @@ doneEvents:
 	}
 }
 
+type r6StaticErrMessagesRepo struct {
+	ports.MessageRepo[bots.Message]
+	waitCancel bool
+	entered    chan struct{}
+	enterOnce  sync.Once
+	err        error
+}
+
+func (r *r6StaticErrMessagesRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[bots.Message], error) {
+	if r.entered != nil {
+		r.enterOnce.Do(func() { close(r.entered) })
+	}
+	if r.waitCancel {
+		<-ctx.Done()
+	}
+	return ports.Page[bots.Message]{}, r.err
+}
+
+type r6TerminalOrderRunRepo struct {
+	ports.RunRepo[bots.Run]
+	mu             sync.Mutex
+	onTerminalPut  func(status string)
+	terminalSawEvt bool
+	terminalStatus string
+}
+
+func (r *r6TerminalOrderRunRepo) Put(ctx context.Context, item bots.Run) error {
+	if item.Status == "failed" || item.Status == "cancelled" || item.Status == "done" {
+		if r.onTerminalPut != nil {
+			r.onTerminalPut(item.Status)
+		}
+	}
+	return r.RunRepo.Put(ctx, item)
+}
+
+type r6HookBus struct {
+	*testBus
+	onPublish func(topic string, payload []byte)
+}
+
+func (b *r6HookBus) Publish(ctx context.Context, topic string, payload []byte) error {
+	err := b.testBus.Publish(ctx, topic, payload)
+	if b.onPublish != nil {
+		b.onPublish(topic, payload)
+	}
+	return err
+}
+
+// TestCR024_R6_DownstreamDeadlineNotMisclassifiedAsRunTimeout verifies Bugbot R6 #2:
+// downstream context.DeadlineExceeded errors while runCtx is still active must
+// NOT be misclassified as run_timeout (preserving underlying error details), and
+// downstream context.DeadlineExceeded during CloudExecutor.Close shutdown must
+// classify as cancelled rather than failed/run_timeout.
+func TestCR024_R6_DownstreamDeadlineNotMisclassifiedAsRunTimeout(t *testing.T) {
+	t.Run("active_run_ctx_preserves_downstream_deadline_failure", func(t *testing.T) {
+		_, bStore, _ := setupCloudExecutorTestDB(t)
+		acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+		botRec := bots.Bot{
+			ID:           "01J00000000000000000BOTR61",
+			AccountID:    cr024Acct,
+			Name:         "R6 Downstream Deadline Bot",
+			ApprovalMode: "normal",
+			Placement:    "cloud",
+			Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+			Version:      1,
+			CreatedAt:    time.Now().UTC(),
+		}
+		_ = bStore.Bots().Put(acctCtx, botRec)
+		conv := bots.Conversation{
+			ID:        "01J00000000000000000CNVR61",
+			AccountID: cr024Acct,
+			BotID:     &botRec.ID,
+			Kind:      "direct",
+			CreatedAt: time.Now().UTC(),
+		}
+		_ = bStore.Conversations().Put(acctCtx, conv)
+		runRec := bots.Run{
+			ID:             "01J00000000000000000RUNR61",
+			AccountID:      cr024Acct,
+			BotID:          botRec.ID,
+			ConversationID: conv.ID,
+			Origin:         "user",
+			Status:         "queued",
+			StartedAt:      time.Now().UTC(),
+		}
+		_ = bStore.Runs().Put(acctCtx, runRec)
+
+		reg := engregistry.New()
+		_ = reg.RegisterDriver("fake", fake.New())
+
+		bus := newTestBus()
+		sub, err := bus.Subscribe(acctCtx, runs.CloudRunEventTopic(cr024Acct, runRec.ID))
+		if err != nil {
+			t.Fatalf("bus.Subscribe: %v", err)
+		}
+		defer func() { _ = sub.Unsubscribe() }()
+
+		exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+			Env:            "test",
+			Dialect:        corestore.DialectSQLite,
+			Messages:       &r6StaticErrMessagesRepo{MessageRepo: bStore.Messages(), err: fmt.Errorf("upstream db read: %w", context.DeadlineExceeded)},
+			Runs:           bStore.Runs(),
+			Bus:            bus,
+			DriverResolver: reg.DriverForRole,
+			RunTimeout:     30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewCloudExecutor: %v", err)
+		}
+		t.Cleanup(func() { _ = exec.Close(context.Background()) })
+
+		if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+			t.Fatalf("EnqueueRun: %v", err)
+		}
+
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+			if err == nil && (got.Status == "failed" || got.Status == "cancelled" || got.Status == "done") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err != nil {
+			t.Fatalf("Runs.Get: %v", err)
+		}
+		if gotRun.Status != "failed" {
+			t.Fatalf("status = %q, want failed", gotRun.Status)
+		}
+		if gotRun.Usage != nil && strings.Contains(string(*gotRun.Usage), `"run_timeout"`) {
+			t.Fatalf("downstream deadline must not be classified as run_timeout: %s", string(*gotRun.Usage))
+		}
+		if gotRun.Usage == nil || !strings.Contains(string(*gotRun.Usage), `"cloud_execution_failed"`) {
+			t.Fatalf("expected cloud_execution_failed in usage, got %v", gotRun.Usage)
+		}
+		var sawUnderlying bool
+		for {
+			select {
+			case msg := <-sub.Messages():
+				body := string(msg.Payload)
+				if strings.Contains(body, `"run.failed"`) {
+					if strings.Contains(body, `"run_timeout"`) || strings.Contains(body, "cloud run timed out") {
+						t.Fatalf("downstream deadline event misclassified as run_timeout: %s", body)
+					}
+					if strings.Contains(body, "upstream db read") {
+						sawUnderlying = true
+					}
+				}
+			default:
+				goto checkedActive
+			}
+		}
+	checkedActive:
+		if !sawUnderlying {
+			t.Fatalf("expected run.failed event preserving underlying downstream deadline error message")
+		}
+	})
+
+	t.Run("shutdown_cancel_beats_downstream_deadline", func(t *testing.T) {
+		_, bStore, _ := setupCloudExecutorTestDB(t)
+		acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+		botRec := bots.Bot{
+			ID:           "01J00000000000000000BOTR62",
+			AccountID:    cr024Acct,
+			Name:         "R6 Shutdown Deadline Bot",
+			ApprovalMode: "normal",
+			Placement:    "cloud",
+			Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+			Version:      1,
+			CreatedAt:    time.Now().UTC(),
+		}
+		_ = bStore.Bots().Put(acctCtx, botRec)
+		conv := bots.Conversation{
+			ID:        "01J00000000000000000CNVR62",
+			AccountID: cr024Acct,
+			BotID:     &botRec.ID,
+			Kind:      "direct",
+			CreatedAt: time.Now().UTC(),
+		}
+		_ = bStore.Conversations().Put(acctCtx, conv)
+		runRec := bots.Run{
+			ID:             "01J00000000000000000RUNR62",
+			AccountID:      cr024Acct,
+			BotID:          botRec.ID,
+			ConversationID: conv.ID,
+			Origin:         "user",
+			Status:         "queued",
+			StartedAt:      time.Now().UTC(),
+		}
+		_ = bStore.Runs().Put(acctCtx, runRec)
+
+		reg := engregistry.New()
+		_ = reg.RegisterDriver("fake", fake.New())
+
+		msgRepo := &r6StaticErrMessagesRepo{
+			MessageRepo: bStore.Messages(),
+			waitCancel:  true,
+			entered:     make(chan struct{}),
+			err:         context.DeadlineExceeded,
+		}
+		exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+			Env:            "test",
+			Dialect:        corestore.DialectSQLite,
+			Messages:       msgRepo,
+			Runs:           bStore.Runs(),
+			DriverResolver: reg.DriverForRole,
+			RunTimeout:     30 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewCloudExecutor: %v", err)
+		}
+
+		if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+			t.Fatalf("EnqueueRun: %v", err)
+		}
+		select {
+		case <-msgRepo.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for loadConversationHistory")
+		}
+		if err := exec.Close(context.Background()); err != nil {
+			t.Fatalf("exec.Close: %v", err)
+		}
+
+		gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+		if err != nil {
+			t.Fatalf("Runs.Get: %v", err)
+		}
+		if gotRun.Status != "cancelled" {
+			t.Fatalf("shutdown run status = %q, want cancelled (not failed/run_timeout)", gotRun.Status)
+		}
+	})
+}
+
+// TestCR024_R6_FinishEarlyErrorPersistsEventBeforeTerminalStatus verifies Bugbot R6 #3:
+// finishEarlyError persists and publishes the terminal event (run.failed or
+// run.cancelled) BEFORE committing the terminal status to runs so peer replicas
+// serving StreamRemoteSSE never observe a terminal run missing its terminal event.
+func TestCR024_R6_FinishEarlyErrorPersistsEventBeforeTerminalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		shutdown   bool
+		wantStatus string
+		wantEvent  string
+	}{
+		{name: "early_failed", shutdown: false, wantStatus: "failed", wantEvent: `"run.failed"`},
+		{name: "early_cancelled", shutdown: true, wantStatus: "cancelled", wantEvent: `"run.cancelled"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, bStore, _ := setupCloudExecutorTestDB(t)
+			acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+			botRec := bots.Bot{
+				ID:           "01J00000000000000000BOTR63",
+				AccountID:    cr024Acct,
+				Name:         "R6 Ordering Bot",
+				ApprovalMode: "normal",
+				Placement:    "cloud",
+				Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+				Version:      1,
+				CreatedAt:    time.Now().UTC(),
+			}
+			_ = bStore.Bots().Put(acctCtx, botRec)
+			conv := bots.Conversation{
+				ID:        "01J00000000000000000CNVR63",
+				AccountID: cr024Acct,
+				BotID:     &botRec.ID,
+				Kind:      "direct",
+				CreatedAt: time.Now().UTC(),
+			}
+			_ = bStore.Conversations().Put(acctCtx, conv)
+			runRec := bots.Run{
+				ID:             "01J00000000000000000RUNR63",
+				AccountID:      cr024Acct,
+				BotID:          botRec.ID,
+				ConversationID: conv.ID,
+				Origin:         "user",
+				Status:         "queued",
+				StartedAt:      time.Now().UTC(),
+			}
+			_ = bStore.Runs().Put(acctCtx, runRec)
+
+			reg := engregistry.New()
+			_ = reg.RegisterDriver("fake", fake.New())
+
+			var seenTerminalEvent atomic.Bool
+			bus := &r6HookBus{
+				testBus: newTestBus(),
+				onPublish: func(_ string, payload []byte) {
+					if strings.Contains(string(payload), tc.wantEvent) {
+						seenTerminalEvent.Store(true)
+					}
+				},
+			}
+			spyRuns := &r6TerminalOrderRunRepo{RunRepo: bStore.Runs()}
+			spyRuns.onTerminalPut = func(status string) {
+				spyRuns.mu.Lock()
+				defer spyRuns.mu.Unlock()
+				spyRuns.terminalStatus = status
+				spyRuns.terminalSawEvt = seenTerminalEvent.Load()
+			}
+
+			msgRepo := &r6StaticErrMessagesRepo{
+				MessageRepo: bStore.Messages(),
+				waitCancel:  tc.shutdown,
+				entered:     make(chan struct{}),
+				err:         sql.ErrTxDone,
+			}
+			exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+				Env:            "test",
+				Dialect:        corestore.DialectSQLite,
+				Messages:       msgRepo,
+				Runs:           spyRuns,
+				Bus:            bus,
+				DriverResolver: reg.DriverForRole,
+				RunTimeout:     30 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("NewCloudExecutor: %v", err)
+			}
+
+			if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+				t.Fatalf("EnqueueRun: %v", err)
+			}
+			if tc.shutdown {
+				select {
+				case <-msgRepo.entered:
+				case <-time.After(10 * time.Second):
+					t.Fatal("timed out waiting for loadConversationHistory")
+				}
+				if err := exec.Close(context.Background()); err != nil {
+					t.Fatalf("exec.Close: %v", err)
+				}
+			} else {
+				deadline := time.Now().Add(10 * time.Second)
+				for time.Now().Before(deadline) {
+					got, err := bStore.Runs().Get(acctCtx, runRec.ID)
+					if err == nil && got.Status == tc.wantStatus {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				_ = exec.Close(context.Background())
+			}
+
+			spyRuns.mu.Lock()
+			gotStatus := spyRuns.terminalStatus
+			sawEvtBeforePut := spyRuns.terminalSawEvt
+			spyRuns.mu.Unlock()
+			if gotStatus != tc.wantStatus {
+				t.Fatalf("terminal status written = %q, want %q", gotStatus, tc.wantStatus)
+			}
+			if !sawEvtBeforePut {
+				t.Fatalf("terminal run status %q was persisted BEFORE %s event was appended/published", gotStatus, tc.wantEvent)
+			}
+		})
+	}
+}
+
+// TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent verifies Bugbot R6 #1:
+// when loop.Runner.Execute has already emitted run.failed and CloudExecutor.Close
+// cancels ctx before executeRun persists the final run status, runs.status MUST
+// stay failed (never overwritten to cancelled while SSE/device_events recorded run.failed).
+func TestCR024_R6_ShutdownAfterRunnerFailedKeepsRunFailedAndConsistent(t *testing.T) {
+	_, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTR64",
+		AccountID:    cr024Acct,
+		Name:         "R6 Shutdown Race Bot",
+		ApprovalMode: "normal",
+		Placement:    "cloud",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CNVR64",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNR64",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+
+	var (
+		capturedCtxMu sync.Mutex
+		capturedCtx   context.Context
+	)
+	drv := &r2FuncDriver{
+		Driver: fake.New(),
+		fn: func(ctx context.Context, _ ports.TurnRequest, _ chan<- ports.Delta) (*ports.Message, error) {
+			capturedCtxMu.Lock()
+			capturedCtx = ctx
+			capturedCtxMu.Unlock()
+			return nil, errors.New("upstream provider failure")
+		},
+	}
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", drv)
+
+	var (
+		exec       *runs.CloudExecutor
+		closeOnce  sync.Once
+		closeErrCh = make(chan error, 1)
+	)
+	bus := &r6HookBus{
+		testBus: newTestBus(),
+		onPublish: func(_ string, payload []byte) {
+			if !strings.Contains(string(payload), `"run.failed"`) {
+				return
+			}
+			closeOnce.Do(func() {
+				go func() {
+					closeErrCh <- exec.Close(context.Background())
+				}()
+				capturedCtxMu.Lock()
+				rCtx := capturedCtx
+				capturedCtxMu.Unlock()
+				if rCtx != nil {
+					<-rCtx.Done()
+				}
+			})
+		},
+	}
+	sub, err := bus.Subscribe(acctCtx, runs.CloudRunEventTopic(cr024Acct, runRec.ID))
+	if err != nil {
+		t.Fatalf("bus.Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	exec, err = runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		Dialect:        corestore.DialectSQLite,
+		Messages:       bStore.Messages(),
+		Runs:           bStore.Runs(),
+		Bus:            bus,
+		DriverResolver: reg.DriverForRole,
+		RunTimeout:     30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	select {
+	case closeErr := <-closeErrCh:
+		if closeErr != nil {
+			t.Fatalf("exec.Close: %v", closeErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for exec.Close after run.failed")
+	}
+
+	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if gotRun.Status != "failed" {
+		t.Fatalf("run status = %q, want failed to stay consistent with emitted run.failed event", gotRun.Status)
+	}
+	var sawFailed, sawCancelled bool
+	for {
+		select {
+		case msg := <-sub.Messages():
+			if strings.Contains(string(msg.Payload), `"run.failed"`) {
+				sawFailed = true
+			}
+			if strings.Contains(string(msg.Payload), `"run.cancelled"`) {
+				sawCancelled = true
+			}
+		default:
+			goto doneR6Consistency
+		}
+	}
+doneR6Consistency:
+	if !sawFailed || sawCancelled {
+		t.Fatalf("expected run.failed without run.cancelled (sawFailed=%v sawCancelled=%v)", sawFailed, sawCancelled)
+	}
+}
+
 // r2FuncDriver wraps fake.Driver with a custom Stream function for Bugbot R2 tests.
 type r2FuncDriver struct {
 	*fake.Driver

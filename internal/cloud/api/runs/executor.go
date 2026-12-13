@@ -997,19 +997,10 @@ func (e *CloudExecutor) executeRun(
 	}
 
 	now := e.clock.Now().UTC()
-	var usage *ports.TokenUsage
-	if res != nil {
-		u := res.Usage
-		usage = &u
-	}
-	var extra map[string]any
-	if errCode != "" && status == loop.StatusFailed {
-		extra = map[string]any{"error_code": errCode}
-	}
-	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(status), usage, extra, &now)
-
-	// Ensure a terminal SSE frame is always persisted and broadcast even if
-	// Runner returned before emitting one (e.g. timeout or preflight failure).
+	// Ensure a terminal SSE frame is persisted and broadcast BEFORE marking
+	// the run terminal in DB so peer replicas serving StreamRemoteSSE /
+	// StreamRunEvents never see isTerminalStatus(run.Status) without the
+	// terminal event in device_events.
 	if !live.hasTerminalEvent() {
 		switch status {
 		case loop.StatusCancelled:
@@ -1048,6 +1039,17 @@ func (e *CloudExecutor) executeRun(
 			})
 		}
 	}
+
+	var usage *ports.TokenUsage
+	if res != nil {
+		u := res.Usage
+		usage = &u
+	}
+	var extra map[string]any
+	if errCode != "" && status == loop.StatusFailed {
+		extra = map[string]any{"error_code": errCode}
+	}
+	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(status), usage, extra, &now)
 }
 
 func (e *CloudExecutor) startRemoteCancelWatcher(ctx context.Context, live *cloudLiveRun, accountID, runID string) func() {
@@ -1113,7 +1115,6 @@ func (e *CloudExecutor) finishEarlyError(ctx context.Context, live *cloudLiveRun
 	status, errCode := deriveCloudRunStatus(ctx, live, nil, err)
 	if status == loop.StatusCancelled {
 		now := e.clock.Now().UTC()
-		e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(loop.StatusCancelled), nil, nil, &now)
 		_, _ = sink.Append(context.WithoutCancel(ctx), eventlog.AppendRequest{
 			Event:          gen.RunCancelledEvent{RunID: run.ID, Status: "cancelled", Reason: "cancelled"},
 			BotID:          run.BotID,
@@ -1121,6 +1122,7 @@ func (e *CloudExecutor) finishEarlyError(ctx context.Context, live *cloudLiveRun
 			RunID:          run.ID,
 			At:             now,
 		})
+		e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(loop.StatusCancelled), nil, nil, &now)
 		return
 	}
 	if errCode == "run_timeout" {
@@ -1134,7 +1136,6 @@ func (e *CloudExecutor) failRun(ctx context.Context, sink *cloudRunEventSink, ru
 	if errCode == "" {
 		errCode = "cloud_execution_failed"
 	}
-	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(loop.StatusFailed), nil, map[string]any{"error_code": errCode}, &now)
 	_, _ = sink.Append(context.WithoutCancel(ctx), eventlog.AppendRequest{
 		Event:          gen.RunFailedEvent{RunID: run.ID, Status: "failed", ErrorCode: errCode, ErrorMessage: err.Error()},
 		BotID:          run.BotID,
@@ -1142,6 +1143,7 @@ func (e *CloudExecutor) failRun(ctx context.Context, sink *cloudRunEventSink, ru
 		RunID:          run.ID,
 		At:             now,
 	})
+	e.updateRunStatus(context.WithoutCancel(ctx), run.AccountID, run.ID, string(loop.StatusFailed), nil, map[string]any{"error_code": errCode}, &now)
 }
 
 func (e *CloudExecutor) resolveCloudModels(bot bots.Bot, resolvedModel string) engregistry.ModelRoles {
@@ -2958,7 +2960,7 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 	if live != nil && live.cancelled.Load() {
 		return loop.StatusCancelled, "cancelled"
 	}
-	if (ctx != nil && (errors.Is(context.Cause(ctx), errCloudRunTimeout) || errors.Is(ctx.Err(), context.DeadlineExceeded))) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx != nil && (errors.Is(context.Cause(ctx), errCloudRunTimeout) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 		return loop.StatusFailed, "run_timeout"
 	}
 	if res != nil && res.Status != "" {
@@ -2968,8 +2970,6 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 				return loop.StatusFailed, "insufficient_credit"
 			case errors.Is(err, ports.ErrBudgetExceeded):
 				return loop.StatusFailed, "budget_exceeded"
-			case ctx != nil && errors.Is(ctx.Err(), context.Canceled):
-				return loop.StatusCancelled, "cancelled"
 			}
 		}
 		return res.Status, ""
