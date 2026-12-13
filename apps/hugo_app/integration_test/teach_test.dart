@@ -17,6 +17,8 @@ import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/teach/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
 
+import 'live_harness.dart';
+
 const UiBuildInfo _buildInfo = UiBuildInfo(
   version: '0.1.0.80.123456789',
   baseVersion: '0.1.0',
@@ -90,11 +92,12 @@ ShellPermissions _ownerPerms() => ShellPermissions.fromPayload(
     );
 
 void main() {
+  ensureIntegrationBinding();
+
   testWidgets(
     'FL-TEACH integration: full HugoApp routes to /bots/:botId/teach, records, stops into draft card, and saves',
     (WidgetTester tester) async {
-      await tester.binding.setSurfaceSize(const Size(1280, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      configureIntegrationViewport(tester);
 
       final tokenStore = InMemoryAuthTokenStore();
       addTearDown(tokenStore.dispose);
@@ -106,6 +109,7 @@ void main() {
         ),
       );
 
+      Map<String, dynamic>? capturedTestPayload;
       final adapter = _FakeHttpAdapter((RequestOptions options) {
         if (options.method == 'GET' && options.path == '/api/v1/bots/bot_atlas') {
           return _json(<String, Object?>{
@@ -152,8 +156,12 @@ void main() {
         }
         if (options.method == 'POST' &&
             options.path == '/api/v1/skills/skill_int_1/test') {
-          final body = jsonDecode(options.data as String) as Map<String, dynamic>;
-          expect(body['mode'], 'validate');
+          final rawData = options.data;
+          capturedTestPayload = rawData is String
+              ? jsonDecode(rawData) as Map<String, dynamic>
+              : rawData is Map
+                  ? Map<String, dynamic>.from(rawData)
+                  : <String, dynamic>{};
           return _json(<String, Object?>{
             'id': 'skill_int_1',
             'bot_id': 'bot_atlas',
@@ -198,12 +206,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('draft-save')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('draft-save')));
+      await tester.ensureVisible(find.byKey(const Key('draft-save')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('draft-save')));
+      await pumpUntilFound(tester, find.byKey(const Key('teach-saved-banner')));
       expect(find.textContaining('Saved'), findsWidgets);
 
+      await tester.ensureVisible(find.byKey(const Key('draft-test')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('draft-test')));
       await tester.pumpAndSettle();
+      expect(
+        adapter.requests.map((r) => '${r.method} ${r.path}').toList(),
+        contains('POST /api/v1/skills/skill_int_1/test'),
+      );
+      expect(capturedTestPayload?['mode'], 'validate');
+      await pumpUntilFound(
+        tester,
+        find.byKey(const Key('teach-test-run-banner')),
+      );
       expect(find.textContaining('Validated 2 steps'), findsOneWidget);
     },
   );

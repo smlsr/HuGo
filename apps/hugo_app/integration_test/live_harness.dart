@@ -1,3 +1,5 @@
+import 'dart:io' show HttpClient, HttpOverrides, SecurityContext, X509Certificate;
+
 import 'package:flutter/foundation.dart' show BindingBase;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -51,6 +53,37 @@ const String seedConversationId = String.fromEnvironment(
 void ensureIntegrationBinding() {
   if (BindingBase.debugBindingType() == null) {
     IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  }
+  if (isLiveStackIntegration) {
+    final host = Uri.tryParse(liveStackBaseUrl)?.host.toLowerCase() ?? '';
+    if (_isLocalDevHost(host)) {
+      HttpOverrides.global = _LocalDevHttpOverrides(host);
+    }
+  }
+}
+
+bool _isLocalDevHost(String host) {
+  return host == 'localhost' ||
+      host == '127.0.0.1' ||
+      host == '10.0.2.2' ||
+      host == 'localtest.me' ||
+      host.endsWith('.localtest.me');
+}
+
+class _LocalDevHttpOverrides extends HttpOverrides {
+  _LocalDevHttpOverrides(this.allowedHost);
+
+  final String allowedHost;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final client = super.createHttpClient(context);
+    client.badCertificateCallback =
+        (X509Certificate cert, String host, int port) {
+      final normalized = host.toLowerCase();
+      return normalized == allowedHost || _isLocalDevHost(normalized);
+    };
+    return client;
   }
 }
 

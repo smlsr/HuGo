@@ -11,8 +11,9 @@ import 'package:hugo_app/app/version_footer.dart';
 import 'package:hugo_app/data/data.dart';
 import 'package:hugo_app/features/device_link/controller.dart';
 import 'package:hugo_app/platform/build_info.dart';
-import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'live_harness.dart';
 
 const UiBuildInfo _buildInfo = UiBuildInfo(
   version: '0.1.0.80.123456789',
@@ -55,7 +56,7 @@ class _FakeIntegrationDeviceLinkDataSource implements DeviceLinkDataSource {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  ensureIntegrationBinding();
 
   testWidgets(
     'FL-DEVICE-LINK integration: deep-link /link?code=QR77-8899 prefills code and approves inside HugoAppShell',
@@ -72,12 +73,14 @@ void main() {
             'HUGO_BASE_URL',
             defaultValue: 'https://hugo.localtest.me',
           );
-      final tokenStore = InMemoryAuthTokenStore(
-        AuthSessionTokens(
-          accessToken: Platform.environment['HUGO_ACCESS_TOKEN'] ?? 'tok_owner',
-          accountId: Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme',
-        ),
-      );
+      final tokenStore = _isLiveStack
+          ? createIntegrationTokenStore()
+          : InMemoryAuthTokenStore(
+              AuthSessionTokens(
+                accessToken: Platform.environment['HUGO_ACCESS_TOKEN'] ?? 'tok_owner',
+                accountId: Platform.environment['HUGO_ACCOUNT_ID'] ?? 'acct_acme',
+              ),
+            );
       addTearDown(tokenStore.dispose);
       final ds = _FakeIntegrationDeviceLinkDataSource();
 
@@ -124,6 +127,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await pumpUntilFound(
+        tester,
+        find.byKey(const Key('link-device-page')),
+      );
 
       expect(find.byKey(const Key('link-device-page')), findsOneWidget);
       expect(find.text('QR77-8899'), findsOneWidget);
