@@ -466,8 +466,10 @@ export function ApprovalsInboxScreen({
                           Bot:{' '}
                           <EntityLabel
                             id={botId}
-                            displayName={botNameById.get(botId)}
-                            fallbackLabel={botId === 'unassigned' ? 'Unassigned' : undefined}
+                            displayName={
+                              botNameById.get(botId) ??
+                              (botId === 'unassigned' ? 'Unassigned' : undefined)
+                            }
                             nested
                           />
                         </span>

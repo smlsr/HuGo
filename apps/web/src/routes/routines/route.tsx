@@ -1956,18 +1956,7 @@ export function RoutinesRoute() {
                       }}
                       className="hugo-focus-ring cursor-pointer border-0 bg-transparent p-0 text-left"
                     >
-                      <CardTitle>
-                        {routine.id ? (
-                          <EntityLabel
-                            id={routine.id}
-                            displayName={routine.name}
-                            fallbackLabel="Unnamed routine"
-                            nested
-                          />
-                        ) : (
-                          routine.name ?? 'Unnamed routine'
-                        )}
-                      </CardTitle>
+                      <CardTitle>{routine.name ?? 'Unnamed routine'}</CardTitle>
                       <CardDescription>
                         {routine.instruction ?? 'No instruction specified.'}
                       </CardDescription>
@@ -2046,7 +2035,17 @@ export function RoutinesRoute() {
                 <Card data-testid="routine-detail-card">
                   <CardHeader>
                     <div>
-                      <CardTitle>{activeRoutine.name ?? 'Routine details'}</CardTitle>
+                      <CardTitle>
+                        {activeRoutine.id ? (
+                          <EntityLabel
+                            id={activeRoutine.id}
+                            displayName={activeRoutine.name}
+                            fallbackLabel="Routine"
+                          />
+                        ) : (
+                          activeRoutine.name ?? 'Routine details'
+                        )}
+                      </CardTitle>
                       <CardDescription>
                         Version {activeRoutine.version ?? 1} · Mode:{' '}
                         {activeRoutine.workflow_mode === 'dag' ? 'Multi-step DAG' : 'Single prompt'}

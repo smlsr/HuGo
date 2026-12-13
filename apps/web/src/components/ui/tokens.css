@@ -37,45 +37,55 @@
   transition-timing-function: ease-out;
 }
 
-.hugo-btn,
-.btn {
-  box-sizing: border-box;
-  padding-inline: var(--hugo-control-padding-x-md, 16px);
-  padding-block: 8px;
-  white-space: nowrap;
-}
+@layer components {
+  .hugo-input {
+    box-sizing: border-box;
+    min-height: var(--hugo-control-height-md, 36px);
+    padding-inline: var(--hugo-input-padding-x, 14px);
+    padding-block: var(--hugo-input-padding-y, 8px);
+    border-radius: var(--hugo-radius-md);
+  }
 
-.hugo-btn-sm,
-.btn-sm {
-  box-sizing: border-box;
-  padding-inline: var(--hugo-control-padding-x-sm, 14px);
-  padding-block: 6px;
-  white-space: nowrap;
-}
+  .hugo-btn,
+  .btn {
+    box-sizing: border-box;
+    padding-inline: var(--hugo-control-padding-x-md, 16px);
+    padding-block: 8px;
+    white-space: nowrap;
+  }
 
-.hugo-pill,
-.pill,
-.badge {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-inline: var(--hugo-pill-padding-x, 12px);
-  padding-block: var(--hugo-pill-padding-y, 4px);
-  line-height: 1.35;
-  border-radius: var(--hugo-radius-pill);
-}
+  .hugo-btn-sm,
+  .btn-sm {
+    box-sizing: border-box;
+    padding-inline: var(--hugo-control-padding-x-sm, 14px);
+    padding-block: 6px;
+    white-space: nowrap;
+  }
 
-.hugo-input-oval {
-  box-sizing: border-box;
-  min-height: var(--hugo-control-height-md, 36px);
-  padding-inline: 16px;
-  padding-block: var(--hugo-input-padding-y, 8px);
-  border-radius: var(--hugo-radius-pill);
-}
+  .hugo-pill,
+  .pill,
+  .badge {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: var(--hugo-pill-padding-x, 12px);
+    padding-block: var(--hugo-pill-padding-y, 4px);
+    line-height: 1.35;
+    border-radius: var(--hugo-radius-pill);
+  }
 
-.hugo-input-with-icon {
-  box-sizing: border-box;
-  padding-left: 38px;
-  padding-right: var(--hugo-input-padding-x, 14px);
+  .hugo-input-oval {
+    box-sizing: border-box;
+    min-height: var(--hugo-control-height-md, 36px);
+    padding-inline: 16px;
+    padding-block: var(--hugo-input-padding-y, 8px);
+    border-radius: var(--hugo-radius-pill);
+  }
+
+  .hugo-input-with-icon {
+    box-sizing: border-box;
+    padding-left: 38px;
+    padding-right: var(--hugo-input-padding-x, 14px);
+  }
 }

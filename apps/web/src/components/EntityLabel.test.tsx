@@ -3,7 +3,7 @@ import path from 'node:path';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { EntityLabel } from './EntityLabel';
+import { EntityLabel, formatFriendlyEntityFallback, isOpaqueEntityId } from './EntityLabel';
 import { Button, Input, StatusPill } from './ui';
 
 describe('CR-032 EntityLabel & Control Padding', () => {
@@ -101,7 +101,7 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     expect(uuidEl).toHaveAttribute('data-entity-id', '550e8400-e29b-41d4-a716-446655440000');
 
     const fallbackEl = screen.getByTestId('fallback-entity');
-    expect(fallbackEl).toHaveTextContent('Workspace Owner');
+    expect(fallbackEl).toHaveTextContent('Workspace Owner (…000001)');
 
     const nestedEl = screen.getByTestId('nested-entity');
     expect(nestedEl.tagName).toBe('SPAN');
@@ -109,6 +109,16 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     await user.click(nestedEl);
     expect(outerClick).not.toHaveBeenCalled();
     expect(nestedEl).toHaveTextContent('bot_01J0NESTED0000000000001');
+
+    // Non-opaque IDs and snake_case keys are NOT misclassified or hidden behind fallbackLabel
+    expect(isOpaqueEntityId('user_management')).toBe(false);
+    expect(isOpaqueEntityId('daily_heartbeat')).toBe(false);
+    expect(isOpaqueEntityId('atlas')).toBe(false);
+    expect(isOpaqueEntityId('bot_01J0ATLAS000000000000001')).toBe(true);
+    expect(formatFriendlyEntityFallback('atlas', 'Bot')).toBe('atlas');
+    expect(formatFriendlyEntityFallback('user_management', 'Policy')).toBe('user_management');
+    expect(formatFriendlyEntityFallback('01J0SEED0000000000000B0T01', 'Bot')).toBe('Bot (…0B0T01)');
+    expect(formatFriendlyEntityFallback('01J0SEED0000000000000B0T02', 'Bot')).toBe('Bot (…0B0T02)');
   });
 
   it('AC3: enforces generous symmetric horizontal padding on Button (sm/md/lg), Input, StatusPill, and global CSS rules', () => {
@@ -155,10 +165,12 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     expect(lgBtn.style.paddingRight).toBe('var(--hugo-control-padding-x-lg, 20px)');
 
     const input = screen.getByTestId('oval-input');
-    expect(input.style.paddingLeft).toBe('var(--hugo-input-padding-x, 14px)');
-    expect(input.style.paddingRight).toBe('var(--hugo-input-padding-x, 14px)');
-    expect(input.style.minHeight).toBe('var(--hugo-control-height-md, 36px)');
-    expect(input.style.boxSizing).toBe('border-box');
+    expect(input).toHaveClass('hugo-input');
+    expect(input).toHaveClass('hugo-input-oval');
+    // Input delegates padding & border-radius to CSS classes so utility/oval/icon overrides win
+    expect(input.style.paddingLeft).toBe('');
+    expect(input.style.paddingRight).toBe('');
+    expect(input.style.borderRadius).toBe('');
 
     const pill = screen.getByTestId('status-chip');
     expect(pill).toHaveClass('hugo-pill');
@@ -168,7 +180,7 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     expect(pill.style.paddingBottom).toBe('var(--hugo-pill-padding-y, 4px)');
     expect(pill.style.gap).toBe('6px');
 
-    // Verify CSS token definitions and @layer base rules exist in source stylesheets
+    // Verify CSS token definitions and @layer base/@layer components rules exist in source stylesheets
     const tokensCss = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/ui/tokens.css'),
       'utf8',
@@ -178,6 +190,10 @@ describe('CR-032 EntityLabel & Control Padding', () => {
     expect(tokensCss).toContain('--hugo-control-padding-x-lg: 20px;');
     expect(tokensCss).toContain('--hugo-input-padding-x: 14px;');
     expect(tokensCss).toContain('--hugo-pill-padding-x: 12px;');
+    expect(tokensCss).toContain('@layer components');
+    expect(tokensCss).toContain('.hugo-input {');
+    expect(tokensCss).toContain('.hugo-input-oval {');
+    expect(tokensCss).toContain('.hugo-input-with-icon {');
 
     const indexCss = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
     expect(indexCss).toContain('@layer base');

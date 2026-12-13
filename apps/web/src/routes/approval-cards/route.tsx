@@ -648,8 +648,8 @@ export function ApprovalCardsScreen({
         <div>
           <h1 className="m-0 text-xl font-semibold">Approval &amp; question cards</h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--hugo-ink-secondary)' }}>
-            Bot <EntityLabel id={botId} fallbackLabel="Bot" /> · Conversation{' '}
-            <EntityLabel id={conversationId} fallbackLabel="Conversation" />
+            Bot: <EntityLabel id={botId} /> · Conversation:{' '}
+            <EntityLabel id={conversationId} />
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

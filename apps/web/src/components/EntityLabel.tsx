@@ -4,7 +4,8 @@ import { cn } from './ui/cn';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const HEX_ID_RE = /^[0-9a-f]{24,}$/i;
-const PREFIXED_OPAQUE_RE = /^([a-z]{2,8})_([a-zA-Z0-9_-]{8,})$/;
+const PREFIXED_OPAQUE_RE =
+  /^([a-z][a-z0-9]{1,7})_([0-9A-HJKMNP-TV-Z]{26}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?=[A-Za-z0-9]{8,}$)(?=.*\d)[A-Za-z0-9]{8,})$/i;
 
 const PREFIX_LABELS: Record<string, string> = {
   acc: 'Account',
@@ -51,24 +52,29 @@ export function isOpaqueEntityId(value: string): boolean {
 }
 
 export function formatFriendlyEntityFallback(id: string, fallbackLabel?: string): string {
-  const cleanFallback = fallbackLabel?.trim();
-  if (cleanFallback) {
-    return cleanFallback;
-  }
   const cleanId = id.trim();
+  const cleanFallback = fallbackLabel?.trim();
   if (!cleanId) {
-    return '—';
+    return cleanFallback || '—';
+  }
+  if (!isOpaqueEntityId(cleanId)) {
+    return cleanId;
   }
   const prefixed = PREFIXED_OPAQUE_RE.exec(cleanId);
   if (prefixed) {
-    const noun = PREFIX_LABELS[prefixed[1].toLowerCase()] ?? 'Item';
+    const noun = cleanFallback || PREFIX_LABELS[prefixed[1].toLowerCase()] || 'Item';
     const suffix = prefixed[2].slice(-6);
     return `${noun} (…${suffix})`;
   }
-  if (UUID_RE.test(cleanId) || ULID_RE.test(cleanId) || HEX_ID_RE.test(cleanId)) {
-    return `Record (${cleanId.slice(0, 8)}…)`;
+  if (UUID_RE.test(cleanId)) {
+    const noun = cleanFallback || 'Record';
+    return `${noun} (${cleanId.slice(0, 8)}…)`;
   }
-  return cleanId;
+  if (ULID_RE.test(cleanId) || HEX_ID_RE.test(cleanId)) {
+    const noun = cleanFallback || 'Record';
+    return `${noun} (…${cleanId.slice(-6)})`;
+  }
+  return cleanFallback || cleanId;
 }
 
 export interface EntityLabelProps {
