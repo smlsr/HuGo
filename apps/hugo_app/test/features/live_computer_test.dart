@@ -943,6 +943,141 @@ void main() {
   );
 
   test(
+    'FL-LIVE-COMPUTER handBack and SigninFinishedEvent clear busySignIn/_takeOverFuture and stale takeover never revokes a newer takeover lease (R4 #1, #2, #3)',
+    () async {
+      final fakeSession = _FakeLiveScreenSession();
+      final eventController = StreamController<HugoEvent>.broadcast();
+      addTearDown(eventController.close);
+
+      final firstRestGate = Completer<void>();
+      final thirdRestGate = Completer<void>();
+      var takeOverRestCount = 0;
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) async {
+        if (options.path == '/api/v1/computers/comp_1') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'comp_1',
+            'state': 'running',
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'signin_r4',
+                'computer_id': 'comp_1',
+                'site': 'portal.acme.test',
+                'status': 'pending',
+              },
+            ],
+          });
+        }
+        if (options.path == '/api/v1/sign-in-requests/signin_r4/take-over') {
+          takeOverRestCount += 1;
+          if (takeOverRestCount == 1) {
+            await firstRestGate.future;
+          } else if (takeOverRestCount == 3) {
+            await thirdRestGate.future;
+            throw DioException(
+              requestOptions: options,
+              type: DioExceptionType.connectionTimeout,
+            );
+          }
+          return _jsonResponse(<String, Object?>{
+            'id': 'signin_r4',
+            'computer_id': 'comp_1',
+            'site': 'portal.acme.test',
+            'status': 'taken_over',
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => eventController.stream),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => fakeSession),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(liveComputerControllerProvider('comp_1'), (_, _) {});
+      addTearDown(sub.close);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final ctrl = container.read(liveComputerControllerProvider('comp_1').notifier);
+
+      // 1) Start attempt #1 -> blocks in REST while busySignIn == true.
+      final firstTakeOver = ctrl.takeOver();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+
+      // 2) handBack() cancels attempt #1, clears busySignIn AND _takeOverFuture (#1, #3).
+      await ctrl.handBack();
+      final afterHandBack = container.read(liveComputerControllerProvider('comp_1'));
+      expect(afterHandBack.busySignIn, isFalse);
+      expect(afterHandBack.takenOver, isFalse);
+      final handBacksAfterCancel = fakeSession.handBackCalls;
+      expect(handBacksAfterCancel, 1);
+
+      // 3) Immediately start attempt #2 while attempt #1 is STILL blocked in REST!
+      //    _takeOverFuture must NOT block attempt #2 (#3), and attempt #2 succeeds.
+      await ctrl.takeOver();
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+      expect(fakeSession.takeOverCalls, 2);
+
+      // 4) Unblock stale attempt #1 -> it must NOT revoke attempt #2's lease (#2)!
+      firstRestGate.complete();
+      await firstTakeOver;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fakeSession.handBackCalls, handBacksAfterCancel);
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+
+      // 5) Hand back, start attempt #3 (blocks in REST, then throws), and cancel it via
+      //    SigninFinishedEvent -> busySignIn clears to false, _takeOverFuture clears so
+      //    attempt #4 succeeds immediately, and stale attempt #3 throwing in catch does
+      //    NOT revoke attempt #4's control lease (#1, #2, #3)!
+      await ctrl.handBack();
+      final thirdTakeOver = ctrl.takeOver();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(container.read(liveComputerControllerProvider('comp_1')).busySignIn, isTrue);
+
+      eventController.add(
+        SigninFinishedEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 12,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 2),
+          data: const SigninFinishedData(
+            requestId: 'signin_r4',
+            site: 'portal.acme.test',
+            status: 'completed',
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final afterEvent = container.read(liveComputerControllerProvider('comp_1'));
+      expect(afterEvent.busySignIn, isFalse);
+      expect(afterEvent.takenOver, isFalse);
+      final handBacksAfterEvent = fakeSession.handBackCalls;
+
+      // Attempt #4 runs right away (non-sign-in WS takeover since signin_r4 finished).
+      await ctrl.takeOver();
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+
+      // Stale attempt #3 now throws in catch: must NOT hand back attempt #4's lease!
+      thirdRestGate.complete();
+      await thirdTakeOver;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fakeSession.handBackCalls, handBacksAfterEvent);
+      expect(container.read(liveComputerControllerProvider('comp_1')).takenOver, isTrue);
+    },
+  );
+
+  test(
     'FL-LIVE-COMPUTER AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/live_computer');

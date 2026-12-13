@@ -669,6 +669,29 @@ class LiveComputerController extends Notifier<LiveComputerState> {
     }
   }
 
+  /// Releases a lease acquired by a specific `_doTakeOver(gen)` attempt on its
+  /// captured [session] without revoking a newer takeover's lease on the live
+  /// session or clearing `_hasControlLease` for another generation/session.
+  Future<void> _releaseCapturedLease(
+    LiveScreenSession? session, {
+    required int gen,
+  }) async {
+    if (session == null) return;
+    final sameLiveSession = ref.mounted && identical(_session, session);
+    final isCurrentAttempt = sameLiveSession && gen == _takeOverGen;
+    if (isCurrentAttempt) {
+      _hasControlLease = false;
+    } else if (sameLiveSession &&
+        (_takeOverFuture != null || _hasControlLease || state.takenOver)) {
+      return;
+    }
+    try {
+      await session.handBack();
+    } catch (_) {
+      // Best-effort lease release; never mask the triggering action/error.
+    }
+  }
+
   Future<void> _load() async {
     if (!ref.mounted) return;
     try {
@@ -789,7 +812,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   void refresh() {
     _takeOverGen++;
-    if (state.takenOver || _hasControlLease || _takeOverFuture != null) {
+    final hadLeaseOrInFlight =
+        state.takenOver || _hasControlLease || _takeOverFuture != null;
+    _takeOverFuture = null;
+    if (hadLeaseOrInFlight) {
       unawaited(_releaseLease());
     }
     state = state.copyWith(
@@ -838,8 +864,10 @@ class LiveComputerController extends Notifier<LiveComputerState> {
             .any((SignInRequest r) => r.id == event.data.requestId)) {
           return;
         }
-        if (state.takenOver || _hasControlLease || _takeOverFuture != null) {
+        final cancelledInFlightTakeover = _takeOverFuture != null;
+        if (state.takenOver || _hasControlLease || cancelledInFlightTakeover) {
           _takeOverGen++;
+          _takeOverFuture = null;
           unawaited(_releaseLease());
         }
         final mappedStatus =
@@ -854,6 +882,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         state = state.copyWith(
           signInRequests: updated,
           takenOver: false,
+          busySignIn: cancelledInFlightTakeover ? false : state.busySignIn,
           clearActiveLiveView: true,
           signInNotice: 'Sign-in $mappedStatus.',
         );
@@ -900,15 +929,19 @@ class LiveComputerController extends Notifier<LiveComputerState> {
     state = state.copyWith(busySignIn: true, clearActionError: true);
 
     var leaseAcquired = false;
+    final session = _session;
     try {
-      final session = _session;
       if (session != null) {
         await session.takeOver();
         leaseAcquired = true;
-        _hasControlLease = true;
+        if (ref.mounted && gen == _takeOverGen && identical(_session, session)) {
+          _hasControlLease = true;
+        }
       }
       if (!ref.mounted || gen != _takeOverGen) {
-        if (leaseAcquired) unawaited(_releaseLease());
+        if (leaseAcquired) {
+          unawaited(_releaseCapturedLease(session, gen: gen));
+        }
         return;
       }
 
@@ -932,7 +965,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
               idempotencyKey: resolveIdempotencyKey(null),
             );
         if (!ref.mounted || gen != _takeOverGen) {
-          if (leaseAcquired) unawaited(_releaseLease());
+          if (leaseAcquired) {
+            unawaited(_releaseCapturedLease(session, gen: gen));
+          }
           return;
         }
         final updated = response.data;
@@ -946,7 +981,9 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       }
 
       if (!ref.mounted || gen != _takeOverGen) {
-        if (leaseAcquired) unawaited(_releaseLease());
+        if (leaseAcquired) {
+          unawaited(_releaseCapturedLease(session, gen: gen));
+        }
         return;
       }
       state = state.copyWith(
@@ -967,7 +1004,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       );
     } catch (error) {
       if (leaseAcquired) {
-        await _releaseLease();
+        await _releaseCapturedLease(session, gen: gen);
       }
       if (!ref.mounted || gen != _takeOverGen) return;
       final apiError =
@@ -991,14 +1028,22 @@ class LiveComputerController extends Notifier<LiveComputerState> {
 
   /// Releases human takeover back to the bot.
   Future<void> handBack() async {
-    if (!state.takenOver && !_hasControlLease) return;
-    _takeOverGen++;
+    final cancelledInFlightTakeover = _takeOverFuture != null;
+    if (!state.takenOver && !_hasControlLease && !cancelledInFlightTakeover) {
+      return;
+    }
+    final handBackGen = ++_takeOverGen;
+    _takeOverFuture = null;
+    final session = _session;
     try {
-      await _session?.handBack();
-      _hasControlLease = false;
-      if (!ref.mounted) return;
+      await session?.handBack();
+      if (identical(_session, session) && handBackGen == _takeOverGen) {
+        _hasControlLease = false;
+      }
+      if (!ref.mounted || handBackGen != _takeOverGen) return;
       state = state.copyWith(
         takenOver: false,
+        busySignIn: cancelledInFlightTakeover ? false : state.busySignIn,
         clearActiveLiveView: true,
         clearActionError: true,
         signInNotice: 'Control handed back to bot.',
@@ -1010,8 +1055,11 @@ class LiveComputerController extends Notifier<LiveComputerState> {
         botId: state.activeSignInRequest?.botId ?? '',
       );
     } catch (error) {
-      if (!ref.mounted) return;
-      state = state.copyWith(actionError: _describeError(error));
+      if (!ref.mounted || handBackGen != _takeOverGen) return;
+      state = state.copyWith(
+        busySignIn: cancelledInFlightTakeover ? false : state.busySignIn,
+        actionError: _describeError(error),
+      );
     }
   }
 

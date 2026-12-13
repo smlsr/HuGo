@@ -749,13 +749,16 @@ void main() {
   );
 
   test(
-    'FL-APPROVALS-INBOX preserves queued state across 202 CSeq cache-first reload, still-open refresh, and mid-flight refresh (R3 #1, #3)',
+    'FL-APPROVALS-INBOX preserves queued state across 202 CSeq cache-first reload, still-open refresh, and mid-flight refresh (R3 #1, #3; R4 #7)',
     () async {
       final db = HugoCacheDb.inMemory();
       addTearDown(db.close);
 
       final postGate = Completer<void>();
+      final refreshGetGate = Completer<void>();
       var postStarted = false;
+      var getCount = 0;
+      var midFlightGetBlocked = false;
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
         if (options.path == '/api/v1/bots') {
           return _jsonResponse(<String, Object?>{
@@ -765,6 +768,11 @@ void main() {
           });
         }
         if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          getCount += 1;
+          if (getCount == 2) {
+            midFlightGetBlocked = true;
+            await refreshGetGate.future;
+          }
           return _jsonResponse(<String, Object?>{
             'items': <Map<String, Object?>>[
               <String, Object?>{
@@ -814,18 +822,28 @@ void main() {
       final ctrl = container.read(approvalsInboxControllerProvider.notifier);
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      // Start 202 submission, then refresh on same account mid-flight (#3).
+      // Start 202 submission, then refresh on same account while GET stays in flight (#3, R4 #7).
       final submitFuture = ctrl.answerApproval('appr_inbox_r3', HugoApprovalAnswer.allowOnce);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(postStarted, isTrue);
 
       ctrl.refresh();
       await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(midFlightGetBlocked, isTrue);
 
       postGate.complete();
       await submitFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Release the mid-flight GET returning still-open status BEFORE any follow-up refresh().
+      refreshGetGate.complete();
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(container.read(approvalsInboxControllerProvider).queuedIds, contains('appr_inbox_r3'));
+      final afterMidFlightGet = container.read(approvalsInboxControllerProvider);
+      expect(afterMidFlightGet.queuedIds, contains('appr_inbox_r3'));
+      expect(
+        afterMidFlightGet.approvals.firstWhere((a) => a.id == 'appr_inbox_r3').answer,
+        'allow_once',
+      );
 
       // Subsequent cache-first + still-open network refresh preserves queued state (#1).
       ctrl.refresh();

@@ -1713,10 +1713,8 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     final batch = state.routineBatches[idx];
     if (batch.submitting || batch.approved) return;
 
-    final skippedInFlightIds = <String>{};
     final pendingIds = batch.approvalIds.where((String id) {
       if (state.submittingApprovalIds.contains(id)) {
-        skippedInFlightIds.add(id);
         return false;
       }
       if (state.queuedApprovalIds.contains(id)) {
@@ -1728,11 +1726,23 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       return true;
     }).toList(growable: false);
 
-    bool isBatchFullySettled(Set<String> unresolved) {
+    // An approval that was in-flight at batch start (skipped from `pendingIds`)
+    // is unresolved only while it remains in `submittingApprovalIds` or stays
+    // open in `approvals` (and not queued). An ID that hit 409
+    // `idempotency_key_reuse` stays unresolved unless it later transitions to
+    // `queuedApprovalIds` or non-open in `approvals`.
+    bool isBatchFullySettled({
+      Set<String> idempotencyReuseIds = const <String>{},
+    }) {
       for (final id in batch.approvalIds) {
-        if (unresolved.contains(id) ||
-            state.submittingApprovalIds.contains(id)) {
-          return false;
+        if (state.submittingApprovalIds.contains(id)) return false;
+        if (idempotencyReuseIds.contains(id)) {
+          final matches = state.approvals.where((Approval a) => a.id == id);
+          final resolvedLater = state.queuedApprovalIds.contains(id) ||
+              (matches.isNotEmpty &&
+                  matches.every((Approval a) => !isApprovalOpen(a)));
+          if (!resolvedLater) return false;
+          continue;
         }
         if (state.queuedApprovalIds.contains(id)) continue;
         for (final a in state.approvals) {
@@ -1743,7 +1753,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
 
     if (pendingIds.isEmpty) {
-      if (isBatchFullySettled(skippedInFlightIds)) {
+      if (isBatchFullySettled()) {
         _replaceBatch(
           batchId,
           (RoutineBatchItem current) => current.copyWith(
@@ -1770,7 +1780,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     );
 
     var succeededCount = 0;
-    final unresolvedIds = Set<String>.from(skippedInFlightIds);
+    final idempotencyReuseIds = <String>{};
     try {
       for (final approvalId in pendingIds) {
         try {
@@ -1834,7 +1844,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
               case _CardsConflictKind.idempotencyReuse:
                 // Another submit with the same key is in flight; do not
                 // mutate local status, count as succeeded, or mark batch approved.
-                unresolvedIds.add(approvalId);
+                idempotencyReuseIds.add(approvalId);
                 continue;
               case _CardsConflictKind.unknown:
                 rethrow;
@@ -1851,7 +1861,9 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         }
       }
       if (!ref.mounted) return;
-      final allSettled = isBatchFullySettled(unresolvedIds);
+      final allSettled = isBatchFullySettled(
+        idempotencyReuseIds: idempotencyReuseIds,
+      );
       _replaceBatch(
         batchId,
         (RoutineBatchItem current) => current.copyWith(
