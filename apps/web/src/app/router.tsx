@@ -693,7 +693,7 @@ function ProtectedShellLayout({
       auth.permissionsLoaded
         ? computeEligibleModes(auth.hasAnyPermission, accountContext)
         : [],
-    [auth.permissionsLoaded, auth.hasAnyPermission, accountContext],
+    [auth.permissionsLoaded, auth.permissions, auth.hasAnyPermission, accountContext],
   );
 
   const [preferredMode, setPreferredMode] = useState<WorkspaceMode | null>(() =>
@@ -701,14 +701,6 @@ function ProtectedShellLayout({
   );
   const lastUserIdRef = useRef<string | undefined>(auth.user?.id);
   const lastSyncedPathRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (lastUserIdRef.current !== auth.user?.id) {
-      lastUserIdRef.current = auth.user?.id;
-      lastSyncedPathRef.current = null;
-      setPreferredMode(readStoredWorkspaceMode(auth.user?.id));
-    }
-  }, [auth.user?.id]);
 
   const activeMode: WorkspaceMode = useMemo(() => {
     if (eligibleModes.length === 0) {
@@ -727,10 +719,20 @@ function ProtectedShellLayout({
     return eligibleModes[0]!;
   }, [eligibleModes, preferredMode, locationInfo.pathname]);
 
-  // Synchronize active mode when deep-linking directly to a mode-owned route,
-  // while preserving a valid persisted mode preference on initial mount at `/`.
+  // Synchronize stored user mode preference and deep-link route mode in one
+  // coordinated effect so auth recovery / user switches never clobber localStorage.
   useEffect(() => {
+    const userChanged = lastUserIdRef.current !== auth.user?.id;
+    let effectivePreferred = preferredMode;
+    if (userChanged) {
+      lastUserIdRef.current = auth.user?.id;
+      lastSyncedPathRef.current = null;
+      effectivePreferred = readStoredWorkspaceMode(auth.user?.id);
+      setPreferredMode(effectivePreferred);
+    }
+
     if (!auth.permissionsLoaded || eligibleModes.length === 0) return;
+
     const currentPath = locationInfo.pathname;
     const isFirstSync = lastSyncedPathRef.current === null;
     const pathChanged = !isFirstSync && lastSyncedPathRef.current !== currentPath;
@@ -739,19 +741,20 @@ function ProtectedShellLayout({
     if (
       isFirstSync &&
       currentPath === '/' &&
-      preferredMode &&
-      eligibleModes.includes(preferredMode)
+      effectivePreferred &&
+      eligibleModes.includes(effectivePreferred)
     ) {
       return;
     }
 
     if (isFirstSync || pathChanged) {
       const inferred = inferModeForPath(currentPath, eligibleModes, activeMode);
-      if (inferred && inferred !== preferredMode && eligibleModes.includes(inferred)) {
+      if (inferred && inferred !== effectivePreferred && eligibleModes.includes(inferred)) {
         setPreferredMode(inferred);
       }
     }
   }, [
+    auth.user?.id,
     auth.permissionsLoaded,
     eligibleModes,
     locationInfo.pathname,
@@ -840,7 +843,7 @@ function ProtectedShellLayout({
       auth.permissionsLoaded
         ? getModeNavItems(activeMode, auth.hasAnyPermission)
         : [],
-    [auth.permissionsLoaded, activeMode, auth.hasAnyPermission],
+    [auth.permissionsLoaded, auth.permissions, activeMode, auth.hasAnyPermission],
   );
 
   const commandPaletteItems = useMemo(() => {
@@ -855,7 +858,7 @@ function ProtectedShellLayout({
       }
     }
     return combined;
-  }, [auth.permissionsLoaded, eligibleModes, auth.hasAnyPermission]);
+  }, [auth.permissionsLoaded, auth.permissions, eligibleModes, auth.hasAnyPermission]);
 
   const activeModeMeta = getWorkspaceModeMetadata(activeMode);
   const modeContextSubtitle =

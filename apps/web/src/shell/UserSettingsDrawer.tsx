@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useApiClient } from '../app/api';
@@ -64,7 +64,7 @@ const USER_SETTINGS_TABS: readonly { id: UserSettingsTabId; label: string }[] = 
 /**
  * User Mode Settings panel opened from the lower-left gear button (`user-settings-gear`)
  * strictly in User Mode (`CR-028`). Surfaces user profile, notification settings,
- * personal BYOK keys, paired companions/devices, and workspace preferences.
+ * personal BYOK keys & models, paired companions/devices, and workspace preferences.
  */
 export function UserSettingsDrawer({
   open,
@@ -77,6 +77,7 @@ export function UserSettingsDrawer({
   buildInfo,
 }: UserSettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<UserSettingsTabId>('profile');
+  const tabRefs = useRef<Partial<Record<UserSettingsTabId, HTMLButtonElement | null>>>({});
   const api = useApiClient();
   const auth = useAuth();
   const online = useOnlineStatus();
@@ -84,11 +85,14 @@ export function UserSettingsDrawer({
   const { hasPermission } = usePermissions();
 
   const canReadSelf = hasPermission('self', 'read');
-  const canReadNotifications = hasPermission('notification', 'read') || canReadSelf;
+  const canReadNotifications = hasPermission('notification', 'read');
   const canReadApiKeys = hasPermission('api_key', 'admin');
-  const canReadModelProfiles = hasPermission('model_profile', 'read');
-  const canUseInference = hasPermission('inference', 'use') || canReadApiKeys;
-  const canOpenPersonalByok = canReadModelProfiles || canUseInference;
+  const canOpenModelProfiles =
+    hasPermission('model_profile', 'read') || hasPermission('model_policy', 'read');
+  const canOpenModels =
+    hasPermission('inference', 'use') ||
+    canReadApiKeys ||
+    hasPermission('billing', 'read');
   const canReadDevices = hasPermission('device', 'read');
   const canReadComputers = hasPermission('computer', 'read');
 
@@ -100,7 +104,8 @@ export function UserSettingsDrawer({
       try {
         const { data, response } = await api.GET('/api/v1/me/profile', { signal });
         return response.ok && data ? data : null;
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) throw err;
         return null;
       }
     },
@@ -116,7 +121,8 @@ export function UserSettingsDrawer({
           signal,
         });
         return response.ok && data && Array.isArray(data.items) ? data.items : [];
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) throw err;
         return [];
       }
     },
@@ -130,7 +136,8 @@ export function UserSettingsDrawer({
       try {
         const { data, response } = await api.GET('/api/v1/api-keys', { signal });
         return response.ok && data && Array.isArray(data.items) ? data.items : [];
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) throw err;
         return [];
       }
     },
@@ -146,11 +153,33 @@ export function UserSettingsDrawer({
     void navigate({ to });
   };
 
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % USER_SETTINGS_TABS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + USER_SETTINGS_TABS.length) % USER_SETTINGS_TABS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = USER_SETTINGS_TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = USER_SETTINGS_TABS[nextIndex];
+    if (!nextTab) return;
+    setActiveTab(nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  };
+
   return (
     <DialogRoot open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="User Mode Settings"
-        description="Manage your profile, notification endpoints, personal BYOK keys, paired companions/devices, and workspace preferences."
+        description="Manage your profile, notification endpoints, personal BYOK keys and custom models, paired companions/devices, and workspace preferences."
         data-testid="user-settings-panel"
         className="max-w-2xl"
       >
@@ -161,16 +190,23 @@ export function UserSettingsDrawer({
             className="flex flex-wrap gap-1.5 border-b pb-2.5"
             style={{ borderColor: 'var(--hugo-fill-border)' }}
           >
-            {USER_SETTINGS_TABS.map((tab) => {
+            {USER_SETTINGS_TABS.map((tab, index) => {
               const selected = tab.id === activeTab;
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  id={`user-settings-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`user-settings-panel-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
                   data-testid={`user-settings-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
                   className="hugo-focus-ring hugo-transition cursor-pointer border text-xs font-medium"
                   style={{
                     borderRadius: 'var(--hugo-radius-md)',
@@ -191,12 +227,17 @@ export function UserSettingsDrawer({
             })}
           </div>
 
-          {!online && (
-            <ScreenState state="offline" />
-          )}
+          {!online && <ScreenState state="offline" />}
 
           {online && activeTab === 'profile' && (
-            <div data-testid="user-settings-section-profile" className="space-y-3 text-sm">
+            <div
+              id="user-settings-panel-profile"
+              role="tabpanel"
+              aria-labelledby="user-settings-tab-profile"
+              tabIndex={0}
+              data-testid="user-settings-section-profile"
+              className="space-y-3 text-sm"
+            >
               <dl className="m-0 space-y-2">
                 <div className="flex justify-between gap-4">
                   <dt style={{ color: 'var(--hugo-ink-secondary)' }}>Name</dt>
@@ -219,29 +260,43 @@ export function UserSettingsDrawer({
                   </dd>
                 </div>
               </dl>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  data-testid="user-settings-open-profile"
-                  onClick={() => navigateAndClose('/settings/profile')}
-                >
-                  Open Profile &amp; Active Tokens
-                </Button>
-              </div>
+              {canReadSelf && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    data-testid="user-settings-open-profile"
+                    onClick={() => navigateAndClose('/settings/profile')}
+                  >
+                    Open Profile &amp; Active Tokens
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
           {online && activeTab === 'notifications' && (
             <div
+              id="user-settings-panel-notifications"
+              role="tabpanel"
+              aria-labelledby="user-settings-tab-notifications"
+              tabIndex={0}
               data-testid="user-settings-section-notifications"
               className="space-y-3 text-sm"
             >
               <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                 Human-attended endpoints (web, iOS, macOS, Windows, Android) receive approvals and re-auth alerts; headless companions are excluded.
               </p>
-              {endpointsQuery.isPending ? (
+              {!canReadNotifications ? (
+                <p
+                  data-testid="user-settings-notifications-no-perm"
+                  className="m-0 text-xs"
+                  style={{ color: 'var(--hugo-ink-muted)' }}
+                >
+                  Notification endpoint listing requires notification:read permission.
+                </p>
+              ) : endpointsQuery.isPending ? (
                 <ScreenState state="loading" />
               ) : (endpointsQuery.data?.length ?? 0) === 0 ? (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
@@ -269,22 +324,31 @@ export function UserSettingsDrawer({
                   ))}
                 </ul>
               )}
-              <div className="pt-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  data-testid="user-settings-open-notifications"
-                  onClick={() => navigateAndClose('/settings')}
-                >
-                  Manage Notification &amp; Account Settings
-                </Button>
-              </div>
+              {canReadSelf && (
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    data-testid="user-settings-open-notifications"
+                    onClick={() => navigateAndClose('/settings')}
+                  >
+                    Manage Notification &amp; Account Settings
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
           {online && activeTab === 'byok' && (
-            <div data-testid="user-settings-section-byok" className="space-y-3 text-sm">
+            <div
+              id="user-settings-panel-byok"
+              role="tabpanel"
+              aria-labelledby="user-settings-tab-byok"
+              tabIndex={0}
+              data-testid="user-settings-section-byok"
+              className="space-y-3 text-sm"
+            >
               <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-secondary)' }}>
                 Configure your personal BYOK keys and custom models for your bots; direct provider connection, separate from Cloud Bifrost.
               </p>
@@ -295,22 +359,24 @@ export function UserSettingsDrawer({
                     : `${(apiKeysQuery.data ?? []).filter((k) => !k.revoked_at).length} active workspace API keys`}
                 </div>
               )}
-              {canOpenPersonalByok ? (
+              {canOpenModelProfiles || canOpenModels ? (
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    data-testid="user-settings-open-byok"
-                    onClick={() => navigateAndClose('/model-profiles')}
-                  >
-                    Personal BYOK &amp; Models
-                  </Button>
-                  {canUseInference && (
+                  {canOpenModelProfiles && (
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant="primary"
+                      data-testid="user-settings-open-byok"
+                      onClick={() => navigateAndClose('/model-profiles')}
+                    >
+                      Personal BYOK &amp; Models
+                    </Button>
+                  )}
+                  {canOpenModels && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={canOpenModelProfiles ? 'outline' : 'primary'}
                       data-testid="user-settings-open-models"
                       onClick={() => navigateAndClose('/models')}
                     >
@@ -320,14 +386,21 @@ export function UserSettingsDrawer({
                 </div>
               ) : (
                 <p className="m-0 text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                  Personal BYOK and model profile management requires model_profile:read, inference:use, or api_key:admin permissions.
+                  Personal BYOK and model profile management requires model_profile:read, model_policy:read, or inference:use permissions.
                 </p>
               )}
             </div>
           )}
 
           {online && activeTab === 'devices' && (
-            <div data-testid="user-settings-section-devices" className="space-y-3 text-sm">
+            <div
+              id="user-settings-panel-devices"
+              role="tabpanel"
+              aria-labelledby="user-settings-tab-devices"
+              tabIndex={0}
+              data-testid="user-settings-section-devices"
+              className="space-y-3 text-sm"
+            >
               <div className="flex flex-wrap items-center gap-2">
                 <StatusPill
                   tone={runtimeSummary.connectedBotServers > 0 ? 'ok' : 'warn'}
@@ -370,6 +443,10 @@ export function UserSettingsDrawer({
 
           {online && activeTab === 'preferences' && (
             <div
+              id="user-settings-panel-preferences"
+              role="tabpanel"
+              aria-labelledby="user-settings-tab-preferences"
+              tabIndex={0}
               data-testid="user-settings-section-preferences"
               className="space-y-3 text-sm"
             >

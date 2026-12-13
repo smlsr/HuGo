@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { components } from '@hugo/api-client-ts';
 import { useApiClient, type ApiClient } from '../app/api';
@@ -71,7 +71,8 @@ export interface RuntimeConnectivitySummary {
 
 // Lightweight reactive store so RosterRoute can publish WebSocket/polling stream state
 // to the upper-right RuntimeConnectivityBar without opening duplicate sockets.
-let currentEventStreamState: EventStreamState = 'live';
+// Defaults to 'polling' so non-roster routes never falsely claim a live WebSocket.
+let currentEventStreamState: EventStreamState = 'polling';
 const streamListeners = new Set<() => void>();
 
 export function setEventStreamState(next: EventStreamState): void {
@@ -83,7 +84,7 @@ export function setEventStreamState(next: EventStreamState): void {
 }
 
 export function resetEventStreamState(): void {
-  setEventStreamState('live');
+  setEventStreamState('polling');
 }
 
 function subscribeEventStreamState(listener: () => void): () => void {
@@ -98,7 +99,7 @@ export function useEventStreamState(): EventStreamState {
   const state = useSyncExternalStore(
     subscribeEventStreamState,
     () => currentEventStreamState,
-    () => 'live' as EventStreamState,
+    () => 'polling' as EventStreamState,
   );
   return online ? state : 'offline';
 }
@@ -162,21 +163,47 @@ function formatHostKindLabel(rawKind: string): string {
   }
 }
 
+const BOT_SERVER_DEVICE_KINDS = new Set([
+  'hugod',
+  'host',
+  'server',
+  'desktop',
+  'bot_server',
+  'bot-server',
+  'runner',
+  'runnerd',
+]);
+
+const COMPANION_DEVICE_KINDS = new Set([
+  'companion',
+  'box',
+  'sandbox',
+  'macos',
+  'darwin',
+  'windows',
+  'win32',
+  'linux',
+  'ios',
+  'android',
+  'mobile',
+  'cli',
+  'extension',
+  'hugo-boxd',
+  'boxd',
+  'web',
+]);
+
 function isCompanionDevice(device: Device): boolean {
   const kind = (device.kind ?? '').trim().toLowerCase();
   const endpointKind = (device.endpoint_kind ?? '').trim().toLowerCase();
   const tokenClass = (device.token_class ?? '').trim().toLowerCase();
 
-  if (tokenClass === 'companion_daemon') return true;
-  if (
-    kind === 'companion' ||
-    kind === 'macos' ||
-    kind === 'windows' ||
-    kind === 'linux' ||
-    kind === 'ios' ||
-    kind === 'android' ||
-    kind === 'cli'
-  ) {
+  // Check explicit device kind BEFORE token_class because `devices.token_class`
+  // defaults to `companion_daemon` in Postgres for all rows including `desktop`/`server` hosts.
+  if (BOT_SERVER_DEVICE_KINDS.has(kind)) {
+    return false;
+  }
+  if (COMPANION_DEVICE_KINDS.has(kind)) {
     return true;
   }
   if (
@@ -186,6 +213,9 @@ function isCompanionDevice(device: Device): boolean {
     endpointKind === 'ios' ||
     endpointKind === 'android'
   ) {
+    return true;
+  }
+  if (kind === '' && endpointKind === '' && tokenClass === 'companion_daemon') {
     return true;
   }
   return false;
@@ -455,58 +485,59 @@ export function classifyRuntimeConnectivity({
   };
 }
 
+const RUNTIME_POLL_INTERVAL_MS = 30_000;
+
 async function fetchRuntimeDevices(api: ApiClient, signal?: AbortSignal): Promise<Device[]> {
-  try {
-    const { data, response } = await api.GET('/api/v1/devices', {
-      params: { query: { limit: 200 } },
-      signal,
-    });
-    if (!response.ok || !data || !Array.isArray(data.items)) {
-      return [];
-    }
-    return data.items;
-  } catch {
+  const { data, response } = await api.GET('/api/v1/devices', {
+    params: { query: { limit: 200 } },
+    signal,
+  });
+  if (response.status === 403 || response.status === 404) {
     return [];
   }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch devices (${response.status})`);
+  }
+  return data && Array.isArray(data.items) ? data.items : [];
 }
 
 async function fetchRuntimeComputers(api: ApiClient, signal?: AbortSignal): Promise<Computer[]> {
-  try {
-    const { data, response } = await api.GET('/api/v1/computers', { signal });
-    if (!response.ok || !data || !Array.isArray(data.items)) {
-      return [];
-    }
-    return data.items;
-  } catch {
+  const { data, response } = await api.GET('/api/v1/computers', { signal });
+  if (response.status === 403 || response.status === 404) {
     return [];
   }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch companions (${response.status})`);
+  }
+  return data && Array.isArray(data.items) ? data.items : [];
 }
 
 async function fetchRuntimeRunnerd(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<FleetServiceRow[]> {
-  try {
-    const { data, response } = await api.GET('/api/v1/healthz', { signal });
-    if (!response.ok || !data || !Array.isArray(data.runnerd)) {
-      return [];
-    }
-    return data.runnerd;
-  } catch {
+  const { data, response } = await api.GET('/api/v1/healthz', {
+    params: { query: { all: true } },
+    signal,
+  });
+  if (response.status === 403 || response.status === 404) {
     return [];
   }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch fleet health (${response.status})`);
+  }
+  return data && Array.isArray(data.runnerd) ? data.runnerd : [];
 }
 
 async function fetchRuntimeBots(api: ApiClient, signal?: AbortSignal): Promise<Bot[]> {
-  try {
-    const { data, response } = await api.GET('/api/v1/bots', { signal });
-    if (!response.ok || !data || !Array.isArray(data.items)) {
-      return [];
-    }
-    return data.items;
-  } catch {
+  const { data, response } = await api.GET('/api/v1/bots', { signal });
+  if (response.status === 403 || response.status === 404) {
     return [];
   }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch bots (${response.status})`);
+  }
+  return data && Array.isArray(data.items) ? data.items : [];
 }
 
 export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
@@ -514,6 +545,15 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
   const online = useOnlineStatus();
   const eventStreamState = useEventStreamState();
   const { permissionsLoaded, hasPermission } = usePermissions();
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!online) return;
+    const timer = setInterval(() => {
+      setClockNowMs(Date.now());
+    }, RUNTIME_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [online]);
 
   const canReadDevices = permissionsLoaded && hasPermission('device', 'read');
   const canReadComputers = permissionsLoaded && hasPermission('computer', 'read');
@@ -523,6 +563,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     queryKey: RUNTIME_DEVICES_QUERY_KEY,
     enabled: online && canReadDevices,
     staleTime: 15_000,
+    refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
     queryFn: ({ signal }) => fetchRuntimeDevices(api, signal),
   });
 
@@ -530,6 +571,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     queryKey: RUNTIME_COMPUTERS_QUERY_KEY,
     enabled: online && canReadComputers,
     staleTime: 15_000,
+    refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
     queryFn: ({ signal }) => fetchRuntimeComputers(api, signal),
   });
 
@@ -537,6 +579,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     queryKey: RUNTIME_HEALTH_QUERY_KEY,
     enabled: online && permissionsLoaded,
     staleTime: 15_000,
+    refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
     queryFn: ({ signal }) => fetchRuntimeRunnerd(api, signal),
   });
 
@@ -548,6 +591,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
   });
 
   const refetch = useCallback(() => {
+    setClockNowMs(Date.now());
     if (canReadDevices) void devicesQuery.refetch();
     if (canReadComputers) void computersQuery.refetch();
     void healthQuery.refetch();
@@ -562,7 +606,14 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
       healthQuery.isPending);
 
   const isError =
-    devicesQuery.isError && computersQuery.isError && healthQuery.isError;
+    devicesQuery.isError || computersQuery.isError || healthQuery.isError;
+
+  const effectiveNowMs = Math.max(
+    clockNowMs,
+    devicesQuery.dataUpdatedAt,
+    computersQuery.dataUpdatedAt,
+    healthQuery.dataUpdatedAt,
+  );
 
   const classified = useMemo(
     () =>
@@ -573,6 +624,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
         bots: botsQuery.data ?? [],
         online,
         eventStreamState,
+        nowMs: effectiveNowMs,
       }),
     [
       devicesQuery.data,
@@ -581,6 +633,7 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
       botsQuery.data,
       online,
       eventStreamState,
+      effectiveNowMs,
     ],
   );
 

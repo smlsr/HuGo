@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { AuthUser } from '../app/auth';
 import { StatusPill } from '../components/ui';
 import {
@@ -64,6 +64,7 @@ function ChevronUpIcon({ open }: { readonly open: boolean }) {
  * Bottom-left sidebar identity bar with:
  * - User display name + `Individual` vs `<Org Name> · Member` badge
  * - Upward-opening mode picker when the caller is eligible for 2+ workspace modes
+ * - Full WAI-ARIA keyboard navigation (ArrowUp/ArrowDown/Home/End/Escape + focus restore)
  * - Lower-left User Mode Settings gear icon (rendered strictly in `user` mode)
  */
 export function WorkspaceModeSwitcher({
@@ -76,6 +77,8 @@ export function WorkspaceModeSwitcher({
 }: WorkspaceModeSwitcherProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const optionRefs = useRef<Partial<Record<WorkspaceMode, HTMLButtonElement | null>>>({});
 
   const canSwitchModes = eligibleModes.length >= 2;
   const activeMeta = getWorkspaceModeMetadata(activeMode);
@@ -85,9 +88,16 @@ export function WorkspaceModeSwitcher({
 
   useEffect(() => {
     if (!menuOpen) return;
+    // Move focus to the currently active mode option (or the first eligible option) when opened.
+    const focusTarget =
+      optionRefs.current[activeMode] ??
+      (eligibleModes[0] ? optionRefs.current[eligibleModes[0]] : null);
+    focusTarget?.focus();
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setMenuOpen(false);
+        triggerRef.current?.focus();
       }
     };
     const handlePointerDown = (event: MouseEvent) => {
@@ -105,7 +115,7 @@ export function WorkspaceModeSwitcher({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [menuOpen]);
+  }, [menuOpen, activeMode, eligibleModes]);
 
   // Close the menu if eligible modes drop below 2.
   useEffect(() => {
@@ -113,6 +123,29 @@ export function WorkspaceModeSwitcher({
       setMenuOpen(false);
     }
   }, [canSwitchModes, menuOpen]);
+
+  const handleOptionKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentIndex: number,
+  ) => {
+    if (eligibleModes.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % eligibleModes.length;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + eligibleModes.length) % eligibleModes.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = eligibleModes.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const targetMode = eligibleModes[nextIndex];
+    if (targetMode) {
+      optionRefs.current[targetMode]?.focus();
+    }
+  };
 
   const identityBody = (
     <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
@@ -188,12 +221,15 @@ export function WorkspaceModeSwitcher({
           >
             Switch workspace mode
           </div>
-          {eligibleModes.map((mode) => {
+          {eligibleModes.map((mode, index) => {
             const meta = getWorkspaceModeMetadata(mode);
             const selected = mode === activeMode;
             return (
               <button
                 key={mode}
+                ref={(el) => {
+                  optionRefs.current[mode] = el;
+                }}
                 type="button"
                 role="menuitemradio"
                 aria-checked={selected}
@@ -202,6 +238,7 @@ export function WorkspaceModeSwitcher({
                   setMenuOpen(false);
                   onSelectMode(mode);
                 }}
+                onKeyDown={(event) => handleOptionKeyDown(event, index)}
                 className="hugo-focus-ring hugo-transition flex w-full cursor-pointer flex-col gap-1 border text-left"
                 style={{
                   borderRadius: 'var(--hugo-radius-md)',
@@ -242,6 +279,7 @@ export function WorkspaceModeSwitcher({
       <div className="flex items-center gap-2">
         {canSwitchModes ? (
           <button
+            ref={triggerRef}
             type="button"
             data-testid="mode-switcher-trigger"
             aria-haspopup="menu"

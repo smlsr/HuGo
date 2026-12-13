@@ -328,19 +328,27 @@ export function RosterRoute({
 
     if (subscribeEvents) {
       setEventStreamState('live');
-      return subscribeEvents(handleEvent);
+      const unsubscribe = subscribeEvents(handleEvent);
+      return () => {
+        unsubscribe();
+        setEventStreamState('polling');
+      };
     }
     if (disableWebSocket) {
       setEventStreamState('polling');
       return;
     }
-    return connectDefaultEventStream(handleEvent, {
+    const disconnect = connectDefaultEventStream(handleEvent, {
       onConnected: () => setEventStreamState('live'),
       onFallbackToPolling: () => {
         setPollingFallback(true);
         setEventStreamState('polling');
       },
     });
+    return () => {
+      disconnect();
+      setEventStreamState('polling');
+    };
   }, [canReadEvents, subscribeEvents, disableWebSocket, online]);
 
   const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
@@ -773,7 +781,9 @@ export function RosterRoute({
                 ? 'warn'
                 : forbiddenBots || botsQuery.isError
                   ? 'error'
-                  : !permissionsLoaded || (canReadBots && botsQuery.isPending)
+                  : !permissionsLoaded ||
+                      (canReadBots && botsQuery.isPending) ||
+                      runtimeSummary.isLoading
                     ? 'info'
                     : runtimeSummary.connectedBotServers > 0
                       ? 'ok'
@@ -788,9 +798,11 @@ export function RosterRoute({
                     ? 'Forbidden'
                     : botsQuery.isError
                       ? 'Error'
-                      : runtimeSummary.connectedBotServers > 0
-                        ? 'Bot Server Online'
-                        : 'No Bot Server'
+                      : runtimeSummary.isLoading
+                        ? 'Checking Bot Servers…'
+                        : runtimeSummary.connectedBotServers > 0
+                          ? 'Bot Server Online'
+                          : 'No Bot Server'
             }
           />
           <PermissionGate require={{ obj: 'bot', act: 'write' }}>
@@ -810,6 +822,27 @@ export function RosterRoute({
               >
                 New bot
               </Link>
+            ) : runtimeSummary.isLoading ? (
+              <div className="inline-flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  data-runtime-loading="true"
+                  data-testid="roster-new-bot"
+                  className="inline-flex cursor-wait items-center border text-sm font-medium opacity-60"
+                  style={{
+                    borderColor: 'var(--hugo-fill-border-strong)',
+                    backgroundColor: 'var(--hugo-fill-muted)',
+                    color: 'var(--hugo-ink-muted)',
+                    borderRadius: 'var(--hugo-radius-md)',
+                    paddingInline: '16px',
+                    paddingBlock: '6px',
+                  }}
+                >
+                  New bot
+                </button>
+              </div>
             ) : (
               <div className="inline-flex flex-wrap items-center gap-2">
                 <button

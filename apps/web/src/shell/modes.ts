@@ -176,7 +176,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       mode: 'platform-admin',
       requiredPermissions: [
         { obj: 'platform', act: 'read' },
-        { obj: 'platform_maintenance', act: 'read' },
+        { obj: 'audit', act: 'read' },
       ],
     },
     {
@@ -322,7 +322,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       requiredPermissions: [{ obj: 'model_policy', act: 'admin' }],
     },
     {
-      id: 'S38',
+      id: 'org-model-profiles',
       screenId: 'S38',
       label: 'Team BYOK & Enabled Models',
       to: '/model-profiles',
@@ -330,8 +330,7 @@ export const MODE_NAV_ITEMS: Readonly<Record<WorkspaceMode, readonly ModeNavItem
       mode: 'org-admin',
       requiredPermissions: [
         { obj: 'model_profile', act: 'read' },
-        { obj: 'model_policy', act: 'admin' },
-        { obj: 'api_key', act: 'admin' },
+        { obj: 'model_policy', act: 'read' },
       ],
     },
     {
@@ -786,16 +785,39 @@ export function formatUserInitials(name: string): string {
   return name.trim().slice(0, 2).toUpperCase() || 'HU';
 }
 
+function expectedPersonalWorkspaceSlug(email: string | undefined, accountId: string | undefined): string | null {
+  const cleanEmail = (email ?? '').trim();
+  const cleanId = (accountId ?? '').trim().toLowerCase();
+  if (!cleanEmail || !cleanId) return null;
+  const at = cleanEmail.indexOf('@');
+  const local = (at > 0 ? cleanEmail.slice(0, at) : cleanEmail).toLowerCase();
+  const sanitized = local
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  const base = sanitized || 'user';
+  const suffix = cleanId.length > 8 ? cleanId.slice(-8) : cleanId;
+  return `${base}-${suffix}`;
+}
+
 export function deriveAccountContext(
   user: AuthUser | null,
   accountRecord?: Record<string, unknown> | null,
   platformAdminInfo?: { activeCount?: number; verified?: boolean } | null,
 ): AccountContextSummary {
+  const rawMembership =
+    (typeof accountRecord?.membership_status === 'string'
+      ? accountRecord.membership_status
+      : undefined) ?? user?.membershipStatus;
+  const normalizedMembership = rawMembership?.trim().toLowerCase();
+
   const rawKind =
     (typeof accountRecord?.kind === 'string' ? accountRecord.kind : undefined) ??
     (typeof accountRecord?.account_kind === 'string' ? accountRecord.account_kind : undefined) ??
     user?.accountKind;
   const normalizedKind = rawKind?.trim().toLowerCase();
+  const isPersonalFlag = accountRecord?.is_personal === true;
 
   const rawPlan =
     typeof accountRecord?.plan_id === 'string' ? accountRecord.plan_id.trim().toLowerCase() : undefined;
@@ -808,15 +830,37 @@ export function deriveAccountContext(
       ? accountRecord.name.trim()
       : undefined) ?? user?.accountName;
 
+  const personalSlugMatch = expectedPersonalWorkspaceSlug(
+    user?.email,
+    (typeof accountRecord?.id === 'string' ? accountRecord.id : undefined) ?? user?.accountId,
+  );
+  const normalizedName = rawName?.trim() ?? '';
+  const looksLikePersonalWorkspaceName =
+    normalizedName === 'Personal Workspace' || normalizedName.endsWith("'s Workspace");
+  const looksLikePersonalSlug =
+    rawSlug !== undefined &&
+    (rawSlug.toLowerCase().startsWith('personal-') ||
+      (personalSlugMatch !== null && rawSlug.toLowerCase() === personalSlugMatch));
+
   let status: AccountMembershipStatus = 'member';
-  if (user?.membershipStatus === 'individual') {
+  if (
+    normalizedMembership === 'individual' ||
+    isPersonalFlag ||
+    normalizedKind === 'personal' ||
+    normalizedKind === 'individual' ||
+    rawPlan === 'personal'
+  ) {
     status = 'individual';
-  } else if (normalizedKind === 'personal' || normalizedKind === 'individual') {
-    status = 'individual';
-  } else if (rawPlan === 'personal' || (rawSlug && rawSlug.toLowerCase().startsWith('personal-'))) {
-    status = 'individual';
-  } else if (user?.membershipStatus === 'member' || normalizedKind === 'org') {
+  } else if (
+    normalizedMembership === 'member' ||
+    normalizedKind === 'org' ||
+    normalizedKind === 'team'
+  ) {
     status = 'member';
+  } else if (looksLikePersonalWorkspaceName || looksLikePersonalSlug) {
+    status = 'individual';
+  } else if (user && !user.accountId && !accountRecord && !rawName && !rawSlug) {
+    status = 'individual';
   }
 
   return {
@@ -833,15 +877,15 @@ export function formatAccountMembershipLabel(
   context: AccountContextSummary,
   eligibleModes: readonly WorkspaceMode[],
 ): string {
-  if (context.status === 'individual') {
-    return 'Individual';
-  }
   if (
     eligibleModes.length === 1 &&
     eligibleModes[0] === 'platform-admin' &&
     !context.orgName
   ) {
     return 'Platform Operator';
+  }
+  if (context.status === 'individual') {
+    return 'Individual';
   }
   if (context.orgName) {
     return `${context.orgName} · Member`;
@@ -868,7 +912,10 @@ async function fetchAccountRecordOptional(
       return null;
     }
     return data as Record<string, unknown>;
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     return null;
   }
 }
@@ -898,7 +945,10 @@ async function fetchPlatformAdminMembershipOptional(
       activeCount: activeAdmins.length,
       verified,
     };
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     return null;
   }
 }

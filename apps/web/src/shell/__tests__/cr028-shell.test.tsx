@@ -8,6 +8,7 @@ import {
   HEARTBEAT_FRESHNESS_MS,
   classifyRuntimeConnectivity,
   computeEligibleModes,
+  deriveAccountContext,
   inferModeForPath,
   setEventStreamState,
   type AccountContextSummary,
@@ -816,5 +817,124 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     expect(inferModeForPath('/operator', allModes, 'user')).toBe('platform-admin');
     expect(inferModeForPath('/portal/members', allModes, 'user')).toBe('org-admin');
     expect(inferModeForPath('/devices', allModes, 'org-admin')).toBeNull();
+  });
+
+  it('AC6: Regression coverage for Bugbot findings (JIT personal accounts, healthz?all=true, desktop+companion_daemon host classification, dual S38 cmdk items, notification:read non-spinning, and ARIA keyboard nav)', async () => {
+    const user = userEvent.setup();
+
+    // 1. Live Google JIT personal workspace (no explicit `kind` field, plan_id: 'free') -> classified as 'individual'
+    const jitCtx = deriveAccountContext(
+      {
+        id: 'usr_jit',
+        email: 'shawn@gmail.com',
+        name: 'Shawn',
+        accountId: '01J00000000000000000AB12',
+      },
+      {
+        id: '01J00000000000000000AB12',
+        name: "Shawn's Workspace",
+        slug: 'shawn-0000ab12',
+        plan_id: 'free',
+      },
+    );
+    expect(jitCtx.status).toBe('individual');
+    expect(computeEligibleModes(() => true, jitCtx)).toEqual(['platform-admin', 'user']);
+
+    // 2. Host Bot Server with kind='desktop' + Postgres default token_class='companion_daemon' -> Bot Server, NOT Companion
+    const nowMs = Date.parse('2026-12-13T17:30:00Z');
+    const freshTs = new Date(nowMs - 30_000).toISOString();
+    const hostClassification = classifyRuntimeConnectivity({
+      nowMs,
+      online: true,
+      eventStreamState: 'polling',
+      devices: [
+        {
+          id: 'dev_host_1',
+          name: 'acme-host-01',
+          kind: 'desktop',
+          token_class: 'companion_daemon',
+          last_seen_at: freshTs,
+        },
+        {
+          id: 'dev_comp_1',
+          name: 'acme-companion-01',
+          kind: 'companion',
+          token_class: 'companion_daemon',
+          last_seen_at: freshTs,
+        },
+      ],
+      runnerd: [],
+      computers: [],
+      bots: [{ id: 'b1', name: 'atlas', placement: 'local' }],
+    });
+    expect(hostClassification.connectedBotServers).toBe(1);
+    expect(hostClassification.connectedCompanions).toBe(1);
+    expect(hostClassification.botServers[0]?.name).toBe('acme-host-01');
+    expect(hostClassification.companions[0]?.name).toBe('acme-companion-01');
+
+    // 3. Verify /api/v1/healthz?all=true query param, dual S38 Command Palette items, notification:read non-spinning, and ARIA keyboard nav
+    const seenUrls: string[] = [];
+    const baseFetch = createMockShellFetch({
+      permissions: ALL_THREE_MODE_PERMS.filter((p) => p.obj !== 'notification'),
+      devices: [],
+    });
+    const spyingFetch = vi.fn(async (input: Request): Promise<Response> => {
+      seenUrls.push(input.url);
+      return baseFetch(input);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: spyingFetch }}
+      />,
+    );
+
+    expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(seenUrls.some((u) => u.includes('/api/v1/healthz?all=true'))).toBe(true);
+    });
+
+    // Command Palette retains BOTH org-model-profiles AND User S38 Model Profiles
+    await user.click(screen.getByTestId('cmdk-open'));
+    expect(await screen.findByTestId('cmdk-item-org-model-profiles')).toBeInTheDocument();
+    expect(screen.getByTestId('cmdk-item-S38')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // Mode switcher menu keyboard focus management (open -> ArrowDown -> Escape returns focus to trigger)
+    const switcherTrigger = screen.getByTestId('mode-switcher-trigger');
+    await user.click(switcherTrigger);
+    expect(await screen.findByTestId('mode-switcher-menu')).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('mode-option-user'));
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(screen.getByTestId('mode-option-platform-admin'));
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('mode-switcher-menu')).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(switcherTrigger);
+
+    // User Settings tabs: WAI-ARIA tabpanel + ArrowRight navigation + non-spinning Notifications tab without notification:read
+    await user.click(screen.getByTestId('user-settings-gear'));
+    const profileTab = await screen.findByTestId('user-settings-tab-profile');
+    expect(profileTab).toHaveAttribute('aria-controls', 'user-settings-panel-profile');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'aria-labelledby',
+      'user-settings-tab-profile',
+    );
+    profileTab.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByTestId('user-settings-tab-notifications')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(
+      await screen.findByTestId('user-settings-notifications-no-perm'),
+    ).toBeInTheDocument();
+    expect(
+      seenUrls.some((u) => u.includes('/api/v1/notifications/endpoints')),
+    ).toBe(false);
   });
 });

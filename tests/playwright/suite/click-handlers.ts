@@ -206,6 +206,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S02:roster-new-bot': async ({ page }) => {
     const newBotControl = page.getByTestId('roster-new-bot');
     await expect(newBotControl).toBeVisible();
+    await expect(newBotControl).not.toHaveAttribute('data-runtime-loading', 'true');
     const isDisabled = await newBotControl.isDisabled();
     if (isDisabled) {
       await expect(page.getByTestId('roster-new-bot-gate-reason')).toBeVisible();
