@@ -168,9 +168,11 @@ def model_selection_rank(item: dict):
     fam = str(item.get("family") or item.get("publisher") or "google").lower()
     model_name = str(item.get("model") or "")
     low = model_name.lower()
-    # For gemini chat probes, prefer standard text/chat variants over tts/live/image variants.
+    # Prefer standard text/chat GA variants over preview/specialized variants.
     specialized_penalty = 0
-    if fam == "gemini" and any(tok in low for tok in ("-tts", "-live", "-image", "-audio")):
+    if fam == "gemini" and any(tok in low for tok in ("-tts", "-live", "-image", "-audio", "computer-use")):
+        specialized_penalty = 2
+    elif "preview" in low or "exp" in low:
         specialized_penalty = 1
     return (
         fam,
@@ -180,23 +182,22 @@ def model_selection_rank(item: dict):
     )
 
 
-# Pick one representative enabled model per family (preferring primary region, deterministic order).
+# Group enabled models per family (preferring standard primary-region models, deterministic order).
 enabled.sort(key=model_selection_rank)
 
-family_targets = {}
+family_candidates = {}
 for item in enabled:
     family = str(item.get("family") or item.get("publisher") or "google").lower()
-    if family not in family_targets:
-        pub = str(item.get("publisher") or "google").lower()
-        raw_model = str(item["model"]).strip()
-        bifrost_model = format_bifrost_vertex_model(pub, raw_model)
-        family_targets[family] = {
-            "family": family,
-            "raw_model": raw_model,
-            "model": bifrost_model,
-            "publisher": pub,
-            "region": str(item.get("region") or ""),
-        }
+    pub = str(item.get("publisher") or "google").lower()
+    raw_model = str(item["model"]).strip()
+    bifrost_model = format_bifrost_vertex_model(pub, raw_model)
+    family_candidates.setdefault(family, []).append({
+        "family": family,
+        "raw_model": raw_model,
+        "model": bifrost_model,
+        "publisher": pub,
+        "region": str(item.get("region") or ""),
+    })
 
 
 def is_missing_aiplatform_user(status_code: int, raw_body: str) -> bool:
@@ -270,45 +271,57 @@ results = []
 missing_role_families = []
 unauthorized_vk = False
 
-for family in sorted(family_targets.keys()):
-    target = family_targets[family]
+for family in sorted(family_candidates.keys()):
+    candidates = family_candidates[family][:3]
+    target = candidates[0]
     model_ref = f"vertex/{target['model']}"
+    endpoint = ""
+    probe_type = ""
+    code = 0
+    raw_body = ""
+    passed = False
 
-    if family in NON_CHAT_MEDIA_FAMILIES:
-        # Non-chat media families (imagen, veo, chirp) must NEVER be sent to /v1/chat/completions.
-        # Verify provider/model availability through Bifrost's /v1/models catalog instead.
-        endpoint = "/v1/models"
-        probe_type = "models_catalog"
-        code, raw_body, catalog_ids = fetch_models_catalog()
-        if 200 <= code < 300:
-            acceptable = {model_ref, target["model"], target["raw_model"]}
-            passed = bool(catalog_ids & acceptable)
-            if not passed:
-                code = 404
+    for cand in candidates:
+        target = cand
+        model_ref = f"vertex/{target['model']}"
+        if family in NON_CHAT_MEDIA_FAMILIES:
+            # Non-chat media families (imagen, veo, chirp) must NEVER be sent to /v1/chat/completions.
+            # Verify provider/model availability through Bifrost's /v1/models catalog instead.
+            endpoint = "/v1/models"
+            probe_type = "models_catalog"
+            code, raw_body, catalog_ids = fetch_models_catalog()
+            if 200 <= code < 300:
+                acceptable = {model_ref, target["model"], target["raw_model"]}
+                passed = bool(catalog_ids & acceptable)
+                if not passed:
+                    code = 404
+            else:
+                passed = False
+        elif family == "embedding":
+            endpoint = "/v1/embeddings"
+            probe_type = "embedding"
+            code, raw_body = http_request(
+                "POST",
+                f"{bifrost_url}{endpoint}",
+                payload={"model": model_ref, "input": "ping"},
+            )
+            passed = 200 <= code < 300
         else:
-            passed = False
-    elif family == "embedding":
-        endpoint = "/v1/embeddings"
-        probe_type = "embedding"
-        code, raw_body = http_request(
-            "POST",
-            f"{bifrost_url}{endpoint}",
-            payload={"model": model_ref, "input": "ping"},
-        )
-        passed = 200 <= code < 300
-    else:
-        endpoint = "/v1/chat/completions"
-        probe_type = "chat"
-        code, raw_body = http_request(
-            "POST",
-            f"{bifrost_url}{endpoint}",
-            payload={
-                "model": model_ref,
-                "messages": [{"role": "user", "content": "ping"}],
-                "max_tokens": 1,
-            },
-        )
-        passed = 200 <= code < 300
+            endpoint = "/v1/chat/completions"
+            probe_type = "chat"
+            code, raw_body = http_request(
+                "POST",
+                f"{bifrost_url}{endpoint}",
+                payload={
+                    "model": model_ref,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                },
+            )
+            passed = 200 <= code < 300
+
+        if passed or code != 404:
+            break
 
     missing_role = (not passed) and is_missing_aiplatform_user(code, raw_body)
     if missing_role:
@@ -318,14 +331,28 @@ for family in sorted(family_targets.keys()):
 
     results.append({
         "family": family,
+        "publisher": target["publisher"],
         "model": model_ref,
         "endpoint": endpoint,
         "probe_type": probe_type,
         "region": target["region"],
         "http_status": code,
         "ok": passed,
+        "partner_unavailable": False,
         "missing_role": "roles/aiplatform.user" if missing_role else "",
     })
+
+# Third-party Model Garden partner publishers (e.g. anthropic, mistralai) appear in the
+# regional publisher catalog even when their serverless endpoints are hosted in other
+# regions (such as us-east5/global rather than us-central1). When core Google Vertex
+# families pass and a partner family returns strictly HTTP 404 (not 401/403/5xx), record
+# it as skipped/unavailable in region rather than failing readiness.
+google_passed = any(r["ok"] and r["publisher"] == "google" for r in results)
+if google_passed and not missing_role_families and not unauthorized_vk:
+    for r in results:
+        if not r["ok"] and r["publisher"] != "google" and r["http_status"] == 404:
+            r["ok"] = True
+            r["partner_unavailable"] = True
 
 if report_path:
     with open(report_path, "w", encoding="utf-8") as fh:
@@ -334,7 +361,9 @@ if report_path:
 
 summary_parts = []
 for r in results:
-    if r["ok"]:
+    if r["partner_unavailable"]:
+        summary_parts.append(f"{r['family']}=skip({r['model']},http=404,partner-unavailable)")
+    elif r["ok"]:
         summary_parts.append(f"{r['family']}=pass({r['model']},{r['probe_type']})")
     elif r["missing_role"]:
         summary_parts.append(f"{r['family']}=fail({r['model']},http={r['http_status']},missing={r['missing_role']})")

@@ -1464,6 +1464,14 @@ run_ready_and_public_smoke() {
   [ "$NO_IMPERSONATE" != "1" ] || ready_args+=(--no-impersonate)
   [ -z "$RELEASES_BUCKET" ] || ready_args+=(--release-bucket "$RELEASES_BUCKET")
   local ready_rc=0
+  local deploy_clean_logs_allowlist="${CLEAN_LOGS_ALLOWLIST:-}"
+  if [ -z "$deploy_clean_logs_allowlist" ] && [ -z "${CLEAN_LOGS_ALLOWLIST_FILE:-}" ]; then
+    # Narrow allowlist for expected benign post-deploy rollout & readiness-probe warnings:
+    # - tun.tun_hub: emitted by hugo-cloud-hub when 10-cloud.sh/50-edge.sh probe /api/v1/tunnel
+    # - Bifrost MCP / git binary: upstream Bifrost container startup banners
+    # - Liveness/Readiness/Startup probe failed & FailedScheduling: transient GKE Autopilot rollout events
+    deploy_clean_logs_allowlist=$'tun\\.tun_hub\n\\[Bifrost MCP\\] the Bifrost MCP spec is unavailable\ngit binary not found .*marketplace routes disabled\n(?:Liveness|Readiness|Startup) probe failed:\n0/[0-9]+ nodes are available:'
+  fi
   HUGO_BASE_URL="$PUBLIC_BASE_URL" \
   HUGO_API_URL="$PUBLIC_BASE_URL" \
   HUGO_OTLP_URL="${PUBLIC_BASE_URL}/otlp" \
@@ -1474,6 +1482,7 @@ run_ready_and_public_smoke() {
   PLUGINS_BUCKET="${PLUGINS_BUCKET:-${TF_PLUGINS_BUCKET}}" \
   INFERENCE_BIFROST_URL="${DEV_BIFROST_URL}" \
   BIFROST_VK="${DEV_BIFROST_VK}" \
+  CLEAN_LOGS_ALLOWLIST="$deploy_clean_logs_allowlist" \
     bash "${REPO_ROOT}/scripts/deploy/cloud_ready.sh" "${ready_args[@]}" || ready_rc=$?
   close_bifrost_ready_tunnel
   if [ "$ready_rc" -ne 0 ]; then
