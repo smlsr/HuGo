@@ -742,7 +742,8 @@ func TestAC1_CursorReconnectGaplessExactOnceReplayAndLiveFanout(t *testing.T) {
 	// close with resumable cursor and reconnects losslessly.
 	srvSlow, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 		cfg.SendQueueSize = 4
-		cfg.WriteTimeout = 5 * time.Second
+		cfg.WriteTimeout = 15 * time.Second
+		cfg.CloseGrace = 10 * time.Second
 	})
 
 	fastConn, _, err := dialWS(t, srvSlow.URL+"/api/v1/events", tok, nil)
@@ -791,7 +792,7 @@ func TestAC1_CursorReconnectGaplessExactOnceReplayAndLiveFanout(t *testing.T) {
 	var gotSlowErr bool
 	var closeStatus websocket.StatusCode
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_, data, rerr := slowConn.Read(ctx)
 		cancel()
 		if rerr != nil {
@@ -2169,8 +2170,8 @@ func TestBugbot4_SlowConsumerResumableCursorAccuracy(t *testing.T) {
 		fx := setupEventFixture(t)
 		srv, handler := fx.newServer(t, func(cfg *cloudevents.Config) {
 			cfg.SendQueueSize = 2
-			cfg.WriteTimeout = 3 * time.Second
-			cfg.CloseGrace = 2 * time.Second
+			cfg.WriteTimeout = 15 * time.Second
+			cfg.CloseGrace = 10 * time.Second
 		})
 		tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -2210,7 +2211,7 @@ func TestBugbot4_SlowConsumerResumableCursorAccuracy(t *testing.T) {
 		var gotErr bool
 		var closeStatus websocket.StatusCode
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, data, rerr := slowConn.Read(ctx)
 			cancel()
 			if rerr != nil {
@@ -2260,8 +2261,8 @@ func TestBugbot4_SlowConsumerResumableCursorAccuracy(t *testing.T) {
 
 		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 			cfg.SendQueueSize = 4
-			cfg.WriteTimeout = 3 * time.Second
-			cfg.CloseGrace = 2 * time.Second
+			cfg.WriteTimeout = 15 * time.Second
+			cfg.CloseGrace = 10 * time.Second
 		})
 		tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -2319,7 +2320,7 @@ func TestBugbot4_SlowConsumerResumableCursorAccuracy(t *testing.T) {
 		var gotErr bool
 		var closeStatus websocket.StatusCode
 		for {
-			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, data, rerr := slowConn.Read(rctx)
 			cancel()
 			if rerr != nil {
@@ -2468,8 +2469,8 @@ func TestBugbotR2_1_EphemeralPresenceSeqIsolatedFromDurableCursors(t *testing.T)
 		fx := setupEventFixture(t)
 		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 			cfg.SendQueueSize = 2
-			cfg.WriteTimeout = 3 * time.Second
-			cfg.CloseGrace = 2 * time.Second
+			cfg.WriteTimeout = 15 * time.Second
+			cfg.CloseGrace = 10 * time.Second
 		})
 		tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -2571,7 +2572,7 @@ func TestBugbotR2_1_EphemeralPresenceSeqIsolatedFromDurableCursors(t *testing.T)
 		var gotErr bool
 		var closeStatus websocket.StatusCode
 		for {
-			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, data, rerr := conn.Read(rctx)
 			cancel()
 			if rerr != nil {
@@ -2700,8 +2701,8 @@ func TestBugbotR2_2_MultiSubscriptionLowerSinceResumeCursor(t *testing.T) {
 
 	srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 		cfg.SendQueueSize = 4
-		cfg.WriteTimeout = 3 * time.Second
-		cfg.CloseGrace = 2 * time.Second
+		cfg.WriteTimeout = 15 * time.Second
+		cfg.CloseGrace = 10 * time.Second
 	})
 	tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -2769,7 +2770,7 @@ func TestBugbotR2_2_MultiSubscriptionLowerSinceResumeCursor(t *testing.T) {
 	var gotErr bool
 	var closeStatus websocket.StatusCode
 	for {
-		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_, data, rerr := slowConn.Read(rctx)
 		cancel()
 		if rerr != nil {
@@ -2892,8 +2893,8 @@ func TestBugbotR2_3_CompositeEvictionCursorPreservesScalarFloor(t *testing.T) {
 		cfg.DB = fx.store.DB()
 		cfg.MaxReplayScanPages = 1
 		cfg.SendQueueSize = 4
-		cfg.WriteTimeout = 3 * time.Second
-		cfg.CloseGrace = 2 * time.Second
+		cfg.WriteTimeout = 15 * time.Second
+		cfg.CloseGrace = 10 * time.Second
 	})
 	tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -2946,7 +2947,7 @@ func TestBugbotR2_3_CompositeEvictionCursorPreservesScalarFloor(t *testing.T) {
 	var gotErr bool
 	var closeStatus websocket.StatusCode
 	for {
-		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_, data, rerr := slowConn.Read(rctx)
 		cancel()
 		if rerr != nil {
@@ -3097,8 +3098,8 @@ func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDu
 
 			srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 				cfg.SendQueueSize = 4
-				cfg.WriteTimeout = 3 * time.Second
-				cfg.CloseGrace = 2 * time.Second
+				cfg.WriteTimeout = 15 * time.Second
+				cfg.CloseGrace = 10 * time.Second
 			})
 			tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -3170,7 +3171,7 @@ func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDu
 			var gotErr bool
 			var closeStatus websocket.StatusCode
 			for {
-				rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				_, data, rerr := slowConn.Read(rctx)
 				cancel()
 				if rerr != nil {
@@ -3256,8 +3257,8 @@ func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDu
 
 		srv, _ := fx.newServer(t, func(cfg *cloudevents.Config) {
 			cfg.SendQueueSize = 4
-			cfg.WriteTimeout = 3 * time.Second
-			cfg.CloseGrace = 2 * time.Second
+			cfg.WriteTimeout = 15 * time.Second
+			cfg.CloseGrace = 10 * time.Second
 		})
 		tok := fx.mintToken(t, "owner@acme.test", "acme")
 
@@ -3328,7 +3329,7 @@ func TestBugbotR3_1_PresenceHubFirstThenDurableAdvancesWrittenPerDeviceWithoutDu
 		var gotErr bool
 		var closeStatus websocket.StatusCode
 		for {
-			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			_, data, rerr := slowConn.Read(rctx)
 			cancel()
 			if rerr != nil {

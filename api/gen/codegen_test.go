@@ -181,7 +181,18 @@ func stageCleanCheckout(t *testing.T) string {
 	return tmpRoot
 }
 
+// genSlotSem caps concurrent heavy clean-checkout codegen tests so the package
+// finishes well within Go's default 10m test timeout without saturating RAM.
+var genSlotSem = make(chan struct{}, 3)
+
+func acquireGenSlot() func() {
+	genSlotSem <- struct{}{}
+	return func() { <-genSlotSem }
+}
+
 func TestAC1_MakeGenCompilesGoTsAndDart(t *testing.T) {
+	t.Parallel()
+	defer acquireGenSlot()()
 	tmpRoot := stageCleanCheckout(t)
 
 	// Place a sibling generated Dart file (e.g. events.gen.dart from CON-EVENTS) to verify
@@ -247,7 +258,10 @@ export async function checkHealth(
 }
 
 func TestAC2_MakeGenCheckFailsOnHandEdit(t *testing.T) {
+	t.Parallel()
 	t.Run("uncommitted_go_hand_edit", func(t *testing.T) {
+		t.Parallel()
+		defer acquireGenSlot()()
 		tmpRoot := stageCleanCheckout(t)
 		targetRel := filepath.Join("api", "gen", "server.gen.go")
 		targetAbs := filepath.Join(tmpRoot, targetRel)
@@ -275,6 +289,8 @@ func TestAC2_MakeGenCheckFailsOnHandEdit(t *testing.T) {
 	})
 
 	t.Run("committed_ts_and_dart_hand_edit", func(t *testing.T) {
+		t.Parallel()
+		defer acquireGenSlot()()
 		tmpRoot := stageCleanCheckout(t)
 		tsRel := filepath.Join("packages", "api-client-ts", "src", "schema.gen.ts")
 		dartRel := filepath.Join("packages", "hugo_api", "lib", "src", "api", "bots_api.dart")
@@ -318,6 +334,8 @@ func TestAC2_MakeGenCheckFailsOnHandEdit(t *testing.T) {
 }
 
 func TestAC3_CleanCheckoutGenCheckAndBuild(t *testing.T) {
+	t.Parallel()
+	defer acquireGenSlot()()
 	tmpRoot := stageCleanCheckout(t)
 
 	// Verify `make gen-check && go build ./api/gen/...` exits 0 on a clean checkout.
