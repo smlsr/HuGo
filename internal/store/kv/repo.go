@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"io"
+	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -789,16 +791,110 @@ func escapeLikePrefix(p string) string {
 }
 
 func jsonSemanticallyEqual(a, b []byte) bool {
-	var va, vb any
-	da := json.NewDecoder(bytes.NewReader(a))
-	da.UseNumber()
-	if err := da.Decode(&va); err != nil {
-		return bytes.Equal(a, b)
+	va, okA := decodeStrictJSONValue(a)
+	if !okA {
+		return false
 	}
-	db := json.NewDecoder(bytes.NewReader(b))
-	db.UseNumber()
-	if err := db.Decode(&vb); err != nil {
-		return bytes.Equal(a, b)
+	vb, okB := decodeStrictJSONValue(b)
+	if !okB {
+		return false
 	}
-	return reflect.DeepEqual(va, vb)
+	return jsonValueEqual(va, vb)
+}
+
+func decodeStrictJSONValue(raw []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return v, true
+}
+
+func jsonValueEqual(a, b any) bool {
+	switch av := a.(type) {
+	case nil:
+		return b == nil
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case json.Number:
+		bv, ok := b.(json.Number)
+		return ok && jsonNumberEqual(av, bv)
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for i := range av {
+			if !jsonValueEqual(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for k, valA := range av {
+			valB, exists := bv[k]
+			if !exists || !jsonValueEqual(valA, valB) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+const maxExactRatExponent = 1000
+
+func jsonNumberEqual(a, b json.Number) bool {
+	sa, sb := string(a), string(b)
+	if sa == sb {
+		return true
+	}
+	if ia, errA := strconv.ParseInt(sa, 10, 64); errA == nil {
+		if ib, errB := strconv.ParseInt(sb, 10, 64); errB == nil {
+			return ia == ib
+		}
+	}
+	if withinExactRatBounds(sa) && withinExactRatBounds(sb) {
+		ra, okA := new(big.Rat).SetString(sa)
+		rb, okB := new(big.Rat).SetString(sb)
+		if okA && okB {
+			return ra.Cmp(rb) == 0
+		}
+	}
+	fa, _, errA := big.ParseFloat(sa, 10, 256, big.ToNearestEven)
+	fb, _, errB := big.ParseFloat(sb, 10, 256, big.ToNearestEven)
+	if errA == nil && errB == nil {
+		return fa.Cmp(fb) == 0
+	}
+	return false
+}
+
+func withinExactRatBounds(s string) bool {
+	if len(s) > 1024 {
+		return false
+	}
+	idx := strings.IndexAny(s, "eE")
+	if idx < 0 {
+		return true
+	}
+	exp, err := strconv.ParseInt(s[idx+1:], 10, 64)
+	if err != nil {
+		return false
+	}
+	return exp >= -maxExactRatExponent && exp <= maxExactRatExponent
 }

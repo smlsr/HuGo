@@ -63,7 +63,7 @@ func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
 	if _, err := st.GetEvent(globCtx, ev.ID); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("cross-tenant GetEvent: want ErrNotFound, got %v", err)
 	}
-	if _, err := st.CancelEvent(globCtx, ev.ID, nil); !errors.Is(err, ports.ErrNotFound) {
+	if _, _, err := st.CancelEvent(globCtx, ev.ID, nil); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("cross-tenant CancelEvent: want ErrNotFound, got %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
 
 	// Cancelling event cancels remaining pending reminder while keeping fired row fired.
 	v2 := int64(2)
-	cancelled, err := st.CancelEvent(acmeCtx, ev.ID, &v2)
+	cancelled, _, err := st.CancelEvent(acmeCtx, ev.ID, &v2)
 	if err != nil {
 		t.Fatalf("CancelEvent: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestStore_CRUDConcurrencyReadOnlyAndTenantIsolation(t *testing.T) {
 	if _, err := st.UpdateEvent(acmeCtx, mcpEv.ID, nil, func(e *storecal.Event) error { return nil }); !errors.As(err, &roErr) {
 		t.Fatalf("expected ReadOnlyError on mcp update, got %v", err)
 	}
-	if _, err := st.CancelEvent(acmeCtx, mcpEv.ID, nil); !errors.As(err, &roErr) {
+	if _, _, err := st.CancelEvent(acmeCtx, mcpEv.ID, nil); !errors.As(err, &roErr) {
 		t.Fatalf("expected ReadOnlyError on mcp cancel, got %v", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestSyncEventReminders_CrossTenantReturnsNotFound(t *testing.T) {
 	}}); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("cross-tenant SyncEventReminders: want ErrNotFound, got %v", err)
 	}
-	if err := st.EnsureEventReminders(globCtx, ev.ID, []storecal.Reminder{{
+	if err := st.EnsureEventReminders(globCtx, ev.ID, nil, []storecal.Reminder{{
 		ID:           "01J0REM0000000000000000098",
 		OccurrenceAt: now.Add(2 * time.Hour),
 		DueAt:        now.Add(time.Minute),
@@ -402,33 +402,76 @@ func TestStore_ReleaseReminder_EnsureEventReminders_CancelClearsWakeTrigger(t *t
 		OccurrenceAt: ev.StartsAt,
 		DueAt:        now.Add(-time.Minute),
 	}
-	if err := st.EnsureEventReminders(acmeCtx, ev.ID, []storecal.Reminder{rem}); err != nil {
+	v1 := ev.Version
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, &v1, []storecal.Reminder{rem}); err != nil {
 		t.Fatalf("EnsureEventReminders first: %v", err)
 	}
 	// Duplicate call with ON CONFLICT DO NOTHING succeeds cleanly.
-	if err := st.EnsureEventReminders(acmeCtx, ev.ID, []storecal.Reminder{rem}); err != nil {
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, &v1, []storecal.Reminder{rem}); err != nil {
 		t.Fatalf("EnsureEventReminders duplicate: %v", err)
+	}
+	// Stale expectedVersion is a safe no-op and does not insert new reminders.
+	staleVer := int64(99)
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, &staleVer, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000056",
+		OccurrenceAt: ev.StartsAt.Add(24 * time.Hour),
+		DueAt:        ev.StartsAt.Add(23 * time.Hour),
+	}}); err != nil {
+		t.Fatalf("EnsureEventReminders stale version: %v", err)
+	}
+	remsBefore, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(remsBefore) != 1 {
+		t.Fatalf("stale EnsureEventReminders should not insert rows, got %+v err=%v", remsBefore, err)
 	}
 
 	won, err := st.ClaimReminder(acmeCtx, rem.ID, now)
 	if err != nil || !won {
 		t.Fatalf("ClaimReminder: won=%v err=%v", won, err)
 	}
-	if err := st.ReleaseReminder(acmeCtx, rem.ID); err != nil {
-		t.Fatalf("ReleaseReminder: %v", err)
+	requeued, err := st.ReleaseReminder(acmeCtx, rem.ID, now.Add(time.Minute), ev.StartsAt.Add(15*time.Minute))
+	if err != nil || !requeued {
+		t.Fatalf("ReleaseReminder within grace: requeued=%v err=%v", requeued, err)
 	}
-	// Re-claim succeeds after ReleaseReminder!
-	wonAgain, err := st.ClaimReminder(acmeCtx, rem.ID, now)
+	// Re-claim succeeds after ReleaseReminder, and due_at was backed off to now+1m.
+	remsAfterRelease, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(remsAfterRelease) != 1 || !remsAfterRelease[0].DueAt.Equal(storecal.NormalizeTS(now.Add(time.Minute))) {
+		t.Fatalf("ReleaseReminder should bump due_at to now+1m, got %+v err=%v", remsAfterRelease, err)
+	}
+	wonAgain, err := st.ClaimReminder(acmeCtx, rem.ID, now.Add(time.Minute))
 	if err != nil || !wonAgain {
 		t.Fatalf("ClaimReminder after ReleaseReminder: won=%v err=%v", wonAgain, err)
 	}
+	// Release past maxRetryAt expires terminally to cancelled instead of re-queueing forever.
+	requeuedPast, err := st.ReleaseReminder(acmeCtx, rem.ID, ev.StartsAt.Add(20*time.Minute), ev.StartsAt.Add(15*time.Minute))
+	if err != nil || requeuedPast {
+		t.Fatalf("ReleaseReminder past grace want (false, nil), got (%v, %v)", requeuedPast, err)
+	}
+	remsExpired, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(remsExpired) != 1 || remsExpired[0].Status != storecal.ReminderCancelled {
+		t.Fatalf("expired reminder want status=cancelled, got %+v err=%v", remsExpired, err)
+	}
 
-	cancelled, err := st.CancelEvent(acmeCtx, ev.ID, nil)
+	cancelled, prevWake, err := st.CancelEvent(acmeCtx, ev.ID, nil)
 	if err != nil {
 		t.Fatalf("CancelEvent: %v", err)
 	}
+	if prevWake == nil || *prevWake != trigID {
+		t.Fatalf("CancelEvent should atomically return prevWakeTriggerID=%q, got %v", trigID, prevWake)
+	}
 	if cancelled.WakeTriggerID != nil {
 		t.Fatalf("CancelEvent should clear WakeTriggerID, got %q", *cancelled.WakeTriggerID)
+	}
+	// EnsureEventReminders on cancelled event is a safe no-op.
+	if err := st.EnsureEventReminders(acmeCtx, ev.ID, nil, []storecal.Reminder{{
+		ID:           "01J0REM0000000000000000057",
+		OccurrenceAt: ev.StartsAt.Add(48 * time.Hour),
+		DueAt:        ev.StartsAt.Add(47 * time.Hour),
+	}}); err != nil {
+		t.Fatalf("EnsureEventReminders on cancelled event: %v", err)
+	}
+	remsAfterCancel, err := st.ListRemindersForEvent(acmeCtx, ev.ID)
+	if err != nil || len(remsAfterCancel) != 1 {
+		t.Fatalf("EnsureEventReminders on cancelled event must not insert rows, got %+v err=%v", remsAfterCancel, err)
 	}
 	reloaded, err := st.GetEvent(acmeCtx, ev.ID)
 	if err != nil || reloaded.WakeTriggerID != nil {

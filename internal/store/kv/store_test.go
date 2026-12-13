@@ -200,12 +200,13 @@ func TestApplySyncEntry_SemanticJSONEqualityAndMutatedFlag(t *testing.T) {
 		t.Fatalf("create sync entry: got %+v err=%v", created, err)
 	}
 
-	// Semantically identical JSON with reordered keys & whitespace at equal version -> SyncUnchanged.
+	// Semantically identical JSON with reordered keys, whitespace, and equivalent
+	// numeric forms (1e2 vs 100, 1.0 vs 1, -0 vs 0) at equal version -> SyncUnchanged.
 	same, err := repo.ApplySyncEntry(ctx, storekv.Entry{
 		Namespace:     storekv.NamespaceBot,
 		BotID:         botID,
 		Key:           "prefs.layout",
-		Value:         storekv.JSON(`{"b":1,"a":2}`),
+		Value:         storekv.JSON(`{"b":1.0,"a":2}`),
 		ValueType:     storekv.ValueTypeJSON,
 		Version:       1,
 		Provenance:    storekv.ProvenancePerson,

@@ -342,17 +342,27 @@ func (s *Store) UpdateEvent(
 	return updated, err
 }
 
-// CancelEvent sets status = 'cancelled', increments version, and cancels all
-// pending calendar_reminders for the event in one transaction.
-func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int64) (Event, error) {
+// CancelEvent sets status = 'cancelled', clears wake_trigger_id, increments
+// version, and cancels all pending calendar_reminders for the event in one
+// transaction. It atomically returns the previously stored wake_trigger_id (if
+// any) cleared by this transition so callers can delete the linked routine once
+// trigger without a TOCTOU race.
+func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int64) (Event, *string, error) {
 	trimmed := strings.TrimSpace(id)
 	if trimmed == "" {
-		return Event{}, fmt.Errorf("%w: event id is required", ports.ErrInvalidInput)
+		return Event{}, nil, fmt.Errorf("%w: event id is required", ports.ErrInvalidInput)
 	}
-	var cancelled Event
+	var (
+		cancelled         Event
+		prevWakeTriggerID *string
+	)
 	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		q := tx
+		if s.dialect == DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
 		var row EventRow
-		err := tx.Where("account_id = ? AND id = ?", accountID, trimmed).First(&row).Error
+		err := q.Where("account_id = ? AND id = ?", accountID, trimmed).First(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ports.ErrNotFound
 		}
@@ -365,6 +375,10 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 		}
 		if expectedVersion != nil && ev.Version != *expectedVersion {
 			return &ConflictError{ExpectedVersion: *expectedVersion, CurrentVersion: ev.Version}
+		}
+		if ev.WakeTriggerID != nil && strings.TrimSpace(*ev.WakeTriggerID) != "" {
+			v := strings.TrimSpace(*ev.WakeTriggerID)
+			prevWakeTriggerID = &v
 		}
 		ev.Status = StatusCancelled
 		ev.WakeTriggerID = nil
@@ -396,7 +410,10 @@ func (s *Store) CancelEvent(ctx context.Context, id string, expectedVersion *int
 		cancelled = nextRow.toDomain()
 		return nil
 	})
-	return cancelled, err
+	if err != nil {
+		return Event{}, nil, err
+	}
+	return cancelled, prevWakeTriggerID, nil
 }
 
 // SyncEventReminders replaces pending reminders for eventID with reminders
@@ -464,21 +481,33 @@ func (s *Store) SyncEventReminders(ctx context.Context, eventID string, reminder
 // EnsureEventReminders inserts any missing future reminder rows for eventID
 // without cancelling or reactivating existing rows (used for rolling recurring
 // reminder top-up after occurrences fire). Returns ports.ErrNotFound if eventID
-// does not belong to the caller's tenant.
-func (s *Store) EnsureEventReminders(ctx context.Context, eventID string, reminders []Reminder) error {
+// does not belong to the caller's tenant. When the live event row is no longer
+// `scheduled`, or when expectedVersion is non-nil and no longer matches the
+// live row version, EnsureEventReminders is a safe no-op so stale snapshots
+// never re-introduce pending reminders.
+func (s *Store) EnsureEventReminders(ctx context.Context, eventID string, expectedVersion *int64, reminders []Reminder) error {
 	trimmed := strings.TrimSpace(eventID)
 	if trimmed == "" {
 		return fmt.Errorf("%w: event id is required", ports.ErrInvalidInput)
 	}
 	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
-		var ownerCount int64
-		if err := tx.Model(&EventRow{}).
-			Where("account_id = ? AND id = ?", accountID, trimmed).
-			Count(&ownerCount).Error; err != nil {
-			return fmt.Errorf("calendar: verify event ownership: %w", err)
+		q := tx
+		if s.dialect == DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
-		if ownerCount == 0 {
+		var evRow EventRow
+		err := q.Where("account_id = ? AND id = ?", accountID, trimmed).First(&evRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ports.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("calendar: load event for ensure reminders: %w", err)
+		}
+		if evRow.Status != StatusScheduled {
+			return nil
+		}
+		if expectedVersion != nil && evRow.Version != *expectedVersion {
+			return nil
 		}
 		for _, r := range reminders {
 			row := ReminderRow{
@@ -614,26 +643,92 @@ func (s *Store) ClaimReminder(ctx context.Context, reminderID string, firedAt ti
 	return claimed, err
 }
 
+// DefaultReminderRetryGrace is the maximum time after an occurrence start
+// during which a failed reminder dispatch may be re-queued with backoff.
+const DefaultReminderRetryGrace = 15 * time.Minute
+
 // ReleaseReminder transitions a claimed (`fired`) reminder back to `pending`
-// and clears `fired_at` when downstream unattended run dispatch fails so the
-// next tick retries it cleanly.
-func (s *Store) ReleaseReminder(ctx context.Context, reminderID string) error {
+// with a backed-off `due_at` (>= retryAt) when downstream unattended run
+// dispatch fails so the next tick retries it without starving healthy due
+// reminders at the head of ListDueReminders. If backing off would push past
+// maxRetryAt (defaulting to occurrence_at + DefaultReminderRetryGrace when
+// zero), the reminder is marked terminally `cancelled` instead of re-queueing
+// forever. Returns true when re-queued as `pending`.
+func (s *Store) ReleaseReminder(ctx context.Context, reminderID string, retryAt, maxRetryAt time.Time) (bool, error) {
 	trimmed := strings.TrimSpace(reminderID)
 	if trimmed == "" {
-		return fmt.Errorf("%w: reminder id is required", ports.ErrInvalidInput)
+		return false, fmt.Errorf("%w: reminder id is required", ports.ErrInvalidInput)
 	}
-	return s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+	var requeued bool
+	err := s.withTenantTx(ctx, func(tx *gorm.DB, accountID string) error {
+		q := tx
+		if s.dialect == DialectPostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		var row ReminderRow
+		err := q.Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("calendar: load reminder for release: %w", err)
+		}
+
+		deadline := normalizeTS(maxRetryAt)
+		if maxRetryAt.IsZero() {
+			deadline = normalizeTS(row.OccurrenceAt.Add(DefaultReminderRetryGrace))
+		}
+		nextDue := normalizeTS(retryAt)
+		if retryAt.IsZero() {
+			nextDue = normalizeTS(s.clock.Now().Add(time.Minute))
+		}
+		if !nextDue.After(row.DueAt) {
+			nextDue = normalizeTS(row.DueAt.Add(time.Minute))
+		}
+
+		// Avoid colliding with another reminder sharing (event_id, occurrence_at, due_at).
+		for !nextDue.After(deadline) {
+			var clash int64
+			if cErr := tx.Model(&ReminderRow{}).
+				Where("account_id = ? AND event_id = ? AND occurrence_at = ? AND due_at = ? AND id <> ?",
+					accountID, row.EventID, normalizeTS(row.OccurrenceAt), nextDue, row.ID).
+				Count(&clash).Error; cErr != nil {
+				return fmt.Errorf("calendar: check retry due_at collision: %w", cErr)
+			}
+			if clash == 0 {
+				break
+			}
+			nextDue = normalizeTS(nextDue.Add(time.Second))
+		}
+
+		if nextDue.After(deadline) {
+			res := tx.Model(&ReminderRow{}).
+				Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).
+				Updates(map[string]any{
+					"status":   ReminderCancelled,
+					"fired_at": nil,
+				})
+			if res.Error != nil {
+				return fmt.Errorf("calendar: expire reminder past retry grace: %w", res.Error)
+			}
+			requeued = false
+			return nil
+		}
+
 		res := tx.Model(&ReminderRow{}).
 			Where("account_id = ? AND id = ? AND status = ?", accountID, trimmed, ReminderFired).
 			Updates(map[string]any{
 				"status":   ReminderPending,
 				"fired_at": nil,
+				"due_at":   nextDue,
 			})
 		if res.Error != nil {
 			return fmt.Errorf("calendar: release reminder: %w", res.Error)
 		}
+		requeued = res.RowsAffected == 1
 		return nil
 	})
+	return requeued, err
 }
 
 // BotExists reports whether botID exists and is non-deleted for the caller's

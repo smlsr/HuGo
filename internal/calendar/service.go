@@ -867,12 +867,7 @@ func (s *Service) CancelEvent(ctx context.Context, in CancelEventInput) (Timelin
 		return TimelineItem{}, &storecal.ReadOnlyError{Source: "projected"}
 	}
 
-	var prevWakeTriggerID *string
-	if prev, gErr := s.store.GetEvent(ctx, trimmed); gErr == nil {
-		prevWakeTriggerID = prev.WakeTriggerID
-	}
-
-	cancelled, err := s.store.CancelEvent(ctx, trimmed, in.ExpectedVersion)
+	cancelled, prevWakeTriggerID, err := s.store.CancelEvent(ctx, trimmed, in.ExpectedVersion)
 	if err != nil {
 		return TimelineItem{}, err
 	}
@@ -920,12 +915,13 @@ func (s *Service) buildReminders(ev storecal.Event, now time.Time) ([]storecal.R
 	}
 
 	reminders := make([]storecal.Reminder, 0, len(occs)*len(offsets))
+	idNow := storecal.NormalizeTS(s.clock.Now())
 	for _, occ := range occs {
 		occNorm := storecal.NormalizeTS(occ)
 		for _, mins := range offsets {
 			due := storecal.NormalizeTS(occNorm.Add(-time.Duration(mins) * time.Minute))
 			reminders = append(reminders, storecal.Reminder{
-				ID:           newULID(nowNorm),
+				ID:           newULID(idNow),
 				AccountID:    ev.AccountID,
 				EventID:      ev.ID,
 				OccurrenceAt: occNorm,

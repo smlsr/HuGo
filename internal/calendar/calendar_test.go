@@ -850,13 +850,13 @@ func TestWakeTriggerLifecycle_CreateRollbackRescheduleToggleAndCancel(t *testing
 
 func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
-	svc, st, _, _ := newTestCalendarEnv(t, now)
+	svc, st, clk, _ := newTestCalendarEnv(t, now)
 	acmeAcct := "01J0000000000000000000ACME"
 	botID := "01J0SEED0000000000000B0T01"
 	ctx := ports.WithAccount(context.Background(), acmeAcct)
 	insertTestBot(t, st, acmeAcct, botID, "UTC", now)
 
-	// 1. Dispatch error releases reminder back to pending so next tick retries and succeeds.
+	// 1. Dispatch error releases reminder back to pending with backoff so next tick after backoff retries and succeeds.
 	var (
 		mu       sync.Mutex
 		attempts int
@@ -886,7 +886,7 @@ func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 		t.Fatalf("CreateEvent: %v", err)
 	}
 
-	// First tick: runner errors -> error returned, reminder released back to pending (not counted as fired).
+	// First tick: runner errors -> error returned, reminder released back to pending with backed-off due_at.
 	r1, err := svc.ProcessDueReminders(context.Background())
 	if err == nil {
 		t.Fatalf("tick 1 expected dispatch error, got nil")
@@ -895,14 +895,21 @@ func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 		t.Fatalf("tick 1 want 0 fired on runner error, got %d", len(r1))
 	}
 	rems, err := st.ListRemindersForEvent(ctx, ev.ID)
-	if err != nil || len(rems) != 1 || rems[0].Status != storecal.ReminderPending {
-		t.Fatalf("after failed dispatch reminder should be pending, got %+v err=%v", rems, err)
+	if err != nil || len(rems) != 1 || rems[0].Status != storecal.ReminderPending || !rems[0].DueAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
+		t.Fatalf("after failed dispatch reminder should be pending with backed-off due_at=%v, got %+v err=%v", now.Add(domaincal.ReminderRetryBackoff), rems, err)
 	}
 
-	// Second tick: runner succeeds -> reminder fires and stays fired.
+	// Immediate tick before backoff elapses must NOT re-fire the failing reminder.
+	rImmediate, err := svc.ProcessDueReminders(context.Background())
+	if err != nil || len(rImmediate) != 0 {
+		t.Fatalf("immediate tick before backoff want (0, nil), got (%d, %v)", len(rImmediate), err)
+	}
+
+	// After backoff elapses, second tick retries and succeeds.
+	clk.Advance(domaincal.ReminderRetryBackoff)
 	r2, err := svc.ProcessDueReminders(context.Background())
 	if err != nil || len(r2) != 1 {
-		t.Fatalf("tick 2 want 1 fired on retry, got %d err=%v", len(r2), err)
+		t.Fatalf("tick 2 after backoff want 1 fired on retry, got %d err=%v", len(r2), err)
 	}
 
 	// 2. Concurrent SetReminderRunner and ProcessDueReminders must be race-free under -race.
@@ -925,4 +932,170 @@ func TestReminderRunner_RaceAndRetryOnDispatchError(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestReminderRelease_BackoffPreventsStarvationAndSurvivesCancelledCtx(t *testing.T) {
+	now := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	svc, st, clk, _ := newTestCalendarEnv(t, now)
+	acmeAcct := "01J0000000000000000000ACME"
+	botID := "01J0SEED0000000000000B0T01"
+	ctx := ports.WithAccount(context.Background(), acmeAcct)
+	insertTestBot(t, st, acmeAcct, botID, "UTC", now)
+
+	tz := "UTC"
+	// 1. Failing reminder due at T0-5m (earliest in queue), healthy reminder due at T0+10s.
+	failingEv, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Always failing reminder",
+		BotID:               &botID,
+		StartsAt:            now.Add(10 * time.Minute), // due at T0-5m (remind 15m before)
+		Timezone:            &tz,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("create failing event: %v", err)
+	}
+	healthyEv, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Healthy reminder",
+		BotID:               &botID,
+		StartsAt:            now.Add(15*time.Minute + 10*time.Second), // due at T0+10s
+		Timezone:            &tz,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("create healthy event: %v", err)
+	}
+
+	tickCtx, cancelTick := context.WithCancel(context.Background())
+	svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(_ context.Context, req domaincal.ReminderWakeRequest) (string, error) {
+		if req.EventID == failingEv.ID {
+			// Cancel caller context during StartReminderRun to verify detached ReleaseReminder cleanup succeeds!
+			cancelTick()
+			return "", context.Canceled
+		}
+		return "01J0RUN0000000000000000099", nil
+	}))
+
+	// Tick at T0: failingEv fails with context.Canceled, backs off to T0+1m via detached ctx (NOT stuck in fired!).
+	fired1, err1 := svc.ProcessDueReminders(tickCtx)
+	if err1 == nil || len(fired1) != 0 {
+		t.Fatalf("tick at T0 want error and 0 fired, got (%d, %v)", len(fired1), err1)
+	}
+	rems1, err := st.ListRemindersForEvent(ctx, failingEv.ID)
+	if err != nil || len(rems1) != 1 || rems1[0].Status != storecal.ReminderPending || !rems1[0].DueAt.Equal(now.Add(domaincal.ReminderRetryBackoff)) {
+		t.Fatalf("cancelled-ctx release failed: got %+v err=%v", rems1, err)
+	}
+
+	// Tick at T0+10s: healthyEv is due and runs cleanly WITHOUT failingEv starving the head!
+	clk.Set(now.Add(10 * time.Second))
+	fired2, err2 := svc.ProcessDueReminders(context.Background())
+	if err2 != nil || len(fired2) != 1 || fired2[0].EventID != healthyEv.ID {
+		t.Fatalf("tick at T0+10s want healthyEv fired cleanly, got (%+v, %v)", fired2, err2)
+	}
+
+	// Advance past failingEv.StartsAt + ReminderRetryGrace -> next failure marks it terminally cancelled.
+	clk.Set(now.Add(10*time.Minute + domaincal.ReminderRetryGrace + time.Minute))
+	_, err3 := svc.ProcessDueReminders(context.Background())
+	if err3 == nil {
+		t.Fatalf("expected error on failingEv past grace")
+	}
+	remsFinal, err := st.ListRemindersForEvent(ctx, failingEv.ID)
+	if err != nil || len(remsFinal) != 1 || remsFinal[0].Status != storecal.ReminderCancelled {
+		t.Fatalf("failingEv past grace want status=cancelled, got %+v err=%v", remsFinal, err)
+	}
+}
+
+func TestRollingTopUp_StaleSnapshotCancelledOrUpdatedEvent(t *testing.T) {
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	svc, st, clk, _ := newTestCalendarEnv(t, start)
+	acmeAcct := "01J0000000000000000000ACME"
+	botID := "01J0SEED0000000000000B0T01"
+	ctx := ports.WithAccount(context.Background(), acmeAcct)
+	insertTestBot(t, st, acmeAcct, botID, "UTC", start)
+
+	tz := "UTC"
+	rrule := "FREQ=DAILY"
+	ev, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Daily check-in to cancel mid-dispatch",
+		BotID:               &botID,
+		StartsAt:            start.Add(time.Hour),
+		Timezone:            &tz,
+		RRule:               &rrule,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	// Cancel the event INSIDE StartReminderRun before rolling top-up runs!
+	svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(runCtx context.Context, req domaincal.ReminderWakeRequest) (string, error) {
+		if _, cErr := svc.CancelEvent(runCtx, domaincal.CancelEventInput{ID: req.EventID, Reason: "cancelled mid-run"}); cErr != nil {
+			t.Errorf("CancelEvent mid-run: %v", cErr)
+		}
+		return "01J0RUN0000000000000000101", nil
+	}))
+
+	clk.Set(start.Add(time.Hour))
+	if _, err := svc.ProcessDueReminders(context.Background()); err != nil {
+		t.Fatalf("ProcessDueReminders: %v", err)
+	}
+
+	// After cancellation mid-run, rolling top-up MUST NOT leave any pending reminders!
+	rems, err := st.ListRemindersForEvent(ctx, ev.ID)
+	if err != nil {
+		t.Fatalf("ListRemindersForEvent: %v", err)
+	}
+	for _, r := range rems {
+		if r.Status == storecal.ReminderPending {
+			t.Fatalf("rolling top-up inserted stale pending reminder for cancelled event: %+v", r)
+		}
+	}
+
+	// Also verify updating a recurring event's remind_before mid-run uses the fresh schedule (not stale offsets).
+	ev2, err := svc.CreateEvent(ctx, domaincal.CreateEventInput{
+		Kind:                storecal.KindReminder,
+		Title:               "Daily check-in to update mid-dispatch",
+		BotID:               &botID,
+		StartsAt:            start.Add(25 * time.Hour),
+		Timezone:            &tz,
+		RRule:               &rrule,
+		RemindBeforeMinutes: []int{15},
+		CreatedByKind:       storecal.ActorUser,
+		CreatedByID:         "01J00000000000000000ACME01",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent ev2: %v", err)
+	}
+	svc.SetReminderRunner(domaincal.ReminderRunnerFunc(func(runCtx context.Context, req domaincal.ReminderWakeRequest) (string, error) {
+		newOffsets := []int{60}
+		if _, uErr := svc.UpdateEvent(runCtx, domaincal.UpdateEventInput{
+			ID:                  req.EventID,
+			RemindBeforeMinutes: &newOffsets,
+		}); uErr != nil {
+			t.Errorf("UpdateEvent mid-run: %v", uErr)
+		}
+		return "01J0RUN0000000000000000102", nil
+	}))
+
+	clk.Set(start.Add(25 * time.Hour))
+	if _, err := svc.ProcessDueReminders(context.Background()); err != nil {
+		t.Fatalf("ProcessDueReminders ev2: %v", err)
+	}
+	rems2, err := st.ListRemindersForEvent(ctx, ev2.ID)
+	if err != nil {
+		t.Fatalf("ListRemindersForEvent ev2: %v", err)
+	}
+	for _, r := range rems2 {
+		if r.Status == storecal.ReminderPending && r.OccurrenceAt.Sub(r.DueAt) != 60*time.Minute {
+			t.Fatalf("rolling top-up inserted stale 15m reminder after event updated to 60m: %+v", r)
+		}
+	}
 }
