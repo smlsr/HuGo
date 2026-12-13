@@ -16,12 +16,14 @@ import (
 var pathParamRe = regexp.MustCompile(`\{[^}]+\}`)
 
 type routePattern struct {
-	method         string
-	template       string
-	re             *regexp.Regexp
-	staticSegments int
-	totalSegments  int
-	op             apigen.PlannedOperation
+	method             string
+	template           string
+	re                 *regexp.Regexp
+	staticSegments     int
+	semiStaticSegments int
+	totalSegments      int
+	literalChars       int
+	op                 apigen.PlannedOperation
 }
 
 type specIndex struct {
@@ -65,8 +67,14 @@ func newSpecIndex(doc *openapi3.T) *specIndex {
 		if idx.routes[i].staticSegments != idx.routes[j].staticSegments {
 			return idx.routes[i].staticSegments > idx.routes[j].staticSegments
 		}
+		if idx.routes[i].semiStaticSegments != idx.routes[j].semiStaticSegments {
+			return idx.routes[i].semiStaticSegments > idx.routes[j].semiStaticSegments
+		}
 		if idx.routes[i].totalSegments != idx.routes[j].totalSegments {
 			return idx.routes[i].totalSegments > idx.routes[j].totalSegments
+		}
+		if idx.routes[i].literalChars != idx.routes[j].literalChars {
+			return idx.routes[i].literalChars > idx.routes[j].literalChars
 		}
 		return idx.routes[i].template < idx.routes[j].template
 	})
@@ -81,12 +89,18 @@ func compileRoutePattern(op apigen.PlannedOperation) (routePattern, bool) {
 	var b strings.Builder
 	b.WriteString("^")
 	last := 0
+	literalChars := 0
 	for _, loc := range pathParamRe.FindAllStringIndex(tmpl, -1) {
-		b.WriteString(regexp.QuoteMeta(tmpl[last:loc[0]]))
-		b.WriteString(`[^/]+`)
+		lit := tmpl[last:loc[0]]
+		literalChars += len(lit)
+		b.WriteString(regexp.QuoteMeta(lit))
+		// Exclude ':' from {param} matches so bare /{param} never shadows /{param}:action siblings.
+		b.WriteString(`[^/:]+`)
 		last = loc[1]
 	}
-	b.WriteString(regexp.QuoteMeta(tmpl[last:]))
+	tail := tmpl[last:]
+	literalChars += len(tail)
+	b.WriteString(regexp.QuoteMeta(tail))
 	b.WriteString("$")
 	re, err := regexp.Compile(b.String())
 	if err != nil {
@@ -94,18 +108,27 @@ func compileRoutePattern(op apigen.PlannedOperation) (routePattern, bool) {
 	}
 	segs := strings.Split(strings.Trim(tmpl, "/"), "/")
 	staticCount := 0
+	semiStaticCount := 0
 	for _, seg := range segs {
-		if seg != "" && !strings.Contains(seg, "{") {
+		if seg == "" {
+			continue
+		}
+		if !strings.Contains(seg, "{") {
 			staticCount++
+		} else if stripped := pathParamRe.ReplaceAllString(seg, ""); stripped != "" {
+			// Segment combines {param} with literal text such as :archive or :export.
+			semiStaticCount++
 		}
 	}
 	return routePattern{
-		method:         strings.ToUpper(strings.TrimSpace(op.Method)),
-		template:       tmpl,
-		re:             re,
-		staticSegments: staticCount,
-		totalSegments:  len(segs),
-		op:             op,
+		method:             strings.ToUpper(strings.TrimSpace(op.Method)),
+		template:           tmpl,
+		re:                 re,
+		staticSegments:     staticCount,
+		semiStaticSegments: semiStaticCount,
+		totalSegments:      len(segs),
+		literalChars:       literalChars,
+		op:                 op,
 	}, true
 }
 

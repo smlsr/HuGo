@@ -222,9 +222,6 @@ func normalizeConfig(cfg Config) Config {
 	if strings.TrimSpace(cfg.UsersFile) == "" {
 		cfg.UsersFile = defaultUsers
 	}
-	if strings.TrimSpace(cfg.OutPath) == "" {
-		cfg.OutPath = defaultOutPath
-	}
 	if strings.TrimSpace(cfg.MatrixPackage) == "" {
 		cfg.MatrixPackage = defaultMatrix
 	}
@@ -547,15 +544,14 @@ func runContractsPhase(ctx context.Context, cfg Config, doc *openapi3.T, idx *sp
 		if i < len(expanded) {
 			exp = expanded[i]
 		}
-		reqKey := strings.ToUpper(c.Method) + " " + c.URL
-		var hit501 *observed501
-		if list := observedByReq[reqKey]; consumed[reqKey] < len(list) {
-			h := list[consumed[reqKey]]
-			consumed[reqKey]++
-			hit501 = &h
-		}
-
-		if c.ActualStatus == http.StatusNotImplemented || hit501 != nil {
+		if c.ActualStatus == http.StatusNotImplemented {
+			reqKey := strings.ToUpper(c.Method) + " " + c.URL
+			var hit501 *observed501
+			if list := observedByReq[reqKey]; consumed[reqKey] < len(list) {
+				h := list[consumed[reqKey]]
+				consumed[reqKey]++
+				hit501 = &h
+			}
 			ni := resolveNotImplemented(c, exp, hit501, idx)
 			dedupKey := ni.CaseID + "|" + ni.OperationID + "|" + ni.Ticket + "|" + ni.Method + "|" + ni.URL
 			if !seenNotImpl[dedupKey] {

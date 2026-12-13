@@ -22,8 +22,8 @@ BUILDINFO_SCRIPT="${REPO_ROOT}/scripts/buildinfo.sh"
 CALLER_PWD="$PWD"
 DRY_RUN=0
 OUT_PATH="${GAPI_OUT:-${REPO_ROOT}/gates/G-API.json}"
-BASE_URL="${GAPI_BASE_URL:-${HUGO_BASE_URL:-https://hugo.localtest.me}}"
-ENV_NAME="${HUGO_ENV:-local}"
+BASE_URL="${GAPI_BASE_URL:-${HUGO_BASE_URL:-}}"
+ENV_NAME="${HUGO_ENV:-${ENV:-local}}"
 SPEC_PATH="${GAPI_SPEC:-${REPO_ROOT}/api/openapi/hugo.v1.yaml}"
 CASES_DIR="${GAPI_CASES_DIR:-${REPO_ROOT}/tests/plan/cases/api}"
 USERS_FILE="${GAPI_USERS_FILE:-${REPO_ROOT}/fixtures/data/idp/users.yaml}"
@@ -181,6 +181,59 @@ WORK_DIR="$(resolve_caller_path "$WORK_DIR")"
 MAKE_BIN="$(resolve_caller_bin "$MAKE_BIN")"
 GO_BIN="$(resolve_caller_bin "$GO_BIN")"
 GAPI_BIN="$(resolve_caller_bin "$GAPI_BIN")"
+
+read_env_file_key() {
+  local env_file="$1"
+  local target_key="$2"
+  [ -f "$env_file" ] || return 1
+  local line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ""|\#*) continue ;;
+    esac
+    if [[ "$line" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    case "$line" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    if [ "$key" != "$target_key" ]; then
+      continue
+    fi
+    val="${line#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [ "${#val}" -ge 2 ]; then
+      case "$val" in
+        \"*\") val="${val#\"}"; val="${val%\"}" ;;
+        \'*\') val="${val#\'}"; val="${val%\'}" ;;
+      esac
+    fi
+    if [ -n "$val" ]; then
+      printf '%s' "$val"
+      return 0
+    fi
+  done <"$env_file"
+  return 1
+}
+
+# Resolve default BASE_URL after --env and --work-dir are parsed:
+# --base-url > GAPI_BASE_URL > HUGO_BASE_URL > config/<env>.env > default.
+if [ -z "$BASE_URL" ]; then
+  if [[ "$ENV_NAME" =~ ^[A-Za-z0-9._-]+$ ]] && [ -n "$WORK_DIR" ] && val="$(read_env_file_key "${WORK_DIR}/config/${ENV_NAME}.env" "HUGO_BASE_URL")"; then
+    BASE_URL="$val"
+  elif [[ "$ENV_NAME" =~ ^[A-Za-z0-9._-]+$ ]] && val="$(read_env_file_key "${REPO_ROOT}/config/${ENV_NAME}.env" "HUGO_BASE_URL")"; then
+    BASE_URL="$val"
+  else
+    BASE_URL="https://hugo.localtest.me"
+  fi
+fi
 
 cd "$REPO_ROOT"
 

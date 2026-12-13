@@ -595,6 +595,42 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 			in:     "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg==\n-----END PRIVATE KEY-----",
 			forbid: []string{"MIIEvQIBADANBg=="},
 		},
+		{
+			name:   "unclosed multiline pem private key",
+			status: 500,
+			in:     "key load error:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA123456\nSECONDLINEKEYMATERIAL==\nTHIRDLINELEAK",
+			forbid: []string{"MIIEpAIBAAKCAQEA123456", "SECONDLINEKEYMATERIAL==", "THIRDLINELEAK"},
+		},
+		{
+			name:   "url-encoded percent-40 email in SCIM filter on 403",
+			status: 403,
+			in:     `GET https://hugo.localtest.me/scim/v2/Users?filter=userName+eq+%22owner%40acme.test%22&alt=user%2Btag%40globex.test`,
+			forbid: []string{"owner%40acme.test", "user%2Btag%40globex.test"},
+		},
+		{
+			name:   "url-encoded percent-40 uppercase email on 401",
+			status: 401,
+			in:     `unauthorized lookup for viewer%40acme.test and admin@globex.test`,
+			forbid: []string{"viewer%40acme.test", "admin@globex.test"},
+		},
+		{
+			name:   "hugo_sk tokens and manifest secret keys",
+			status: 500,
+			in:     `tok=hugo_sk_live_abc123XYZ_999 KMS_KEY_DATA=hexdata9876 KMS_KEY_TOKENS=hextokens5432 APNS_KEY=apnssecret123 WEBPUSH_VAPID_PRIVATE=vapidpriv456 HUGO_COMPANION_LINK=linksecret789 {"KMS_KEY_DATA": "jsonhexsecret", "my_tokens": unquoted_tok_val, "app_private": "privval", "bot_link": "linkval", "ok": true} \"APNS_KEY\":\"escaped_apns_secret\"`,
+			forbid: []string{
+				"hugo_sk_live_abc123XYZ_999",
+				"hexdata9876",
+				"hextokens5432",
+				"apnssecret123",
+				"vapidpriv456",
+				"linksecret789",
+				"jsonhexsecret",
+				"unquoted_tok_val",
+				"privval",
+				"linkval",
+				"escaped_apns_secret",
+			},
+		},
 	}
 
 	for _, tc := range samples {
@@ -606,6 +642,17 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Non-secret URL path segments containing words like "secrets" or "token-policies"
+	// must not corrupt subsequent diagnostic text.
+	urlErr := `Get "https://hugo.localtest.me/api/v1/platform/secrets": dial tcp 127.0.0.1:443: connect: connection refused`
+	if got := RedactDiagnostic(500, urlErr); !strings.Contains(got, "dial tcp 127.0.0.1:443") {
+		t.Errorf("RedactDiagnostic unexpectedly mangled URL error: %q", got)
+	}
+	scimOut := RedactDiagnostic(403, `GET https://hugo.localtest.me/scim/v2/Users?filter=userName+eq+%22owner%40acme.test%22`)
+	if !strings.Contains(scimOut, "%22<redacted-email>%22") {
+		t.Errorf("expected SCIM filter %%22 delimiters preserved around redacted email, got %q", scimOut)
 	}
 
 	// End-to-end check: when a cross-tenant case returns 403 instead of 404,
@@ -673,6 +720,363 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "owner@globex.test") {
 		t.Fatalf("G-API.json leaked email on 403 auth refusal: %s", string(raw))
+	}
+}
+
+func TestNon501CaseDoesNotSteal501Attribution(t *testing.T) {
+	root := repoRootForTest(t)
+	dir := t.TempDir()
+	specPath := writeFixtureSpec(t, dir, false)
+	casesYAML := `cases:
+  - id: list-bots-ok
+    operationId: listBots
+    method: GET
+    path: /api/v1/bots
+    persona: owner@acme.test
+    expected_status: 200
+  - id: get-bot-ok
+    operationId: getBot
+    method: GET
+    path: /api/v1/bots/{botId}
+    persona: owner@acme.test
+    expected_status: 200
+  - id: credits-owner-200
+    operationId: listCredits
+    method: GET
+    path: /api/v1/credits
+    persona: owner@acme.test
+    expected_status: 200
+  - id: credits-viewer-403
+    operationId: listCredits
+    method: GET
+    path: /api/v1/credits
+    persona: viewer@acme.test
+    expected_status: 403
+  - id: credits-admin-501
+    operationId: listCredits
+    method: GET
+    path: /api/v1/credits
+    persona: admin@acme.test
+    expected_status: 200
+`
+	casesDir := writeFixtureCases(t, dir, casesYAML)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/api/v1/bots":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/api/v1/bots/atlas":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"atlas","name":"Atlas"}`))
+		case "/api/v1/credits":
+			if strings.Contains(auth, "viewer") {
+				w.Header().Set("Content-Type", apigen.ProblemContentType)
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden"}`))
+				return
+			}
+			if strings.Contains(auth, "admin") {
+				apigen.WriteNotImplemented(w, r, apigen.PlannedOperation{
+					OperationID: "listCredits",
+					Method:      http.MethodGet,
+					Path:        "/api/v1/credits",
+					Status:      apigen.StatusPlanned,
+					Ticket:      "INFER-CREDITS",
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"balance":250}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rep, err := Run(context.Background(), Config{
+		RepoRoot:      root,
+		BaseURL:       srv.URL,
+		Env:           "local",
+		SpecPath:      specPath,
+		CasesDir:      casesDir,
+		UsersFile:     filepath.Join(root, "fixtures", "data", "idp", "users.yaml"),
+		OutPath:       filepath.Join(dir, "G-API.json"),
+		Version:       "0.1.0.190.4ec9fcc71",
+		Commit:        "4ec9fcc7103ba92c200e8b838233dc5bcba70c15",
+		HTTPClient:    srv.Client(),
+		TokenMintFunc: fakeTokenMint,
+		MatrixRunner:  passingMatrixRunner,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if rep.OK {
+		t.Fatal("expected gate failure when third case on same METHOD URL returns 501")
+	}
+	if rep.Contracts.Passed != 4 || rep.Contracts.Failed != 1 {
+		t.Fatalf("expected 4 passed and 1 failed, got passed=%d failed=%d", rep.Contracts.Passed, rep.Contracts.Failed)
+	}
+	if len(rep.Contracts.NotImplemented) != 1 {
+		t.Fatalf("expected exactly 1 NotImplemented hit (no stealing by 200/403 cases), got %+v", rep.Contracts.NotImplemented)
+	}
+	hit := rep.Contracts.NotImplemented[0]
+	if hit.CaseID != "credits-admin-501" || hit.OperationID != "listCredits" || hit.Ticket != "INFER-CREDITS" {
+		t.Fatalf("expected 501 attributed exclusively to credits-admin-501 (listCredits / INFER-CREDITS), got %+v", hit)
+	}
+}
+
+func TestSpecIndexColonActionNotShadowedByParamRoute(t *testing.T) {
+	dir := t.TempDir()
+	specYAML := `openapi: 3.1.0
+info:
+  title: Colon Action Routing Test
+  version: 0.1.0
+paths:
+  /api/v1/bots/{botId}:
+    get:
+      operationId: getBot
+      x-status: implemented
+      x-ticket: BOT-API
+      parameters:
+        - name: botId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: updateBot
+      x-status: implemented
+      x-ticket: BOT-API
+      parameters:
+        - name: botId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/bots/{botId}:archive:
+    post:
+      operationId: archiveBot
+      x-status: implemented
+      x-ticket: BOT-LIFECYCLE
+      parameters:
+        - name: botId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/bots/{botId}:export:
+    get:
+      operationId: getBotExport
+      x-status: implemented
+      x-ticket: BOT-EXPORT
+      parameters:
+        - name: botId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      operationId: exportBot
+      x-status: implemented
+      x-ticket: BOT-EXPORT
+      parameters:
+        - name: botId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+`
+	specPath := filepath.Join(dir, "spec.yaml")
+	if err := os.WriteFile(specPath, []byte(specYAML), 0o644); err != nil {
+		t.Fatalf("write spec: %v", err)
+	}
+	doc, err := LoadOpenAPISpec(specPath)
+	if err != nil {
+		t.Fatalf("LoadOpenAPISpec: %v", err)
+	}
+	idx := newSpecIndex(doc)
+
+	checks := []struct {
+		method   string
+		rawURL   string
+		wantOpID string
+		wantTkt  string
+	}{
+		{"POST", "https://hugo.localtest.me/api/v1/bots/bot_1:export", "exportBot", "BOT-EXPORT"},
+		{"GET", "https://hugo.localtest.me/api/v1/bots/bot_1:export", "getBotExport", "BOT-EXPORT"},
+		{"POST", "https://hugo.localtest.me/api/v1/bots/bot_1:archive", "archiveBot", "BOT-LIFECYCLE"},
+		{"GET", "https://hugo.localtest.me/api/v1/bots/bot_1", "getBot", "BOT-API"},
+		{"POST", "https://hugo.localtest.me/api/v1/bots/bot_1", "updateBot", "BOT-API"},
+	}
+	for _, tc := range checks {
+		got, ok := idx.lookup("", tc.method, "", tc.rawURL)
+		if !ok {
+			t.Fatalf("lookup(%s %s) returned not found", tc.method, tc.rawURL)
+		}
+		if got.OperationID != tc.wantOpID || got.Ticket != tc.wantTkt {
+			t.Errorf("lookup(%s %s) = (%s, %s), want (%s, %s)", tc.method, tc.rawURL, got.OperationID, got.Ticket, tc.wantOpID, tc.wantTkt)
+		}
+	}
+
+	// Verify an unknown :action does NOT erroneously match bare /{botId}.
+	if got, ok := idx.lookup("", "POST", "", "https://hugo.localtest.me/api/v1/bots/bot_1:unknown"); ok {
+		t.Errorf("expected unknown :action not to match bare {botId}, got %+v", got)
+	}
+
+	// End-to-end bare 501 check on POST /api/v1/bots/bot_1:export without operationId in case YAML.
+	casesYAML := `cases:
+  - id: get-bot
+    method: GET
+    path: /api/v1/bots/bot_1
+    persona: owner@acme.test
+    expected_status: 200
+  - id: update-bot
+    method: POST
+    path: /api/v1/bots/bot_1
+    persona: owner@acme.test
+    expected_status: 200
+  - id: archive-bot
+    method: POST
+    path: /api/v1/bots/bot_1:archive
+    persona: owner@acme.test
+    expected_status: 200
+  - id: get-export
+    method: GET
+    path: /api/v1/bots/bot_1:export
+    persona: owner@acme.test
+    expected_status: 200
+  - id: post-export-bare-501
+    method: POST
+    path: /api/v1/bots/bot_1:export
+    persona: owner@acme.test
+    expected_status: 200
+`
+	casesDir := writeFixtureCases(t, dir, casesYAML)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/bots/bot_1:export" {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	root := repoRootForTest(t)
+	rep, err := Run(context.Background(), Config{
+		RepoRoot:      root,
+		BaseURL:       srv.URL,
+		Env:           "local",
+		SpecPath:      specPath,
+		CasesDir:      casesDir,
+		UsersFile:     filepath.Join(root, "fixtures", "data", "idp", "users.yaml"),
+		OutPath:       "",
+		Version:       "0.1.0.190.4ec9fcc71",
+		Commit:        "4ec9fcc7103ba92c200e8b838233dc5bcba70c15",
+		HTTPClient:    srv.Client(),
+		TokenMintFunc: fakeTokenMint,
+		MatrixRunner:  passingMatrixRunner,
+	})
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if len(rep.Contracts.NotImplemented) != 1 || rep.Contracts.NotImplemented[0].OperationID != "exportBot" || rep.Contracts.NotImplemented[0].Ticket != "BOT-EXPORT" {
+		t.Fatalf("expected bare 501 on :export to resolve to exportBot / BOT-EXPORT, got %+v", rep.Contracts.NotImplemented)
+	}
+}
+
+func TestEmptyOutPathSkipsFileWrite(t *testing.T) {
+	root := repoRootForTest(t)
+	tempRepo := t.TempDir()
+	specPath := writeFixtureSpec(t, tempRepo, false)
+	casesDir := writeFixtureCases(t, tempRepo, fullFixtureCasesYAML)
+	srv := mockSeededIngress(t, "ok", "ok")
+	defer srv.Close()
+
+	// 1. Direct Run with explicit empty OutPath must not create <repo>/gates/G-API.json.
+	rep, err := Run(context.Background(), Config{
+		RepoRoot:      tempRepo,
+		BaseURL:       srv.URL,
+		Env:           "local",
+		SpecPath:      specPath,
+		CasesDir:      casesDir,
+		UsersFile:     filepath.Join(root, "fixtures", "data", "idp", "users.yaml"),
+		OutPath:       "",
+		Version:       "0.1.0.190.4ec9fcc71",
+		Commit:        "4ec9fcc7103ba92c200e8b838233dc5bcba70c15",
+		HTTPClient:    srv.Client(),
+		TokenMintFunc: fakeTokenMint,
+		MatrixRunner:  passingMatrixRunner,
+	})
+	if err != nil {
+		t.Fatalf("Run with empty OutPath returned error: %v", err)
+	}
+	if !rep.OK {
+		t.Fatalf("expected PASS, got failures=%+v", rep.Failures)
+	}
+	if _, statErr := os.Stat(filepath.Join(tempRepo, defaultOutPath)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no gates/G-API.json written when OutPath is empty, statErr=%v", statErr)
+	}
+
+	// 2. CLI invocation with explicit --out="" must also perform a no-write evaluation.
+	var stdout, stderr bytes.Buffer
+	rc := runCLI([]string{
+		"--repo-root", tempRepo,
+		"--base-url", srv.URL,
+		"--env", "local",
+		"--spec", specPath,
+		"--cases-dir", casesDir,
+		"--users-file", filepath.Join(root, "fixtures", "data", "idp", "users.yaml"),
+		"--out=",
+		"--version", "0.1.0.190.4ec9fcc71",
+		"--commit", "4ec9fcc7103ba92c200e8b838233dc5bcba70c15",
+		"--matrix-pkg", "./nonexistent-matrix-skip",
+	}, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatalf("expected non-zero exit from nonexistent matrix pkg, stdout=%s", stdout.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(tempRepo, defaultOutPath)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected --out=\"\" not to write gates/G-API.json, statErr=%v", statErr)
+	}
+	if !strings.Contains(stderr.String(), "evidence=<none>") {
+		t.Errorf("expected evidence=<none> in CLI summary when --out is empty, got %q", stderr.String())
 	}
 }
 

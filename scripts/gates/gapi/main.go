@@ -109,6 +109,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 }
 
 func printSummary(stdout, stderr io.Writer, rep Report, outPath string) {
+	evidence := strings.TrimSpace(outPath)
+	if evidence == "" {
+		evidence = "<none>"
+	}
 	if rep.OK {
 		fmt.Fprintf(stdout,
 			"G-API PASS: version=%s operations=%d planned=0 contracts=%d/%d policy_matrix=pass evidence=%s\n",
@@ -116,7 +120,7 @@ func printSummary(stdout, stderr io.Writer, rep Report, outPath string) {
 			rep.Planned.TotalOperations,
 			rep.Contracts.Passed,
 			rep.Contracts.Total,
-			outPath,
+			evidence,
 		)
 		return
 	}
@@ -129,7 +133,7 @@ func printSummary(stdout, stderr io.Writer, rep Report, outPath string) {
 		rep.Contracts.Total,
 		len(rep.Contracts.NotImplemented),
 		rep.PolicyMatrix.OK,
-		outPath,
+		evidence,
 	)
 	for _, p := range rep.Planned.Items {
 		fmt.Fprintf(stderr, "  planned: operationId=%s ticket=%s (%s %s)\n", p.OperationID, p.Ticket, p.Method, p.Path)
@@ -156,7 +160,7 @@ func printSummary(stdout, stderr io.Writer, rep Report, outPath string) {
 		}
 	}
 	if otherTotal > maxOtherFailuresOnStderr {
-		fmt.Fprintf(stderr, "  ... and %d more failure(s) recorded in %s\n", otherTotal-maxOtherFailuresOnStderr, outPath)
+		fmt.Fprintf(stderr, "  ... and %d more failure(s) recorded in %s\n", otherTotal-maxOtherFailuresOnStderr, evidence)
 	}
 }
 

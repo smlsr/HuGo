@@ -534,6 +534,75 @@ PY
     return
   fi
 
+  # 3c: ENV + config/<env>.env HUGO_BASE_URL resolution (without --base-url / HUGO_BASE_URL).
+  local env_work="${dir}/env-work"
+  mkdir -p "${env_work}/config"
+  cat >"${env_work}/config/ci.env" <<EOF
+# CI ingress URL + matching signing key in config/ci.env
+HUGO_BASE_URL="http://127.0.0.1:${port}"
+SESSION_SIGNING_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+EOF
+  cat >"${env_work}/config/dev.env" <<EOF
+export HUGO_BASE_URL='http://127.0.0.1:${port}'
+SESSION_SIGNING_KEY=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+EOF
+
+  local ok_make="${dir}/ok-make"
+  make_stub "$ok_make" "$REAL_VERSION"
+
+  local rc_env=0
+  env -u HUGO_ENV -u HUGO_BASE_URL -u GAPI_BASE_URL \
+    ENV=ci \
+    GAPI_BIN="$TEST_GAPI_BIN" \
+    GAPI_MAKE_BIN="$ok_make" \
+    bash "$GAPI_SCRIPT" \
+      --spec "$spec" \
+      --cases-dir "$cases" \
+      --work-dir "$env_work" \
+      --out "${dir}/G-API-env.json" >"${dir}/env.out" 2>"${dir}/env.err" || rc_env=$?
+
+  if [ "$rc_env" -ne 0 ]; then
+    fail_test "$tname" "3c: expected exit 0 when ENV=ci resolves HUGO_BASE_URL from config/ci.env, got ${rc_env}; stderr=$(cat "${dir}/env.err")"
+    return
+  fi
+  if ! python3 - "${dir}/G-API-env.json" "http://127.0.0.1:${port}" <<'PY'; then
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["ok"] is True and doc["env"] == "ci" and doc["baseUrl"] == sys.argv[2], doc
+PY
+    fail_test "$tname" "3c: expected env=ci and baseUrl from config/ci.env in G-API.json"
+    return
+  fi
+
+  # 3d: Explicit --env dev overrides ENV=ci BEFORE resolving BASE_URL from config/dev.env.
+  cat >"${env_work}/config/ci.env" <<'EOF'
+HUGO_BASE_URL="http://127.0.0.1:1"
+EOF
+  local rc_override=0
+  env -u HUGO_ENV -u HUGO_BASE_URL -u GAPI_BASE_URL \
+    ENV=ci \
+    GAPI_BIN="$TEST_GAPI_BIN" \
+    GAPI_MAKE_BIN="$ok_make" \
+    bash "$GAPI_SCRIPT" \
+      --env dev \
+      --spec "$spec" \
+      --cases-dir "$cases" \
+      --work-dir "$env_work" \
+      --out "${dir}/G-API-dev.json" >"${dir}/dev.out" 2>"${dir}/dev.err" || rc_override=$?
+
+  if [ "$rc_override" -ne 0 ]; then
+    fail_test "$tname" "3d: expected --env dev to resolve HUGO_BASE_URL from config/dev.env, got ${rc_override}; stderr=$(cat "${dir}/dev.err")"
+    return
+  fi
+  if ! python3 - "${dir}/G-API-dev.json" "http://127.0.0.1:${port}" <<'PY'; then
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["ok"] is True and doc["env"] == "dev" and doc["baseUrl"] == sys.argv[2], doc
+PY
+    fail_test "$tname" "3d: expected env=dev and baseUrl from config/dev.env in G-API.json"
+    return
+  fi
+
   pass_test "$tname"
 }
 
