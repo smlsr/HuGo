@@ -1384,15 +1384,14 @@ void main() {
 
       // Release the mid-flight GET returning still-open status BEFORE any second
       // refresh(): stale-gen _queuedCache must NOT have been dropped!
-      final syncBeforeMidFlightRelease =
-          container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+      final beforeMidFlightRelease = DateTime.now().toUtc();
       await Future<void>.delayed(const Duration(milliseconds: 2));
       refreshGetGate.complete();
-      await _waitUntil(
-        () =>
-            container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
-            syncBeforeMidFlightRelease,
-      );
+      await _waitUntil(() {
+        final syncedAt =
+            container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+        return syncedAt != null && syncedAt.isAfter(beforeMidFlightRelease);
+      });
       final afterMidFlightGet = container.read(approvalCardsControllerProvider(args));
       expect(afterMidFlightGet.queuedApprovalIds, contains('appr_r3_q1'));
       expect(
@@ -1401,16 +1400,16 @@ void main() {
       );
 
       // Follow-up cache-first + still-open network refresh must NOT evict queued state (#1).
-      final syncBeforeFollowUpRefresh =
-          container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+      final beforeFollowUpRefresh = DateTime.now().toUtc();
       await Future<void>.delayed(const Duration(milliseconds: 2));
       ctrl.refresh();
-      await _waitUntil(
-        () =>
-            getCount >= 3 &&
-            container.read(approvalCardsControllerProvider(args)).lastSyncedAt !=
-                syncBeforeFollowUpRefresh,
-      );
+      await _waitUntil(() {
+        final syncedAt =
+            container.read(approvalCardsControllerProvider(args)).lastSyncedAt;
+        return getCount >= 3 &&
+            syncedAt != null &&
+            syncedAt.isAfter(beforeFollowUpRefresh);
+      });
       final afterRefresh = container.read(approvalCardsControllerProvider(args));
       expect(afterRefresh.queuedApprovalIds, contains('appr_r3_q1'));
       expect(

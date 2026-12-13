@@ -759,11 +759,13 @@ void main() {
       final postStarted = Completer<void>();
       final midFlightGetBlocked = Completer<void>();
       var getCount = 0;
+      var botsGetCount = 0;
       final adapter = _FakeHttpAdapter((RequestOptions options) async {
         if (options.path == '/api/v1/bots') {
+          botsGetCount += 1;
           return _jsonResponse(<String, Object?>{
             'items': <Map<String, Object?>>[
-              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
+              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas r$botsGetCount'},
             ],
           });
         }
@@ -824,14 +826,12 @@ void main() {
       addTearDown(sub.close);
 
       final ctrl = container.read(approvalsInboxControllerProvider.notifier);
-      await _waitUntil(
-        () =>
-            container.read(approvalsInboxControllerProvider).lastSyncedAt != null &&
-            container
-                .read(approvalsInboxControllerProvider)
-                .approvals
-                .any((a) => a.id == 'appr_inbox_r3'),
-      );
+      await _waitUntil(() {
+        final st = container.read(approvalsInboxControllerProvider);
+        return st.lastSyncedAt != null &&
+            st.approvals.any((a) => a.id == 'appr_inbox_r3') &&
+            st.botNames['bot_atlas'] == 'Atlas r1';
+      });
 
       // Start 202 submission, then refresh on same account while GET stays in flight (#3, R4 #7).
       final submitFuture = ctrl.answerApproval('appr_inbox_r3', HugoApprovalAnswer.allowOnce);
@@ -852,15 +852,16 @@ void main() {
       );
 
       // Release the mid-flight GET returning still-open status BEFORE any follow-up refresh().
-      final syncBeforeMidFlightRelease =
-          container.read(approvalsInboxControllerProvider).lastSyncedAt;
+      final beforeMidFlightRelease = DateTime.now().toUtc();
       await Future<void>.delayed(const Duration(milliseconds: 2));
       refreshGetGate.complete();
-      await _waitUntil(
-        () =>
-            container.read(approvalsInboxControllerProvider).lastSyncedAt !=
-            syncBeforeMidFlightRelease,
-      );
+      await _waitUntil(() {
+        final st = container.read(approvalsInboxControllerProvider);
+        final syncedAt = st.lastSyncedAt;
+        return syncedAt != null &&
+            syncedAt.isAfter(beforeMidFlightRelease) &&
+            st.botNames['bot_atlas'] == 'Atlas r2';
+      });
       final afterMidFlightGet = container.read(approvalsInboxControllerProvider);
       expect(afterMidFlightGet.queuedIds, contains('appr_inbox_r3'));
       expect(
@@ -869,16 +870,18 @@ void main() {
       );
 
       // Subsequent cache-first + still-open network refresh preserves queued state (#1).
-      final syncBeforeFollowUpRefresh =
-          container.read(approvalsInboxControllerProvider).lastSyncedAt;
+      final beforeFollowUpRefresh = DateTime.now().toUtc();
       await Future<void>.delayed(const Duration(milliseconds: 2));
       ctrl.refresh();
-      await _waitUntil(
-        () =>
-            getCount >= 3 &&
-            container.read(approvalsInboxControllerProvider).lastSyncedAt !=
-                syncBeforeFollowUpRefresh,
-      );
+      await _waitUntil(() {
+        final st = container.read(approvalsInboxControllerProvider);
+        final syncedAt = st.lastSyncedAt;
+        return getCount >= 3 &&
+            botsGetCount >= 3 &&
+            syncedAt != null &&
+            syncedAt.isAfter(beforeFollowUpRefresh) &&
+            st.botNames['bot_atlas'] == 'Atlas r3';
+      });
       final afterRefresh = container.read(approvalsInboxControllerProvider);
       expect(afterRefresh.queuedIds, contains('appr_inbox_r3'));
       expect(
