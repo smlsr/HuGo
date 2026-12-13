@@ -1075,6 +1075,16 @@ clickables:
   testid: platform-secret-filter
   expect: filters secret metadata by service or provider
   persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: secret-info-trigger-HUGO_GOOGLE_OIDC_CLIENT_SECRET
+  expect: opens accessible info popover explaining purpose, consumers, cloud requirement, and rotation steps for HUGO_GOOGLE_OIDC_CLIENT_SECRET
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-set-HUGO_GOOGLE_OIDC_CLIENT_SECRET
+  expect: opens write-only secret form pre-filled with canonical name and provider for HUGO_GOOGLE_OIDC_CLIENT_SECRET
+  persona: operator@hugo.test
 - screen: S42
   route: /admin/platform/otel
   testid: otel-config-validate

@@ -40,6 +40,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/billing/meter"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
@@ -3380,6 +3381,8 @@ func WireApp(a *app.App) {
 			if svc, err := platformsvc.NewService(platformsvc.Config{
 				Store:       paStore,
 				Cipher:      cipher,
+				Secrets:     a.Secrets,
+				SecretIDs:   platformsvc.ParseSecretIDsJSON(os.Getenv("HUGO_SECRET_IDS_JSON")),
 				GrantSyncer: syncer,
 				MirrorAudit: mirrorFn,
 				Clock:       a.Clock,
@@ -3387,6 +3390,21 @@ func WireApp(a *app.App) {
 			}); err == nil {
 				cfg.PlatformAdmin = svc
 				a.Repos.Register(RepoKeyPlatformAdminService, svc)
+				if rawProv, ok := a.Repos.Lookup(authproviders.RepoKeyProviderStore); ok {
+					if provStore, ok := rawProv.(*authproviders.Store); ok && provStore != nil {
+						provStore.SetPlatformSecretResolver(svc.ResolveSecretByName)
+						svc.SetOnSecretMutated(func(ctx context.Context, sec platformadmin.PlatformSecret) {
+							switch sec.Name {
+							case authproviders.GoogleOIDCClientIDSecretName:
+								if cid, rErr := svc.ResolveSecretByName(ctx, authproviders.GoogleOIDCClientIDSecretName); rErr == nil && strings.TrimSpace(cid) != "" {
+									_ = provStore.ReconcileGoogleOIDC(ctx, cid, false)
+								}
+							case authproviders.GoogleOIDCClientSecretName:
+								_ = provStore.ReconcileGoogleOIDC(ctx, "", true)
+							}
+						})
+					}
+				}
 			}
 
 			if rawOtel, ok := a.Repos.Lookup(RepoKeyPlatformOtelService); ok {

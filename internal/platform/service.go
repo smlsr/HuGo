@@ -27,6 +27,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
@@ -118,12 +119,15 @@ type MirrorAuditFunc func(ctx context.Context, ev platformadmin.PlatformAdminAud
 
 // Config configures the Platform Admin domain Service.
 type Config struct {
-	Store       *platformadmin.Store
-	Cipher      *vault.EnvelopeCipher
-	GrantSyncer GrantSyncer
-	MirrorAudit MirrorAuditFunc
-	Clock       ports.Clock
-	Logger      *slog.Logger
+	Store           *platformadmin.Store
+	Cipher          *vault.EnvelopeCipher
+	Secrets         ports.Secrets
+	SecretIDs       map[string]string
+	GrantSyncer     GrantSyncer
+	MirrorAudit     MirrorAuditFunc
+	OnSecretMutated func(ctx context.Context, secret platformadmin.PlatformSecret)
+	Clock           ports.Clock
+	Logger          *slog.Logger
 }
 
 // Service implements Platform Admin maintenance, admin lifecycle, KMS-backed
@@ -131,10 +135,15 @@ type Config struct {
 type Service struct {
 	store       *platformadmin.Store
 	cipher      *vault.EnvelopeCipher
+	secrets     ports.Secrets
+	secretIDs   map[string]string
 	grantSyncer GrantSyncer
 	mirrorAudit MirrorAuditFunc
 	clock       ports.Clock
 	logger      *slog.Logger
+
+	hookMu          sync.RWMutex
+	onSecretMutated func(ctx context.Context, secret platformadmin.PlatformSecret)
 }
 
 // NewService constructs a Platform Admin Service.
@@ -150,14 +159,48 @@ func NewService(cfg Config) (*Service, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	secretIDs := make(map[string]string, len(cfg.SecretIDs))
+	for k, v := range cfg.SecretIDs {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			secretIDs[k] = v
+		}
+	}
 	return &Service{
-		store:       cfg.Store,
-		cipher:      cfg.Cipher,
-		grantSyncer: cfg.GrantSyncer,
-		mirrorAudit: cfg.MirrorAudit,
-		clock:       clk,
-		logger:      logger,
+		store:           cfg.Store,
+		cipher:          cfg.Cipher,
+		secrets:         cfg.Secrets,
+		secretIDs:       secretIDs,
+		grantSyncer:     cfg.GrantSyncer,
+		mirrorAudit:     cfg.MirrorAudit,
+		onSecretMutated: cfg.OnSecretMutated,
+		clock:           clk,
+		logger:          logger,
 	}, nil
+}
+
+// SetOnSecretMutated registers an optional post-commit callback invoked with
+// non-secret metadata whenever a platform secret is created or rotated.
+func (s *Service) SetOnSecretMutated(fn func(ctx context.Context, secret platformadmin.PlatformSecret)) {
+	if s == nil {
+		return
+	}
+	s.hookMu.Lock()
+	s.onSecretMutated = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Service) notifySecretMutated(ctx context.Context, secret platformadmin.PlatformSecret) {
+	if s == nil {
+		return
+	}
+	s.hookMu.RLock()
+	fn := s.onSecretMutated
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(ctx, stripSecretMaterial(secret))
+	}
 }
 
 // Store returns the backing platformadmin Store.
@@ -1297,6 +1340,7 @@ func (s *Service) CreateOrReplaceSecret(ctx context.Context, in CreateSecretInpu
 		slog.Int64("version", out.Secret.ActiveVersion),
 		slog.String("fingerprint", out.Secret.Fingerprint),
 	)
+	s.notifySecretMutated(ctx, out.Secret)
 	return out, nil
 }
 
@@ -1507,6 +1551,7 @@ func (s *Service) RotateSecret(ctx context.Context, in RotateSecretInput) (Secre
 		slog.Int64("version", out.Secret.ActiveVersion),
 		slog.String("fingerprint", out.Secret.Fingerprint),
 	)
+	s.notifySecretMutated(ctx, out.Secret)
 	return out, nil
 }
 

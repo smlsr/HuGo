@@ -267,9 +267,9 @@ echo "Current build version: $(make version)"
 
 ### S41 Platform secrets
 
-- **Route:** `/admin/platform/secrets` · **Clients:** Web (`W`, Platform Admins)
+- **Route:** `/admin/platform/secrets` (alias `/platform/secrets`) · **Clients:** Web (`W`, Platform Admins)
 - **Screenshot (current build):** `verification/screenshots/s41-platform-secrets-<hash>.png` (indexed in `verification/report.html`)
-- **What you can do:** Create, rotate, revoke, and filter platform-owned secrets (`platform-secret-create`, `platform-secret-rotate`, `platform-secret-revoke`, `platform-secret-filter`) without ever displaying plaintext secret material and strictly isolated from tenant BYOK vaults.
+- **What you can do:** Browse the grouped Known Platform Secrets Catalog with accessible `(i)` info popovers (`secret-info-trigger-<KEY>`) explaining each secret's purpose, consuming services, cloud requirement, and rotation instructions, inspect metadata-only status (`Configured`, `External / GSM`, `Not set`), use one-click Set/Rotate pre-fill (`platform-secret-set-<KEY>`, `platform-secret-rotate`), or create, revoke, and filter custom platform-owned secrets (`platform-secret-create`, `platform-secret-revoke`, `platform-secret-filter`) without ever displaying plaintext secret material and strictly isolated from tenant BYOK vaults.
 
 ### S42 Platform OTel
 

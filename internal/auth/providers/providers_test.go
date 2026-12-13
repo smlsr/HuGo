@@ -1241,3 +1241,120 @@ func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map
 	}
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
+
+func TestCR023_PlatformSecretsRuntimeGoogleOIDCResolutionAndReconciliation(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, _ := openTestCoreStore(t)
+
+	// Configure fallback ports.Secrets with an older env secret so we verify
+	// KMS platform_secrets takes precedence at runtime and fallback works when absent.
+	memSecrets := fakes.NewMemorySecrets()
+	const fallbackEnvSecret = "fallback-env-google-secret-111"
+	const vaultSecretV1 = "vault-google-secret-v1-222"
+	const vaultSecretV2 = "vault-google-secret-v2-333"
+	const vaultClientID = "999888777.apps.googleusercontent.com"
+
+	if err := memSecrets.Put(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", fallbackEnvSecret); err != nil {
+		t.Fatalf("memSecrets.Put env: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	provStore, err := NewStoreFromCore(cs, memSecrets, WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	acctCtx := ports.WithAccount(ctx, acmeID)
+	googleProv, err := provStore.Put(acctCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       "https://accounts.google.com",
+		ClientID:     "initial-google-client-id",
+		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		SecretRef:    "",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("provStore.Put google: %v", err)
+	}
+
+	// Before platform_secrets is populated, fallback env secret resolves cleanly.
+	gotFallback, err := provStore.ResolveSecret(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err != nil || gotFallback != fallbackEnvSecret {
+		t.Fatalf("ResolveSecret(fallback) = (%q, %v), want (%q, nil)", gotFallback, err, fallbackEnvSecret)
+	}
+
+	// Wire a dynamic platform_secrets resolver (matching platformsvc.Service.ResolveSecretByName).
+	vaultValues := map[string]string{
+		GoogleOIDCClientIDSecretName: vaultClientID,
+		GoogleOIDCClientSecretName:   vaultSecretV1,
+	}
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	// 1. Both gsm:hugo-google-oidc-client-secret and env:HUGO_GOOGLE_OIDC_CLIENT_SECRET
+	// resolve to the active KMS-sealed platform secret first (runtime override).
+	for _, ref := range []string{
+		"env:HUGO_GOOGLE_OIDC_CLIENT_SECRET",
+		"gsm:hugo-google-oidc-client-secret",
+		"gsm:projects/hugo-517401/secrets/hugo-google-oidc-client-secret/versions/latest",
+	} {
+		got, rErr := provStore.ResolveSecret(ctx, ref)
+		if rErr != nil || got != vaultSecretV1 {
+			t.Fatalf("ResolveSecret(%q) = (%q, %v), want (%q, nil)", ref, got, rErr, vaultSecretV1)
+		}
+	}
+
+	// 2. EnabledByIDP overlays HUGO_GOOGLE_OIDC_CLIENT_ID and populates SecretRef when blank.
+	enabled, err := provStore.EnabledByIDP(context.Background(), "google")
+	if err != nil {
+		t.Fatalf("EnabledByIDP(google): %v", err)
+	}
+	if enabled.ClientID != vaultClientID {
+		t.Fatalf("EnabledByIDP ClientID = %q, want %q", enabled.ClientID, vaultClientID)
+	}
+	if enabled.SecretRef != "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		t.Fatalf("EnabledByIDP SecretRef = %q, want env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", enabled.SecretRef)
+	}
+
+	// 3. Rotating the secret takes effect immediately without restart.
+	vaultValues[GoogleOIDCClientSecretName] = vaultSecretV2
+	gotRotated, err := provStore.ResolveSecret(ctx, "gsm:hugo-google-oidc-client-secret")
+	if err != nil || gotRotated != vaultSecretV2 {
+		t.Fatalf("ResolveSecret(after rotate) = (%q, %v), want (%q, nil)", gotRotated, err, vaultSecretV2)
+	}
+
+	// 4. ReconcileGoogleOIDC updates oidc_providers.client_id and secret_ref in DB.
+	if err := provStore.ReconcileGoogleOIDC(ctx, vaultClientID, true); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC: %v", err)
+	}
+	persisted, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("provStore.Get: %v", err)
+	}
+	if persisted.ClientID != vaultClientID {
+		t.Fatalf("persisted ClientID = %q, want %q", persisted.ClientID, vaultClientID)
+	}
+	if persisted.SecretRef != "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET" {
+		t.Fatalf("persisted SecretRef = %q, want env:HUGO_GOOGLE_OIDC_CLIENT_SECRET", persisted.SecretRef)
+	}
+
+	// 5. Revoking/removing from platform_secrets gracefully falls back to ports.Secrets.
+	delete(vaultValues, GoogleOIDCClientSecretName)
+	gotAfterRevoke, err := provStore.ResolveSecret(ctx, "env:HUGO_GOOGLE_OIDC_CLIENT_SECRET")
+	if err != nil || gotAfterRevoke != fallbackEnvSecret {
+		t.Fatalf("ResolveSecret(after revoke) = (%q, %v), want (%q, nil)", gotAfterRevoke, err, fallbackEnvSecret)
+	}
+
+	// 6. Zero plaintext secrets ever logged.
+	logged := logBuf.String()
+	for _, forbidden := range []string{fallbackEnvSecret, vaultSecretV1, vaultSecretV2} {
+		if strings.Contains(logged, forbidden) {
+			t.Fatalf("auth/providers logs leaked client secret %q", forbidden)
+		}
+	}
+}

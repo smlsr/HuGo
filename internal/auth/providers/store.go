@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -40,7 +41,17 @@ const (
 
 	oidcProvidersTable = "oidc_providers"
 	maxProviderIDLen   = 26
+
+	// GoogleOIDCClientIDSecretName and GoogleOIDCClientSecretName are the
+	// canonical S41 platform_secrets names that override Google OIDC credentials
+	// at runtime without requiring a restart (CR-023).
+	GoogleOIDCClientIDSecretName = "HUGO_GOOGLE_OIDC_CLIENT_ID"
+	GoogleOIDCClientSecretName   = "HUGO_GOOGLE_OIDC_CLIENT_SECRET"
 )
+
+// PlatformSecretResolver unwraps an active KMS-sealed `platform_managed`
+// secret by canonical name strictly for internal auth runtime consumers.
+type PlatformSecretResolver func(ctx context.Context, name string) (string, error)
 
 // ErrNotFound is returned when an OIDC provider record does not exist in the
 // caller's tenant (or when no enabled provider matches an IdP). It unwraps to
@@ -104,14 +115,47 @@ func WithLogger(logger *slog.Logger) StoreOption {
 	}
 }
 
+// WithPlatformSecretResolver attaches an optional internal KMS-vault lookup
+// backed by `platform_secrets` (S41) so runtime-configured or rotated Google
+// OIDC credentials take effect immediately without restart (CR-023).
+func WithPlatformSecretResolver(fn PlatformSecretResolver) StoreOption {
+	return func(s *Store) {
+		s.platformSecretResolver = fn
+	}
+}
+
 // Store implements github.com/ttec-digital-humanify/ssokit/provider.Store over
 // the `oidc_providers` table. Provider rows persist `secret_ref` only; client
 // secrets are never stored in the table and are resolved on demand through
-// ports.Secrets.
+// `platform_secrets` (when wired) and ports.Secrets.
 type Store struct {
 	db      *gorm.DB
 	secrets ports.Secrets
 	logger  *slog.Logger
+
+	resolverMu             sync.RWMutex
+	platformSecretResolver PlatformSecretResolver
+}
+
+// SetPlatformSecretResolver installs or replaces the internal `platform_secrets`
+// resolver at wire time (thread-safe).
+func (s *Store) SetPlatformSecretResolver(fn PlatformSecretResolver) {
+	if s == nil {
+		return
+	}
+	s.resolverMu.Lock()
+	s.platformSecretResolver = fn
+	s.resolverMu.Unlock()
+}
+
+func (s *Store) getPlatformSecretResolver() PlatformSecretResolver {
+	if s == nil {
+		return nil
+	}
+	s.resolverMu.RLock()
+	fn := s.platformSecretResolver
+	s.resolverMu.RUnlock()
+	return fn
 }
 
 var _ provider.Store = (*Store)(nil)
@@ -384,8 +428,80 @@ func (s *Store) EnabledByIDP(ctx context.Context, idp string) (provider.Provider
 	}
 
 	out := rowToProvider(rows[0])
+	if isGoogleProvider(out) {
+		if resolver := s.getPlatformSecretResolver(); resolver != nil {
+			if cid, rErr := resolver(ctx, GoogleOIDCClientIDSecretName); rErr == nil {
+				if trimmed := strings.TrimSpace(cid); trimmed != "" {
+					out.ClientID = trimmed
+				}
+			}
+			if strings.TrimSpace(out.SecretRef) == "" {
+				if sec, rErr := resolver(ctx, GoogleOIDCClientSecretName); rErr == nil {
+					hasVal := strings.TrimSpace(sec) != ""
+					sec = ""
+					_ = sec
+					if hasVal {
+						out.SecretRef = "env:" + GoogleOIDCClientSecretName
+					}
+				}
+			}
+		}
+	}
 	s.logOutcome(ctx, slog.LevelInfo, out.Org, "provider_enabled_by_idp_ok", slog.String("idp", out.IDP))
 	return out, nil
+}
+
+// ReconcileGoogleOIDC updates enabled Google `oidc_providers` rows when
+// `HUGO_GOOGLE_OIDC_CLIENT_ID` or `HUGO_GOOGLE_OIDC_CLIENT_SECRET` is stored
+// or rotated in S41 `platform_secrets` (CR-023). Only the non-secret client_id
+// or non-secret secret_ref identifier is ever persisted in `oidc_providers`.
+func (s *Store) ReconcileGoogleOIDC(ctx context.Context, clientID string, ensureSecretRef bool) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" && !ensureSecretRef {
+		return nil
+	}
+
+	var rows []corestore.OIDCProvider
+	if err := s.db.WithContext(ctx).
+		Table(oidcProvidersTable).
+		Where("idp = ?", "google").
+		Find(&rows).Error; err != nil {
+		return mapDBError(err)
+	}
+	for _, row := range rows {
+		updates := map[string]any{}
+		if clientID != "" && strings.TrimSpace(row.ClientID) != clientID {
+			updates["client_id"] = clientID
+		}
+		if ensureSecretRef && (row.SecretRef == nil || strings.TrimSpace(*row.SecretRef) == "") {
+			updates["secret_ref"] = "env:" + GoogleOIDCClientSecretName
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		acctID := strings.TrimRight(strings.TrimSpace(row.AccountID), " ")
+		if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector.Name() == string(corestore.DialectPostgres) && acctID != "" {
+				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acctID).Error; err != nil {
+					return mapDBError(err)
+				}
+			}
+			return mapDBError(tx.Table(oidcProvidersTable).
+				Where("id = ? AND account_id = ?", row.ID, row.AccountID).
+				Updates(updates).Error)
+		}); err != nil {
+			s.logOutcome(ctx, slog.LevelWarn, acctID, "provider_google_reconcile_error", slog.String("idp", row.IDP))
+			return err
+		}
+		s.logOutcome(ctx, slog.LevelInfo, acctID, "provider_google_reconcile_ok", slog.String("idp", row.IDP))
+	}
+	return nil
 }
 
 // Delete removes an OIDC provider belonging to the caller's account. Missing
@@ -443,6 +559,19 @@ func (s *Store) ResolveSecret(ctx context.Context, ref string) (string, error) {
 		s.logOutcome(ctx, slog.LevelWarn, "", "provider_secret_ref_invalid")
 		return "", fmt.Errorf("%w: invalid secret reference", ErrSecretResolution)
 	}
+
+	// Check active KMS-sealed `platform_secrets` entries first so Platform Admins
+	// can configure or rotate OIDC client secrets via S41 at runtime (CR-023).
+	if resolver := s.getPlatformSecretResolver(); resolver != nil {
+		for _, candidate := range platformSecretCandidatesForRef(parsedRef) {
+			if val, rErr := resolver(ctx, candidate); rErr == nil {
+				if secret := strings.TrimSpace(val); secret != "" {
+					return secret, nil
+				}
+			}
+		}
+	}
+
 	if s.secrets == nil {
 		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_store_unconfigured")
 		return "", fmt.Errorf("%w: secrets port unavailable", ErrSecretResolution)
@@ -460,6 +589,56 @@ func (s *Store) ResolveSecret(ctx context.Context, ref string) (string, error) {
 		return "", fmt.Errorf("%w: empty client secret", ErrSecretResolution)
 	}
 	return secret, nil
+}
+
+func isGoogleProvider(p provider.Provider) bool {
+	if strings.EqualFold(strings.TrimSpace(p.IDP), "google") {
+		return true
+	}
+	issuer := strings.ToLower(strings.TrimRight(strings.TrimSpace(p.Issuer), "/"))
+	return issuer == "https://accounts.google.com" || strings.HasSuffix(issuer, "/fake/idp/google")
+}
+
+func platformSecretCandidatesForRef(ref ports.SecretRef) []string {
+	key := strings.TrimSpace(ref.Key)
+	if key == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+
+	// Normalize GCP Secret Manager full resource names (`projects/.../secrets/<id>/versions/...`).
+	baseKey := key
+	if idx := strings.Index(baseKey, "/secrets/"); idx >= 0 {
+		baseKey = baseKey[idx+len("/secrets/"):]
+		if vIdx := strings.Index(baseKey, "/"); vIdx >= 0 {
+			baseKey = baseKey[:vIdx]
+		}
+	}
+
+	switch strings.ToLower(baseKey) {
+	case "hugo-google-oidc-client-secret":
+		add(GoogleOIDCClientSecretName)
+	case "hugo-google-oidc-client-id":
+		add(GoogleOIDCClientIDSecretName)
+	}
+	if ref.Scheme == ports.SecretSchemeGSM && strings.HasPrefix(strings.ToLower(baseKey), "hugo-") {
+		add(strings.ToUpper(strings.ReplaceAll(baseKey, "-", "_")))
+	}
+	add(key)
+	add(baseKey)
+	return out
 }
 
 // SecretResolver returns a callback compatible with kit.Config.Secrets and

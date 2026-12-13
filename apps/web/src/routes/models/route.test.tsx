@@ -666,4 +666,45 @@ describe('WEB-MODELS (S17) /models', () => {
       expect(row).toHaveTextContent('Cloud');
     }
   });
+
+  it('CR-023: renders accessible (i) info popovers on known BYOK provider keys and connect dialog', async () => {
+    const user = userEvent.setup();
+    renderModels({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        if (url.pathname === '/api/v1/inference/models') {
+          return jsonResponse({ items: SAMPLE_MODELS });
+        }
+        if (url.pathname === '/api/v1/billing/balance') {
+          return jsonResponse({ balance_usd: 15, currency: 'USD' });
+        }
+        if (url.pathname === '/api/v1/api-keys' || url.pathname === '/api/v1/credentials') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    const xaiTrigger = await screen.findByTestId('secret-info-trigger-XAI_API_KEY');
+    expect(xaiTrigger).toHaveAttribute('aria-label', 'About XAI_API_KEY');
+    expect(xaiTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(xaiTrigger);
+    expect(xaiTrigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('secret-info-popover-XAI_API_KEY')).toHaveTextContent(
+      'https://api.x.ai/v1',
+    );
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('secret-info-popover-XAI_API_KEY')).not.toBeInTheDocument();
+    expect(xaiTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    // Open connect dialog and verify dialog (i) trigger works for selected provider.
+    await user.click(screen.getByTestId('engine-connect-xai'));
+    const dialogTrigger = await screen.findByTestId('engine-dialog-secret-info-trigger-XAI_API_KEY');
+    await user.click(dialogTrigger);
+    expect(screen.getByTestId('engine-dialog-secret-info-popover-XAI_API_KEY')).toHaveTextContent(
+      'console.x.ai',
+    );
+  });
 });
