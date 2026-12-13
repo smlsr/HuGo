@@ -35,8 +35,12 @@ const (
 
 type fixedClk struct{ t time.Time }
 
-func (c fixedClk) Now() time.Time                         { return c.t }
-func (c fixedClk) After(d time.Duration) <-chan time.Time { ch := make(chan time.Time, 1); ch <- c.t.Add(d); return ch }
+func (c fixedClk) Now() time.Time { return c.t }
+func (c fixedClk) After(d time.Duration) <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- c.t.Add(d)
+	return ch
+}
 
 func newHandlerHarness(t *testing.T) (*inferencetiersapi.Handler, *inferencetiers.Store, *authzenforcer.Enforcer) {
 	t.Helper()

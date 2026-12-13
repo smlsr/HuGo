@@ -129,17 +129,17 @@ func New(cfg Config) (*Handler, error) {
 		)
 	}
 	return &Handler{
-		store:       cfg.Store,
-		db:          cfg.DB,
-		prices:      cfg.Prices,
-		enforcer:    cfg.Enforcer,
-		auditor:     cfg.Auditor,
+		store:    cfg.Store,
+		db:       cfg.DB,
+		prices:   cfg.Prices,
+		enforcer: cfg.Enforcer,
+		auditor:  cfg.Auditor,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
 		}),
-		clock:       clk,
-		logger:      logger,
+		clock:  clk,
+		logger: logger,
 	}, nil
 }
 

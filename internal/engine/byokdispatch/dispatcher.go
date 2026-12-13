@@ -164,10 +164,10 @@ type OrgPolicyChecker interface {
 
 // Request specifies one bot-runtime inference call to dispatch across the 3 tiers.
 type Request struct {
-	AccountID  string
-	UserID     string
-	ModelRef   string
-	Aliases    []string
+	AccountID string
+	UserID    string
+	ModelRef  string
+	Aliases   []string
 	// ExplicitRoutingPlane optionally declares the caller's intended plane; if it
 	// contradicts the resolved tier (e.g. BYOK attempting cloud_bifrost), dispatch fails closed.
 	ExplicitRoutingPlane string

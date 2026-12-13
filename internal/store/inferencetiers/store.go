@@ -453,8 +453,8 @@ func (s *Store) PutTeamPolicy(ctx context.Context, pol TeamInferencePolicy, expe
 // and bot model assignment:
 //   - Standalone `personal` accounts cannot invoke `team_byok:*` / `org_byok:*` models (ErrOrgRequired).
 //   - For `org` accounts with an active `team_inference_policies` row:
-//     - HuGo Inference models require `team_token_enabled == true` AND membership in `enabled_models`.
-//     - Team BYOK models require `team_byok_enabled == true` AND membership in `enabled_models`.
+//   - HuGo Inference models require `team_token_enabled == true` AND membership in `enabled_models`.
+//   - Team BYOK models require `team_byok_enabled == true` AND membership in `enabled_models`.
 func (s *Store) EvaluateOrgInferenceAccess(ctx context.Context, accountID, modelRef string, aliases []string) error {
 	acct, err := s.LookupAccount(ctx, accountID)
 	if err != nil {

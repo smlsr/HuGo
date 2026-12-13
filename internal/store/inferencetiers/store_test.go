@@ -19,8 +19,12 @@ import (
 
 type fixedClock struct{ t time.Time }
 
-func (c fixedClock) Now() time.Time                         { return c.t }
-func (c fixedClock) After(d time.Duration) <-chan time.Time { ch := make(chan time.Time, 1); ch <- c.t.Add(d); return ch }
+func (c fixedClock) Now() time.Time { return c.t }
+func (c fixedClock) After(d time.Duration) <-chan time.Time {
+	ch := make(chan time.Time, 1)
+	ch <- c.t.Add(d)
+	return ch
+}
 
 func openTestStore(t *testing.T) (*inferencetiers.Store, *gorm.DB) {
 	t.Helper()

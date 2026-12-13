@@ -18,7 +18,7 @@ type spyDriver struct {
 	last  string
 }
 
-func (s *spyDriver) Kind() ports.Kind               { return s.kind }
+func (s *spyDriver) Kind() ports.Kind                 { return s.kind }
 func (s *spyDriver) Describe() ports.EngineDescriptor { return ports.EngineDescriptor{ID: s.name} }
 func (s *spyDriver) Models(context.Context) ([]ports.ModelInfo, error) {
 	return nil, nil
