@@ -181,8 +181,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S11 Routines
 
 - Route: `/routines` · Clients: FW · Tickets: FL-ROUTINES, WEB-ROUTINES
-- Job: List, create, pause and inspect routines and their runs.
-- Binds to: `listRoutines`, `createRoutine`, `getRoutine`, `updateRoutine`, `deleteRoutine`, `runRoutineNow`, `listRoutineRuns`, `getRoutineWebhook`, `rotateRoutineWebhook`
+- Job: List, create, pause and inspect single-prompt and multi-step DAG routines (`CR-009`, `D-055`) and their runs.
+- Binds to: `listRoutines`, `createRoutine`, `getRoutine`, `updateRoutine`, `deleteRoutine`, `runRoutineNow`, `listRoutineRuns`, `listRoutineRunSteps`, `getRoutineWebhook`, `rotateRoutineWebhook`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -193,6 +193,11 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routine-run-now` | a run appears in history |
 | `trigger-add` | adds a trigger row |
 | `webhook-rotate` | new secret shown once |
+| `routine-workflow-mode-dag` | switches editor to multi-step DAG workflow mode |
+| `routine-step-add` | adds a DAG step row |
+| `routine-step-depends` | toggles upstream step dependency edges |
+| `routine-dag-preview` | previews topological parallel execution waves and detects cycles |
+| `routine-briefing-open` | opens consolidated Morning Briefing drawer |
 
 ## S12 Skills
 
@@ -230,8 +235,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S14 MCP servers
 
 - Route: `/mcp` · Clients: FW · Tickets: FL-MCP-SERVERS, WEB-MCP-SERVERS
-- Job: Add a server by pasting anything, test it, sign in, and set per-tool policy.
-- Binds to: `listMcpServers`, `parseMcpPaste`, `createMcpServer`, `getMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `listMcpTools`, `putMcpToolPolicy`, `startMcpOAuth`
+- Job: Add a server by pasting anything, test it, sign in, set per-tool policy, and override domain routing to Browser MCP (`CR-009`, `D-058`).
+- Binds to: `listMcpServers`, `parseMcpPaste`, `createMcpServer`, `getMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `listMcpTools`, `putMcpToolPolicy`, `startMcpOAuth`, `listDomainPolicies`, `putDomainRoutingPolicy`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -241,6 +246,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `mcp-signin` | opens the sign-in page |
 | `mcp-tool-policy` | policy saved |
 | `mcp-toggle` | server on or off |
+| `mcp-deny-force-browser` | denies MCP connector for the domain and saves `force_browser` routing policy |
+| `mcp-open-integrations-hub` | opens `/integrations` hub (`S37`) |
 
 ## S15 Companions
 
