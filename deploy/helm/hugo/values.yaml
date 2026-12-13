@@ -233,7 +233,9 @@ otel:
   replicas: 2
   # Matches module.gke.workload_identities["otel"].ksa_name provisioned by INF-TF-GKE.
   serviceAccountName: hugo-otel-collector
+  # Empty inherits global.gcpProjectId, then hugo-517401 (CR-014).
   gcpProjectId: ""
+  reloadMode: "sighup_then_restart"
   image:
     repository: us-central1-docker.pkg.dev/hugo-dev/hugo/hugo-otel-collector
     tag: ""

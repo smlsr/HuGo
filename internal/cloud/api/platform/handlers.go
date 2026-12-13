@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -47,6 +48,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	platformsvc "github.com/hugo-ai/hugo/internal/platform"
 	platformbifrost "github.com/hugo-ai/hugo/internal/platform/bifrost"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/computers"
@@ -75,6 +77,7 @@ const (
 	RepoKeyPriceCatalog         = "billing.price_catalog"
 	RepoKeyAuditChain           = "approvals.audit_chain"
 	RepoKeyPlatformAdminService = "platform.admin_service"
+	RepoKeyPlatformOtelService  = "platform.otel_service"
 
 	maxPlanIDLen        = 64
 	maxPlanNameLen      = 128
@@ -169,6 +172,7 @@ type Config struct {
 	Prices              ports.PriceCatalog
 	PlatformAdmin       *platformsvc.Service
 	PlatformBifrost     *platformbifrost.Service
+	PlatformOtel        *platformotel.Service
 	Auditor             AuditAppender
 	Tx                  ports.Tx
 	Commands            ports.Commands
@@ -192,6 +196,7 @@ type Handler struct {
 	prices              ports.PriceCatalog
 	platformAdmin       *platformsvc.Service
 	platformBifrost     *platformbifrost.Service
+	platformOtel        *platformotel.Service
 	auditor             AuditAppender
 	commands            ports.Commands
 	forwarder           ports.Forwarder
@@ -229,6 +234,7 @@ func NewHandler(cfg Config) *Handler {
 		prices:              cfg.Prices,
 		platformAdmin:       cfg.PlatformAdmin,
 		platformBifrost:     cfg.PlatformBifrost,
+		platformOtel:        cfg.PlatformOtel,
 		auditor:             cfg.Auditor,
 		commands:            cfg.Commands,
 		forwarder:           cfg.Forwarder,
@@ -3086,6 +3092,29 @@ func (s *platformServer) RevokePlatformBifrostProviderSecret(w http.ResponseWrit
 
 func (s *platformServer) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
 	s.handler.TestPlatformBifrostProvider(w, r, providerId)
+
+func (s *platformServer) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformOtelStatus(w, r)
+}
+
+func (s *platformServer) GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.GetPlatformOtelConfig(w, r)
+}
+
+func (s *platformServer) PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request, params gen.PutPlatformOtelConfigParams) {
+	s.handler.PutPlatformOtelConfig(w, r, params)
+}
+
+func (s *platformServer) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	s.handler.ValidatePlatformOtelConfig(w, r)
+}
+
+func (s *platformServer) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request, params gen.ReloadPlatformOtelConfigParams) {
+	s.handler.ReloadPlatformOtelConfig(w, r, params)
+}
+
+func (s *platformServer) RestartPlatformOtel(w http.ResponseWriter, r *http.Request, params gen.RestartPlatformOtelParams) {
+	s.handler.RestartPlatformOtel(w, r, params)
 }
 
 // WireApp registers the seven platform API handlers onto a hugo-cloud API App
@@ -3357,6 +3386,30 @@ func WireApp(a *app.App) {
 			}); err == nil {
 				cfg.PlatformAdmin = svc
 				a.Repos.Register(RepoKeyPlatformAdminService, svc)
+			}
+
+			if rawOtel, ok := a.Repos.Lookup(RepoKeyPlatformOtelService); ok {
+				if otelSvc, ok := rawOtel.(*platformotel.Service); ok && otelSvc != nil {
+					cfg.PlatformOtel = otelSvc
+				}
+			}
+			if cfg.PlatformOtel == nil {
+				otelCfg := platformotel.Config{
+					Store:            paStore,
+					ConfigPath:       strings.TrimSpace(os.Getenv("OTEL_RUNTIME_CONFIG_PATH")),
+					PIDFile:          strings.TrimSpace(os.Getenv("OTEL_PID_FILE")),
+					HealthzURL:       strings.TrimSpace(os.Getenv("OTEL_HEALTHZ_URL")),
+					ReloadMode:       strings.TrimSpace(os.Getenv("OTEL_CONFIG_RELOAD_MODE")),
+					DefaultProjectID: strings.TrimSpace(os.Getenv("OTEL_GCP_PROJECT_ID")),
+					Clock:            a.Clock,
+					Logger:           a.Logger,
+				}
+				if mirrorFn != nil {
+					otelCfg.MirrorAudit = platformotel.AuditMirrorFunc(mirrorFn)
+				}
+				otelSvc := platformotel.NewService(otelCfg)
+				cfg.PlatformOtel = otelSvc
+				a.Repos.Register(RepoKeyPlatformOtelService, otelSvc)
 			}
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
+	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
 	syncconflict "github.com/hugo-ai/hugo/internal/sync/conflict"
@@ -84,4 +85,5 @@ func init() {
 	register(notificationsapi.WireHugod)
 	register(browserbackendsapi.WireHugod)
 	register(syncconflict.WireBot)
+	register(platformotel.WireHugod)
 }

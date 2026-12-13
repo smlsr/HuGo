@@ -133,9 +133,12 @@ VERTEX_REGION: {{ $bifrost.vertexRegion | default (.Values.global.region | defau
 BIFROST_CONFIG_RELOAD_MODE: {{ $bifrost.reloadMode | default "reload_or_restart" | quote }}
 KMS_KEY_DATA: {{ $data.kmsKeyDataId | default "" | quote }}
 KMS_KEY_TOKENS: {{ $data.kmsKeyTokensId | default "" | quote }}
+OTEL_CONFIG_RELOAD_MODE: {{ .Values.otel.reloadMode | default "sighup_then_restart" | quote }}
 OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.global.otlpEndpoint | default (printf "http://hugo-otel-collector.%s.svc.cluster.local:4317" $sysNs) | quote }}
 OTEL_EXPORTER_OTLP_INSECURE: "true"
 OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
+OTEL_GCP_PROJECT_ID: {{ include "hugo.otelGcpProjectId" . | quote }}
+OTEL_HEALTHZ_URL: {{ printf "http://hugo-otel-collector.%s.svc.cluster.local:%d/healthz" $sysNs (int (.Values.otel.ports.health | default 8080)) | quote }}
 PLUGINS_BUCKET: {{ $data.pluginsBucket | default "" | quote }}
 REDIS_HOST: {{ $data.redisHost | default "" | quote }}
 REDIS_PORT: {{ printf "%v" ($data.redisPort | default 6379) | quote }}
@@ -187,4 +190,10 @@ RELEASES_BUCKET: {{ $data.releasesBucket | default "" | quote }}
 - name: {{ $k }}
   value: {{ index $cfg $k | quote }}
 {{- end -}}
+{{- end -}}
+
+{{- /* Resolves OTel GCP project ID with precedence:
+     otel.gcpProjectId -> global.gcpProjectId -> hugo-517401 (CR-014). */ -}}
+{{- define "hugo.otelGcpProjectId" -}}
+{{- coalesce .Values.otel.gcpProjectId .Values.global.gcpProjectId "hugo-517401" -}}
 {{- end -}}

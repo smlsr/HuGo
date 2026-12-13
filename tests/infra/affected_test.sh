@@ -2,9 +2,10 @@
 # Acceptance tests and changed-file fixtures for INF-CI-LOCAL (scripts/ci/affected.sh, make/ci/ci.mk, .githooks/pre-push).
 set -euo pipefail
 
-# Prevent git hook env vars (e.g. from pre-push hooks in linked worktrees) from poisoning temp git repos.
+# Prevent git hook and caller CI env vars (e.g. pre-push hooks or non-main CI_BASE) from poisoning temp git repos.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_IMPLICIT_WORK_TREE
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_IMPLICIT_WORK_TREE \
+  CI_BASE CI_ALL CI_SEGMENTS CI_BUDGET
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"

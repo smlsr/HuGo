@@ -42,6 +42,12 @@ func TestPlatformAdminOperationsMatrixCoverage(t *testing.T) {
 		{"putPlatformBifrostProviderSecret", "platform_bifrost", "write"},
 		{"revokePlatformBifrostProviderSecret", "platform_bifrost", "admin"},
 		{"testPlatformBifrostProvider", "platform_bifrost", "read"},
+		{"getPlatformOtelStatus", "platform_otel", "read"},
+		{"getPlatformOtelConfig", "platform_otel", "read"},
+		{"putPlatformOtelConfig", "platform_otel", "write"},
+		{"validatePlatformOtelConfig", "platform_otel", "write"},
+		{"reloadPlatformOtelConfig", "platform_otel", "admin"},
+		{"restartPlatformOtel", "platform_otel", "admin"},
 	}
 
 	tenantRoles := []string{"owner", "admin", "member", "viewer", "approver"}
