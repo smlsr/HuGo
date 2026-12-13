@@ -262,7 +262,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/devices` · Clients: FW · Tickets: FL-DEVICES, WEB-DEVICES
 - Job: See hosts, companions, phones and browsers linked to the account; approve links and revoke.
-- Binds to: `listDevices`, `getDevice`, `approveDeviceLink`, `revokeDevice`
+- Binds to: `listDevices`, `getDevice`, `approveDeviceLink`, `revokeDevice`, `listReauthRequests`, `approveReauthRequest`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -274,7 +274,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
 - Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), choose Google Gemini backend mode for local `hugod` / bot-managed keys (`google_vertex` via ADC / linked Vertex credentials vs `google_ai_studio` via API key), model roles, view unified `cloud:`/`local:` selectable catalog with active account policy banner, and see the HUGO Inference catalog and balance.
-- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`
+- Binds to: `listInferenceModels`, `listSelectableModels`, `getEffectiveModelPolicy`, `getBalance`, `listPriceList`, `listApiKeys`, `createApiKey`, `revokeApiKey`, `listCredentials`, `createCredential`, `rotateCredential`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
