@@ -227,9 +227,7 @@ export function buildMfaSitePolicyPayload(
 ): MFASitePolicyInput {
   const normalizedDomain = normalizeMfaDomain(edits.domain);
   const matchesExisting =
-    existing !== undefined &&
-    !existing.bot_id &&
-    normalizeMfaDomain(existing.domain) === normalizedDomain;
+    existing !== undefined && normalizeMfaDomain(existing.domain) === normalizedDomain;
 
   const payload: MFASitePolicyInput = {
     domain: normalizedDomain,
@@ -240,6 +238,7 @@ export function buildMfaSitePolicyPayload(
 
   if (matchesExisting && existing) {
     if (existing.id) payload.id = existing.id;
+    if (existing.bot_id) payload.bot_id = existing.bot_id;
     if (existing.vault_totp_secret_id) {
       payload.vault_totp_secret_id = existing.vault_totp_secret_id;
     }

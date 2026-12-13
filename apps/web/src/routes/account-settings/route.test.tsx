@@ -645,7 +645,7 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     expect(mfaPuts[0]).not.toHaveProperty('updated_at');
     expect(mfaPuts[0]).not.toHaveProperty('bot_id');
 
-    // Editing domain to a new host omits id so the existing apple.com policy is not overwritten.
+    // Editing domain to a new host clears selectedMfaPolicyId and omits id so apple.com is not overwritten.
     const domainInput = screen.getByTestId('settings-mfa-domain');
     await user.clear(domainInput);
     await user.type(domainInput, 'github.com.');
@@ -658,6 +658,15 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
       allow_sms_otp_match: true,
     });
     expect(mfaPuts[1]).not.toHaveProperty('id');
+
+    // Editing to an unconfigured domain resets lastHydratedPolicyKey so returning to apple.com re-hydrates server switches.
+    await user.click(screen.getByTestId('settings-mfa-mail-otp'));
+    expect(screen.getByTestId('settings-mfa-mail-otp')).toHaveAttribute('aria-checked', 'false');
+    await user.clear(domainInput);
+    await user.type(domainInput, 'apple.com');
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-mfa-mail-otp')).toHaveAttribute('aria-checked', 'true');
+    });
 
     // #11: TopBar shell-theme-toggle stays in lockstep with settings-theme-value.
     await user.click(screen.getByTestId('shell-theme-toggle'));
@@ -700,6 +709,41 @@ describe('WEB-ACCOUNT-SETTINGS (S22: Account and settings)', () => {
     expect(screen.getByTestId('settings-push-status')).toHaveTextContent('Push unavailable');
     expect(screen.getByTestId('settings-push-unavailable-note')).toBeInTheDocument();
     expect(screen.getByTestId('settings-push-toggle')).toBeDisabled();
+  });
+
+  it('AC-R2-MFA-ERR: Disables settings-mfa-policy-save when GET /api/v1/mfa/site-policies errors and enables after retry', async () => {
+    const user = userEvent.setup();
+    let mfaGetCalls = 0;
+    const baseFetch = createHappyFetch();
+    const fetchMfaErr = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/mfa/site-policies' && req.method === 'GET') {
+        mfaGetCalls += 1;
+        if (mfaGetCalls === 1) {
+          return new Response(
+            JSON.stringify({ title: 'Internal Error', detail: 'MFA store down', status: 500 }),
+            { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+          );
+        }
+        return new Response(JSON.stringify({ items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return baseFetch(input);
+    });
+
+    renderSettingsShell({ fetchImpl: fetchMfaErr });
+
+    expect(await screen.findByTestId('settings-mfa-error')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-mfa-policy-save')).toBeDisabled();
+
+    await user.click(screen.getByTestId('settings-mfa-retry'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('settings-mfa-error')).not.toBeInTheDocument();
+      expect(screen.getByTestId('settings-mfa-policy-save')).toBeEnabled();
+    });
   });
 
   it('AC5 & AC6: Renders loading and empty states cleanly with visible status labels', async () => {

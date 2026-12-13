@@ -141,6 +141,7 @@ export function AccountSettingsRoute({
 
   // CR-009 MFA site policy editor state
   const [mfaDomain, setMfaDomain] = useState('apple.com');
+  const [selectedMfaPolicyId, setSelectedMfaPolicyId] = useState<string | null>(null);
   const [preferLocalHostProfile, setPreferLocalHostProfile] = useState(true);
   const [allowMailOtp, setAllowMailOtp] = useState(false);
   const [allowSmsOtp, setAllowSmsOtp] = useState(false);
@@ -315,14 +316,25 @@ export function AccountSettingsRoute({
   const mfaPolicies = mfaPoliciesQuery.data ?? [];
   const accountMfaPolicies = mfaPolicies.filter((p) => !p.bot_id);
   const normalizedMfaDomain = normalizeMfaDomain(mfaDomain);
-  // Hydrate strictly from tenant-level policies (bot_id absent); per-bot rows share the domain.
-  const matchedMfaPolicy = accountMfaPolicies.find(
-    (p) => normalizeMfaDomain(p.domain) === normalizedMfaDomain,
-  );
+  // Prefer an explicitly selected policy row if its normalized domain still matches;
+  // otherwise hydrate strictly from tenant-level policies (bot_id absent).
+  const matchedMfaPolicy =
+    (selectedMfaPolicyId
+      ? mfaPolicies.find(
+          (p) =>
+            p.id === selectedMfaPolicyId &&
+            normalizeMfaDomain(p.domain) === normalizedMfaDomain,
+        )
+      : undefined) ??
+    accountMfaPolicies.find((p) => normalizeMfaDomain(p.domain) === normalizedMfaDomain);
 
-  // Hydrate form switches whenever the matched server policy changes (load or domain selection).
+  // Hydrate form switches whenever the matched server policy changes (load or domain selection),
+  // and reset the hydration key whenever the domain no longer matches a saved policy.
   useEffect(() => {
-    if (!matchedMfaPolicy) return;
+    if (!matchedMfaPolicy) {
+      setLastHydratedPolicyKey(null);
+      return;
+    }
     const key = `${matchedMfaPolicy.id}:${matchedMfaPolicy.updated_at}`;
     if (lastHydratedPolicyKey === key) return;
     setPreferLocalHostProfile(matchedMfaPolicy.prefer_local_host_profile);
@@ -331,9 +343,16 @@ export function AccountSettingsRoute({
     setLastHydratedPolicyKey(key);
   }, [matchedMfaPolicy, lastHydratedPolicyKey]);
 
+  const mfaPoliciesBlocked = canReadMfa && (mfaPoliciesQuery.isPending || mfaPoliciesQuery.isError);
+
   const mfaPolicyMutation = useMutation({
-    mutationFn: async () =>
-      upsertMfaSitePolicy(
+    mutationFn: async () => {
+      if (mfaPoliciesBlocked) {
+        throw new Error(
+          'Existing MFA site policies could not be loaded; retry before saving to avoid overwriting stored TOTP or allowlist settings.',
+        );
+      }
+      return upsertMfaSitePolicy(
         api,
         buildMfaSitePolicyPayload(matchedMfaPolicy, {
           domain: normalizedMfaDomain,
@@ -341,8 +360,10 @@ export function AccountSettingsRoute({
           allow_mail_otp_match: allowMailOtp,
           allow_sms_otp_match: allowSmsOtp,
         }),
-      ),
+      );
+    },
     onSuccess: (saved: MFASitePolicy) => {
+      setSelectedMfaPolicyId(saved.id);
       setLastHydratedPolicyKey(`${saved.id}:${saved.updated_at}`);
       void queryClient.invalidateQueries({ queryKey: SETTINGS_MFA_POLICIES_KEY });
       setFeedback({
@@ -375,6 +396,7 @@ export function AccountSettingsRoute({
   };
 
   const handleSelectMfaPolicy = (policy: MFASitePolicy) => {
+    setSelectedMfaPolicyId(policy.id);
     setMfaDomain(policy.domain);
     setPreferLocalHostProfile(policy.prefer_local_host_profile);
     setAllowMailOtp(policy.allow_mail_otp_match);
@@ -742,6 +764,30 @@ export function AccountSettingsRoute({
                     </p>
                   }
                 >
+                  {canReadMfa && mfaPoliciesQuery.isError && (
+                    <div
+                      data-testid="settings-mfa-error"
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5 text-xs"
+                      style={{
+                        borderColor: 'var(--hugo-status-error)',
+                        color: 'var(--hugo-ink-primary)',
+                      }}
+                    >
+                      <span>
+                        Unable to load existing MFA site policies; retry before saving to avoid overwriting stored TOTP or allowlist settings.
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="settings-mfa-retry"
+                        onClick={() => void mfaPoliciesQuery.refetch()}
+                      >
+                        Retry MFA policies
+                      </Button>
+                    </div>
+                  )}
                   {accountMfaPolicies.length > 0 && (
                     <div className="flex flex-wrap gap-1.5" data-testid="settings-mfa-policy-list">
                       {accountMfaPolicies.map((pol) => (
@@ -750,9 +796,7 @@ export function AccountSettingsRoute({
                           type="button"
                           size="sm"
                           variant={
-                            normalizeMfaDomain(pol.domain) === normalizedMfaDomain
-                              ? 'primary'
-                              : 'outline'
+                            matchedMfaPolicy?.id === pol.id ? 'primary' : 'outline'
                           }
                           data-testid={`settings-mfa-select-${pol.domain}`}
                           onClick={() => handleSelectMfaPolicy(pol)}
@@ -778,7 +822,21 @@ export function AccountSettingsRoute({
                         placeholder="apple.com or facebook.com"
                         data-testid="settings-mfa-domain"
                         value={mfaDomain}
-                        onChange={(e) => setMfaDomain(e.target.value)}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setMfaDomain(nextVal);
+                          if (selectedMfaPolicyId) {
+                            const selected = mfaPolicies.find(
+                              (p) => p.id === selectedMfaPolicyId,
+                            );
+                            if (
+                              !selected ||
+                              normalizeMfaDomain(selected.domain) !== normalizeMfaDomain(nextVal)
+                            ) {
+                              setSelectedMfaPolicyId(null);
+                            }
+                          }
+                        }}
                       />
                     </div>
                     <div className="flex flex-col gap-2">
@@ -808,7 +866,7 @@ export function AccountSettingsRoute({
                       disabled={
                         !online ||
                         !canAdminMfa ||
-                        (canReadMfa && mfaPoliciesQuery.isPending) ||
+                        mfaPoliciesBlocked ||
                         mfaPolicyMutation.isPending
                       }
                     >

@@ -290,6 +290,34 @@ describe('WEB-PLAN-LIMITS (S24: Plan and limits)', () => {
     expect((checkouts[0]?.metadata as Record<string, unknown>)?.target_plan).toBe('pro');
   });
 
+  it('AC1c: Keeps plan-upgrade enabled when optional getAccount fails (HTTP 403) once entitlements.plan_id resolves', async () => {
+    const user = userEvent.setup();
+    const checkouts: Record<string, unknown>[] = [];
+    const baseFetch = createHappyPlanFetch({
+      onCheckout: (body) => checkouts.push(body),
+    });
+    const fetchAccount403 = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const req = input instanceof Request ? input : new Request(String(input));
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/accounts/acct_acme') {
+        return new Response(
+          JSON.stringify({ title: 'Forbidden', detail: 'account:read denied', status: 403 }),
+          { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+      return baseFetch(input);
+    });
+
+    renderPlanLimits({ fetchImpl: fetchAccount403 });
+
+    expect(await screen.findByTestId('plan-summary-card')).toHaveTextContent('acct_acme');
+    const upgradeBtn = screen.getByTestId('plan-upgrade');
+    expect(upgradeBtn).toBeEnabled();
+    await user.click(upgradeBtn);
+    expect(await screen.findByTestId('plan-checkout-banner')).toHaveTextContent('cs_upgrade_01');
+    expect((checkouts[0]?.metadata as Record<string, unknown>)?.target_plan).toBe('team');
+  });
+
   it('AC2: Given API answers 403 or client is offline, renders error/offline state with retry and no unhandled exception', async () => {
     const user = userEvent.setup();
     let calls = 0;
