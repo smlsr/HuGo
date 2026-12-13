@@ -91,42 +91,119 @@ function statusToneForAttention(state: AttentionState): StatusTone {
 function routingLabel(routing: Channel['routing']): string {
   switch (routing) {
     case 'lead':
-      return 'Lead routing';
-    case 'all':
-      return 'All bots';
-    case 'mention':
-      return 'Mention only';
+      return 'Lead bot';
+    case 'auto':
+      return 'Auto route';
     default:
       return 'Channel';
   }
 }
 
-function connectDefaultEventStream(
+const CONTROL_FRAME_TYPES = new Set([
+  'subscribed',
+  'unsubscribed',
+  'pong',
+  'ping',
+  'error',
+]);
+
+export const ROSTER_POLLING_FALLBACK_MS = 15_000;
+
+export interface EventStreamConnectOptions {
+  wsFactory?: (url: string, protocols?: string | string[]) => WebSocket;
+  since?: number | string;
+  onFallbackToPolling?: () => void;
+  onSlowConsumerCursor?: (cursor: number | string) => void;
+}
+
+/**
+ * Connects to `GET /api/v1/events` with subprotocol `hugo.events.v1`, sends
+ * `{"type":"subscribe"}` on open, filters control frames (`subscribed`,
+ * `unsubscribed`, `pong`, `error`) out of domain `onEvent` callbacks, and
+ * triggers `onFallbackToPolling` when the browser WebSocket handshake fails
+ * (e.g. HTTP 401/1006 while browser WS auth is tracked under G-048).
+ */
+export function connectDefaultEventStream(
   onEvent: (event: AttentionStreamEvent) => void,
+  options: EventStreamConnectOptions = {},
 ): () => void {
-  if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+  const { wsFactory, since, onFallbackToPolling, onSlowConsumerCursor } = options;
+  if (
+    !wsFactory &&
+    (typeof window === 'undefined' || typeof WebSocket === 'undefined')
+  ) {
+    onFallbackToPolling?.();
     return () => {};
   }
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${protocol}//${window.location.host}/api/v1/events`;
+  const protocol =
+    typeof window !== 'undefined' && window.location.protocol === 'https:'
+      ? 'wss:'
+      : 'ws:';
+  const host =
+    typeof window !== 'undefined' && window.location.host
+      ? window.location.host
+      : 'localhost';
+  const url = `${protocol}//${host}/api/v1/events`;
   let ws: WebSocket | null = null;
+  let closedByCaller = false;
   try {
-    ws = new WebSocket(url);
+    ws = wsFactory
+      ? wsFactory(url, ['hugo.events.v1'])
+      : new WebSocket(url, ['hugo.events.v1']);
+    ws.onopen = () => {
+      try {
+        const subscribeFrame: Record<string, unknown> = { type: 'subscribe' };
+        if (since !== undefined) {
+          subscribeFrame.since = since;
+        }
+        ws?.send(JSON.stringify(subscribeFrame));
+      } catch {
+        // Ignore send errors on closing sockets.
+      }
+    };
     ws.onmessage = (message) => {
       if (typeof message.data !== 'string') return;
       try {
-        const parsed = JSON.parse(message.data) as AttentionStreamEvent;
-        if (parsed && typeof parsed.type === 'string') {
-          onEvent(parsed);
+        const parsed = JSON.parse(message.data) as Record<string, unknown>;
+        if (!parsed || typeof parsed.type !== 'string') {
+          return;
         }
+        if (parsed.type === 'error') {
+          if (
+            parsed.code === 'slow_consumer' &&
+            (typeof parsed.cursor === 'number' || typeof parsed.cursor === 'string')
+          ) {
+            onSlowConsumerCursor?.(parsed.cursor);
+          }
+          return;
+        }
+        if (CONTROL_FRAME_TYPES.has(parsed.type)) {
+          return;
+        }
+        onEvent(parsed as unknown as AttentionStreamEvent);
       } catch {
         // Ignore malformed frames without breaking the stream.
       }
     };
+    ws.onerror = () => {
+      if (!closedByCaller) {
+        onFallbackToPolling?.();
+      }
+    };
+    ws.onclose = (ev) => {
+      if (!closedByCaller) {
+        // Close 4429 = slow_consumer eviction; otherwise fall back cleanly to REST polling (G-048).
+        if (ev && ev.code !== 1000) {
+          onFallbackToPolling?.();
+        }
+      }
+    };
   } catch {
+    onFallbackToPolling?.();
     return () => {};
   }
   return () => {
+    closedByCaller = true;
     try {
       ws?.close();
     } catch {
@@ -135,10 +212,22 @@ function connectDefaultEventStream(
   };
 }
 
-function extractApprovalBotId(approval: Approval): string | undefined {
+export function extractApprovalBotId(approval: Approval): string | undefined {
+  const detail = approval.detail as Record<string, unknown> | undefined;
+  if (detail && typeof detail === 'object') {
+    if (typeof detail.bot_id === 'string' && detail.bot_id.trim() !== '') {
+      return detail.bot_id.trim();
+    }
+    if (typeof detail.botId === 'string' && detail.botId.trim() !== '') {
+      return detail.botId.trim();
+    }
+  }
   const rec = approval as unknown as Record<string, unknown>;
   if (typeof rec.bot_id === 'string' && rec.bot_id.trim() !== '') {
-    return rec.bot_id;
+    return rec.bot_id.trim();
+  }
+  if (typeof rec.botId === 'string' && rec.botId.trim() !== '') {
+    return rec.botId.trim();
   }
   return undefined;
 }
@@ -151,15 +240,22 @@ export function RosterRoute({
 }: RosterRouteProps = {}) {
   const online = useOnlineStatus();
   const navigate = useNavigate();
-  const { hasPermission } = usePermissions();
+  const { permissionsLoaded, hasPermission } = usePermissions();
 
-  const canReadChannels = hasPermission('channel', 'read');
-  const canReadApprovals = hasPermission('approval', 'read');
-  const canWriteConversations = hasPermission('conversation', 'write');
+  const canReadBots = permissionsLoaded && hasPermission('bot', 'read');
+  const canReadChannels = permissionsLoaded && hasPermission('channel', 'read');
+  const canReadApprovals = permissionsLoaded && hasPermission('approval', 'read');
+  const canReadEvents = permissionsLoaded && hasPermission('event', 'read');
+  const canWriteConversations = permissionsLoaded && hasPermission('conversation', 'write');
 
-  const botsQuery = useRosterBotsQuery(true);
-  const channelsQuery = useRosterChannelsQuery(canReadChannels);
-  const approvalsQuery = useRosterApprovalsQuery(canReadApprovals);
+  const [pollingFallback, setPollingFallback] = useState(false);
+
+  const pollInterval: number | false =
+    pollingFallback && canReadEvents && online ? ROSTER_POLLING_FALLBACK_MS : false;
+
+  const botsQuery = useRosterBotsQuery(canReadBots && online, pollInterval);
+  const channelsQuery = useRosterChannelsQuery(canReadChannels && online);
+  const approvalsQuery = useRosterApprovalsQuery(canReadApprovals && online, pollInterval);
   const openBotConversation = useOpenBotConversationMutation();
 
   const [searchText, setSearchText] = useState('');
@@ -169,16 +265,32 @@ export function RosterRoute({
   const [trackersByBot, setTrackersByBot] = useState<
     Readonly<Record<string, AttentionEventTracker>>
   >({});
+  const [answeredApprovalIds, setAnsweredApprovalIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   // Subscribe to live HugoEvent stream to fold run/approval/presence updates into per-bot attention rims.
+  // Automatically falls back to 15s REST polling (`listBots` + `listApprovals`) when WebSocket fails (G-048).
   useEffect(() => {
-    const subscriber =
-      subscribeEvents ?? (disableWebSocket || !online ? undefined : connectDefaultEventStream);
-    if (!subscriber) {
+    if (!canReadEvents || !online) {
       return;
     }
+    const handleEvent = (event: AttentionStreamEvent) => {
+      if (event.type === 'approval.answered') {
+        const rawId =
+          (typeof event.data?.approval_id === 'string' && event.data.approval_id.trim()) ||
+          (typeof event.data?.id === 'string' && event.data.id.trim()) ||
+          '';
+        if (rawId) {
+          setAnsweredApprovalIds((prev) => {
+            if (prev.has(rawId)) return prev;
+            const next = new Set(prev);
+            next.add(rawId);
+            return next;
+          });
+        }
+      }
 
-    const unsubscribe = subscriber((event) => {
       const botId =
         event.bot_id ??
         (typeof event.data?.bot_id === 'string' ? event.data.bot_id : undefined);
@@ -199,47 +311,66 @@ export function RosterRoute({
         }
         return { ...prev, [botId]: current.applyEvent(event) };
       });
-    });
-
-    return () => {
-      unsubscribe();
     };
-  }, [subscribeEvents, disableWebSocket, online]);
+
+    if (subscribeEvents) {
+      return subscribeEvents(handleEvent);
+    }
+    if (disableWebSocket) {
+      return;
+    }
+    return connectDefaultEventStream(handleEvent, {
+      onFallbackToPolling: () => setPollingFallback(true),
+    });
+  }, [canReadEvents, subscribeEvents, disableWebSocket, online]);
 
   const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
   const channels = useMemo(() => channelsQuery.data ?? [], [channelsQuery.data]);
 
-  const approvalsCountByBot = useMemo(() => {
-    const counts = new Map<string, number>();
+  const seededApprovalsByBot = useMemo(() => {
+    const byBot = new Map<string, string[]>();
     for (const approval of approvalsQuery.data ?? []) {
       const botId = extractApprovalBotId(approval);
-      if (botId) {
-        counts.set(botId, (counts.get(botId) ?? 0) + 1);
+      const approvalId = typeof approval.id === 'string' ? approval.id.trim() : '';
+      if (!botId || !approvalId || answeredApprovalIds.has(approvalId)) {
+        continue;
+      }
+      const list = byBot.get(botId);
+      if (list) {
+        list.push(approvalId);
+      } else {
+        byBot.set(botId, [approvalId]);
       }
     }
-    return counts;
-  }, [approvalsQuery.data]);
+    return byBot;
+  }, [approvalsQuery.data, answeredApprovalIds]);
 
   const botSnapshots = useMemo(() => {
     const map = new Map<string, AttentionSnapshot>();
     for (const bot of bots) {
       const botId = bot.id ?? '';
       if (!botId) continue;
-      const tracker = trackersByBot[botId];
+      const seededIds = seededApprovalsByBot.get(botId) ?? [];
+      let tracker = trackersByBot[botId] ?? new AttentionEventTracker({ online: true });
+      for (const approvalId of seededIds) {
+        tracker = tracker.applyEvent({
+          type: 'approval.requested',
+          bot_id: botId,
+          data: { approval_id: approvalId },
+        });
+      }
       const injected = initialBotSignals?.[botId];
-      const trackerSnap = tracker?.toSnapshot();
+      const trackerSnap = tracker.toSnapshot();
       const pendingApprovals =
-        (approvalsCountByBot.get(botId) ?? 0) +
-        (injected?.pendingApprovals ?? 0) +
-        (trackerSnap?.totals.attentionNeeded ?? 0);
+        (injected?.pendingApprovals ?? 0) + trackerSnap.totals.attentionNeeded;
       const failedRuns =
-        (injected?.failedRuns ?? 0) + (trackerSnap?.totals.urgent ?? 0);
+        (injected?.failedRuns ?? 0) + trackerSnap.totals.urgent;
       const activeRuns =
-        (injected?.activeRuns ?? 0) + (trackerSnap?.totals.working ?? 0);
+        (injected?.activeRuns ?? 0) + trackerSnap.totals.working;
       const botOnline =
         online &&
         (injected?.online ?? true) &&
-        !(trackerSnap?.isOffline ?? false);
+        !trackerSnap.isOffline;
 
       map.set(
         botId,
@@ -255,13 +386,13 @@ export function RosterRoute({
           online: botOnline,
           targets:
             injected?.targets ??
-            (trackerSnap?.primaryTarget ? [trackerSnap.primaryTarget] : undefined),
+            (trackerSnap.primaryTarget ? [trackerSnap.primaryTarget] : undefined),
           maxBadgeCount: injected?.maxBadgeCount,
         }),
       );
     }
     return map;
-  }, [bots, trackersByBot, initialBotSignals, approvalsCountByBot, online]);
+  }, [bots, trackersByBot, seededApprovalsByBot, initialBotSignals, online]);
 
   // Keep browser document title synced with aggregate fleet attention state.
   useEffect(() => {
@@ -346,12 +477,15 @@ export function RosterRoute({
   }, [botsQuery, channelsQuery, canReadChannels]);
 
   const hasData = bots.length > 0 || channels.length > 0;
+  const forbiddenBots = permissionsLoaded && !canReadBots;
 
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online) {
     lifecycle = 'offline';
-  } else if (botsQuery.isPending) {
+  } else if (!permissionsLoaded || (canReadBots && botsQuery.isPending)) {
     lifecycle = 'loading';
+  } else if (forbiddenBots) {
+    lifecycle = 'error';
   } else if (botsQuery.isError) {
     lifecycle = 'error';
   } else if (!hasData) {
@@ -611,15 +745,23 @@ export function RosterRoute({
         <div className="flex items-center gap-2">
           <StatusPill
             data-testid="roster-status-pill"
-            tone={online ? (botsQuery.isError ? 'error' : 'ok') : 'warn'}
+            tone={
+              !online
+                ? 'warn'
+                : forbiddenBots || botsQuery.isError
+                  ? 'error'
+                  : 'ok'
+            }
             label={
               !online
                 ? 'Offline'
-                : botsQuery.isPending
+                : !permissionsLoaded || (canReadBots && botsQuery.isPending)
                   ? 'Loading'
-                  : botsQuery.isError
-                    ? 'Error'
-                    : 'Connected'
+                  : forbiddenBots
+                    ? 'Forbidden'
+                    : botsQuery.isError
+                      ? 'Error'
+                      : 'Connected'
             }
           />
           <PermissionGate require={{ obj: 'bot', act: 'write' }}>
@@ -640,20 +782,29 @@ export function RosterRoute({
         </div>
       </header>
 
-      <ScreenState
-        state={lifecycle}
-        emptyTitle="No bots in this workspace yet"
-        emptyDescription="Create your first bot to start delegating tasks."
-        errorMessage={
-          botsQuery.error instanceof Error
-            ? botsQuery.error.message
-            : 'Unable to load roster.'
-        }
-        onRetry={handleRetry}
-        retryTestId="roster-error-retry"
-      >
-        {hasData ? rosterBody : null}
-      </ScreenState>
+      {forbiddenBots ? (
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view bots in this workspace."
+          />
+        </div>
+      ) : (
+        <ScreenState
+          state={lifecycle}
+          emptyTitle="No bots in this workspace yet"
+          emptyDescription="Create your first bot to start delegating tasks."
+          errorMessage={
+            botsQuery.error instanceof Error
+              ? botsQuery.error.message
+              : 'Unable to load roster.'
+          }
+          onRetry={handleRetry}
+          retryTestId="roster-error-retry"
+        >
+          {hasData ? rosterBody : null}
+        </ScreenState>
+      )}
     </section>
   );
 }

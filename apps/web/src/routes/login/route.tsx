@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  Input,
   ScreenState,
   StatusPill,
   type ScreenLifecycleState,
@@ -26,10 +27,13 @@ import {
   buildProviderStartHref,
   buildReturnToPath,
   exchangeSsoCallback,
+  isSafeNavigationUrl,
+  persistHandoffAndStripHash,
   sanitizeHandoffId,
+  stashLoginReturnPath,
+  takePendingLoginReturnPath,
   useChooseAccountMutation,
   usePublicAuthProvidersQuery,
-  useSsoStartMutation,
   type ChooserChallenge,
   type PublicAuthProvider,
 } from './queries';
@@ -41,6 +45,7 @@ export interface LoginRouteProps {
   initialCallbackCode?: string;
   initialCallbackState?: string;
   initialError?: string;
+  initialChooseAccount?: boolean;
   /** Optional pre-populated chooser challenge (e.g. from test harness or SSR). */
   initialChooser?: ChooserChallenge;
   /** Intercepts full-page browser redirects to OIDC authorize URLs (testable without jsdom navigation errors). */
@@ -53,11 +58,40 @@ interface LoginSearchParams {
   code?: string;
   state?: string;
   error?: string;
+  choose_account?: string;
 }
 
 function defaultExternalRedirect(url: string): void {
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && isSafeNavigationUrl(url)) {
     window.location.assign(url);
+  }
+}
+
+function readWindowSearchParam(key: string): string | undefined {
+  if (typeof window === 'undefined' || !window.location?.search) {
+    return undefined;
+  }
+  const value = new URLSearchParams(window.location.search).get(key);
+  return value !== null && value.trim() !== '' ? value : undefined;
+}
+
+function clearTransientLoginQueryParams(safeRedirect?: string, safeHandoff?: string): void {
+  if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') {
+    return;
+  }
+  try {
+    const params = new URLSearchParams();
+    if (safeRedirect && safeRedirect !== '/') {
+      params.set('redirect', safeRedirect);
+    }
+    if (safeHandoff) {
+      params.set('handoff', safeHandoff);
+    }
+    const qs = params.toString();
+    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    window.history.replaceState(window.history.state, '', cleanUrl);
+  } catch {
+    // Ignore history API restrictions.
   }
 }
 
@@ -82,6 +116,7 @@ export function LoginRoute({
   initialCallbackCode,
   initialCallbackState,
   initialError,
+  initialChooseAccount,
   initialChooser,
   onExternalRedirect = defaultExternalRedirect,
 }: LoginRouteProps = {}) {
@@ -94,16 +129,29 @@ export function LoginRoute({
   const routerSearch = useSearch({ strict: false }) as LoginSearchParams | undefined;
 
   const safeRedirect = useMemo(
-    () => sanitizeRedirectPath(initialRedirect ?? routerSearch?.redirect),
+    () =>
+      sanitizeRedirectPath(
+        initialRedirect ?? routerSearch?.redirect ?? readWindowSearchParam('redirect'),
+      ),
     [initialRedirect, routerSearch?.redirect],
   );
   const safeHandoff = useMemo(
-    () => sanitizeHandoffId(initialHandoff ?? routerSearch?.handoff),
+    () =>
+      sanitizeHandoffId(
+        initialHandoff ?? routerSearch?.handoff ?? readWindowSearchParam('handoff'),
+      ),
     [initialHandoff, routerSearch?.handoff],
   );
-  const callbackCode = initialCallbackCode ?? routerSearch?.code;
-  const callbackState = initialCallbackState ?? routerSearch?.state;
-  const urlError = initialError ?? routerSearch?.error;
+  const callbackCode =
+    initialCallbackCode ?? routerSearch?.code ?? readWindowSearchParam('code');
+  const callbackState =
+    initialCallbackState ?? routerSearch?.state ?? readWindowSearchParam('state');
+  const urlError =
+    initialError ?? routerSearch?.error ?? readWindowSearchParam('error');
+  const urlChooseAccount =
+    initialChooseAccount === true ||
+    routerSearch?.choose_account === '1' ||
+    readWindowSearchParam('choose_account') === '1';
 
   const returnTo = useMemo(
     () => buildReturnToPath({ handoff: safeHandoff, redirect: safeRedirect }),
@@ -111,10 +159,11 @@ export function LoginRoute({
   );
 
   const providersQuery = usePublicAuthProvidersQuery(online);
-  const ssoStartMutation = useSsoStartMutation();
   const chooseAccountMutation = useChooseAccountMutation();
 
   const [chooser, setChooser] = useState<ChooserChallenge | null>(initialChooser ?? null);
+  const [cookieChooserDismissed, setCookieChooserDismissed] = useState(false);
+  const [manualAccountId, setManualAccountId] = useState('');
   const [callbackPending, setCallbackPending] = useState<boolean>(
     Boolean(callbackCode && callbackState),
   );
@@ -123,6 +172,15 @@ export function LoginRoute({
   );
   const [selectedIdp, setSelectedIdp] = useState<string | undefined>(undefined);
   const callbackProcessedRef = useRef<string | null>(null);
+
+  const showCookieChooser = !chooser && urlChooseAccount && !cookieChooserDismissed;
+  const chooserVisible = chooser !== null || showCookieChooser;
+
+  // Persist pending native-app handoff ULID (`hugo.app_auth.pending_handoff`) and
+  // defensively strip any unexpected URL fragment on mount before any redirect.
+  useEffect(() => {
+    persistHandoffAndStripHash(safeHandoff);
+  }, [safeHandoff]);
 
   // Redirect already-authenticated sessions straight to destination (or native app handoff).
   useEffect(() => {
@@ -165,6 +223,7 @@ export function LoginRoute({
         await auth.refreshAuth();
         if (cancelled) return;
         setCallbackPending(false);
+        takePendingLoginReturnPath();
         if (safeHandoff) {
           onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
         } else {
@@ -201,7 +260,6 @@ export function LoginRoute({
     () => providersQuery.data?.providers ?? [],
     [providersQuery.data?.providers],
   );
-  const endpointMissing = providersQuery.data?.endpointMissing === true;
 
   const googleProvider = useMemo<PublicAuthProvider | undefined>(
     () =>
@@ -230,70 +288,55 @@ export function LoginRoute({
     return enterpriseProviders[0];
   }, [enterpriseProviders, selectedIdp]);
 
-  const handleSsoSignIn = useCallback(async () => {
-    if (!online || ssoStartMutation.isPending) {
+  const handleSsoSignIn = useCallback(() => {
+    if (!online || !activeEnterpriseProvider?.start_url) {
       return;
     }
     setAuthError(null);
-    const idp = activeEnterpriseProvider?.idp ?? 'fake';
-    const directHref = activeEnterpriseProvider?.start_url
-      ? buildProviderStartHref(activeEnterpriseProvider.start_url, returnTo)
-      : undefined;
-
-    try {
-      const result = await ssoStartMutation.mutateAsync({
-        idp,
-        redirect: returnTo,
-      });
-      onExternalRedirect(result.authorizeUrl);
-    } catch (err: unknown) {
-      if (directHref) {
-        onExternalRedirect(directHref);
-        return;
-      }
-      setAuthError(
-        err instanceof Error && err.message
-          ? err.message
-          : formatUnifiedAuthError(undefined),
-      );
+    const href = buildProviderStartHref(activeEnterpriseProvider.start_url);
+    if (!href || !isSafeNavigationUrl(href)) {
+      setAuthError('Single sign-on is misconfigured. Please contact your administrator.');
+      return;
     }
-  }, [
-    activeEnterpriseProvider,
-    onExternalRedirect,
-    online,
-    returnTo,
-    ssoStartMutation,
-  ]);
+    stashLoginReturnPath(returnTo);
+    onExternalRedirect(href);
+  }, [activeEnterpriseProvider, onExternalRedirect, online, returnTo]);
 
   const handleGoogleSignIn = useCallback(() => {
     if (!online || !googleProvider) {
       return;
     }
     setAuthError(null);
-    const href = buildProviderStartHref(googleProvider.start_url, returnTo);
-    if (!href) {
+    const href = buildProviderStartHref(googleProvider.start_url);
+    if (!href || !isSafeNavigationUrl(href)) {
       setAuthError('Google sign-in is misconfigured. Please contact your administrator.');
       return;
     }
+    stashLoginReturnPath(returnTo);
     onExternalRedirect(href);
   }, [googleProvider, onExternalRedirect, online, returnTo]);
 
   const handlePickAccount = useCallback(
     async (accountId: string) => {
-      if (!chooser || !online || chooseAccountMutation.isPending) {
+      const trimmedAccountId = accountId.trim();
+      if (!trimmedAccountId || !online || chooseAccountMutation.isPending) {
+        return;
+      }
+      if (!chooser && !showCookieChooser) {
         return;
       }
       setAuthError(null);
       try {
-        const session = await chooseAccountMutation.mutateAsync({
-          chooser_ticket: chooser.chooser_ticket,
-          account_id: accountId,
-        });
+        const body = chooser?.chooser_ticket
+          ? { chooser_ticket: chooser.chooser_ticket, account_id: trimmedAccountId }
+          : { account_id: trimmedAccountId };
+        const session = await chooseAccountMutation.mutateAsync(body);
         const tokens = extractSessionTokens(session);
         if (tokens) {
           tokenStore.setTokens(tokens);
         }
         await auth.refreshAuth();
+        takePendingLoginReturnPath();
         if (safeHandoff) {
           onExternalRedirect(`/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`);
         } else {
@@ -311,6 +354,7 @@ export function LoginRoute({
       auth,
       chooseAccountMutation,
       chooser,
+      showCookieChooser,
       navigate,
       onExternalRedirect,
       online,
@@ -323,20 +367,21 @@ export function LoginRoute({
   const handleRetry = useCallback(() => {
     setAuthError(null);
     setChooser(null);
+    setCookieChooserDismissed(true);
     callbackProcessedRef.current = null;
+    clearTransientLoginQueryParams(safeRedirect, safeHandoff);
     void providersQuery.refetch();
-  }, [providersQuery]);
+  }, [providersQuery, safeRedirect, safeHandoff]);
 
   const providersEmpty =
-    !endpointMissing &&
     providersQuery.isSuccess &&
     providers.length === 0 &&
-    !chooser;
+    !chooserVisible;
 
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online) {
     lifecycle = 'offline';
-  } else if (callbackPending || (providersQuery.isPending && !chooser && !authError)) {
+  } else if (callbackPending || (providersQuery.isPending && !chooserVisible && !authError)) {
     lifecycle = 'loading';
   } else if (authError || providersQuery.isError) {
     lifecycle = 'error';
@@ -357,7 +402,7 @@ export function LoginRoute({
         ? 'error'
         : lifecycle === 'loading'
           ? 'info'
-          : chooser
+          : chooserVisible
             ? 'info'
             : 'ok';
 
@@ -370,7 +415,7 @@ export function LoginRoute({
           ? callbackPending
             ? 'Completing sign-in'
             : 'Loading'
-          : chooser
+          : chooserVisible
             ? 'Select workspace'
             : 'Ready to sign in';
 
@@ -453,6 +498,43 @@ export function LoginRoute({
                   ))}
                 </div>
               </div>
+            ) : showCookieChooser ? (
+              <form
+                data-testid="login-account-chooser"
+                className="space-y-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handlePickAccount(manualAccountId);
+                }}
+              >
+                <p
+                  className="m-0 text-sm"
+                  style={{ color: 'var(--hugo-ink-secondary)' }}
+                >
+                  Multiple workspaces matched your sign-in. Enter the workspace account ID to continue:
+                </p>
+                <Input
+                  data-testid="login-account-id-input"
+                  aria-label="Workspace account ID"
+                  placeholder="Account ID (e.g. acc_acme)"
+                  value={manualAccountId}
+                  onChange={(e) => setManualAccountId(e.target.value)}
+                  disabled={chooseAccountMutation.isPending || !online}
+                />
+                <Button
+                  type="submit"
+                  data-testid="login-account-submit"
+                  variant="primary"
+                  className="w-full"
+                  disabled={
+                    chooseAccountMutation.isPending ||
+                    !online ||
+                    manualAccountId.trim() === ''
+                  }
+                >
+                  {chooseAccountMutation.isPending ? 'Selecting workspace…' : 'Continue to workspace'}
+                </Button>
+              </form>
             ) : (
               <div className="space-y-3">
                 {enterpriseProviders.length > 1 && (
@@ -481,19 +563,17 @@ export function LoginRoute({
                   </label>
                 )}
 
-                {(enterpriseProviders.length > 0 || endpointMissing) && (
+                {enterpriseProviders.length > 0 && (
                   <Button
                     data-testid="login-sso"
                     variant="primary"
                     className="w-full"
-                    disabled={!online || ssoStartMutation.isPending}
-                    onClick={() => void handleSsoSignIn()}
+                    disabled={!online}
+                    onClick={handleSsoSignIn}
                   >
-                    {ssoStartMutation.isPending
-                      ? 'Redirecting to SSO…'
-                      : activeEnterpriseProvider
-                        ? `Sign in with ${activeEnterpriseProvider.display_name}`
-                        : 'Sign in with SSO'}
+                    {activeEnterpriseProvider
+                      ? `Sign in with ${activeEnterpriseProvider.display_name}`
+                      : 'Sign in with SSO'}
                   </Button>
                 )}
 
@@ -502,7 +582,7 @@ export function LoginRoute({
                     data-testid="login-google"
                     variant="outline"
                     className="w-full"
-                    disabled={!online || ssoStartMutation.isPending}
+                    disabled={!online}
                     onClick={handleGoogleSignIn}
                   >
                     {googleProvider.display_name || 'Continue with Google'}
@@ -517,13 +597,15 @@ export function LoginRoute({
           <span style={{ color: 'var(--hugo-ink-muted)' }}>
             Protected by OIDC PKCE
           </span>
-          {chooser && (
+          {chooserVisible && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setChooser(null);
+                setCookieChooserDismissed(true);
                 setAuthError(null);
+                clearTransientLoginQueryParams(safeRedirect, safeHandoff);
               }}
             >
               Back to sign in

@@ -18,7 +18,9 @@ import {
 } from '../../components/ui';
 import { useOnlineStatus, usePermissions } from '../../app/auth';
 import {
+  formatCanonicalModelRef,
   isNotFoundError,
+  resolveRoleModelEntry,
   useBotDetailQuery,
   useBotGrantsQuery,
   useBotPanelComputersQuery,
@@ -153,6 +155,28 @@ function providerBadgeLabel(provider: InferenceModel['provider'] | string): stri
   }
 }
 
+export type CanonicalApprovalMode = 'ask' | 'auto' | 'full';
+
+/**
+ * Maps legacy server `approval_mode` strings (`safe`, `ask_all`, `normal`, `full_auto`)
+ * onto the canonical UI choices (`ask`, `auto`, `full`) matching `resolvePolicyMode`.
+ */
+export function normalizeApprovalMode(raw: string | undefined): CanonicalApprovalMode {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'auto':
+    case 'normal':
+      return 'auto';
+    case 'full':
+    case 'full_auto':
+      return 'full';
+    case 'ask':
+    case 'safe':
+    case 'ask_all':
+    default:
+      return 'ask';
+  }
+}
+
 function browserRoutingLabel(mode: BrowserRoutingMode): string {
   switch (mode) {
     case 'auto':
@@ -265,14 +289,17 @@ export function BotPanelRoute({
     const buildOptions = (visionOnly: boolean) => {
       const filteredCloud = cloudModels
         .filter((m) => (!visionOnly ? true : m.vision === true))
-        .map((m) => ({
-          value: `${m.provider}/${m.id}`,
-          engine: m.provider,
-          model: m.id,
-          label: `${m.display_name} [${providerBadgeLabel(m.provider)}]${m.vision ? ' · Vision' : ''}`,
-          provider: m.provider,
-          vision: m.vision,
-        }));
+        .map((m) => {
+          const entry = resolveRoleModelEntry(m);
+          return {
+            value: entry.value,
+            engine: entry.engine,
+            model: entry.model,
+            label: `${m.display_name} [${providerBadgeLabel(m.provider)}]${m.vision ? ' · Vision' : ''}`,
+            provider: m.provider,
+            vision: m.vision,
+          };
+        });
       const localFallback = {
         value: 'fake/fake-smart',
         engine: 'fake',
@@ -363,7 +390,7 @@ export function BotPanelRoute({
               model_ref:
                 defaultSelection.model_ref ??
                 (modelsQuery.data?.[0]
-                  ? `cloud:${modelsQuery.data[0].provider}/${modelsQuery.data[0].id}`
+                  ? formatCanonicalModelRef(modelsQuery.data[0])
                   : 'local:fake/fake-smart'),
             }
           : nextMode === 'profile'
@@ -434,9 +461,11 @@ export function BotPanelRoute({
     [bot, canWriteBot, online, updateBot],
   );
 
+  const grantsUnavailable = grantsQuery.isPending || grantsQuery.isError;
+
   const handleGrantToggle = useCallback(
     async (kind: string, ref: string, enabled: boolean) => {
-      if (!canWriteBot || !online || putGrants.isPending) return;
+      if (!canWriteBot || !online || putGrants.isPending || grantsUnavailable) return;
       setFeedback(null);
       const filtered = activeGrants.filter(
         (g) => !(g.kind === kind && g.ref === ref),
@@ -455,7 +484,7 @@ export function BotPanelRoute({
         });
       }
     },
-    [canWriteBot, online, putGrants, activeGrants],
+    [canWriteBot, online, putGrants, activeGrants, grantsUnavailable],
   );
 
   const handlePlacementChange = useCallback(
@@ -649,7 +678,7 @@ export function BotPanelRoute({
                         <select
                           data-testid="bot-mode-pick"
                           aria-label="Approval mode"
-                          value={bot.approval_mode ?? 'ask'}
+                          value={normalizeApprovalMode(bot.approval_mode)}
                           disabled={!canWriteBot || !online || updateBot.isPending}
                           onChange={(e) =>
                             void handleApprovalModeChange(
@@ -664,9 +693,9 @@ export function BotPanelRoute({
                             borderRadius: 'var(--hugo-radius-md)',
                           }}
                         >
-                          <option value="ask">Ask before side effects</option>
-                          <option value="allow">Allow approved tools</option>
-                          <option value="deny">Deny side effects</option>
+                          <option value="ask">Ask before changes</option>
+                          <option value="auto">Auto-review</option>
+                          <option value="full">Full auto</option>
                         </select>
                       </label>
 
@@ -874,6 +903,33 @@ export function BotPanelRoute({
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {grantsQuery.isError && (
+                    <div
+                      data-testid="bot-grants-error"
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 border px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--hugo-status-error-surface)',
+                        borderColor: 'var(--hugo-status-error)',
+                        color: 'var(--hugo-status-error)',
+                        borderRadius: 'var(--hugo-radius-sm)',
+                      }}
+                    >
+                      <span>
+                        {grantsQuery.error instanceof Error
+                          ? grantsQuery.error.message
+                          : 'Unable to load capability grants.'}
+                      </span>
+                      <Button
+                        data-testid="bot-grants-retry"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void grantsQuery.refetch()}
+                      >
+                        Retry
+                      </Button>
+                    </div>
+                  )}
                   {STANDARD_CAPABILITY_GRANTS.map((grant) => {
                     const granted = activeGrants.some(
                       (g) => g.kind === grant.kind && g.ref === grant.ref,
@@ -900,7 +956,12 @@ export function BotPanelRoute({
                           data-testid="perm-toggle"
                           data-grant-ref={grant.ref}
                           checked={granted}
-                          disabled={!canWriteBot || !online || putGrants.isPending}
+                          disabled={
+                            !canWriteBot ||
+                            !online ||
+                            putGrants.isPending ||
+                            grantsUnavailable
+                          }
                           onCheckedChange={(checked) =>
                             void handleGrantToggle(grant.kind, grant.ref, checked)
                           }

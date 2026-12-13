@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebAppShell } from '../../app/router';
 import {
   LoginRoute,
+  LOGIN_RETURN_PATH_STORAGE_KEY,
+  buildAllowlistedReturnToOrigin,
   buildProviderStartHref,
+  buildReturnToPath,
+  isSafeNavigationUrl,
+  PENDING_HANDOFF_STORAGE_KEY,
   sanitizeHandoffId,
   sanitizeRelativeStartUrl,
   type ChooserChallenge,
@@ -38,6 +43,8 @@ afterEach(() => {
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   onlineManager.setOnline(true);
   window.dispatchEvent(new Event('online'));
+  window.sessionStorage.clear();
+  window.localStorage.clear();
   cleanup();
   vi.restoreAllMocks();
 });
@@ -114,25 +121,31 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
     expect(ssoBtn).toHaveTextContent('Sign in with Acme Fake IdP');
     await user.click(ssoBtn);
 
-    await waitFor(() => {
-      expect(redirects).toContain('https://hugo.localtest.me/fake/idp/authorize?state=s1');
-    });
-    expect(ssoStartQueries[0]).toContain('idp=fake');
-    expect(ssoStartQueries[0]).toContain(
-      encodeURIComponent(`/auth/app-complete?handoff=${handoffUlid}`),
+    const expectedOriginReturnTo = buildAllowlistedReturnToOrigin(window.location.origin);
+
+    // Top-level browser navigation with exact allowlisted origin root `return_to`
+    // and relative post-login destination stashed in sessionStorage
+    expect(ssoStartQueries).toHaveLength(0);
+    expect(redirects).toContain(
+      `/api/v1/auth/sso/start?idp=fake&return_to=${encodeURIComponent(expectedOriginReturnTo)}`,
+    );
+    expect(window.sessionStorage.getItem(LOGIN_RETURN_PATH_STORAGE_KEY)).toBe(
+      `/auth/app-complete?handoff=${handoffUlid}`,
     );
 
     const googleBtn = screen.getByTestId('login-google');
     expect(googleBtn).toHaveTextContent('Continue with Google');
     await user.click(googleBtn);
     expect(redirects[redirects.length - 1]).toBe(
-      `/api/v1/auth/sso/start?idp=google&return_to=${encodeURIComponent(`/auth/app-complete?handoff=${handoffUlid}`)}`,
+      `/api/v1/auth/sso/start?idp=google&return_to=${encodeURIComponent(expectedOriginReturnTo)}`,
     );
 
-    // Open-redirect protection rejects external / protocol-relative start URLs and invalid ULIDs.
+    // Open-redirect protection rejects external / protocol-relative start URLs, unsafe redirects, and invalid ULIDs.
     expect(sanitizeRelativeStartUrl('https://evil.example/sso')).toBeUndefined();
     expect(sanitizeRelativeStartUrl('//evil.example/sso')).toBeUndefined();
-    expect(buildProviderStartHref('https://evil.example/sso', '/')).toBeUndefined();
+    expect(buildProviderStartHref('https://evil.example/sso')).toBeUndefined();
+    expect(buildReturnToPath({ redirect: 'https://evil.example/phish' })).toBe('/');
+    expect(isSafeNavigationUrl('javascript:alert(1)')).toBe(false);
     expect(sanitizeHandoffId('not-a-ulid')).toBeUndefined();
   });
 
@@ -379,5 +392,90 @@ describe('WEB-LOGIN (S01 Sign in)', () => {
 
     expect(await screen.findByTestId('screen-login')).toBeInTheDocument();
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
+  });
+
+  it('AC-R1b: Persists pending handoff in localStorage, strips unexpected URL fragments on mount, and supports cookie-backed ?choose_account=1 chooser flow', async () => {
+    const user = userEvent.setup();
+    const handoffUlid = '01J0HAND0FF000000000000099';
+    const chooseRequests: Array<Record<string, unknown>> = [];
+    let authed = false;
+
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(
+      null,
+      '',
+      `/login?handoff=${handoffUlid}&choose_account=1#handoff_key=secret_fragment_123`,
+    );
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return authed
+          ? jsonResponse({ id: 'usr_1', email: 'multi@acme.test', name: 'Multi' })
+          : jsonResponse({ status: 401 }, 401);
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: [{ obj: 'bot', act: 'read' }] });
+      }
+      if (url.pathname === '/api/v1/auth/providers') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/auth/choose-account' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        chooseRequests.push(body);
+        authed = true;
+        return jsonResponse({
+          access_token: 'tok_cookie_1',
+          refresh_token: 'ref_cookie_1',
+          token_type: 'Bearer',
+          expires_in: 3600,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const redirects: string[] = [];
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({
+          initialEntries: [`/login?handoff=${handoffUlid}&choose_account=1`],
+        })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch, allowCookieRefresh: false }}
+        screens={{
+          S01: () => (
+            <LoginRoute onExternalRedirect={(u) => redirects.push(u)} />
+          ),
+        }}
+      />,
+    );
+
+    // #15: pending handoff persisted in localStorage (`hugo.app_auth.pending_handoff`), unexpected fragment stripped defensively (no phantom sessionStorage handoff_key)
+    await waitFor(() => {
+      expect(window.location.hash).toBe('');
+    });
+    const pendingRaw = window.localStorage.getItem(PENDING_HANDOFF_STORAGE_KEY);
+    expect(pendingRaw).not.toBeNull();
+    expect(JSON.parse(pendingRaw!)).toMatchObject({ id: handoffUlid });
+    expect(window.sessionStorage.getItem(`hugo.app_auth.handoff_key.${handoffUlid}`)).toBeNull();
+
+    // #14: ?choose_account=1 shows chooser and posts { account_id } without chooser_ticket
+    const accountInput = await screen.findByTestId('login-account-id-input');
+    await user.type(accountInput, 'acct_acme');
+    await user.click(screen.getByTestId('login-account-submit'));
+
+    await waitFor(() => {
+      expect(chooseRequests).toHaveLength(1);
+    });
+    expect(chooseRequests[0]).toEqual({ account_id: 'acct_acme' });
+    expect(chooseRequests[0]).not.toHaveProperty('chooser_ticket');
+    expect(redirects).toContain(`/auth/app-complete?handoff=${handoffUlid}`);
+
+    window.history.replaceState(null, '', '/');
   });
 });

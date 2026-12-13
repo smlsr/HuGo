@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HugoEvent } from '@hugo/api-client-ts';
 import { WebAppShell } from '../../app/router';
 import type { PermissionCheck } from '../../app/auth';
-import { ChatRoute } from './index';
+import {
+  ChatRoute,
+  consumeRunEventStream,
+  formatCanonicalModelRef,
+  sendConversationMessage,
+} from './index';
+import type { ApiClient } from '../../app/api';
 
 const STUB_BUILD_INFO = {
   version: '0.1.0.200.abc123456',
@@ -180,9 +186,37 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
         return jsonResponse({ items: SEEDED_MODELS });
       }
       if (url.pathname === '/api/v1/blobs/uploads') {
-        const body = (await input.json()) as { filename: string };
-        uploadedFiles.push(body.filename);
-        return jsonResponse({ ref: `blob:${body.filename}` }, 201);
+        const body = (await input.json()) as {
+          sha256: string;
+          size: number;
+          content_type: string;
+          finalize?: boolean;
+          bot_id?: string;
+        };
+        if (body.finalize) {
+          uploadedFiles.push(`finalized:${body.sha256}`);
+          return jsonResponse(
+            {
+              sha256: body.sha256,
+              size: body.size,
+              content_type: body.content_type,
+              exists: true,
+            },
+            200,
+          );
+        }
+        uploadedFiles.push(`initiated:${body.sha256}`);
+        return jsonResponse(
+          {
+            sha256: body.sha256,
+            size: body.size,
+            content_type: body.content_type,
+            exists: false,
+            upload_url: 'https://storage.localtest.me/blobs/upload-1',
+            upload_method: 'PUT',
+          },
+          200,
+        );
       }
       if (url.pathname === '/api/v1/runs/run_live_1/cancel') {
         cancelledRuns.push('run_live_1');
@@ -221,12 +255,39 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
 
     expect(await screen.findByText('Welcome back to Atlas.')).toBeInTheDocument();
 
-    // Attach file via attach-file-input
+    // Attach file via attach-file-input (3-step initiate -> plain PUT upload_url -> finalize with fresh Idempotency-Key)
+    const putCalls: Array<{
+      url: string;
+      method?: string;
+      credentials?: RequestCredentials;
+    }> = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input, init) => {
+        const target = typeof input === 'string' ? input : input.toString();
+        putCalls.push({
+          url: target,
+          method: init?.method,
+          credentials: init?.credentials,
+        });
+        return new Response(null, { status: 200 });
+      });
+
     const file = new File(['hello'], 'leads.csv', { type: 'text/csv' });
     await user.upload(screen.getByTestId('attach-file-input'), file);
     await waitFor(() => {
-      expect(uploadedFiles).toContain('leads.csv');
+      expect(uploadedFiles).toHaveLength(2);
     });
+    expect(uploadedFiles[0]).toMatch(/^initiated:[0-9a-f]{64}$/);
+    expect(uploadedFiles[1]).toMatch(/^finalized:[0-9a-f]{64}$/);
+    expect(putCalls).toEqual([
+      {
+        url: 'https://storage.localtest.me/blobs/upload-1',
+        method: 'PUT',
+        credentials: 'omit',
+      },
+    ]);
+    fetchSpy.mockRestore();
 
     // Type and send message
     await user.type(screen.getByTestId('composer-input'), 'Summarize CRM leads');
@@ -325,9 +386,9 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     });
   });
 
-  it('AC2: Handles 202 queued delivery when bot is offline and retries transparently once on 410 stage_expired', async () => {
+  it('AC2: Handles 202 queued delivery when bot is offline, never sends selection_id on typed sends, and retries explicit staged-only 410 stage_expired once', async () => {
     const user = userEvent.setup();
-    let postAttempts = 0;
+    const sentBodies: Array<Record<string, unknown>> = [];
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
       const url = new URL(input.url, 'http://localhost');
@@ -348,11 +409,13 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
       }
       if (url.pathname === '/api/v1/conversations/conv_1/messages') {
         if (input.method === 'POST') {
-          postAttempts += 1;
-          if (postAttempts === 1) {
-            return jsonResponse({ code: 'stage_expired', status: 410 }, 410);
-          }
-          return jsonResponse({ message_id: 'msg_q_1' }, 202);
+          const body = (await input.json()) as Record<string, unknown>;
+          sentBodies.push(body);
+          return jsonResponse(
+            { message_id: `msg_q_${sentBodies.length}` },
+            202,
+            { 'X-Hugo-Selection-Id': 'sel_receipt_1' },
+          );
         }
         return jsonResponse({ items: [] });
       }
@@ -374,11 +437,7 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
         apiOptions={{ fetch: stubFetch }}
         screens={{
           S03: () => (
-            <ChatRoute
-              botId="bot_atlas"
-              conversationId="conv_1"
-              initialSelectionId="stale_sel_1"
-            />
+            <ChatRoute botId="bot_atlas" conversationId="conv_1" />
           ),
         }}
       />,
@@ -389,7 +448,38 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     await user.click(screen.getByTestId('composer-send'));
 
     expect(await screen.findByTestId('chat-queued-banner')).toBeInTheDocument();
-    expect(postAttempts).toBe(2);
+
+    // Send a second typed turn even after X-Hugo-Selection-Id was returned on the first turn
+    await user.type(screen.getByTestId('composer-input'), 'Second typed message');
+    await user.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(sentBodies).toHaveLength(2));
+    // Typed user turns ALWAYS send `{ blocks, selection }` and NEVER `selection_id`
+    expect(sentBodies[0]?.selection_id).toBeUndefined();
+    expect(sentBodies[0]?.selection).toEqual({ mode: 'cloud' });
+    expect(sentBodies[1]?.selection_id).toBeUndefined();
+    expect(sentBodies[1]?.selection).toEqual({ mode: 'cloud' });
+
+    // Explicit staged-only send (no typed blocks) sends `{ selection_id }` alone and retries once on 410
+    const stagedBodies: Array<Record<string, unknown>> = [];
+    const stagedApi = {
+      POST: vi.fn(async (_path: string, opts: { body: Record<string, unknown> }) => {
+        stagedBodies.push(opts.body);
+        if (stagedBodies.length === 1) {
+          return { response: new Response(null, { status: 410 }), data: undefined };
+        }
+        return { response: new Response(null, { status: 202 }), data: { message_id: 'm2' } };
+      }),
+    } as unknown as ApiClient;
+    const outcome = await sendConversationMessage(stagedApi, {
+      conversationId: 'conv_1',
+      text: '',
+      stagedSelectionId: 'sel_staged_1',
+      selection: { mode: 'cloud' },
+    });
+    expect(outcome.retriedAfterStageExpired).toBe(true);
+    expect(stagedBodies[0]).toEqual({ selection_id: 'sel_staged_1' });
+    expect(stagedBodies[1]).toEqual({ blocks: [], selection: { mode: 'cloud' } });
   });
 
   it('AC-CR010-1: Exercises inline model selector (CLOUD, PROFILE, MANUAL, effort, save inline, manage profiles) and Auto Lockdown read-only badge', async () => {
@@ -659,5 +749,237 @@ describe('WEB-CHAT (S03 Chat + CR-009 Research + CR-010 Model Selector)', () => 
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
     await user.click(screen.getByTestId('bot-panel-open'));
     expect(await screen.findByTestId('screen-bot-panel')).toBeInTheDocument();
+  });
+
+  it('AC-R1a: Routes request_secret to Vault credentials, checks plugin:admin, sends skill_md, parses CRLF/event-header SSE, and avoids double-prefixed model refs', async () => {
+    const user = userEvent.setup();
+    const credentialBodies: Array<Record<string, unknown>> = [];
+    const messageBodies: Array<Record<string, unknown>> = [];
+    const skillBodies: Array<Record<string, unknown>> = [];
+    let emitRunEvent!: (ev: HugoEvent) => void;
+
+    const permsWithVaultAndPluginAdmin: readonly PermissionCheck[] = [
+      ...OWNER_PERMS,
+      { obj: 'credential', act: 'write' },
+      { obj: 'plugin', act: 'admin' },
+      { obj: 'skill', act: 'write' },
+    ];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: permsWithVaultAndPluginAdmin });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas') {
+        return jsonResponse({ id: 'bot_atlas', name: 'atlas', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/conversations') {
+        return jsonResponse({ items: [{ id: 'conv_1', title: 'Secret & skill test' }] });
+      }
+      if (url.pathname === '/api/v1/conversations/conv_1/messages') {
+        if (input.method === 'POST') {
+          const body = (await input.json()) as Record<string, unknown>;
+          messageBodies.push(body);
+          return jsonResponse({ run_id: 'run_sec_1' }, 200, { 'X-Hugo-Run-Id': 'run_sec_1' });
+        }
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/credentials' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        credentialBodies.push(body);
+        return jsonResponse({ id: 'cred_vault_1' }, 201);
+      }
+      if (url.pathname === '/api/v1/skills/draft_sk_1/files/content') {
+        return jsonResponse({
+          skill_id: 'draft_sk_1',
+          revision: 1,
+          path: 'SKILL.md',
+          content_type: 'text/markdown',
+          encoding: 'utf8',
+          content: '---\nname: weekly-crm-digest\ndescription: Summarizes weekly CRM pipeline metrics\n---\n\nRun CRM digest.\n',
+        });
+      }
+      if (url.pathname === '/api/v1/skills' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        skillBodies.push(body);
+        return jsonResponse({ id: 'sk_1' }, 201);
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'xai/grok-4',
+              provider: 'xai',
+              display_name: 'Grok 4 Prefixed',
+              vision: true,
+              tool_calls: true,
+              reasoning_effort: true,
+              context_window: 131072,
+              pricing: { input_micros_per_1m: 3000, output_micros_per_1m: 15000 },
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/c/conv_1'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+        screens={{
+          S03: () => (
+            <ChatRoute
+              botId="bot_atlas"
+              conversationId="conv_1"
+              subscribeRunEvents={(_runId, onEvent) => {
+                emitRunEvent = onEvent;
+                return () => {};
+              }}
+            />
+          ),
+        }}
+      />,
+    );
+
+    await user.type(await screen.findByTestId('composer-input'), 'Start secret flow');
+    await user.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(messageBodies).toHaveLength(1));
+
+    act(() => {
+      emitRunEvent({
+        account_id: 'acct_acme',
+        device_id: 'dev_1',
+        seq: 1,
+        fence: 1,
+        at: '2026-12-12T00:00:01Z',
+        bot_id: 'bot_atlas',
+        conversation_id: 'conv_1',
+        run_id: 'run_sec_1',
+        type: 'question.asked',
+        data: {
+          id: 'q_sec_1',
+          kind: 'request_secret',
+          prompt: 'Provide Acme API key',
+        },
+      });
+      emitRunEvent({
+        account_id: 'acct_acme',
+        device_id: 'dev_1',
+        seq: 2,
+        fence: 1,
+        at: '2026-12-12T00:00:02Z',
+        bot_id: 'bot_atlas',
+        conversation_id: 'conv_1',
+        run_id: 'run_sec_1',
+        type: 'skill.proposed',
+        data: {
+          id: 'draft_sk_1',
+          revision: 1,
+          name: 'weekly-crm-digest',
+          summary: 'Summarizes weekly CRM pipeline metrics',
+          digest: 'sha256:abc',
+        },
+      });
+      emitRunEvent({
+        account_id: 'acct_acme',
+        device_id: 'dev_1',
+        seq: 3,
+        fence: 1,
+        at: '2026-12-12T00:00:03Z',
+        bot_id: 'bot_atlas',
+        conversation_id: 'conv_1',
+        run_id: 'run_sec_1',
+        type: 'plugin.installed',
+        data: {
+          name: 'crm-connector',
+          version: '1.2.0',
+          digest: 'sha256:def',
+          signature_ok: true,
+        },
+      });
+    });
+
+    // #1: Secret goes ONLY to Vault /api/v1/credentials, NEVER /messages or DOM
+    const secretPlaintext = 'sk-super-secret-value-999';
+    const secretInput = await screen.findByTestId('question-input');
+    await user.type(secretInput, secretPlaintext);
+    await user.click(screen.getByTestId('question-submit'));
+
+    await waitFor(() => {
+      expect(credentialBodies).toHaveLength(1);
+      expect(messageBodies).toHaveLength(2);
+    });
+    expect(credentialBodies[0]).toMatchObject({
+      name: 'question:q_sec_1',
+      scope: 'user',
+      kind: 'api_token',
+      payload: { token: secretPlaintext },
+    });
+    expect(JSON.stringify(messageBodies[1])).not.toContain(secretPlaintext);
+    expect(messageBodies[1]).toEqual({
+      blocks: [{ kind: 'text', text: 'Saved as credential question:q_sec_1' }],
+    });
+    expect(screen.queryByTestId('question-card')).not.toBeInTheDocument();
+    expect(document.body.textContent ?? '').not.toContain(secretPlaintext);
+
+    // #10: plugin:admin enables InstallCard button
+    expect(screen.getByTestId('install-consent')).toBeEnabled();
+
+    // #11: DraftSkillCard fetches drafted SKILL.md via getSkillFile and posts createSkill with expected_digest
+    await user.click(screen.getByTestId('draft-save'));
+    await waitFor(() => expect(skillBodies).toHaveLength(1));
+    expect(skillBodies[0]).toMatchObject({
+      bot_id: 'bot_atlas',
+      source: 'authored',
+      expected_digest: 'sha256:abc',
+    });
+    expect(String(skillBodies[0]?.skill_md)).toContain('Run CRM digest.');
+
+    // #9: formatCanonicalModelRef does not double-prefix provider/id
+    expect(formatCanonicalModelRef({ id: 'xai/grok-4', provider: 'xai' })).toBe(
+      'cloud:xai/grok-4',
+    );
+    expect(formatCanonicalModelRef({ id: 'cloud:xai/grok-4', provider: 'xai' })).toBe(
+      'cloud:xai/grok-4',
+    );
+    expect(formatCanonicalModelRef({ id: 'grok-4', provider: 'xai' })).toBe(
+      'cloud:xai/grok-4',
+    );
+
+    // #2: consumeRunEventStream parses CRLF, event: header fallback, and EOF flush
+    const encoder = new TextEncoder();
+    const sseBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: run.metadata\r\ndata: {"run_id":"run_1","status":"finished"}\r\n\r\n' +
+              'id: 2\r\nevent: run.delta\r\ndata: {"text":"final-chunk"}',
+          ),
+        );
+        controller.close();
+      },
+    });
+    const fakeApi = {
+      GET: vi.fn(async () => ({
+        response: new Response(sseBody, { status: 200 }),
+      })),
+    } as unknown as ApiClient;
+    const received: HugoEvent[] = [];
+    await consumeRunEventStream(
+      fakeApi,
+      'run_1',
+      (ev) => received.push(ev),
+      new AbortController().signal,
+    );
+    expect(received.map((e) => e.type)).toEqual(['run.metadata', 'run.delta']);
   });
 });

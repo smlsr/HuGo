@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebAppShell } from '../../app/router';
 import type { PermissionCheck } from '../../app/auth';
-import { BotPanelRoute } from './index';
+import { BotPanelRoute, normalizeApprovalMode } from './index';
 
 const STUB_BUILD_INFO = {
   version: '0.1.0.200.abc123456',
@@ -214,10 +214,10 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
       'Instructions saved.',
     );
 
-    // Change approval mode (`bot-mode-pick`)
-    await user.selectOptions(screen.getByTestId('bot-mode-pick'), 'allow');
+    // Change approval mode (`bot-mode-pick`) — OpenAPI BotApprovalMode: ask | auto | full
+    await user.selectOptions(screen.getByTestId('bot-mode-pick'), 'auto');
     expect(await screen.findByTestId('bot-panel-feedback')).toHaveTextContent(
-      'Approval mode saved (allow).',
+      'Approval mode saved (auto).',
     );
 
     // 2. Models tab (`panel-tab` -> Models)
@@ -495,5 +495,138 @@ describe('WEB-BOT-PANEL (S05 Bot panel + CR-010 default_selection + CR-007 brows
     expect(await screen.findByTestId('screen-bot-panel')).toBeInTheDocument();
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
     expect(await screen.findAllByTestId('panel-tab')).toHaveLength(4);
+  });
+
+  it('AC-R1a: Syncs bot.version after PUT grants, surfaces grants fetch errors with disabled toggles, and avoids double-prefixing model refs', async () => {
+    const user = userEvent.setup();
+    let failGrants = true;
+    let botVersion = 3;
+    const patchBaseVersions: Array<number | undefined> = [];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'GET') {
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          placement: 'local',
+          version: botVersion,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas' && input.method === 'PATCH') {
+        const body = (await input.json()) as { base_version?: number };
+        patchBaseVersions.push(body.base_version);
+        botVersion = (body.base_version ?? botVersion) + 1;
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'full',
+          placement: 'local',
+          version: botVersion,
+        });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/grants' && input.method === 'GET') {
+        if (failGrants) {
+          return jsonResponse({ title: 'Server Error', status: 500 }, 500);
+        }
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/grants' && input.method === 'PUT') {
+        botVersion = 4;
+        return jsonResponse({
+          id: 'bot_atlas',
+          name: 'atlas',
+          instructions: 'Initial.',
+          approval_mode: 'ask',
+          placement: 'local',
+          version: botVersion,
+        });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'xai/grok-4',
+              provider: 'xai',
+              display_name: 'Grok 4',
+              vision: true,
+              tool_calls: true,
+              reasoning_effort: true,
+              context_window: 131072,
+              pricing: { input_micros_per_1m: 3000, output_micros_per_1m: 15000 },
+            },
+          ],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/bots/bot_atlas/panel'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    // #8: Permissions tab shows error banner and disables toggles when grants fetch fails
+    const tabs = await screen.findAllByTestId('panel-tab');
+    const permissionsTab = tabs.find((t) => t.getAttribute('data-tab') === 'permissions')!;
+    await user.click(permissionsTab);
+
+    expect(await screen.findByTestId('bot-grants-error')).toBeInTheDocument();
+    for (const toggle of screen.getAllByTestId('perm-toggle')) {
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    }
+
+    // Retry succeeds -> toggles become enabled
+    failGrants = false;
+    await user.click(screen.getByTestId('bot-grants-retry'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('bot-grants-error')).not.toBeInTheDocument();
+      expect(screen.getAllByTestId('perm-toggle')[0]).not.toHaveAttribute('aria-disabled', 'true');
+    });
+
+    // #7: PUT grants updates Bot.version to 4 so subsequent PATCH uses base_version: 4
+    await user.click(screen.getAllByTestId('perm-toggle')[0]!);
+    expect(await screen.findByTestId('bot-panel-feedback')).toHaveTextContent('Granted');
+
+    const instructionsTab = tabs.find((t) => t.getAttribute('data-tab') === 'instructions')!;
+    await user.click(instructionsTab);
+    await user.selectOptions(await screen.findByTestId('bot-mode-pick'), 'full');
+    await waitFor(() => {
+      expect(patchBaseVersions).toEqual([4]);
+    });
+
+    // #9: Models tab does not double-prefix `xai/xai/grok-4`
+    const modelsTab = tabs.find((t) => t.getAttribute('data-tab') === 'models')!;
+    await user.click(modelsTab);
+    const mainSelect = screen
+      .getAllByTestId('bot-model-pick')
+      .find((s) => s.getAttribute('data-role') === 'main')!;
+    const optionValues = Array.from(mainSelect.querySelectorAll('option')).map(
+      (o) => o.value,
+    );
+    expect(optionValues).toContain('xai/grok-4');
+    expect(optionValues).not.toContain('xai/xai/grok-4');
+
+    // #5: Legacy server approval_mode strings map onto canonical ask | auto | full
+    expect(normalizeApprovalMode('safe')).toBe('ask');
+    expect(normalizeApprovalMode('ask_all')).toBe('ask');
+    expect(normalizeApprovalMode('normal')).toBe('auto');
+    expect(normalizeApprovalMode('full_auto')).toBe('full');
   });
 });

@@ -17,8 +17,47 @@ export interface PlanLimitError extends Error {
   detail?: string;
 }
 
+export interface ModelPolicyViolationError extends Error {
+  modelPolicyViolation: true;
+  detail?: string;
+}
+
 export function isPlanLimitError(err: unknown): err is PlanLimitError {
   return Boolean(err && typeof err === 'object' && (err as { planLimit?: boolean }).planLimit);
+}
+
+export function isModelPolicyViolationError(
+  err: unknown,
+): err is ModelPolicyViolationError {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      (err as { modelPolicyViolation?: boolean }).modelPolicyViolation,
+  );
+}
+
+function extractProblemCode(problem?: unknown): string {
+  if (!problem || typeof problem !== 'object') {
+    return '';
+  }
+  const rec = problem as Record<string, unknown>;
+  if (typeof rec.code === 'string' && rec.code.trim() !== '') {
+    return rec.code.trim().toLowerCase();
+  }
+  if (typeof rec.error === 'string' && rec.error.trim() !== '') {
+    return rec.error.trim().toLowerCase();
+  }
+  return '';
+}
+
+function extractProblemDetail(problem: unknown, fallback: string): string {
+  if (problem && typeof problem === 'object') {
+    const rec = problem as Record<string, unknown>;
+    if (typeof rec.detail === 'string' && rec.detail.trim() !== '') {
+      return rec.detail;
+    }
+  }
+  return fallback;
 }
 
 export async function fetchBotTemplates(
@@ -29,9 +68,6 @@ export async function fetchBotTemplates(
     params: { query: { q: 'template', limit: 20 } },
     signal,
   });
-  if (response.status === 403 || response.status === 404) {
-    return [];
-  }
   if (!response.ok || !data) {
     throw new Error(`Unable to load starter templates (HTTP ${response.status}).`);
   }
@@ -49,15 +85,83 @@ export function useBotTemplatesQuery(enabled = true) {
 }
 
 function makePlanLimitError(problem?: unknown): PlanLimitError {
-  const rec = (problem ?? {}) as Record<string, unknown>;
-  const detail =
-    typeof rec.detail === 'string' && rec.detail.trim() !== ''
-      ? rec.detail
-      : 'Your current workspace plan has reached its bot limit. Upgrade your plan to add another bot.';
+  const detail = extractProblemDetail(
+    problem,
+    'Your current workspace plan has reached its bot limit. Upgrade your plan to add another bot.',
+  );
   const err = new Error(detail) as PlanLimitError;
   err.planLimit = true;
   err.detail = detail;
   return err;
+}
+
+function makeModelPolicyViolationError(problem?: unknown): ModelPolicyViolationError {
+  const detail = extractProblemDetail(
+    problem,
+    'The selected model configuration violates your workspace model policy.',
+  );
+  const err = new Error(detail) as ModelPolicyViolationError;
+  err.modelPolicyViolation = true;
+  err.detail = detail;
+  return err;
+}
+
+export interface InsufficientCreditError extends Error {
+  insufficientCredit: true;
+  detail?: string;
+}
+
+export function isInsufficientCreditError(
+  err: unknown,
+): err is InsufficientCreditError {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      (err as { insufficientCredit?: boolean }).insufficientCredit,
+  );
+}
+
+function makeInsufficientCreditError(problem?: unknown): InsufficientCreditError {
+  const detail = extractProblemDetail(
+    problem,
+    'Insufficient workspace inference credit to complete this request. Add credits or upgrade your plan.',
+  );
+  const err = new Error(detail) as InsufficientCreditError;
+  err.insufficientCredit = true;
+  err.detail = detail;
+  return err;
+}
+
+function throwForBotWriteFailure(
+  status: number,
+  problem: unknown,
+  action: 'create' | 'import',
+): never {
+  const code = extractProblemCode(problem);
+  if (code === 'bot_limit') {
+    throw makePlanLimitError(problem);
+  }
+  if (code === 'model_policy_violation') {
+    throw makeModelPolicyViolationError(problem);
+  }
+  if (code === 'insufficient_credit' || status === 402) {
+    throw makeInsufficientCreditError(problem);
+  }
+  if (status === 403) {
+    throw new Error(
+      action === 'import'
+        ? 'You do not have permission to import bots.'
+        : 'You do not have permission to create bots.',
+    );
+  }
+  if (action === 'import' && status === 422) {
+    throw new Error('The selected file is not a valid HUGO bot bundle.');
+  }
+  throw new Error(
+    action === 'import'
+      ? `Unable to import bot (HTTP ${status}).`
+      : `Unable to create bot (HTTP ${status}).`,
+  );
 }
 
 export function useCreateBotMutation() {
@@ -70,15 +174,8 @@ export function useCreateBotMutation() {
           'Idempotency-Key': createIdempotencyKey('bot-create'),
         },
       });
-      if (response.status === 402) {
-        throw makePlanLimitError(error);
-      }
       if (!response.ok || !data) {
-        throw new Error(
-          response.status === 403
-            ? 'You do not have permission to create bots.'
-            : `Unable to create bot (HTTP ${response.status}).`,
-        );
+        throwForBotWriteFailure(response.status, error, 'create');
       }
       return data;
     },
@@ -95,15 +192,8 @@ export function useImportBotMutation() {
           'Idempotency-Key': createIdempotencyKey('bot-import'),
         },
       });
-      if (response.status === 402) {
-        throw makePlanLimitError(error);
-      }
       if (!response.ok || !data) {
-        throw new Error(
-          response.status === 422
-            ? 'The selected file is not a valid HUGO bot bundle.'
-            : `Unable to import bot (HTTP ${response.status}).`,
-        );
+        throwForBotWriteFailure(response.status, error, 'import');
       }
       return data;
     },
@@ -112,7 +202,7 @@ export function useImportBotMutation() {
 
 /**
  * Resolves the post-create destination: starts a direct conversation if permitted,
- * falling back to the bot panel when the caller cannot create conversations.
+ * falling back cleanly to the bot panel when conversation creation fails or is denied.
  */
 export async function resolveCreatedBotDestination(
   api: ApiClient,
@@ -125,13 +215,17 @@ export async function resolveCreatedBotDestination(
   }
   const botName = bot.name ?? botId;
   if (canCreateConversation) {
-    const res = await api.POST('/api/v1/bots/{botId}/conversations', {
-      params: { path: { botId } },
-      body: { kind: 'direct', title: `Getting started with ${botName}` },
-      headers: { 'Idempotency-Key': createIdempotencyKey('newbot-conv') },
-    });
-    if (res.response.ok && res.data?.id) {
-      return `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(res.data.id)}`;
+    try {
+      const res = await api.POST('/api/v1/bots/{botId}/conversations', {
+        params: { path: { botId } },
+        body: { kind: 'direct', title: `Getting started with ${botName}` },
+        headers: { 'Idempotency-Key': createIdempotencyKey('newbot-conv') },
+      });
+      if (res.response.ok && res.data?.id) {
+        return `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(res.data.id)}`;
+      }
+    } catch {
+      // Bot creation succeeded; fall back to bot panel instead of risking duplicate creates.
     }
   }
   return `/bots/${encodeURIComponent(botId)}/panel`;

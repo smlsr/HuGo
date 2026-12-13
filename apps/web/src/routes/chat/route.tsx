@@ -41,6 +41,7 @@ import {
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import {
   consumeRunEventStream,
+  formatCanonicalModelRef,
   formatMicrosUsd,
   useCancelRunMutation,
   useChatBotQuery,
@@ -93,8 +94,6 @@ export interface ChatRouteProps {
   onSaveInlineProfile?: (profileText: string) => Promise<SavedModelProfileOption> | SavedModelProfileOption;
   /** Optional custom SSE event subscriber (tests inject deterministic run event streams). */
   subscribeRunEvents?: RunEventSubscriber;
-  /** Optional initial staged selection ID (e.g. for testing 410 `stage_expired` retry). */
-  initialSelectionId?: string;
 }
 
 const DEFAULT_SAVED_PROFILES: readonly SavedModelProfileOption[] = [
@@ -228,7 +227,6 @@ export function ChatRoute({
   savedProfiles: initialSavedProfiles,
   onSaveInlineProfile,
   subscribeRunEvents,
-  initialSelectionId,
 }: ChatRouteProps = {}) {
   const api = useApiClient();
   const online = useOnlineStatus();
@@ -272,9 +270,6 @@ export function ChatRoute({
   const [pendingAttachments, setPendingAttachments] = useState<
     Array<{ ref: string; name: string; mimeType: string }>
   >([]);
-  const [stagedSelectionId, setStagedSelectionId] = useState<string | undefined>(
-    initialSelectionId,
-  );
 
   // CR-009 Research Mode state
   const [researchMode, setResearchMode] = useState(false);
@@ -301,15 +296,32 @@ export function ChatRoute({
   const [customProfileText, setCustomProfileText] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Reset per-conversation ephemeral state when switching conversations.
+  const updateSelection = useCallback(
+    (updater: ModelSelection | ((prev: ModelSelection) => ModelSelection)) => {
+      setSelection(updater);
+    },
+    [],
+  );
+
+  const prevConvKeyRef = useRef(`${botId}:${conversationId}`);
+
+  // Reset per-conversation ephemeral state only when switching conversations or bots.
   useEffect(() => {
+    const nextKey = `${botId}:${conversationId}`;
+    if (prevConvKeyRef.current === nextKey) {
+      return;
+    }
+    prevConvKeyRef.current = nextKey;
     setOptimisticMessages([]);
     setLiveState(emptyLiveState());
     setActiveRunId(null);
+    setLastCompletedRunId(null);
+    setPendingAttachments([]);
+    setUsageOpen(false);
     setQueuedNotice(false);
     setActionError(null);
     setResearchStageIndex(null);
-  }, [conversationId]);
+  }, [conversationId, botId]);
 
   // Seed default selection from bot configuration when loaded.
   useEffect(() => {
@@ -326,18 +338,35 @@ export function ChatRoute({
   // Track latest run ID from loaded messages for usage receipt inspection.
   useEffect(() => {
     const msgs = messagesQuery.data ?? [];
+    let latestRunId: string | null = null;
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
       if (msgs[i]?.runId) {
-        setLastCompletedRunId((prev) => prev ?? msgs[i]!.runId!);
+        latestRunId = msgs[i]!.runId!;
         break;
       }
     }
+    setLastCompletedRunId(latestRunId);
   }, [messagesQuery.data]);
 
   const usageRunId = activeRunId ?? lastCompletedRunId;
   const runUsageQuery = useRunUsageQuery(usageRunId, usageOpen && online);
 
   const handleStreamEvent = useCallback((event: HugoEvent) => {
+    const eventType = event.type as string;
+    if (eventType === 'run.metadata') {
+      const data = event.data as unknown as Record<string, unknown> | undefined;
+      const resolved =
+        typeof data?.resolved_model === 'string' ? data.resolved_model : null;
+      if (resolved) {
+        setLiveState((prev) => ({ ...prev, resolvedModel: resolved }));
+      }
+      const status = typeof data?.status === 'string' ? data.status : '';
+      if (status === 'finished' || status === 'failed' || status === 'cancelled') {
+        setActiveRunId(null);
+        setResearchStageIndex(null);
+      }
+      return;
+    }
     switch (event.type) {
       case 'run.started': {
         const data = event.data as unknown as Record<string, unknown> | undefined;
@@ -536,7 +565,9 @@ export function ChatRoute({
       setActionError(null);
       try {
         const uploaded = await Promise.all(
-          files.map((file) => uploadAttachmentMutation.mutateAsync(file)),
+          files.map((file) =>
+            uploadAttachmentMutation.mutateAsync({ file, botId: botId || undefined }),
+          ),
         );
         setPendingAttachments((prev) => [...prev, ...uploaded]);
       } catch (err: unknown) {
@@ -545,7 +576,7 @@ export function ChatRoute({
         );
       }
     },
-    [online, uploadAttachmentMutation],
+    [online, uploadAttachmentMutation, botId],
   );
 
   const handleSend = useCallback(
@@ -560,7 +591,9 @@ export function ChatRoute({
       if (files.length > 0 && attachmentsToSend.length === 0) {
         try {
           attachmentsToSend = await Promise.all(
-            files.map((file) => uploadAttachmentMutation.mutateAsync(file)),
+            files.map((file) =>
+              uploadAttachmentMutation.mutateAsync({ file, botId: botId || undefined }),
+            ),
           );
         } catch (err: unknown) {
           setActionError(
@@ -600,15 +633,8 @@ export function ChatRoute({
           text,
           attachmentRefs: attachmentsToSend,
           selection: effectiveSelection,
-          selectionId: stagedSelectionId,
           researchMode,
         });
-
-        if (outcome.retriedAfterStageExpired) {
-          setStagedSelectionId(undefined);
-        } else if (outcome.selectionId) {
-          setStagedSelectionId(outcome.selectionId);
-        }
 
         if (outcome.queued) {
           setQueuedNotice(true);
@@ -630,13 +656,13 @@ export function ChatRoute({
       canWriteConversation,
       online,
       conversationId,
+      botId,
       pendingAttachments,
       uploadAttachmentMutation,
       researchMode,
       lockedAuto,
       selection,
       sendMessageMutation,
-      stagedSelectionId,
     ],
   );
 
@@ -701,7 +727,7 @@ export function ChatRoute({
             description: trimmed,
           };
       setProfiles((prev) => [...prev, saved]);
-      setSelection((prev) => ({
+      updateSelection((prev) => ({
         mode: 'profile',
         profile_id: saved.id,
         reasoning_effort: prev.reasoning_effort,
@@ -710,7 +736,7 @@ export function ChatRoute({
     } finally {
       setSavingProfile(false);
     }
-  }, [customProfileText, canWriteProfile, savingProfile, onSaveInlineProfile]);
+  }, [customProfileText, canWriteProfile, savingProfile, onSaveInlineProfile, updateSelection]);
 
   // Build unified timeline entries combining server messages, optimistic messages, streaming turn, tool rows, and inline cards.
   const timelineEntries = useMemo<ChatTimelineEntry[]>(() => {
@@ -800,23 +826,86 @@ export function ChatRoute({
     }
 
     for (const question of liveState.questions) {
+      const isSecretRequest = question.kind === 'request_secret';
+      const canAnswerQuestion = isSecretRequest
+        ? canWriteConversation && hasPermission('credential', 'write')
+        : canWriteConversation;
       entries.push({
         id: `question-${question.id}`,
         card: (
           <QuestionCard
             question={question}
-            canAnswer={canWriteConversation}
-            onAnswer={(payload) =>
-              api.POST('/api/v1/conversations/{conversationId}/messages', {
+            canAnswer={canAnswerQuestion}
+            onAnswer={async (payload) => {
+              if (payload.kind === 'request_secret') {
+                const secretValue = payload.selected?.trim() ?? '';
+                if (!secretValue) {
+                  return { error: new Error('Secret value is required.') };
+                }
+                const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+                const sanitizedId = payload.id.replace(/[^a-zA-Z0-9_.:-]/g, '-').slice(0, 110);
+                const credentialName = `question:${sanitizedId || 'secret'}`;
+                const credRes = await api.POST('/api/v1/credentials', {
+                  body: {
+                    name: credentialName,
+                    scope: 'user',
+                    kind: 'api_token',
+                    ...(ulidPattern.test(botId) ? { allowed_bot_ids: [botId] } : {}),
+                    payload: { token: secretValue },
+                  },
+                  headers: { 'Idempotency-Key': createIdempotencyKey('cred-store') },
+                });
+                if (credRes.response.status === 409) {
+                  return {
+                    error: new Error(
+                      `A Vault credential named "${credentialName}" already exists.`,
+                    ),
+                    response: credRes.response,
+                  };
+                }
+                const credentialId = credRes.data?.id;
+                if (!credRes.response.ok || !credentialId) {
+                  return credRes;
+                }
+                // Immediately unmount the secret card so the input value is purged from React state/DOM.
+                setLiveState((prev) => ({
+                  ...prev,
+                  questions: prev.questions.filter((q) => q.id !== payload.id),
+                }));
+                const noticeText = `Saved as credential ${credentialName}`;
+                const confirmId = `secret-stored-${payload.id}`;
+                setOptimisticMessages((prev) =>
+                  prev.some((m) => m.id === confirmId)
+                    ? prev
+                    : [
+                        ...prev,
+                        {
+                          id: confirmId,
+                          message: {
+                            id: confirmId,
+                            role: 'user',
+                            blocks: [{ kind: 'text', text: noticeText }],
+                          },
+                        },
+                      ],
+                );
+                // Plain-text non-secret confirmation only (no secret plaintext, no invented block kinds; see G-052).
+                return api.POST('/api/v1/conversations/{conversationId}/messages', {
+                  params: { path: { conversationId } },
+                  body: {
+                    blocks: [{ kind: 'text', text: noticeText }],
+                  },
+                  headers: { 'Idempotency-Key': createIdempotencyKey('question-ans') },
+                });
+              }
+              return api.POST('/api/v1/conversations/{conversationId}/messages', {
                 params: { path: { conversationId } },
                 body: {
-                  blocks: [{ kind: 'text', text: payload.selected }],
-                  question_id: payload.id,
-                  kind: payload.kind,
+                  blocks: [{ kind: 'text', text: payload.selected ?? '' }],
                 },
                 headers: { 'Idempotency-Key': createIdempotencyKey('question-ans') },
-              })
-            }
+              });
+            }}
           />
         ),
       });
@@ -830,17 +919,33 @@ export function ChatRoute({
             draft={draft}
             canSave={hasPermission('skill', 'write')}
             canTest={canWriteConversation}
-            onSave={(d) =>
-              api.POST('/api/v1/skills', {
+            onSave={async (d) => {
+              // Fetch the actual drafted SKILL.md bundle file instead of synthesizing a stub (G-053).
+              const fileRes = await api.GET('/api/v1/skills/{skillId}/files/content', {
+                params: {
+                  path: { skillId: d.id },
+                  query: { path: 'SKILL.md', encoding: 'utf8' },
+                },
+              });
+              const skillMd = fileRes.data?.content;
+              if (!fileRes.response.ok || typeof skillMd !== 'string' || skillMd.trim() === '') {
+                return {
+                  error: new Error(
+                    'Unable to save draft skill: drafted SKILL.md content is not available on the server yet (G-053).',
+                  ),
+                  response: fileRes.response,
+                };
+              }
+              return api.POST('/api/v1/skills', {
                 body: {
                   bot_id: botId,
-                  name: d.name ?? d.id,
-                  summary: d.summary,
-                  digest: d.digest,
+                  source: 'authored',
+                  skill_md: skillMd,
+                  ...(d.digest ? { expected_digest: d.digest } : {}),
                 },
                 headers: { 'Idempotency-Key': createIdempotencyKey('skill-save') },
-              })
-            }
+              });
+            }}
             onTest={(d) =>
               api.POST('/api/v1/skills/{skillId}/test', {
                 params: { path: { skillId: d.id } },
@@ -859,7 +964,7 @@ export function ChatRoute({
         card: (
           <InstallCard
             plugin={plugin}
-            canInstall={hasPermission('plugin', 'write')}
+            canInstall={hasPermission('plugin', 'admin')}
             onConsent={(answer) =>
               api.POST('/api/v1/plugins/install', {
                 body: {
@@ -919,7 +1024,7 @@ export function ChatRoute({
   // Build searchable manual model catalog combining cloud InferenceModels + bot local engine.
   const manualModelOptions = useMemo(() => {
     const cloudEntries = (modelsQuery.data ?? []).map((model) => ({
-      ref: `cloud:${model.provider}/${model.id}`,
+      ref: formatCanonicalModelRef(model),
       label: model.display_name,
       providerBadge: providerDisplayName(model.provider),
       vision: model.vision,
@@ -1238,7 +1343,7 @@ export function ChatRoute({
                       variant={selection.mode === 'cloud' ? 'primary' : 'outline'}
                       size="sm"
                       onClick={() =>
-                        setSelection((prev) => ({
+                        updateSelection((prev) => ({
                           mode: 'cloud',
                           reasoning_effort: prev.reasoning_effort,
                         }))
@@ -1252,7 +1357,7 @@ export function ChatRoute({
                         variant={selection.mode === 'profile' ? 'primary' : 'outline'}
                         size="sm"
                         onClick={() =>
-                          setSelection((prev) => ({
+                          updateSelection((prev) => ({
                             mode: 'profile',
                             profile_id: prev.profile_id ?? profiles[0]?.id,
                             reasoning_effort: prev.reasoning_effort,
@@ -1268,7 +1373,7 @@ export function ChatRoute({
                         variant={selection.mode === 'manual' ? 'primary' : 'outline'}
                         size="sm"
                         onClick={() =>
-                          setSelection((prev) => ({
+                          updateSelection((prev) => ({
                             mode: 'manual',
                             model_ref:
                               prev.model_ref ?? manualModelOptions[0]?.ref,
@@ -1296,7 +1401,7 @@ export function ChatRoute({
                             }
                             size="sm"
                             onClick={() =>
-                              setSelection((prev) => ({
+                              updateSelection((prev) => ({
                                 mode: 'profile',
                                 profile_id: profile.id,
                                 reasoning_effort: prev.reasoning_effort,
@@ -1318,7 +1423,7 @@ export function ChatRoute({
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setCustomProfileText(val);
-                                setSelection((prev) => ({
+                                updateSelection((prev) => ({
                                   mode: 'profile',
                                   profile_text: val.trim() || undefined,
                                   reasoning_effort: prev.reasoning_effort,
@@ -1359,7 +1464,7 @@ export function ChatRoute({
                             data-testid="model-manual-pick"
                             data-model-ref={option.ref}
                             onClick={() =>
-                              setSelection((prev) => ({
+                              updateSelection((prev) => ({
                                 mode: 'manual',
                                 model_ref: option.ref,
                                 reasoning_effort: prev.reasoning_effort,
@@ -1400,7 +1505,7 @@ export function ChatRoute({
                         value={selection.reasoning_effort ?? ''}
                         onChange={(e) => {
                           const val = e.target.value as ReasoningEffortLevel | '';
-                          setSelection((prev) => ({
+                          updateSelection((prev) => ({
                             ...prev,
                             reasoning_effort: val === '' ? undefined : val,
                           }));

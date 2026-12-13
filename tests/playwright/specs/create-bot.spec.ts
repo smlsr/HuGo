@@ -38,7 +38,7 @@ test.describe('WEB-CREATE-BOT (S06 Create a bot)', () => {
     await expect(personaPage.getByTestId('newbot-import')).toBeEnabled();
   });
 
-  test('S06 AC2: owner@globex.test on free 1-bot plan sees plan-limit-banner on 402 without leaving /bots/new', async ({
+  test('S06 AC2: owner@globex.test on free 1-bot plan sees plan-limit-banner on 403 bot_limit without leaving /bots/new', async ({
     browser,
     baseURL,
   }, testInfo) => {

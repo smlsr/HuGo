@@ -47,16 +47,57 @@ export async function fetchPendingApprovals(
   if (!response.ok || !data) {
     return [];
   }
-  return Array.isArray(data.items) ? data.items : [];
+  const items = Array.isArray(data.items) ? data.items : [];
+  // Resolve bot_id via getRun(run_id) when an approval lacks detail.bot_id.
+  const runBotCache = new Map<string, string | undefined>();
+  const enriched: Approval[] = [];
+  for (const item of items) {
+    const detail = (item.detail ?? {}) as Record<string, unknown>;
+    const hasBotId =
+      (typeof detail.bot_id === 'string' && detail.bot_id.trim() !== '') ||
+      (typeof detail.botId === 'string' && detail.botId.trim() !== '');
+    if (!hasBotId && typeof item.run_id === 'string' && item.run_id.trim() !== '') {
+      const runId = item.run_id.trim();
+      let resolvedBotId = runBotCache.get(runId);
+      if (!runBotCache.has(runId)) {
+        try {
+          const runRes = await api.GET('/api/v1/runs/{runId}', {
+            params: { path: { runId } },
+            signal,
+          });
+          resolvedBotId =
+            runRes.response.ok && typeof runRes.data?.bot_id === 'string'
+              ? runRes.data.bot_id
+              : undefined;
+        } catch {
+          resolvedBotId = undefined;
+        }
+        runBotCache.set(runId, resolvedBotId);
+      }
+      if (resolvedBotId) {
+        enriched.push({
+          ...item,
+          detail: { ...detail, bot_id: resolvedBotId },
+        });
+        continue;
+      }
+    }
+    enriched.push(item);
+  }
+  return enriched;
 }
 
-export function useRosterBotsQuery(enabled = true) {
+export function useRosterBotsQuery(
+  enabled = true,
+  refetchInterval: number | false = false,
+) {
   const api = useApiClient();
   return useQuery({
     queryKey: ROSTER_BOTS_QUERY_KEY,
     queryFn: ({ signal }) => fetchBots(api, signal),
     enabled,
     staleTime: 10_000,
+    refetchInterval,
   });
 }
 
@@ -70,19 +111,27 @@ export function useRosterChannelsQuery(enabled = true) {
   });
 }
 
-export function useRosterApprovalsQuery(enabled = true) {
+export function useRosterApprovalsQuery(
+  enabled = true,
+  refetchInterval: number | false = false,
+) {
   const api = useApiClient();
   return useQuery({
     queryKey: ROSTER_APPROVALS_QUERY_KEY,
     queryFn: ({ signal }) => fetchPendingApprovals(api, signal),
     enabled,
     staleTime: 10_000,
+    refetchInterval,
   });
 }
 
 /**
- * Resolves the bot's latest direct conversation, creating a fresh one when
+ * Resolves the bot's newest direct conversation, creating a fresh one when
  * none exists and the caller holds `conversation:write`.
+ *
+ * `GET /api/v1/bots/{botId}/conversations` returns items ordered ascending by ULID
+ * with cursor pagination (max `limit=200`, no `kind` filter), so we drain `next_cursor`
+ * pages, filter `kind === 'direct'`, and pick the last direct conversation.
  */
 export async function resolveBotConversationTarget(
   api: ApiClient,
@@ -94,15 +143,47 @@ export async function resolveBotConversationTarget(
     return '/';
   }
   const botName = bot.name ?? botId;
-  const { data, response } = await api.GET('/api/v1/bots/{botId}/conversations', {
-    params: { path: { botId }, query: { limit: 10 } },
-  });
+  let newestDirectId: string | undefined;
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  const MAX_PAGES = 50;
 
-  if (response.ok && data && Array.isArray(data.items) && data.items.length > 0) {
-    const first = data.items[0];
-    if (first?.id) {
-      return `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(first.id)}`;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const { data, response } = await api.GET('/api/v1/bots/{botId}/conversations', {
+      params: {
+        path: { botId },
+        query: {
+          limit: 200,
+          ...(cursor ? { cursor } : {}),
+        },
+      },
+    });
+    if (!response.ok || !data || !Array.isArray(data.items)) {
+      break;
     }
+    for (const conv of data.items) {
+      if (
+        conv &&
+        typeof conv.id === 'string' &&
+        conv.id !== '' &&
+        (conv.kind ?? 'direct') === 'direct'
+      ) {
+        newestDirectId = conv.id;
+      }
+    }
+    const nextCursor =
+      typeof data.next_cursor === 'string' && data.next_cursor.trim() !== ''
+        ? data.next_cursor.trim()
+        : undefined;
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  if (newestDirectId) {
+    return `/bots/${encodeURIComponent(botId)}/c/${encodeURIComponent(newestDirectId)}`;
   }
 
   if (canCreateConversation) {

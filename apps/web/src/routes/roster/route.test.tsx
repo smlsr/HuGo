@@ -6,7 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebAppShell } from '../../app/router';
 import type { PermissionCheck } from '../../app/auth';
 import type { AttentionSignals, AttentionStreamEvent } from '../../lib/attention';
-import { RosterRoute } from './index';
+import {
+  RosterRoute,
+  connectDefaultEventStream,
+  extractApprovalBotId,
+  resolveBotConversationTarget,
+} from './index';
+import type { ApiClient } from '../../app/api';
 
 const STUB_BUILD_INFO = {
   version: '0.1.0.200.abc123456',
@@ -81,6 +87,7 @@ const OWNER_PERMS: readonly PermissionCheck[] = [
   { obj: 'conversation', act: 'read' },
   { obj: 'conversation', act: 'write' },
   { obj: 'approval', act: 'read' },
+  { obj: 'event', act: 'read' },
   { obj: 'self', act: 'read' },
 ];
 
@@ -89,6 +96,7 @@ const VIEWER_PERMS: readonly PermissionCheck[] = [
   { obj: 'channel', act: 'read' },
   { obj: 'conversation', act: 'read' },
   { obj: 'approval', act: 'read' },
+  { obj: 'event', act: 'read' },
   { obj: 'self', act: 'read' },
 ];
 
@@ -439,5 +447,226 @@ describe('WEB-ROSTER (S02 Roster + CR-009 Attention Rim)', () => {
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
     expect(screen.getByTestId('cmdk-open')).toBeInTheDocument();
+  });
+
+  it('AC-R1b: Deduplicates detail.bot_id approvals with live decrement, negotiates hugo.events.v1 subscribe+control filtering+polling fallback, gates bot:read/event:read, drains paginated conversations for newest direct conv, and maps lead/auto routing labels', async () => {
+    // #18: WebSocket subprotocol hugo.events.v1 + subscribe frame + control-frame filtering + polling fallback on error
+    const sentFrames: string[] = [];
+    const receivedEvents: AttentionStreamEvent[] = [];
+    let capturedProtocols: string | string[] | undefined;
+    let fellBackToPolling = false;
+    let slowConsumerCursor: number | string | undefined;
+    const fakeWs = {
+      onopen: null as (() => void) | null,
+      onmessage: null as ((ev: { data: string }) => void) | null,
+      onerror: null as (() => void) | null,
+      onclose: null as ((ev: { code: number }) => void) | null,
+      send: (payload: string) => sentFrames.push(payload),
+      close: vi.fn(),
+    };
+    const cleanupWs = connectDefaultEventStream((ev) => receivedEvents.push(ev), {
+      wsFactory: (_url, protocols) => {
+        capturedProtocols = protocols;
+        return fakeWs as unknown as WebSocket;
+      },
+      onFallbackToPolling: () => {
+        fellBackToPolling = true;
+      },
+      onSlowConsumerCursor: (cursor) => {
+        slowConsumerCursor = cursor;
+      },
+    });
+    expect(capturedProtocols).toEqual(['hugo.events.v1']);
+    fakeWs.onopen?.();
+    expect(JSON.parse(sentFrames[0]!)).toEqual({ type: 'subscribe' });
+    // Control frames must NOT reach onEvent
+    fakeWs.onmessage?.({ data: JSON.stringify({ type: 'subscribed', stream_key: 'all' }) });
+    fakeWs.onmessage?.({ data: JSON.stringify({ type: 'pong' }) });
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ type: 'error', code: 'slow_consumer', cursor: 42 }),
+    });
+    expect(slowConsumerCursor).toBe(42);
+    expect(receivedEvents).toHaveLength(0);
+    // Domain AsyncAPI events reach onEvent
+    fakeWs.onmessage?.({
+      data: JSON.stringify({ type: 'run.started', bot_id: 'bot_atlas', run_id: 'r1' }),
+    });
+    expect(receivedEvents).toHaveLength(1);
+    // Handshake / socket failure triggers REST polling fallback cleanly
+    fakeWs.onerror?.();
+    expect(fellBackToPolling).toBe(true);
+    cleanupWs();
+
+    // #20: resolveBotConversationTarget drains next_cursor pages, skips channel convs & picks newest direct ULID
+    const fakeApi = {
+      GET: vi
+        .fn()
+        .mockResolvedValueOnce({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [
+              { id: '01J0CONV000000000000000001', kind: 'direct' },
+              { id: '01J0CONV000000000000000002', kind: 'channel' },
+            ],
+            next_cursor: 'page_2',
+          },
+        })
+        .mockResolvedValueOnce({
+          response: new Response(null, { status: 200 }),
+          data: {
+            items: [
+              { id: '01J0CONV000000000000000003', kind: 'direct' },
+              { id: '01J0CONV000000000000000004', kind: 'channel' },
+            ],
+          },
+        }),
+    } as unknown as ApiClient;
+    const resolvedTarget = await resolveBotConversationTarget(
+      fakeApi,
+      { id: 'bot_atlas', name: 'atlas' },
+      true,
+    );
+    expect(resolvedTarget).toBe('/bots/bot_atlas/c/01J0CONV000000000000000003');
+
+    // #17 & #21: Approval detail.bot_id seeded without double-count + live approval.answered decrements, and lead/auto channel labels render
+    expect(
+      extractApprovalBotId({
+        id: 'apr_1',
+        status: 'open',
+        detail: { bot_id: 'bot_atlas' },
+      } as never),
+    ).toBe('bot_atlas');
+
+    let emit!: (event: AttentionStreamEvent) => void;
+    const approvalsFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: OWNER_PERMS });
+      }
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [SEEDED_BOTS[0]] });
+      }
+      if (url.pathname === '/api/v1/channels') {
+        return jsonResponse({
+          items: [
+            { id: 'ch_1', name: 'ops', routing: 'lead' },
+            { id: 'ch_2', name: 'auto-triage', routing: 'auto' },
+          ],
+        });
+      }
+      if (url.pathname === '/api/v1/approvals') {
+        return jsonResponse({
+          items: [{ id: 'apr_seed_1', status: 'open', detail: { bot_id: 'bot_atlas' } }],
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const { unmount } = render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: approvalsFetch }}
+        screens={{
+          S02: () => (
+            <RosterRoute
+              subscribeEvents={(cb) => {
+                emit = cb;
+                return () => {};
+              }}
+            />
+          ),
+        }}
+      />,
+    );
+
+    const rim = await screen.findByTestId('attention-rim-bot_atlas');
+    await waitFor(() => {
+      expect(rim).toHaveAttribute('data-attention-state', 'attention_needed');
+      expect(rim).toHaveAttribute('aria-label', 'Needs your input (1)');
+    });
+    // #21: lead/auto channel labels
+    expect(screen.getByText('Lead bot')).toBeInTheDocument();
+    expect(screen.getByText('Auto route')).toBeInTheDocument();
+
+    // Duplicate approval.requested for same ID does NOT double-count
+    act(() => {
+      emit({
+        type: 'approval.requested',
+        bot_id: 'bot_atlas',
+        data: { approval_id: 'apr_seed_1' },
+      });
+    });
+    expect(screen.getByTestId('attention-rim-bot_atlas')).toHaveAttribute(
+      'aria-label',
+      'Needs your input (1)',
+    );
+
+    // approval.answered decrements seeded approval back to idle
+    act(() => {
+      emit({
+        type: 'approval.answered',
+        bot_id: 'bot_atlas',
+        data: { approval_id: 'apr_seed_1' },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('attention-rim-bot_atlas')).toHaveAttribute(
+        'data-attention-state',
+        'idle',
+      );
+    });
+    unmount();
+
+    // #19: Without bot:read or event:read -> renders shell-forbidden, skips GET /api/v1/bots and skips subscribeEvents
+    let botsFetched = false;
+    let streamSubscribed = false;
+    const noBotReadFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_limited', email: 'limited@acme.test', name: 'Limited' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: [{ obj: 'self', act: 'read' }] });
+      }
+      if (url.pathname === '/api/v1/bots') {
+        botsFetched = true;
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={createMemoryHistory({ initialEntries: ['/'] })}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: noBotReadFetch }}
+        screens={{
+          S02: () => (
+            <RosterRoute
+              subscribeEvents={() => {
+                streamSubscribed = true;
+                return () => {};
+              }}
+            />
+          ),
+        }}
+      />,
+    );
+
+    expect(await screen.findByTestId('shell-forbidden')).toBeInTheDocument();
+    expect(botsFetched).toBe(false);
+    expect(streamSubscribed).toBe(false);
   });
 });

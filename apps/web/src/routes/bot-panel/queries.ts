@@ -58,7 +58,7 @@ export async function fetchBotGrants(
     signal,
   });
   if (!response.ok || !data) {
-    return [];
+    throw new Error(`Unable to load bot grants (HTTP ${response.status}).`);
   }
   const rec = data as unknown as Record<string, unknown>;
   const raw = Array.isArray(rec.grants)
@@ -75,6 +75,53 @@ export async function fetchBotGrants(
     }
   }
   return parsed;
+}
+
+const LOCAL_MODEL_PROVIDERS = new Set([
+  'local',
+  'ollama',
+  'lmstudio',
+  'llamacpp',
+  'vllm-local',
+  'fake',
+]);
+
+/**
+ * Formats a canonical `cloud:*` or `local:*` model reference without double-prefixing
+ * when `model.id` already carries a namespace or `<provider>/` prefix.
+ */
+export function formatCanonicalModelRef(
+  model: Pick<InferenceModel, 'id' | 'provider'>,
+): string {
+  const rawId = model.id.trim();
+  if (rawId.startsWith('cloud:') || rawId.startsWith('local:')) {
+    return rawId;
+  }
+  const provider = model.provider.trim();
+  const scope = LOCAL_MODEL_PROVIDERS.has(provider.toLowerCase()) ? 'local' : 'cloud';
+  if (rawId.includes('/')) {
+    return `${scope}:${rawId}`;
+  }
+  return provider ? `${scope}:${provider}/${rawId}` : `${scope}:${rawId}`;
+}
+
+/**
+ * Splits an `InferenceModel` into `{ engine, model, value }` for per-role bot
+ * configuration without duplicating `${provider}/` when `id` is already prefixed.
+ */
+export function resolveRoleModelEntry(
+  model: Pick<InferenceModel, 'id' | 'provider'>,
+): { engine: string; model: string; value: string } {
+  const rawId = model.id.trim().replace(/^(cloud|local):/, '');
+  const provider = model.provider.trim();
+  const slashIdx = rawId.indexOf('/');
+  if (slashIdx > 0) {
+    const engine = rawId.slice(0, slashIdx);
+    const modelName = rawId.slice(slashIdx + 1);
+    return { engine, model: modelName, value: `${engine}/${modelName}` };
+  }
+  const engine = provider || 'cloud';
+  return { engine, model: rawId, value: `${engine}/${rawId}` };
 }
 
 export async function fetchBotPanelModels(
@@ -204,12 +251,29 @@ export function useUpdateBotMutation(botId: string) {
   });
 }
 
+function parseBotGrantItems(raw: unknown): BotGrantItem[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const parsed: BotGrantItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.kind === 'string' && typeof item.ref === 'string') {
+      parsed.push({ kind: item.kind, ref: item.ref });
+    }
+  }
+  return parsed;
+}
+
 export function usePutGrantsMutation(botId: string) {
   const api = useApiClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (grants: BotGrantItem[]): Promise<BotGrantItem[]> => {
-      const { response } = await api.PUT('/api/v1/bots/{botId}/grants', {
+    mutationFn: async (
+      grants: BotGrantItem[],
+    ): Promise<{ grants: BotGrantItem[]; updatedBot?: Bot }> => {
+      const { data, response } = await api.PUT('/api/v1/bots/{botId}/grants', {
         params: { path: { botId } },
         body: { grants },
         headers: {
@@ -219,10 +283,23 @@ export function usePutGrantsMutation(botId: string) {
       if (!response.ok) {
         throw new Error(`Unable to save capability grants (HTTP ${response.status}).`);
       }
-      return grants;
+      const maybeRecord =
+        data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined;
+      const maybeBot =
+        maybeRecord && 'version' in maybeRecord ? (data as Bot) : undefined;
+      const serverGrants =
+        maybeRecord && Array.isArray(maybeRecord.grants)
+          ? parseBotGrantItems(maybeRecord.grants)
+          : grants;
+      return { grants: serverGrants, updatedBot: maybeBot };
     },
-    onSuccess: (saved) => {
-      queryClient.setQueryData(botPanelGrantsQueryKey(botId), saved);
+    onSuccess: ({ grants, updatedBot }) => {
+      queryClient.setQueryData(botPanelGrantsQueryKey(botId), grants);
+      if (updatedBot) {
+        queryClient.setQueryData(botPanelBotQueryKey(botId), updatedBot);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: botPanelBotQueryKey(botId) });
+      }
     },
   });
 }

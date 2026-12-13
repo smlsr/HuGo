@@ -15,13 +15,14 @@ import {
 } from '../../components/ui';
 import { QuestionCard } from '../../components/chat';
 import { useApiClient } from '../../app/api';
-import { useOnlineStatus, usePermissions } from '../../app/auth';
+import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
   isPlanLimitError,
   resolveCreatedBotDestination,
   useBotTemplatesQuery,
   useCreateBotMutation,
   useImportBotMutation,
+  type Bot,
   type CreateBotRequest,
 } from './queries';
 
@@ -98,9 +99,9 @@ export function CreateBotRoute() {
   const navigate = useNavigate();
   const { hasPermission, permissionsLoaded } = usePermissions();
 
-  const canWriteBot = hasPermission('bot', 'write');
-  const canReadRegistry = hasPermission('registry', 'read');
-  const canWriteConversations = hasPermission('conversation', 'write');
+  const canWriteBot = permissionsLoaded && hasPermission('bot', 'write');
+  const canReadRegistry = permissionsLoaded && hasPermission('registry', 'read');
+  const canWriteConversations = permissionsLoaded && hasPermission('conversation', 'write');
 
   const templatesQuery = useBotTemplatesQuery(online && canReadRegistry);
   const createBotMutation = useCreateBotMutation();
@@ -108,6 +109,7 @@ export function CreateBotRoute() {
 
   const [jobDescription, setJobDescription] = useState('');
   const [proposalActive, setProposalActive] = useState(false);
+  const [proposalRevision, setProposalRevision] = useState(0);
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<string>('teal');
   const [instructions, setInstructions] = useState('');
@@ -119,7 +121,9 @@ export function CreateBotRoute() {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [planLimitDetail, setPlanLimitDetail] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittingFlow, setSubmittingFlow] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const createdBotRef = useRef<Bot | null>(null);
 
   const templates = useMemo<BotTemplateOption[]>(() => {
     const fromRegistry: BotTemplateOption[] = (templatesQuery.data ?? []).map(
@@ -154,6 +158,7 @@ export function CreateBotRoute() {
     setApprovalMode(proposal.approvalMode);
     setPlacement(proposal.placement);
     setProposalActive(true);
+    setProposalRevision((rev) => rev + 1);
   }, [jobDescription]);
 
   const handleApplyTemplate = useCallback((tpl: BotTemplateOption) => {
@@ -168,7 +173,7 @@ export function CreateBotRoute() {
   }, []);
 
   const handleAcceptCreate = useCallback(async () => {
-    if (!canWriteBot || !online || createBotMutation.isPending) return;
+    if (!canWriteBot || !online || submittingFlow || createBotMutation.isPending) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setValidationError('Bot name is required.');
@@ -178,18 +183,22 @@ export function CreateBotRoute() {
     setValidationError(null);
     setPlanLimitDetail(null);
     setSubmitError(null);
+    setSubmittingFlow(true);
 
     try {
-      const created = await createBotMutation.mutateAsync({
-        name: trimmedName,
-        avatar,
-        instructions:
-          instructions.trim() ||
-          `You are ${trimmedName}, a helpful HUGO workspace assistant.`,
-        approval_mode: approvalMode,
-        placement,
-        memory_on: true,
-      });
+      const created =
+        createdBotRef.current ??
+        (await createBotMutation.mutateAsync({
+          name: trimmedName,
+          avatar,
+          instructions:
+            instructions.trim() ||
+            `You are ${trimmedName}, a helpful HUGO workspace assistant.`,
+          approval_mode: approvalMode,
+          placement,
+          memory_on: true,
+        }));
+      createdBotRef.current = created;
       const destination = await resolveCreatedBotDestination(
         api,
         created,
@@ -204,10 +213,13 @@ export function CreateBotRoute() {
           err instanceof Error ? err.message : 'Unable to create bot.',
         );
       }
+    } finally {
+      setSubmittingFlow(false);
     }
   }, [
     canWriteBot,
     online,
+    submittingFlow,
     createBotMutation,
     name,
     avatar,
@@ -223,7 +235,13 @@ export function CreateBotRoute() {
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
-      if (!file || !canWriteBot || !online || importBotMutation.isPending) {
+      if (
+        !file ||
+        !canWriteBot ||
+        !online ||
+        submittingFlow ||
+        importBotMutation.isPending
+      ) {
         return;
       }
       setValidationError(null);
@@ -243,10 +261,12 @@ export function CreateBotRoute() {
         return;
       }
 
+      setSubmittingFlow(true);
       try {
         const imported = await importBotMutation.mutateAsync(
           parsed as Record<string, unknown>,
         );
+        createdBotRef.current = imported;
         const destination = await resolveCreatedBotDestination(
           api,
           imported,
@@ -261,9 +281,19 @@ export function CreateBotRoute() {
             err instanceof Error ? err.message : 'Unable to import bot.',
           );
         }
+      } finally {
+        setSubmittingFlow(false);
       }
     },
-    [canWriteBot, online, importBotMutation, api, canWriteConversations, navigate],
+    [
+      canWriteBot,
+      online,
+      submittingFlow,
+      importBotMutation,
+      api,
+      canWriteConversations,
+      navigate,
+    ],
   );
 
   if (permissionsLoaded && !canWriteBot) {
@@ -282,13 +312,13 @@ export function CreateBotRoute() {
   let lifecycle: ScreenLifecycleState = 'ready';
   if (!online) {
     lifecycle = 'offline';
-  } else if (templatesQuery.isPending && canReadRegistry) {
+  } else if (!permissionsLoaded || (templatesQuery.isPending && canReadRegistry)) {
     lifecycle = 'loading';
   } else if (templatesQuery.isError) {
     lifecycle = 'error';
   }
 
-  const busy = createBotMutation.isPending || importBotMutation.isPending;
+  const busy = submittingFlow || createBotMutation.isPending || importBotMutation.isPending;
 
   return (
     <section
@@ -320,7 +350,7 @@ export function CreateBotRoute() {
           <Button
             data-testid="newbot-import"
             variant="outline"
-            disabled={!online || busy}
+            disabled={!online || !permissionsLoaded || busy}
             onClick={() => fileInputRef.current?.click()}
           >
             {importBotMutation.isPending ? 'Importing…' : 'Import bot JSON'}
@@ -349,19 +379,21 @@ export function CreateBotRoute() {
                 <CardDescription>{planLimitDetail}</CardDescription>
               </CardHeader>
               <CardFooter>
-                <Link
-                  to="/portal/plan"
-                  data-testid="plan-limit-upgrade-link"
-                  className="hugo-focus-ring inline-flex items-center border px-3 py-1.5 text-sm font-medium"
-                  style={{
-                    borderColor: 'var(--hugo-identity-teal)',
-                    backgroundColor: 'var(--hugo-identity-teal)',
-                    color: 'var(--hugo-ink-inverse)',
-                    borderRadius: 'var(--hugo-radius-md)',
-                  }}
-                >
-                  View workspace plan
-                </Link>
+                <PermissionGate require={{ obj: 'entitlement', act: 'read' }}>
+                  <Link
+                    to="/portal/plan"
+                    data-testid="plan-limit-upgrade-link"
+                    className="hugo-focus-ring inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+                    style={{
+                      borderColor: 'var(--hugo-identity-teal)',
+                      backgroundColor: 'var(--hugo-identity-teal)',
+                      color: 'var(--hugo-ink-inverse)',
+                      borderRadius: 'var(--hugo-radius-md)',
+                    }}
+                  >
+                    View workspace plan
+                  </Link>
+                </PermissionGate>
               </CardFooter>
             </Card>
           )}
@@ -420,22 +452,23 @@ export function CreateBotRoute() {
               {proposalActive && (
                 <div className="space-y-3 pt-2" data-testid="newbot-proposal-questions">
                   <QuestionCard
+                    key={`newbot-q-approval-${proposalRevision}`}
                     question={{
-                      id: 'newbot-q-approval',
+                      id: `newbot-q-approval-${proposalRevision}`,
                       kind: 'ask_user',
                       prompt: 'How should this bot handle external actions?',
                       choices: [
-                        'Ask before side effects',
-                        'Allow approved tools',
-                        'Deny side effects',
+                        'Ask before changes',
+                        'Auto-review',
+                        'Full auto',
                       ],
                     }}
                     onAnswer={(ans) => {
                       const chosen = ans.selected ?? '';
-                      if (chosen.startsWith('Allow')) {
-                        setApprovalMode('allow');
-                      } else if (chosen.startsWith('Deny')) {
-                        setApprovalMode('deny');
+                      if (chosen.startsWith('Auto')) {
+                        setApprovalMode('auto');
+                      } else if (chosen.startsWith('Full')) {
+                        setApprovalMode('full');
                       } else {
                         setApprovalMode('ask');
                       }

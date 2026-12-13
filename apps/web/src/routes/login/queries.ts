@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { components, operations } from '@hugo/api-client-ts';
 import { createIdempotencyKey, useApiClient, type ApiClient } from '../../app/api';
+import { sanitizeRedirectPath } from '../../app/auth';
 
 export type PublicAuthProvider = components['schemas']['PublicAuthProvider'];
 export type PublicAuthProviderList = components['schemas']['PublicAuthProviderList'];
@@ -12,6 +13,9 @@ export type SessionResponse = components['schemas']['Session'];
 export type ApiProblem = components['schemas']['Problem'];
 
 export const AUTH_PROVIDERS_QUERY_KEY = ['auth', 'providers'] as const;
+export const PENDING_HANDOFF_STORAGE_KEY = 'hugo.app_auth.pending_handoff';
+export const PENDING_HANDOFF_TTL_MS = 600_000;
+export const LOGIN_RETURN_PATH_STORAGE_KEY = 'hugo.login.return_path';
 
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -45,6 +49,29 @@ export function sanitizeRelativeStartUrl(raw: string | undefined): string | unde
 }
 
 /**
+ * Validates that a top-level redirect target is either a safe same-origin relative path
+ * or an `http:` / `https:` URL (blocking `javascript:`, `data:`, `vbscript:`, etc.).
+ */
+export function isSafeNavigationUrl(raw: string | undefined): boolean {
+  if (!raw) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '' || /[\r\n]/.test(trimmed)) {
+    return false;
+  }
+  if (sanitizeRelativeStartUrl(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Builds the safe relative `return_to` path for an OIDC / Google sign-in start URL,
  * preferring `/auth/app-complete?handoff=<id>` when a valid native loopback handoff is active.
  */
@@ -56,18 +83,82 @@ export function buildReturnToPath(options: {
   if (safeHandoff) {
     return `/auth/app-complete?handoff=${encodeURIComponent(safeHandoff)}`;
   }
-  if (options.redirect) {
-    return options.redirect;
-  }
-  return '/';
+  return sanitizeRedirectPath(options.redirect) ?? '/';
 }
 
 /**
- * Appends `return_to` safely to a validated relative start URL.
+ * Resolves the allowlisted origin root URI (`<origin>/`) required by
+ * `GET /api/v1/auth/sso/start` (`start.go` exact-matches `party.RedirectURIs`).
+ * Relative post-login destinations are stashed client-side in `sessionStorage`
+ * and resumed on `/` once the session is established.
+ */
+export function buildAllowlistedReturnToOrigin(origin?: string): string {
+  const rawOrigin =
+    origin ??
+    (typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null'
+      ? window.location.origin
+      : 'https://hugo.localtest.me');
+  try {
+    const parsed = new URL('/', rawOrigin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall through to safe default origin.
+  }
+  return 'https://hugo.localtest.me/';
+}
+
+/**
+ * Persists a sanitized relative post-login destination in `sessionStorage` so
+ * `GET /api/v1/auth/sso/start` can use the exact allowlisted origin root `<origin>/`
+ * as `return_to` and still resume deep links or `/auth/app-complete?handoff=...`.
+ */
+export function stashLoginReturnPath(relativePath: string): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const safe = sanitizeRedirectPath(relativePath);
+  if (!safe || safe === '/') {
+    try {
+      window.sessionStorage?.removeItem(LOGIN_RETURN_PATH_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+    return;
+  }
+  try {
+    window.sessionStorage?.setItem(LOGIN_RETURN_PATH_STORAGE_KEY, safe);
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
+/**
+ * Reads and clears any stashed post-login relative destination path.
+ */
+export function takePendingLoginReturnPath(): string | undefined {
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
+  try {
+    const raw = window.sessionStorage?.getItem(LOGIN_RETURN_PATH_STORAGE_KEY);
+    window.sessionStorage?.removeItem(LOGIN_RETURN_PATH_STORAGE_KEY);
+    return sanitizeRedirectPath(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Appends `return_to` (exact allowlisted origin root `<origin>/`) safely to a
+ * validated relative provider `start_url` (`GET /api/v1/auth/sso/start`).
  */
 export function buildProviderStartHref(
   startUrl: string,
-  returnTo: string,
+  origin?: string,
 ): string | undefined {
   const safeStart = sanitizeRelativeStartUrl(startUrl);
   if (!safeStart) {
@@ -77,13 +168,46 @@ export function buildProviderStartHref(
   if (parsed.origin !== 'http://hugo.local') {
     return undefined;
   }
-  parsed.searchParams.set('return_to', returnTo);
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  parsed.searchParams.set('return_to', buildAllowlistedReturnToOrigin(origin));
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+/**
+ * Persists a validated native-app loopback handoff ULID in `localStorage`
+ * (`hugo.app_auth.pending_handoff`, matching `CAP-AUTH-WEB-LOOPBACK` `pendingHandoff.ts`)
+ * and defensively strips any unexpected URL fragment from `window.location.hash`.
+ */
+export function persistHandoffAndStripHash(
+  safeHandoff: string | undefined,
+  now = Date.now(),
+): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+
+  if (safeHandoff) {
+    try {
+      window.localStorage?.setItem(
+        PENDING_HANDOFF_STORAGE_KEY,
+        JSON.stringify({ id: safeHandoff, exp: now + PENDING_HANDOFF_TTL_MS }),
+      );
+    } catch {
+      // Ignore storage quota or private-mode failures.
+    }
+  }
+
+  if (window.location.hash && window.location.hash !== '#') {
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    try {
+      window.history.replaceState(window.history.state, '', cleanUrl);
+    } catch {
+      // Ignore history API restrictions.
+    }
+  }
 }
 
 export interface ProvidersLoadResult {
   providers: PublicAuthProvider[];
-  endpointMissing: boolean;
 }
 
 export async function fetchPublicAuthProviders(
@@ -91,15 +215,11 @@ export async function fetchPublicAuthProviders(
   signal?: AbortSignal,
 ): Promise<ProvidersLoadResult> {
   const { data, response } = await api.GET('/api/v1/auth/providers', { signal });
-  if (response.status === 404) {
-    return { providers: [], endpointMissing: true };
-  }
   if (!response.ok || !data) {
     throw new Error('Unable to load sign-in providers. Please retry.');
   }
   return {
     providers: Array.isArray(data.items) ? data.items : [],
-    endpointMissing: false,
   };
 }
 
@@ -112,57 +232,6 @@ export function usePublicAuthProvidersQuery(enabled = true) {
     retry: false,
     staleTime: 60_000,
   });
-}
-
-export interface SsoStartResult {
-  authorizeUrl: string;
-}
-
-/**
- * Starts OIDC authorization through `GET /api/v1/auth/sso/start` (`ssoStart`).
- * Supports both JSON `{ authorize_url }` / `{ url }` responses and `Location` redirect responses.
- */
-export async function startSsoAuthorization(
-  api: ApiClient,
-  params: { idp?: string; redirect?: string },
-): Promise<SsoStartResult> {
-  const { data, response } = await api.GET('/api/v1/auth/sso/start', {
-    params: {
-      query: {
-        ...(params.idp ? { idp: params.idp } : {}),
-        ...(params.redirect ? { redirect: params.redirect } : {}),
-      },
-    },
-  });
-
-  const locationHeader = response.headers.get('location');
-  if (locationHeader) {
-    return { authorizeUrl: locationHeader };
-  }
-
-  if (response.ok && data && typeof data === 'object') {
-    const record = data as Record<string, unknown>;
-    const candidate =
-      (typeof record.authorize_url === 'string' && record.authorize_url) ||
-      (typeof record.authorization_url === 'string' && record.authorization_url) ||
-      (typeof record.url === 'string' && record.url) ||
-      (typeof record.redirect_url === 'string' && record.redirect_url);
-    if (candidate) {
-      return { authorizeUrl: candidate };
-    }
-  }
-
-  if (response.status === 302 || response.status === 303 || response.status === 307) {
-    if (response.url) {
-      return { authorizeUrl: response.url };
-    }
-  }
-
-  if (response.status === 401 || response.status === 403) {
-    throw new Error('Sign-in was refused. Check with your workspace administrator and try again.');
-  }
-
-  throw new Error('Unable to start single sign-on. Please retry.');
 }
 
 export type AuthExchangeOutcome =
@@ -230,14 +299,6 @@ export async function submitChooseAccount(
     throw new Error('Account selection could not be completed. Please sign in again.');
   }
   throw new Error('Unable to complete account selection. Please retry.');
-}
-
-export function useSsoStartMutation() {
-  const api = useApiClient();
-  return useMutation({
-    mutationFn: (params: { idp?: string; redirect?: string }) =>
-      startSsoAuthorization(api, params),
-  });
 }
 
 export function useChooseAccountMutation() {

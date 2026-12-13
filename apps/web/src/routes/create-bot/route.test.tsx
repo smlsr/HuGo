@@ -153,7 +153,7 @@ describe('WEB-CREATE-BOT (S06 Create a bot)', () => {
     });
   });
 
-  it('AC2: Shows inline plan-limit-banner with link to /portal/plan on 402 plan_limit without navigating away', async () => {
+  it('AC2: Shows inline plan-limit-banner with link to /portal/plan on 403 bot_limit without navigating away', async () => {
     const user = userEvent.setup();
 
     const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
@@ -174,12 +174,12 @@ describe('WEB-CREATE-BOT (S06 Create a bot)', () => {
         return jsonResponse(
           {
             type: 'about:blank',
-            title: 'Payment Required',
-            status: 402,
-            code: 'plan_limit',
+            title: 'Forbidden',
+            status: 403,
+            code: 'bot_limit',
             detail: 'Free plan allows at most 1 bot.',
           },
-          402,
+          403,
         );
       }
       return jsonResponse({}, 404);
@@ -382,5 +382,125 @@ describe('WEB-CREATE-BOT (S06 Create a bot)', () => {
     expect(await screen.findByTestId('screen-create-bot')).toBeInTheDocument();
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${STUB_BUILD_INFO.version}`);
     expect((await screen.findAllByTestId('newbot-template')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('AC-R1c: Handles 403 bot_limit + model_policy_violation, gates upgrade link on entitlement:read, uses valid ask/auto/full modes with remounted QuestionCard, surfaces 403 template error, and falls back to panel without duplicate bot creation', async () => {
+    const user = userEvent.setup();
+    const createdBodies: Array<Record<string, unknown>> = [];
+    let botPostOutcome: 'bot_limit' | 'policy_violation' | 'ok' = 'bot_limit';
+    let registryStatus = 403;
+
+    const permsWithoutEntitlement: readonly PermissionCheck[] = [
+      { obj: 'bot', act: 'read' },
+      { obj: 'bot', act: 'write' },
+      { obj: 'conversation', act: 'read' },
+      { obj: 'conversation', act: 'write' },
+      { obj: 'registry', act: 'read' },
+      { obj: 'self', act: 'read' },
+    ];
+
+    const stubFetch = vi.fn(async (input: Request): Promise<Response> => {
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/healthz') {
+        return jsonResponse({ status: 'ok', version: STUB_BUILD_INFO.version, allUp: true });
+      }
+      if (url.pathname === '/api/v1/me') {
+        return jsonResponse({ id: 'usr_owner', email: 'owner@acme.test', name: 'Owner' });
+      }
+      if (url.pathname === '/api/v1/me/permissions') {
+        return jsonResponse({ permissions: permsWithoutEntitlement });
+      }
+      if (url.pathname === '/api/v1/registry/plugins') {
+        if (registryStatus === 403) {
+          return jsonResponse({ status: 403, detail: 'Forbidden' }, 403);
+        }
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === '/api/v1/bots' && input.method === 'POST') {
+        const body = (await input.json()) as Record<string, unknown>;
+        createdBodies.push(body);
+        if (botPostOutcome === 'bot_limit') {
+          return jsonResponse(
+            { status: 403, code: 'bot_limit', detail: 'Plan bot cap reached (3/3).' },
+            403,
+          );
+        }
+        if (botPostOutcome === 'policy_violation') {
+          return jsonResponse(
+            {
+              status: 403,
+              code: 'model_policy_violation',
+              detail: 'Model violates workspace policy.',
+            },
+            403,
+          );
+        }
+        return jsonResponse({ id: 'bot_created_1', name: body.name, version: 1 }, 201);
+      }
+      if (url.pathname === '/api/v1/bots/bot_created_1/conversations' && input.method === 'POST') {
+        return jsonResponse({ status: 500 }, 500);
+      }
+      if (url.pathname === '/api/v1/bots/bot_created_1') {
+        return jsonResponse({ id: 'bot_created_1', name: 'billing-ops', version: 1 });
+      }
+      if (url.pathname === '/api/v1/bots/bot_created_1/grants') {
+        return jsonResponse({ grants: [] });
+      }
+      if (url.pathname === '/api/v1/inference/models') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const history = createMemoryHistory({ initialEntries: ['/bots/new'] });
+    render(
+      <WebAppShell
+        buildInfo={STUB_BUILD_INFO}
+        history={history}
+        queryClient={makeQueryClient()}
+        apiOptions={{ fetch: stubFetch }}
+      />,
+    );
+
+    // #23: HTTP 403 on registry templates renders error state with retry (not swallowed to [])
+    const retryBtn = await screen.findByTestId('create-bot-error-retry');
+    registryStatus = 200;
+    await user.click(retryBtn);
+
+    // #22: Proposal QuestionCard offers valid ask/auto/full modes & remounts on re-submit
+    const describeInput = await screen.findByTestId('newbot-describe-input');
+    await user.type(describeInput, 'Billing ops triage');
+    await user.click(screen.getByTestId('newbot-describe-send'));
+    await user.click(await screen.findByRole('button', { name: 'Auto-review' }));
+    expect(screen.getByText('Approval: auto')).toBeInTheDocument();
+
+    // Re-running describe remounts a fresh answerable QuestionCard
+    await user.click(screen.getByTestId('newbot-describe-send'));
+    const fullChoice = await screen.findByRole('button', { name: 'Full auto' });
+    expect(fullChoice).toBeEnabled();
+    await user.click(fullChoice);
+    expect(screen.getByText('Approval: full')).toBeInTheDocument();
+
+    // #6 & #26: HTTP 403 code: bot_limit shows plan-limit-banner, upgrade link hidden without entitlement:read
+    await user.click(screen.getByTestId('newbot-accept'));
+    expect(await screen.findByTestId('plan-limit-banner')).toHaveTextContent(
+      'Plan bot cap reached (3/3).',
+    );
+    expect(screen.queryByTestId('plan-limit-upgrade-link')).not.toBeInTheDocument();
+
+    // #6: HTTP 403 code: model_policy_violation surfaces exact Problem detail
+    botPostOutcome = 'policy_violation';
+    await user.click(screen.getByTestId('newbot-accept'));
+    expect(await screen.findByTestId('create-bot-error')).toHaveTextContent(
+      'Model violates workspace policy.',
+    );
+
+    // #22 & #24: Valid approval_mode 'full' sent; failed post-create conversation falls back to /bots/:id/panel
+    botPostOutcome = 'ok';
+    await user.click(screen.getByTestId('newbot-accept'));
+    await waitFor(() => {
+      expect(history.location.pathname).toBe('/bots/bot_created_1/panel');
+    });
+    expect(createdBodies[createdBodies.length - 1]?.approval_mode).toBe('full');
   });
 });

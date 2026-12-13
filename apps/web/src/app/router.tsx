@@ -69,7 +69,11 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
-import { LoginRoute, sanitizeHandoffId } from '../routes/login';
+import {
+  LoginRoute,
+  sanitizeHandoffId,
+  takePendingLoginReturnPath,
+} from '../routes/login';
 import { RosterRoute } from '../routes/roster';
 import { ChatRoute } from '../routes/chat';
 import { BotPanelRoute } from '../routes/bot-panel';
@@ -471,8 +475,31 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
         search: safeRedirect ? { redirect: safeRedirect } : {},
         replace: true,
       });
+      return;
     }
-  }, [auth.status, navigate, locationInfo.fullPath]);
+    if (auth.status === 'authenticated' && locationInfo.pathname === '/') {
+      const pendingReturn = takePendingLoginReturnPath();
+      if (pendingReturn && pendingReturn !== '/') {
+        if (pendingReturn.startsWith('/auth/app-complete')) {
+          if (typeof window !== 'undefined') {
+            window.location.assign(pendingReturn);
+          }
+          return;
+        }
+        try {
+          const parsed = new URL(pendingReturn, 'http://localhost');
+          const searchEntries = Object.fromEntries(parsed.searchParams.entries());
+          void navigate({
+            to: parsed.pathname,
+            ...(Object.keys(searchEntries).length > 0 ? { search: searchEntries } : {}),
+            replace: true,
+          });
+        } catch {
+          void navigate({ to: '/', replace: true });
+        }
+      }
+    }
+  }, [auth.status, navigate, locationInfo.fullPath, locationInfo.pathname]);
 
   const permittedNavItems = useMemo(
     () =>
@@ -667,6 +694,7 @@ export function createAppRouter({
       code?: string;
       state?: string;
       error?: string;
+      choose_account?: string;
     } => {
       const safe = sanitizeRedirectPath(search.redirect);
       const handoff = sanitizeHandoffId(search.handoff);
@@ -682,12 +710,20 @@ export function createAppRouter({
         typeof search.error === 'string' && search.error.trim() !== ''
           ? search.error
           : undefined;
+      const chooseAccount =
+        search.choose_account === '1' ||
+        search.choose_account === 1 ||
+        search.choose_account === true ||
+        search.choose_account === 'true'
+          ? '1'
+          : undefined;
       return {
         ...(safe ? { redirect: safe } : {}),
         ...(handoff ? { handoff } : {}),
         ...(code ? { code } : {}),
         ...(state ? { state } : {}),
         ...(error ? { error } : {}),
+        ...(chooseAccount ? { choose_account: chooseAccount } : {}),
       };
     },
     component: () => {

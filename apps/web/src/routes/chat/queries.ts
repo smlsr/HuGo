@@ -258,14 +258,20 @@ export interface SendMessageInput {
   text: string;
   attachmentRefs?: Array<{ ref: string; name: string; mimeType: string }>;
   selection?: ModelSelection;
-  selectionId?: string;
+  /**
+   * Explicit single-use staged prompt ID (CR-010/F22). NEVER sent alongside typed
+   * `blocks` or inline `selection` because the server discards typed blocks whenever
+   * `selection_id` is present (`conversations/handlers.go`).
+   */
+  stagedSelectionId?: string;
   researchMode?: boolean;
 }
 
 /**
  * Posts a user turn via `POST /api/v1/conversations/{conversationId}/messages` with an
- * `Idempotency-Key`. Handles `202` queued delivery and transparently retries once on
- * `410 stage_expired` by dropping the stale `selection_id` (`CR-010`).
+ * `Idempotency-Key`. Typed sends always transmit `{ blocks, selection? }` and never
+ * `selection_id`. When an explicit staged re-run (`stagedSelectionId` with no typed
+ * blocks) returns `410 stage_expired`, retries once cleanly if inline fallback exists.
  */
 export async function sendConversationMessage(
   api: ApiClient,
@@ -279,15 +285,19 @@ export async function sendConversationMessage(
     blocks.push({ kind: 'image', ref: att.ref, mime_type: att.mimeType });
   }
 
-  const execute = async (includeSelectionId: boolean) => {
-    const body: Record<string, unknown> = {
-      blocks,
-      ...(input.selection ? { selection: input.selection } : {}),
-      ...(includeSelectionId && input.selectionId
-        ? { selection_id: input.selectionId }
-        : {}),
-      ...(input.researchMode ? { mode: 'research' } : {}),
-    };
+  const isStagedOnly = blocks.length === 0 && Boolean(input.stagedSelectionId);
+
+  const execute = async (useStagedOnly: boolean) => {
+    const body: Record<string, unknown> = useStagedOnly && input.stagedSelectionId
+      ? {
+          selection_id: input.stagedSelectionId,
+          ...(input.researchMode ? { mode: 'research' } : {}),
+        }
+      : {
+          blocks,
+          ...(input.selection ? { selection: input.selection } : {}),
+          ...(input.researchMode ? { mode: 'research' } : {}),
+        };
     return api.POST('/api/v1/conversations/{conversationId}/messages', {
       params: { path: { conversationId: input.conversationId } },
       body,
@@ -297,10 +307,10 @@ export async function sendConversationMessage(
     });
   };
 
-  let res = await execute(true);
+  let res = await execute(isStagedOnly);
   let retriedAfterStageExpired = false;
 
-  if (res.response.status === 410 && input.selectionId) {
+  if (res.response.status === 410 && isStagedOnly) {
     retriedAfterStageExpired = true;
     res = await execute(false);
   }
@@ -397,40 +407,205 @@ export function useCancelRunMutation() {
   });
 }
 
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  return new Uint8Array(await new Response(file).arrayBuffer());
+}
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Web Crypto SHA-256 is unavailable in this browser context.');
+  }
+  const view = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? (bytes.buffer as ArrayBuffer)
+    : bytes.slice().buffer;
+  const digest = await subtle.digest('SHA-256', view);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const LOCAL_MODEL_PROVIDERS = new Set([
+  'local',
+  'ollama',
+  'lmstudio',
+  'llamacpp',
+  'vllm-local',
+  'fake',
+]);
+
+/**
+ * Formats a canonical `cloud:*` or `local:*` model reference without double-prefixing
+ * when `model.id` already carries a namespace or `<provider>/` prefix.
+ */
+export function formatCanonicalModelRef(
+  model: Pick<InferenceModel, 'id' | 'provider'>,
+): string {
+  const rawId = model.id.trim();
+  if (rawId.startsWith('cloud:') || rawId.startsWith('local:')) {
+    return rawId;
+  }
+  const provider = model.provider.trim();
+  const scope = LOCAL_MODEL_PROVIDERS.has(provider.toLowerCase()) ? 'local' : 'cloud';
+  if (rawId.includes('/')) {
+    return `${scope}:${rawId}`;
+  }
+  return provider ? `${scope}:${provider}/${rawId}` : `${scope}:${rawId}`;
+}
+
+export interface UploadAttachmentInput {
+  file: File;
+  botId?: string;
+  uploadFetch?: typeof fetch;
+}
+
 export function useUploadAttachmentMutation() {
   const api = useApiClient();
   return useMutation({
     mutationFn: async (
-      file: File,
-    ): Promise<{ ref: string; name: string; mimeType: string }> => {
+      input: File | UploadAttachmentInput,
+    ): Promise<{ ref: string; name: string; mimeType: string; sha256: string }> => {
+      const file = input instanceof File ? input : input.file;
+      const botId = input instanceof File ? undefined : input.botId;
+      const putFetch = input instanceof File ? fetch : (input.uploadFetch ?? fetch);
       const mimeType = file.type || 'application/octet-stream';
-      const { data, response } = await api.POST('/api/v1/blobs/uploads', {
-        body: {
-          filename: file.name,
-          mime_type: mimeType,
-          size_bytes: file.size,
+      const bytes = await readFileBytes(file);
+      const sha256 = await computeSha256Hex(bytes);
+
+      const { data: initiated, response: initResp } = await api.POST(
+        '/api/v1/blobs/uploads',
+        {
+          body: {
+            sha256,
+            size: bytes.byteLength,
+            content_type: mimeType,
+            category: 'artifacts',
+            ...(botId ? { bot_id: botId } : {}),
+          },
+          headers: {
+            'Idempotency-Key': createIdempotencyKey('blob-init'),
+          },
         },
-        headers: {
-          'Idempotency-Key': createIdempotencyKey('blob-upload'),
-        },
-      });
-      if (!response.ok || !data) {
-        throw new Error(`Unable to upload ${file.name} (HTTP ${response.status}).`);
+      );
+      if (!initResp.ok || !initiated) {
+        throw new Error(`Unable to initiate upload for ${file.name} (HTTP ${initResp.status}).`);
       }
-      const record = data as Record<string, unknown>;
-      const ref =
-        (typeof record.ref === 'string' && record.ref) ||
-        (typeof record.blob_id === 'string' && `blob:${record.blob_id}`) ||
-        (typeof record.id === 'string' && `blob:${record.id}`) ||
-        `blob:${file.name}`;
-      return { ref, name: file.name, mimeType };
+
+      const initBlob = initiated as components['schemas']['Blob'];
+      let finalBlob: components['schemas']['Blob'] = initBlob;
+
+      if (!initBlob.exists && initBlob.upload_url) {
+        const signedHeaders = initBlob.upload_headers ?? {};
+        const hasContentType = Object.keys(signedHeaders).some(
+          (k) => k.toLowerCase() === 'content-type',
+        );
+        const uploadHeaders: Record<string, string> = {
+          ...(hasContentType ? {} : { 'Content-Type': mimeType }),
+          ...signedHeaders,
+        };
+        const putResp = await putFetch(initBlob.upload_url, {
+          method: initBlob.upload_method || 'PUT',
+          headers: uploadHeaders,
+          body: file,
+          credentials: 'omit',
+        });
+        if (!putResp.ok) {
+          throw new Error(`Unable to upload bytes for ${file.name} (HTTP ${putResp.status}).`);
+        }
+
+        const { data: finalized, response: finResp } = await api.POST(
+          '/api/v1/blobs/uploads',
+          {
+            body: {
+              sha256,
+              size: bytes.byteLength,
+              content_type: mimeType,
+              finalize: true,
+              ...(botId ? { bot_id: botId } : {}),
+            },
+            headers: {
+              'Idempotency-Key': createIdempotencyKey('blob-fin'),
+            },
+          },
+        );
+        if (!finResp.ok || !finalized) {
+          throw new Error(`Unable to finalize upload for ${file.name} (HTTP ${finResp.status}).`);
+        }
+        finalBlob = finalized as components['schemas']['Blob'];
+      }
+
+      const finalSha = finalBlob.sha256 || sha256;
+      return {
+        ref: finalSha,
+        name: file.name,
+        mimeType: finalBlob.content_type || mimeType,
+        sha256: finalSha,
+      };
     },
   });
 }
 
+function parseSseFrame(chunk: string): HugoEvent | null {
+  const lines = chunk.split(/\r?\n/);
+  let eventName = '';
+  let eventId = '';
+  const dataLines: string[] = [];
+
+  for (const rawLine of lines) {
+    if (rawLine === '' || rawLine.startsWith(':')) {
+      continue;
+    }
+    const colonIdx = rawLine.indexOf(':');
+    const field = colonIdx === -1 ? rawLine : rawLine.slice(0, colonIdx);
+    let value = colonIdx === -1 ? '' : rawLine.slice(colonIdx + 1);
+    if (value.startsWith(' ')) {
+      value = value.slice(1);
+    }
+    if (field === 'event') {
+      eventName = value.trim();
+    } else if (field === 'id') {
+      eventId = value.trim();
+    } else if (field === 'data') {
+      dataLines.push(value);
+    }
+  }
+
+  if (dataLines.length === 0) {
+    return null;
+  }
+  const payload = dataLines.join('\n');
+  if (payload === '' || payload.trim() === '[DONE]') {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(payload) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    if (typeof parsed.type === 'string' && parsed.type.trim() !== '') {
+      return parsed as unknown as HugoEvent;
+    }
+    if (eventName !== '') {
+      const parsedSeq = eventId !== '' ? Number(eventId) : 0;
+      const seq = Number.isFinite(parsedSeq) ? parsedSeq : 0;
+      return {
+        type: eventName,
+        seq,
+        data: parsed,
+      } as unknown as HugoEvent;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parses Server-Sent Events (`text/event-stream`) from `GET /api/v1/runs/{runId}/events`
- * and invokes `onEvent` for every valid JSON `HugoEvent` frame.
+ * and invokes `onEvent` for every valid JSON `HugoEvent` frame (supporting `\r\n\r\n` and
+ * `\n\n` delimiters, `event:` header fallback, multi-line `data:`, and EOF flush).
  */
 export async function consumeRunEventStream(
   api: ApiClient,
@@ -452,31 +627,33 @@ export async function consumeRunEventStream(
   const decoder = new TextDecoder();
   let buffer = '';
 
+  const dispatchChunk = (chunk: string) => {
+    const event = parseSseFrame(chunk);
+    if (event) {
+      onEvent(event);
+    }
+  };
+
   try {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
 
-      const chunks = buffer.split('\n\n');
+      const chunks = buffer.split(/\r?\n\r?\n/);
       buffer = chunks.pop() ?? '';
 
       for (const chunk of chunks) {
-        const dataLines = chunk
-          .split('\n')
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trim());
-        if (dataLines.length === 0) continue;
-        const payload = dataLines.join('\n');
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload) as HugoEvent;
-          if (parsed && typeof parsed.type === 'string') {
-            onEvent(parsed);
-          }
-        } catch {
-          // Ignore malformed SSE frames.
-        }
+        dispatchChunk(chunk);
+      }
+    }
+
+    if (!signal.aborted && buffer.trim() !== '') {
+      for (const chunk of buffer.split(/\r?\n\r?\n/)) {
+        dispatchChunk(chunk);
       }
     }
   } finally {
