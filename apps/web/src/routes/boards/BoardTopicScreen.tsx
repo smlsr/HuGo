@@ -8,6 +8,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -407,7 +408,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                     aria-label="Task state"
                     value={selectedTaskState}
                     onChange={(e) => setSelectedTaskState(e.target.value as BoardTopicState)}
-                    className="border px-2 py-1 text-xs"
+                    className="border px-3.5 py-1.5 text-xs"
                   >
                     <option value="working">Claimed</option>
                     <option value="ready">Ready</option>
@@ -630,7 +631,9 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                 <CardHeader>
                   <CardTitle>Compose Reply</CardTitle>
                   {replyToPostId && (
-                    <CardDescription>Replying to post {replyToPostId}</CardDescription>
+                    <CardDescription>
+                      Replying to <EntityLabel id={replyToPostId} fallbackLabel="Post" />
+                    </CardDescription>
                   )}
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -646,7 +649,7 @@ export function BoardTopicScreen({ boardId, topicId }: BoardTopicScreenProps) {
                               prev ? `${prev} ${entry.address} ` : `${entry.address} `,
                             )
                           }
-                          className="border px-1.5 py-0.5 font-mono text-xs"
+                          className="border px-3 py-1 font-mono text-xs"
                           style={{
                             borderColor: 'var(--hugo-fill-border-strong)',
                             borderRadius: 'var(--hugo-radius-sm)',

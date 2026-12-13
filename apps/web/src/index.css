@@ -1,1 +1,27 @@
 @import "tailwindcss";
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not([type="hidden"]),
+  select,
+  textarea {
+    box-sizing: border-box;
+    padding-inline: var(--hugo-input-padding-x, 14px);
+    padding-block: var(--hugo-input-padding-y, 8px);
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not([type="hidden"]),
+  select {
+    min-height: var(--hugo-control-height-md, 36px);
+  }
+
+  button:not([data-icon-only]):not([role="switch"]):not([data-entity-label-trigger]) {
+    padding-inline: var(--hugo-control-padding-x-sm, 14px);
+    padding-block: 6px;
+  }
+}

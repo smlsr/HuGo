@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -405,7 +406,13 @@ export function PlatformSecretsPage() {
               <Card key={secId} data-testid={`platform-secret-row-${secId}`}>
                 <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2">
                   <div>
-                    <CardTitle>{sec.name ?? secId}</CardTitle>
+                    <CardTitle>
+                      <EntityLabel
+                        id={secId}
+                        displayName={sec.name}
+                        fallbackLabel="Platform Secret"
+                      />
+                    </CardTitle>
                     <CardDescription>
                       Provider: {sec.provider ?? 'platform'} · Fingerprint:{' '}
                       <span className="font-mono">{sec.fingerprint ?? 'masked'}</span> · Version:{' '}

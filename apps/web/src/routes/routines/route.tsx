@@ -9,6 +9,7 @@ import {
   CardTitle,
   DialogContent,
   DialogRoot,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -1323,7 +1324,7 @@ export function RoutinesRoute() {
                   setSelectedRoutineId('');
                   setSelectedFireId('');
                 }}
-                className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+                className="hugo-focus-ring border px-3.5 py-2 text-sm"
                 style={{
                   backgroundColor: 'var(--hugo-fill-subtle)',
                   borderColor: 'var(--hugo-fill-border-strong)',
@@ -1511,7 +1512,7 @@ export function RoutinesRoute() {
                             ),
                           );
                         }}
-                        className="w-full border px-2 py-1 text-xs"
+                        className="w-full border px-3.5 py-1.5 text-xs"
                         style={{
                           backgroundColor: 'var(--hugo-fill-subtle)',
                           borderColor: 'var(--hugo-fill-border-strong)',
@@ -1551,7 +1552,7 @@ export function RoutinesRoute() {
                                 ),
                               );
                             }}
-                            className="w-full border px-2 py-1 text-xs"
+                            className="w-full border px-3.5 py-1.5 text-xs"
                             style={{
                               backgroundColor: 'var(--hugo-fill-subtle)',
                               borderColor: 'var(--hugo-fill-border-strong)',
@@ -1734,7 +1735,7 @@ export function RoutinesRoute() {
                                   ),
                                 );
                               }}
-                              className="w-full border px-2 py-1.5 text-xs"
+                              className="w-full border px-3.5 py-1.5 text-xs"
                               style={{
                                 backgroundColor: 'var(--hugo-fill-subtle)',
                                 borderColor: 'var(--hugo-fill-border-strong)',
@@ -1852,7 +1853,7 @@ export function RoutinesRoute() {
                         {wave.map((step) => (
                           <span
                             key={step.localId}
-                            className="border px-2 py-0.5 font-mono"
+                            className="border px-3 py-1 font-mono"
                             style={{
                               borderColor: 'var(--hugo-fill-border)',
                               borderRadius: 'var(--hugo-radius-sm)',
@@ -1955,7 +1956,18 @@ export function RoutinesRoute() {
                       }}
                       className="hugo-focus-ring cursor-pointer border-0 bg-transparent p-0 text-left"
                     >
-                      <CardTitle>{routine.name ?? 'Unnamed routine'}</CardTitle>
+                      <CardTitle>
+                        {routine.id ? (
+                          <EntityLabel
+                            id={routine.id}
+                            displayName={routine.name}
+                            fallbackLabel="Unnamed routine"
+                            nested
+                          />
+                        ) : (
+                          routine.name ?? 'Unnamed routine'
+                        )}
+                      </CardTitle>
                       <CardDescription>
                         {routine.instruction ?? 'No instruction specified.'}
                       </CardDescription>

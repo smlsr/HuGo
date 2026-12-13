@@ -844,4 +844,71 @@ describe('WEB-ROUTINES S11 Routines', () => {
     });
     expect(screen.queryByTestId('webhook-rotate')).not.toBeInTheDocument();
   });
+
+  it('AC3 (CR-032): Pause, Run now, and Delete action buttons have generous symmetric horizontal padding and nowrap', async () => {
+    const user = userEvent.setup();
+    const routineId = '01J0SEED000000000000RTN001';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      const url = new URL(req.url, 'https://hugo.localtest.me');
+      if (url.pathname === '/api/v1/bots') {
+        return jsonResponse({ items: [{ id: 'bot_atlas', name: 'Atlas', status: 'online' }] });
+      }
+      if (url.pathname === '/api/v1/bots/bot_atlas/routines') {
+        return jsonResponse({
+          items: [
+            {
+              id: routineId,
+              bot_id: 'bot_atlas',
+              name: 'Daily Digest',
+              enabled: true,
+              triggers: [],
+            },
+          ],
+        });
+      }
+      if (url.pathname === `/api/v1/routines/${routineId}`) {
+        return jsonResponse({
+          id: routineId,
+          bot_id: 'bot_atlas',
+          name: 'Daily Digest',
+          enabled: true,
+          triggers: [],
+        });
+      }
+      if (url.pathname === `/api/v1/routines/${routineId}/runs`) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.pathname === `/api/v1/routines/${routineId}/webhook`) {
+        return new Response(null, { status: 501 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    renderRoutines(fetchMock as unknown as typeof fetch);
+
+    const pauseBtn = await screen.findByTestId('routine-pause');
+    const runNowBtn = screen.getByTestId('routine-run-now');
+    const deleteBtn = screen.getByTestId(`routine-delete-${routineId}`);
+
+    for (const btn of [pauseBtn, runNowBtn, deleteBtn]) {
+      expect(btn.style.paddingLeft).toBe('var(--hugo-control-padding-x-sm, 14px)');
+      expect(btn.style.paddingRight).toBe('var(--hugo-control-padding-x-sm, 14px)');
+      expect(btn.style.whiteSpace).toBe('nowrap');
+      expect(btn.style.boxSizing).toBe('border-box');
+    }
+
+    const routineLabel = document.querySelector(`[data-entity-id="${routineId}"]`) as HTMLElement;
+    expect(routineLabel).toBeInTheDocument();
+    expect(routineLabel).toHaveTextContent('Daily Digest');
+    expect(routineLabel).not.toHaveTextContent(routineId);
+
+    await user.click(routineLabel);
+    expect(routineLabel).toHaveAttribute('data-id-pinned', 'true');
+    expect(routineLabel).toHaveTextContent(routineId);
+
+    await user.keyboard('{Escape}');
+    expect(routineLabel).toHaveAttribute('data-id-pinned', 'false');
+    expect(routineLabel).toHaveTextContent('Daily Digest');
+  });
 });

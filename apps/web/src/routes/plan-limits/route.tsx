@@ -9,6 +9,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   ScreenState,
   StatusPill,
   type ScreenLifecycleState,
@@ -322,14 +323,27 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <CardTitle>
-                        {accountQuery.data?.name ?? entitlements.account_id} ·{' '}
-                        {entitlements.plan_name}
+                        <EntityLabel
+                          id={entitlements.account_id}
+                          displayName={accountQuery.data?.name ?? accountQuery.data?.slug}
+                        />{' '}
+                        ·{' '}
+                        <EntityLabel
+                          id={entitlements.plan_id}
+                          displayName={entitlements.plan_name}
+                        />
                       </CardTitle>
                       <CardDescription>
-                        Plan ID: <code className="font-mono">{entitlements.plan_id}</code> · Account{' '}
-                        <code className="font-mono">
-                          {accountQuery.data?.slug ?? entitlements.account_id}
-                        </code>
+                        Plan:{' '}
+                        <EntityLabel
+                          id={entitlements.plan_id}
+                          displayName={entitlements.plan_name}
+                        />{' '}
+                        · Account:{' '}
+                        <EntityLabel
+                          id={entitlements.account_id}
+                          displayName={accountQuery.data?.slug ?? accountQuery.data?.name}
+                        />
                       </CardDescription>
                     </div>
                     <StatusPill tone="ok" label={`Plan: ${entitlements.plan_name}`} />
@@ -517,7 +531,16 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
                           >
                             <td className="px-2.5 py-2 font-mono font-medium">{ov.key}</td>
                             <td className="px-2.5 py-2 font-mono">{JSON.stringify(ov.value)}</td>
-                            <td className="px-2.5 py-2 font-mono">{ov.set_by}</td>
+                            <td className="px-2.5 py-2">
+                              <EntityLabel
+                                id={ov.set_by}
+                                displayName={
+                                  ov.set_by === auth.user?.id
+                                    ? auth.user?.name || auth.user?.email
+                                    : undefined
+                                }
+                              />
+                            </td>
                             <td className="px-2.5 py-2">{ov.reason}</td>
                             <td className="px-2.5 py-2 font-mono">{ov.set_at}</td>
                           </tr>
@@ -564,8 +587,20 @@ export function PlanLimitsRoute({ forcedState, onCheckoutOpen }: PlanLimitsRoute
                             className="border-b"
                             style={{ borderColor: 'var(--hugo-fill-border)' }}
                           >
-                            <td className="px-2.5 py-2 font-mono">
-                              {alloc.user_id === '*' ? 'All members (default)' : alloc.user_id}
+                            <td className="px-2.5 py-2">
+                              {alloc.user_id === '*' ? (
+                                'All members (default)'
+                              ) : (
+                                <EntityLabel
+                                  id={alloc.user_id}
+                                  displayName={
+                                    alloc.user_id === auth.user?.id
+                                      ? auth.user?.name || auth.user?.email
+                                      : undefined
+                                  }
+                                  fallbackLabel="Workspace member"
+                                />
+                              )}
                             </td>
                             <td className="px-2.5 py-2 text-right font-mono">
                               {alloc.max_bots ?? '—'}

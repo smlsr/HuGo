@@ -15,6 +15,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   ScreenState,
   StatusPill,
   type ScreenLifecycleState,
@@ -306,7 +307,7 @@ export function ApprovalsInboxScreen({
                   setSelectedBotId(e.target.value);
                   setSelectedApprovalId(null);
                 }}
-                className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+                className="hugo-focus-ring border px-3.5 py-1.5 text-sm"
                 style={{
                   backgroundColor: 'var(--hugo-fill-control)',
                   borderColor: 'var(--hugo-fill-border-strong)',
@@ -336,7 +337,7 @@ export function ApprovalsInboxScreen({
                     setSelectedApprovalId(null);
                   }
                 }}
-                className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+                className="hugo-focus-ring border px-3.5 py-1.5 text-sm"
                 style={{
                   backgroundColor: 'var(--hugo-fill-control)',
                   borderColor: 'var(--hugo-fill-border-strong)',
@@ -416,7 +417,6 @@ export function ApprovalsInboxScreen({
               {filteredApprovals.map((approval) => {
                 const id = approval.id ?? '';
                 const botId = extractApprovalBotId(approval);
-                const botName = botNameById.get(botId) ?? botId;
                 const localOutcome = answeredIds[id];
                 const effectiveStatus = localOutcome
                   ? localOutcome.queued
@@ -462,7 +462,15 @@ export function ApprovalsInboxScreen({
                         />
                       </div>
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span style={{ color: 'var(--hugo-ink-secondary)' }}>Bot: {botName}</span>
+                        <span style={{ color: 'var(--hugo-ink-secondary)' }}>
+                          Bot:{' '}
+                          <EntityLabel
+                            id={botId}
+                            displayName={botNameById.get(botId)}
+                            fallbackLabel={botId === 'unassigned' ? 'Unassigned' : undefined}
+                            nested
+                          />
+                        </span>
                         <StatusPill tone="info" label={`Kind: ${approval.kind ?? 'change'}`} />
                         <span
                           className="font-mono"

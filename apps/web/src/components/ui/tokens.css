@@ -1,5 +1,22 @@
 @import '@hugo/tokens/css';
 
+:root,
+[data-theme="dark"],
+[data-theme="light"],
+[data-theme="high-contrast"] {
+  --hugo-control-padding-x-sm: 14px;
+  --hugo-control-padding-x-md: 16px;
+  --hugo-control-padding-x-lg: 20px;
+  --hugo-input-padding-x: 14px;
+  --hugo-input-padding-y: 8px;
+  --hugo-pill-padding-x: 12px;
+  --hugo-pill-padding-y: 4px;
+  --hugo-surface-panel: var(--hugo-surface-card);
+  --hugo-ink-accent: var(--hugo-identity-teal);
+  --hugo-border-subtle: var(--hugo-fill-border);
+  --hugo-border-default: var(--hugo-fill-border-strong);
+}
+
 .hugo-ui-root {
   background-color: var(--hugo-surface-canvas);
   color: var(--hugo-ink-primary);
@@ -18,4 +35,47 @@
   transition-property: background-color, border-color, color, opacity, transform;
   transition-duration: var(--hugo-motion-fast);
   transition-timing-function: ease-out;
+}
+
+.hugo-btn,
+.btn {
+  box-sizing: border-box;
+  padding-inline: var(--hugo-control-padding-x-md, 16px);
+  padding-block: 8px;
+  white-space: nowrap;
+}
+
+.hugo-btn-sm,
+.btn-sm {
+  box-sizing: border-box;
+  padding-inline: var(--hugo-control-padding-x-sm, 14px);
+  padding-block: 6px;
+  white-space: nowrap;
+}
+
+.hugo-pill,
+.pill,
+.badge {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: var(--hugo-pill-padding-x, 12px);
+  padding-block: var(--hugo-pill-padding-y, 4px);
+  line-height: 1.35;
+  border-radius: var(--hugo-radius-pill);
+}
+
+.hugo-input-oval {
+  box-sizing: border-box;
+  min-height: var(--hugo-control-height-md, 36px);
+  padding-inline: 16px;
+  padding-block: var(--hugo-input-padding-y, 8px);
+  border-radius: var(--hugo-radius-pill);
+}
+
+.hugo-input-with-icon {
+  box-sizing: border-box;
+  padding-left: 38px;
+  padding-right: var(--hugo-input-padding-x, 14px);
 }
