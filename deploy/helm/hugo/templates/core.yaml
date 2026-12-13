@@ -149,6 +149,20 @@ spec:
               value: {{ $role.name | quote }}
             - name: OTEL_RESOURCE_ATTRIBUTES
               value: {{ printf "service.name=%s,service.version=%s,deployment.environment=%s" $role.name $ver $env | quote }}
+            {{- if and (eq $role.key "api") $k8sSecretName }}
+            - name: HUGO_SIGNUP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $k8sSecretName | quote }}
+                  key: HUGO_SIGNUP_SECRET
+                  optional: true
+            - name: HUGO_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $k8sSecretName | quote }}
+                  key: HUGO_BOOTSTRAP_ADMIN_PASSWORD
+                  optional: true
+            {{- end }}
             {{- with $spec.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

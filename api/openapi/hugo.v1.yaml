@@ -70,6 +70,8 @@ paths:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1login
   /api/v1/auth/password/login:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1password~1login
+  /api/v1/auth/signup:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1signup
   /api/v1/auth/choose-account:
     $ref: paths/auth.yaml#/~1api~1v1~1auth~1choose-account
   /api/v1/auth/refresh:
@@ -1273,6 +1275,40 @@ components:
           minLength: 1
           maxLength: 128
           description: Account password verified against Argon2id hash (never logged).
+    SignupRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/signup` (CR-026). Registers a new password-authenticated user and personal workspace when gated by an active GCP Secret Manager `hugo-signup-secret` value.
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 3
+          maxLength: 320
+          description: Canonical email address for the new user (lowercased and deduplicated case-insensitively).
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 128
+          description: Account password (12 to 128 characters; hashed with Argon2id and never logged).
+        signupSecret:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 512
+          description: Shared sign-up secret verified in constant time against GCP Secret Manager `hugo-signup-secret` (may alternatively be passed via the `X-Hugo-Signup-Secret` HTTP header).
+        username:
+          type: string
+          minLength: 2
+          maxLength: 64
+          description: Optional case-insensitive unique login username (`[a-z0-9._-]`); derived uniquely from the email local-part when omitted.
+        displayName:
+          type: string
+          maxLength: 128
+          description: Optional human-readable display name for the new user; defaults to the username or email local-part when omitted.
     ChangeMyPasswordRequest:
       type: object
       description: Request payload for `PUT /api/v1/me/password` (CR-022). Sets or rotates the authenticated user's first-party password credential.

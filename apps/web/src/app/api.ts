@@ -116,6 +116,7 @@ const AUTH_BYPASS_PATHS = new Set<string>([
   '/api/v1/auth/refresh',
   '/api/v1/auth/login',
   '/api/v1/auth/password/login',
+  '/api/v1/auth/signup',
   '/api/v1/auth/providers',
   '/api/v1/auth/sso/start',
   '/api/v1/auth/sso/callback',

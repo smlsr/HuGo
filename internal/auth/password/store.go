@@ -461,6 +461,10 @@ func hasTable(db *gorm.DB, isPostgres bool, name string) (bool, error) {
 }
 
 func (s *Store) appendAuditTx(tx *gorm.DB, accountID, actor, userID string, at time.Time) error {
+	return s.appendAuditActionTx(tx, accountID, actor, userID, auditActionUpdated, at)
+}
+
+func (s *Store) appendAuditActionTx(tx *gorm.DB, accountID, actor, userID, action string, at time.Time) error {
 	if s.isPostgres {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "hugo:audit_chain:"+accountID).Error; err != nil {
 			return fmt.Errorf("password: lock audit chain: %w", err)
@@ -499,7 +503,7 @@ func (s *Store) appendAuditTx(tx *gorm.DB, accountID, actor, userID string, at t
 		AccountID: accountID,
 		At:        at,
 		Actor:     actor,
-		Action:    auditActionUpdated,
+		Action:    action,
 		Kind:      &kind,
 		Target:    &target,
 		Outcome:   "allow",

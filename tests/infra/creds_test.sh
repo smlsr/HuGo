@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Offline verification tests for CR-026 fresh-deploy credentials, signup secret
+# Helm optional secretKeyRef wiring, and data_secrets.sh bootstrap password auto-minting.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "$REPO_ROOT"
+
+PASS=0
+FAIL=0
+
+pass() {
+  echo "PASS: $1"
+  PASS=$((PASS + 1))
+}
+
+fail() {
+  echo "FAIL: $1" >&2
+  FAIL=$((FAIL + 1))
+}
+
+assert_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if grep -Fq -- "$needle" <<<"$haystack"; then
+    pass "$label"
+  else
+    fail "$label (expected substring '$needle')"
+  fi
+}
+
+assert_not_contains() {
+  local haystack="$1" needle="$2" label="$3"
+  if ! grep -Fq -- "$needle" <<<"$haystack"; then
+    pass "$label"
+  else
+    fail "$label (unexpected substring '$needle')"
+  fi
+}
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/hugo-creds-test.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+# --- AC1: scripts/stack/creds.sh prints local login URL and default or overridden password ---
+out_local="$(env -u HUGO_BASE_URL -u HUGO_SEED_PASSWORD bash scripts/stack/creds.sh --env-file /dev/null)"
+assert_contains "$out_local" "https://hugo.localtest.me/login" "AC1: local creds default login URL"
+assert_contains "$out_local" "HugoLocalDev!2026" "AC1: local creds default password"
+assert_contains "$out_local" "owner@acme.test" "AC1: local creds lists owner persona"
+assert_contains "$out_local" "platform-admin@hugo.test" "AC1: local creds lists platform-admin persona"
+
+out_override="$(HUGO_BASE_URL="https://dev.localtest.me" HUGO_SEED_PASSWORD="MyOverridePass!2026" bash scripts/stack/creds.sh --env-file /dev/null)"
+assert_contains "$out_override" "https://dev.localtest.me/login" "AC1: local creds honors HUGO_BASE_URL override"
+assert_contains "$out_override" "MyOverridePass!2026" "AC1: local creds honors HUGO_SEED_PASSWORD override"
+
+# --- AC2: scripts/cloud/creds.sh fetches GSM secret with fallback and never leaks on error ---
+mkdir -p "$TMP/bin" "$TMP/tf-envs/dev"
+cat > "$TMP/tf-envs/dev/backend.hcl" <<'EOF'
+bucket                      = "demo-proj-hugo-tfstate"
+prefix                      = "hugo/dev"
+impersonate_service_account = "hugo-installer@demo-proj.iam.gserviceaccount.com"
+EOF
+
+cat > "$TMP/bin/gcloud-mock" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="$*"
+if [[ "$cmd" == *"auth list"* ]]; then
+  echo "hugo-installer@demo-proj.iam.gserviceaccount.com"
+  exit 0
+fi
+if [[ "$cmd" == *"secrets versions access latest"* ]]; then
+  if [[ "$cmd" == *"--secret=hugo-bootstrap-admin-password"* ]] && [ "${MOCK_MODE:-primary}" = "primary" ]; then
+    printf 'MintedBootstrapPass!9988\n'
+    exit 0
+  fi
+  if [[ "$cmd" == *"--secret=hugo-admin-password"* ]] && [ "${MOCK_MODE:-primary}" = "fallback" ]; then
+    printf 'LegacyAdminPass!7766\n'
+    exit 0
+  fi
+  echo "ERROR: NOT_FOUND for secret" >&2
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$TMP/bin/gcloud-mock"
+
+out_cloud_primary="$(MOCK_MODE=primary bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
+assert_contains "$out_cloud_primary" "https://hugoai.smldev.net/login" "AC2: cloud creds prints login URL"
+assert_contains "$out_cloud_primary" "admin@hugoai.smldev.net" "AC2: cloud creds prints bootstrap email"
+assert_contains "$out_cloud_primary" "MintedBootstrapPass!9988" "AC2: cloud creds fetches hugo-bootstrap-admin-password"
+assert_contains "$out_cloud_primary" "GSM Secret : hugo-bootstrap-admin-password" "AC2: cloud creds reports GSM secret id"
+
+out_cloud_fallback="$(MOCK_MODE=fallback bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
+assert_contains "$out_cloud_fallback" "LegacyAdminPass!7766" "AC2: cloud creds falls back to hugo-admin-password"
+assert_contains "$out_cloud_fallback" "GSM Secret : hugo-admin-password" "AC2: cloud creds reports fallback GSM secret id"
+
+rc=0
+MOCK_MODE=missing bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null 2>"$TMP/missing.err" || rc=$?
+if [ "$rc" -eq 1 ]; then
+  pass "AC2: cloud creds fails closed when no enabled GSM version exists"
+else
+  fail "AC2: expected exit 1 when missing GSM version, got $rc"
+fi
+
+# --- AC3: data_secrets.sh auto-mints strong HUGO_BOOTSTRAP_ADMIN_PASSWORD in memory without printing it ---
+cat > "$TMP/tf-outputs.json" <<'EOF'
+{
+  "project_id": {"value": "demo-proj"},
+  "sql_private_ip": {"value": "10.0.0.5"},
+  "sql_database_user": {"value": "hugo"},
+  "sql_user_password": {"value": "pg-secret-pw"},
+  "sql_database_name": {"value": "hugo"}
+}
+EOF
+
+cat > "$TMP/fake-bootstrap.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s' "\${HUGO_BOOTSTRAP_ADMIN_PASSWORD:-}" > "$TMP/captured-admin-pw"
+exit 0
+EOF
+chmod +x "$TMP/fake-bootstrap.sh"
+
+ds_out="$(env -u HUGO_BOOTSTRAP_ADMIN_PASSWORD -u DATABASE_URL -u REDIS_URL \
+  bash scripts/deploy/data_secrets.sh \
+    --tf-outputs "$TMP/tf-outputs.json" \
+    --no-impersonate \
+    --bootstrap "$TMP/fake-bootstrap.sh" \
+    -- ENV=dev PROJECT=demo-proj 2>&1)"
+captured_pw="$(cat "$TMP/captured-admin-pw")"
+if [ "${#captured_pw}" -ge 20 ]; then
+  pass "AC3: data_secrets.sh auto-minted >=20-char HUGO_BOOTSTRAP_ADMIN_PASSWORD"
+else
+  fail "AC3: expected auto-minted password length >= 20, got ${#captured_pw}"
+fi
+assert_not_contains "$ds_out" "$captured_pw" "AC3: data_secrets.sh never prints minted bootstrap password"
+assert_contains "$ds_out" "generated HUGO_BOOTSTRAP_ADMIN_PASSWORD in memory" "AC3: data_secrets.sh logs non-secret generation notice"
+
+# Caller-supplied HUGO_BOOTSTRAP_ADMIN_PASSWORD is preserved verbatim.
+HUGO_BOOTSTRAP_ADMIN_PASSWORD="OperatorSuppliedPass!2026" \
+  bash scripts/deploy/data_secrets.sh \
+    --tf-outputs "$TMP/tf-outputs.json" \
+    --no-impersonate \
+    --bootstrap "$TMP/fake-bootstrap.sh" \
+    -- ENV=dev PROJECT=demo-proj >/dev/null 2>&1
+if [ "$(cat "$TMP/captured-admin-pw")" = "OperatorSuppliedPass!2026" ]; then
+  pass "AC3: data_secrets.sh preserves explicit caller HUGO_BOOTSTRAP_ADMIN_PASSWORD"
+else
+  fail "AC3: caller-supplied password was overwritten"
+fi
+
+# --- AC4: Helm chart renders optional secretKeyRef for HUGO_SIGNUP_SECRET and HUGO_BOOTSTRAP_ADMIN_PASSWORD ---
+if command -v helm >/dev/null 2>&1; then
+  helm_out="$(helm template hugo deploy/helm/hugo \
+    --set secrets.k8sSecretName=hugo-runtime-secrets \
+    --show-only templates/core.yaml)"
+  assert_contains "$helm_out" "name: HUGO_SIGNUP_SECRET" "AC4: Helm renders HUGO_SIGNUP_SECRET env on hugo-cloud-api"
+  assert_contains "$helm_out" "name: HUGO_BOOTSTRAP_ADMIN_PASSWORD" "AC4: Helm renders HUGO_BOOTSTRAP_ADMIN_PASSWORD env on hugo-cloud-api"
+  assert_contains "$helm_out" "optional: true" "AC4: Helm marks HUGO_SIGNUP_SECRET secretKeyRef optional: true so pods start cleanly when unset"
+else
+  echo "SKIP: helm not on PATH for AC4"
+fi
+
+echo "creds_test.sh: ${PASS} passed, ${FAIL} failed"
+[ "$FAIL" -eq 0 ]

@@ -2,6 +2,7 @@ package seed
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,6 +16,11 @@ import (
 )
 
 const (
+	// EnvSeedPassword optionally overrides the local/test dev seed password for `284-password-credentials.yaml` (`CR-026`).
+	EnvSeedPassword = "HUGO_SEED_PASSWORD"
+	// DefaultLocalSeedPassword is the documented default local/test seed password (`CR-022`, `CR-026`).
+	DefaultLocalSeedPassword = "HugoLocalDev!2026"
+
 	// BootstrapAdminUserID is the deterministic Crockford Base32 ULID for the cloud bootstrap admin user.
 	BootstrapAdminUserID = "01J0000000000000000B00TADM"
 	// BootstrapAdminMembershipID is the deterministic Crockford Base32 ULID for the bootstrap admin's acme membership.
@@ -76,7 +82,7 @@ func ShouldSkipManifestForEnv(env, manifestName string) bool {
 // and is enabled only when a non-placeholder `HUGO_GOOGLE_OIDC_CLIENT_ID` is configured.
 func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts RunOptions) Record {
 	if googlejitstore.IsLocalOrTestEnv(opts.Env) {
-		return rec
+		return transformLocalPasswordRecord(sec, rec, opts)
 	}
 	if sec.Entity != "oidc_providers" {
 		return rec
@@ -120,6 +126,36 @@ func TransformRecordForEnv(ctx context.Context, sec Section, rec Record, opts Ru
 	return cloned
 }
 
+func transformLocalPasswordRecord(sec Section, rec Record, opts RunOptions) Record {
+	if sec.Entity != "user_password_credentials" || opts.LookupEnv == nil {
+		return rec
+	}
+	raw, ok := opts.LookupEnv(EnvSeedPassword)
+	if !ok {
+		return rec
+	}
+	pw := strings.TrimSpace(raw)
+	if pw == "" || pw == DefaultLocalSeedPassword {
+		return rec
+	}
+	uid, _ := rec["user_id"].(string)
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return rec
+	}
+	sum := sha256.Sum256([]byte("hugo-seed-password-v1:" + uid))
+	hash, err := passwordauth.HashPasswordWithSalt(pw, sum[:passwordauth.Argon2idSaltBytes])
+	if err != nil {
+		return rec
+	}
+	cloned := make(Record, len(rec))
+	for k, v := range rec {
+		cloned[k] = v
+	}
+	cloned["password_hash"] = hash
+	return cloned
+}
+
 // PurgeFakeOIDCProvidersTx removes any lingering `fake` or `hugo-fakes` OIDC
 // provider rows from `oidc_providers` when seeding non-local cloud databases.
 func PurgeFakeOIDCProvidersTx(ctx context.Context, tx *sql.Tx) (int64, error) {
@@ -139,14 +175,25 @@ func PurgeFakeOIDCProvidersTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return n, nil
 }
 
+func isUsableBootstrapPassword(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "__generate") {
+		return "", false
+	}
+	return trimmed, true
+}
+
 // ResolveBootstrapAdminPassword returns the configured bootstrap admin password
 // from `HUGO_BOOTSTRAP_ADMIN_PASSWORD` (process env or GSM
 // `hugo-admin-password` / `hugo-bootstrap-admin-password`), or empty string when unset.
 func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string {
 	if opts.LookupEnv != nil {
 		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_PASSWORD"); ok {
-			if trimmed := strings.TrimSpace(v); trimmed != "" {
-				return trimmed
+			if pw, usable := isUsableBootstrapPassword(v); usable {
+				return pw
 			}
 		}
 	}
@@ -157,8 +204,8 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 			"gsm:HUGO_BOOTSTRAP_ADMIN_PASSWORD",
 		} {
 			if val, err := opts.Secrets.Get(ctx, ref); err == nil {
-				if trimmed := strings.TrimSpace(val); trimmed != "" {
-					return trimmed
+				if pw, usable := isUsableBootstrapPassword(val); usable {
+					return pw
 				}
 			}
 		}
@@ -166,14 +213,128 @@ func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string 
 			for _, secretID := range []string{"hugo-admin-password", "hugo-bootstrap-admin-password"} {
 				fullRef := fmt.Sprintf("gsm:projects/%s/secrets/%s/versions/latest", proj, secretID)
 				if val, err := opts.Secrets.Get(ctx, fullRef); err == nil {
-					if trimmed := strings.TrimSpace(val); trimmed != "" {
-						return trimmed
+					if pw, usable := isUsableBootstrapPassword(val); usable {
+						return pw
 					}
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// EnsureBootstrapAdminOnStartup idempotently provisions the cloud bootstrap admin
+// account, Argon2id password credential, and Casbin operator/owner bindings during
+// `hugo-cloud-api` startup so fresh cloud deployments have working login credentials
+// out of the box even before `make cloud-seed` runs (`CR-026`).
+//
+// No-op in `local`/`test` environments, when no bootstrap password is configured,
+// or before core tables (`users`, `accounts`, `user_password_credentials`) exist.
+func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres bool, opts RunOptions) (bool, error) {
+	if db == nil || googlejitstore.IsLocalOrTestEnv(opts.Env) {
+		return false, nil
+	}
+	if ResolveBootstrapAdminPassword(ctx, opts) == "" {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("seed: begin bootstrap startup tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	for _, table := range []string{"users", "accounts", "user_password_credentials"} {
+		exists, tblErr := sqlTableExistsTx(ctx, tx, isPostgres, table)
+		if tblErr != nil {
+			return false, tblErr
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+
+	changed, err := UpsertBootstrapAdminTx(ctx, tx, isPostgres, opts)
+	if err != nil {
+		return false, err
+	}
+
+	hasCasbin, err := sqlTableExistsTx(ctx, tx, isPostgres, "casbin_rule")
+	if err != nil {
+		return false, err
+	}
+	if hasCasbin {
+		email := DefaultBootstrapAdminEmail
+		if opts.LookupEnv != nil {
+			if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_EMAIL"); ok && strings.TrimSpace(v) != "" {
+				email = strings.ToLower(strings.TrimSpace(v))
+			}
+		}
+		var adminUserID string
+		if err := tx.QueryRowContext(ctx,
+			rebindSQL("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", isPostgres),
+			email,
+		).Scan(&adminUserID); err == nil {
+			adminUserID = strings.TrimSpace(adminUserID)
+			if adminUserID != "" {
+				sub := "user:" + adminUserID
+				opChanged, opErr := ensureCasbinGroupingTx(ctx, tx, isPostgres, sub, "role:operator", authzgrants.PlatformDomain)
+				if opErr != nil {
+					return false, opErr
+				}
+				if opChanged {
+					changed = true
+				}
+				var acmeGrantCount int
+				if gErr := tx.QueryRowContext(ctx,
+					rebindSQL("SELECT COUNT(*) FROM grants WHERE account_id = ? AND user_id = ? AND role = 'owner' AND scope_type = ?", isPostgres),
+					seedAcmeAccountID, adminUserID, authzgrants.ScopeTypeAccount,
+				).Scan(&acmeGrantCount); gErr == nil && acmeGrantCount > 0 {
+					owChanged, owErr := ensureCasbinGroupingTx(ctx, tx, isPostgres, sub, "role:owner", authzgrants.ScopeTypeAccount+":"+seedAcmeAccountID)
+					if owErr != nil {
+						return false, owErr
+					}
+					if owChanged {
+						changed = true
+					}
+				}
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("seed: commit bootstrap startup tx: %w", err)
+	}
+	committed = true
+	return changed, nil
+}
+
+func ensureCasbinGroupingTx(ctx context.Context, tx *sql.Tx, isPostgres bool, v0, v1, v2 string) (bool, error) {
+	var cnt int
+	if err := tx.QueryRowContext(ctx,
+		rebindSQL("SELECT COUNT(*) FROM casbin_rule WHERE ptype = 'g' AND v0 = ? AND v1 = ? AND v2 = ?", isPostgres),
+		v0, v1, v2,
+	).Scan(&cnt); err != nil {
+		return false, fmt.Errorf("seed: check casbin_rule g row: %w", err)
+	}
+	if cnt > 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		rebindSQL("INSERT INTO casbin_rule (ptype, v0, v1, v2, v3, v4, v5) VALUES ('g', ?, ?, ?, '', '', '')", isPostgres),
+		v0, v1, v2,
+	); err != nil {
+		return false, fmt.Errorf("seed: insert casbin_rule g row: %w", err)
+	}
+	return true, nil
 }
 
 // UpsertBootstrapAdminTx idempotently provisions the cloud bootstrap admin user,

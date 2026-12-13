@@ -202,6 +202,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `migrate` | `make/stack/migrate.mk` | Applies all pending Cloud Postgres migrations via `hugo-cloud migrate up`. |
 | `migrate-status` | `make/stack/migrate.mk` | Displays applied and pending Cloud Postgres migrations (`0 pending` when up to date). |
 | `seed` | `make/stack/seed.mk` | Loads idempotent demo seed manifests from `seed/manifests/` into Postgres (`make seed -- --reset` wipes and reloads). |
+| `creds` | `make/stack/seed.mk` | Prints the local Compose login URL and seeded persona credentials (`HUGO_SEED_PASSWORD`, default `HugoLocalDev!2026`). |
 | `ready` | `make/stack/ready.mk` | Runs all `scripts/ready.d/*.sh` checks for `ENV=local\|<env>`, validates and writes `ready.json`, exiting `0` iff `ok == true`. |
 | `doctor` | `make/stack/ready.mk` | Verifies tool versions, prints failing `ready.json` checks with actionable fix commands, and lists `needs_terms` Vertex models and unsigned artifacts. |
 
@@ -255,6 +256,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `set-domain` | `make/cloud/edge.mk` | Moves `ENV=<env>` to `SITE_DOMAIN=<host>` (TLS cert, load balancer hosts, Helm URLs/CORS/OIDC) and verifies readiness. |
 | `cloud-up` | `make/cloud/deploy.mk` | End-to-end cloud bootstrap: `tf-apply`, `kube`, secrets, `vertex`, `deploy REL=latest`, `cloud-seed` (`dev`), and `ready`. |
 | `cloud-seed` | `make/cloud/deploy.mk` | Seeds demo data into `ENV=dev` inside `deploy/hugo-cloud-api` (or from host when `DATABASE_URL`/`POSTGRES_HOST` is exported). Refuses non-`dev` environments. |
+| `cloud-creds` | `make/cloud/deploy.mk` | Prints the cloud login URL, bootstrap admin email/username, and retrieves the bootstrap password from GCP Secret Manager (`hugo-bootstrap-admin-password` / `hugo-admin-password`). |
 | `deploy` | `make/cloud/deploy.mk` | Deploys release `REL=<build\|hash\|version\|latest>` to `ENV=<env>` via `scripts/deploy/deploy.sh` with `tier-parity`, smoke suite, and automatic rollback on failure. |
 | `rollback` | `make/cloud/deploy.mk` | Rolls back the Helm release in `ENV=<env>` to the previous healthy revision (or explicit `REV=<n>`). |
 | `cloud-down` | `make/cloud/deploy.mk` | Tears down the Helm release and Terraform infrastructure for `ENV=<env>`. |

@@ -32,6 +32,19 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: signUp
+  method: POST
+  path: /api/v1/auth/signup
+  body:
+    email: verify-signup-probe@acme.test
+    password: VerifySignupPassword!2026
+    signupSecret: invalid-probe-secret
+  expected_statuses:
+  - 403
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
 - operationId: chooseAccount
   method: POST
   path: /api/v1/auth/choose-account

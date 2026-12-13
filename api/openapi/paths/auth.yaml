@@ -545,6 +545,115 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/auth/signup:
+  post:
+    operationId: signUp
+    tags:
+    - auth
+    summary: Secret-gated account sign-up
+    description: |
+      Registers a new first-party password-authenticated user and personal
+      workspace (`CR-026`) when an active non-empty sign-up secret is
+      configured in GCP Secret Manager (`hugo-signup-secret` /
+      `HUGO_SIGNUP_SECRET`).
+
+      - **Fail-closed when unconfigured:** if no GCP Secret is set (missing
+        secret, zero enabled versions, or empty/whitespace-only value), every
+        request is rejected with `403 Forbidden` (`code: "signup_disabled"`).
+      - **Constant-time verification:** compares `signupSecret` (or fallback
+        `X-Hugo-Signup-Secret` header) using `crypto/subtle.ConstantTimeCompare`
+        without ever logging secrets, passwords, usernames, or email addresses.
+      - **Atomic provisioning:** hashes the password with Argon2id
+        (`m=65536,t=3,p=4`), creates the `users`, personal `accounts`,
+        `memberships`, `grants` (`owner`, synced to Casbin),
+        `user_password_credentials`, and hash-chained `audit_events` rows in
+        one transaction, issues a 15-minute EdDSA access JWT + rotating
+        `HttpOnly` `hugo_refresh` cookie (`Cache-Control: no-store`), and
+        returns `201 Created`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CR-026
+    security: []
+    x-public-reason: GCP-secret-gated public account registration before any session exists
+    parameters:
+    - name: X-Hugo-Signup-Secret
+      in: header
+      required: false
+      description: Optional fallback header carrying the sign-up secret when `signupSecret` is omitted from the JSON body.
+      schema:
+        type: string
+        format: password
+        minLength: 1
+        maxLength: 512
+        example: example-signup-secret-value
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/SignupRequest'
+          examples:
+            bodySecretSignup:
+              summary: Sign up with signupSecret in JSON body
+              value:
+                email: newuser@acme.test
+                password: ExampleStrongPassword!2026
+                signupSecret: example-signup-secret-value
+                username: newuser
+                displayName: New User
+    responses:
+      '201':
+        description: Account created and authenticated; returns the issued 15-minute EdDSA access JWT and rotating refresh token.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+          Set-Cookie:
+            description: HttpOnly rotating refresh cookie (`hugo_refresh`).
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Session'
+            examples:
+              createdUserSession:
+                summary: Issued session for newly registered user
+                value:
+                  session_id: 01J00000000000000000000101
+                  access_token: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOjAxSjAwMDAwMDAwMDAwMDAwMDAwMDAwMTAxIn0.sig
+                  refresh_token: rt_example_signup_refresh_token
+                  token_type: Bearer
+                  expires_in: 900
+                  expires_at: '2026-12-13T20:15:00Z'
+                  account_id: 01J00000000000000000000110
+                  account_slug: newuser
+                  user_id: 01J00000000000000000000101
+                  email: newuser@acme.test
+                  display_name: New User
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/auth/choose-account:
   post:
     operationId: chooseAccount

@@ -1,4 +1,4 @@
-.PHONY: deploy rollback cloud-seed cloud-up cloud-down
+.PHONY: deploy rollback cloud-seed cloud-creds cloud-up cloud-down
 
 deploy: ## Deploy release REL=<build|hash|version|latest> to ENV=<env> with tier-parity and smoke verification
 	@set -euo pipefail; \
@@ -304,7 +304,26 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 			ready_args+=(--tf-outputs "$${TF_OUTPUTS:-$${HUGO_TF_OUTPUT_JSON}}"); \
 		fi; \
 		bash scripts/deploy/cloud_ready.sh "$${ready_args[@]}"; \
-	fi
+	fi; \
+	login_domain="$${effective_site_domain:-$${site_domain:-hugoai.smldev.net}}"; \
+	boot_email="$${HUGO_BOOTSTRAP_ADMIN_EMAIL:-admin@hugoai.smldev.net}"; \
+	boot_user="$${HUGO_BOOTSTRAP_ADMIN_USERNAME:-admin}"; \
+	echo "cloud-up: login URL: https://$${login_domain}/login"; \
+	echo "cloud-up: bootstrap admin: $${boot_email} (username: $${boot_user})"; \
+	echo "cloud-up: retrieve password from GCP Secret Manager: make cloud-creds ENV=$${env_name}$${project:+ PROJECT=$${project}}"
+
+cloud-creds: ## Print cloud login URL and retrieve bootstrap admin credentials from GCP Secret Manager
+	@set -euo pipefail; \
+	env_name="$${ENV:-dev}"; \
+	args=(--env "$${env_name}"); \
+	if [ -n "$${PROJECT:-}" ]; then args+=(--project "$${PROJECT}"); fi; \
+	if [ -n "$${SITE_DOMAIN:-}" ]; then args+=(--site-domain "$${SITE_DOMAIN}"); fi; \
+	if [ -n "$${TF_DIR:-}" ]; then args+=(--tf-dir "$${TF_DIR}"); fi; \
+	if [ -n "$${IMPERSONATE_SA:-}" ]; then args+=(--impersonate-sa "$${IMPERSONATE_SA}"); fi; \
+	if [ "$${NO_IMPERSONATE:-0}" = "1" ]; then args+=(--no-impersonate); fi; \
+	if [ -n "$${BOOTSTRAP_SECRET_ID:-}" ]; then args+=(--secret-id "$${BOOTSTRAP_SECRET_ID}"); fi; \
+	if [ -n "$${GCLOUD_BIN:-}" ]; then args+=(--gcloud-bin "$${GCLOUD_BIN}"); fi; \
+	bash scripts/cloud/creds.sh "$${args[@]}"
 
 cloud-down: ## Tear down Helm release and Terraform infrastructure for ENV=<env> (keeps the edge IP unless RELEASE_EDGE_IP=1 or DESTROY_EDGE_IP=true)
 	@set -euo pipefail; \

@@ -112,6 +112,7 @@ Class | Method | HTTP request | Description
 [*AuthApi*](doc/AuthApi.md) | [**passwordLogin**](doc/AuthApi.md#passwordlogin) | **POST** /api/v1/auth/password/login | Password login
 [*AuthApi*](doc/AuthApi.md) | [**pollReauthRequest**](doc/AuthApi.md#pollreauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/poll | Poll companion or subagent re-auth request
 [*AuthApi*](doc/AuthApi.md) | [**refreshSession**](doc/AuthApi.md#refreshsession) | **POST** /api/v1/auth/refresh | Refresh session
+[*AuthApi*](doc/AuthApi.md) | [**signUp**](doc/AuthApi.md#signup) | **POST** /api/v1/auth/signup | Secret-gated account sign-up
 [*AuthApi*](doc/AuthApi.md) | [**ssoCallback**](doc/AuthApi.md#ssocallback) | **GET** /api/v1/auth/sso/callback | Sso callback
 [*AuthApi*](doc/AuthApi.md) | [**ssoStart**](doc/AuthApi.md#ssostart) | **GET** /api/v1/auth/sso/start | Sso start
 [*AuthApi*](doc/AuthApi.md) | [**startAppAuthHandoff**](doc/AuthApi.md#startappauthhandoff) | **POST** /api/v1/auth/app/handoffs | Start web-login app auth handoff
@@ -940,6 +941,7 @@ Class | Method | HTTP request | Description
  - [SignInMFACodeResult](doc/SignInMFACodeResult.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [SignInTakeOverInput](doc/SignInTakeOverInput.md)
+ - [SignupRequest](doc/SignupRequest.md)
  - [Skill](doc/Skill.md)
  - [SkillCreateRequest](doc/SkillCreateRequest.md)
  - [SkillFile](doc/SkillFile.md)

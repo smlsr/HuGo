@@ -126,8 +126,8 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   }
 
   assert {
-    condition     = length(output.secret_ids) == 18 && output.secret_ids["DATABASE_URL"] == "hugo-database-url" && output.secret_ids["REDIS_URL"] == "hugo-redis-url" && output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_SECRET"] == "hugo-google-oidc-client-secret" && output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_ID"] == "hugo-google-oidc-client-id" && output.secret_ids["HUGO_BOOTSTRAP_ADMIN_PASSWORD"] == "hugo-bootstrap-admin-password"
-    error_message = "Expected dev environment to provision all 18 cloud Secret Manager shells from scripts/secrets/manifest.yaml."
+    condition     = length(output.secret_ids) == 19 && output.secret_ids["DATABASE_URL"] == "hugo-database-url" && output.secret_ids["REDIS_URL"] == "hugo-redis-url" && output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_SECRET"] == "hugo-google-oidc-client-secret" && output.secret_ids["HUGO_GOOGLE_OIDC_CLIENT_ID"] == "hugo-google-oidc-client-id" && output.secret_ids["HUGO_BOOTSTRAP_ADMIN_PASSWORD"] == "hugo-bootstrap-admin-password" && output.secret_ids["HUGO_SIGNUP_SECRET"] == "hugo-signup-secret"
+    error_message = "Expected dev environment to provision all 19 cloud Secret Manager shells from scripts/secrets/manifest.yaml."
   }
 
   assert {
