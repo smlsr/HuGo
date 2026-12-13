@@ -16,6 +16,8 @@ package notifications
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -153,7 +155,9 @@ func (h *Handler) ServeSendNotification(w http.ResponseWriter, r *http.Request, 
 			req.Metadata = *body.Metadata
 		}
 		if params.IdempotencyKey != nil {
-			req.IdempotencyKey = strings.TrimSpace(*params.IdempotencyKey)
+			if rawKey := strings.TrimSpace(*params.IdempotencyKey); rawKey != "" {
+				req.IdempotencyKey = principalScopedIdempotencyKey(principal, rawKey)
+			}
 		}
 
 		receipt, err := h.svc.Send(r.Context(), req)
@@ -179,7 +183,7 @@ func (h *Handler) ServeSendNotification(w http.ResponseWriter, r *http.Request, 
 	})
 
 	if h.idempotencyMW != nil {
-		h.idempotencyMW.Middleware(coreHandler).ServeHTTP(w, tenantReq)
+		h.idempotencyMW.Middleware(coreHandler).ServeHTTP(w, withPrincipalScopedIdempotency(tenantReq, principal))
 		return
 	}
 	coreHandler.ServeHTTP(w, tenantReq)
@@ -366,7 +370,7 @@ func (h *Handler) ServeMarkNotificationRead(w http.ResponseWriter, r *http.Reque
 	})
 
 	if h.idempotencyMW != nil {
-		h.idempotencyMW.Middleware(coreHandler).ServeHTTP(w, tenantReq)
+		h.idempotencyMW.Middleware(coreHandler).ServeHTTP(w, withPrincipalScopedIdempotency(tenantReq, principal))
 		return
 	}
 	coreHandler.ServeHTTP(w, tenantReq)
@@ -652,6 +656,48 @@ func derefString(p *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*p)
+}
+
+func isValidRawIdempotencyKey(raw string) bool {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// principalScopedIdempotencyKey binds a validated Idempotency-Key to the
+// authenticated principal (account, user, subject) via a 64-char hex SHA-256
+// digest so callers within the same account cannot replay another user's cached
+// private notification response or poison another user's retry with a 404.
+func principalScopedIdempotencyKey(principal enforcer.Principal, rawKey string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("notif-idem:v1"))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(principal.AccountID)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(principal.UserID)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(principal.Subject)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(rawKey)))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func withPrincipalScopedIdempotency(r *http.Request, principal enforcer.Principal) *http.Request {
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" || !isValidRawIdempotencyKey(rawKey) {
+		return r
+	}
+	cloned := r.Clone(r.Context())
+	cloned.Header.Set(httpx.HeaderIdempotencyKey, principalScopedIdempotencyKey(principal, rawKey))
+	return cloned
 }
 
 // notificationsServer wraps a base gen.ServerInterface to serve the 5 universal

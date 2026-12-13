@@ -109,18 +109,68 @@ func loadManifestFromDisk(t *testing.T, path string) (seed.Manifest, bool) {
 	return m, true
 }
 
-func findSectionRecord(m seed.Manifest, entity, field, value string) (seed.Record, bool) {
-	for _, sec := range m.Sections {
+func findSectionRecord(m seed.Manifest, entity string, match map[string]string) (seed.Record, bool) {
+	for _, sec := range m.NormalizedSections() {
 		if sec.Entity != entity {
 			continue
 		}
 		for _, rec := range sec.Records {
-			if fmt.Sprint(rec[field]) == value {
+			allMatch := true
+			for k, want := range match {
+				if fmt.Sprint(rec[k]) != want {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
 				return rec, true
 			}
 		}
 	}
 	return nil, false
+}
+
+func TestFindSectionRecord_SingleEntityAndMultiSection(t *testing.T) {
+	singleEntity := seed.Manifest{
+		Version:    1,
+		Name:       "020-accounts",
+		Entity:     "accounts",
+		NaturalKey: []string{"slug"},
+		Records: []seed.Record{
+			{"id": "01J0000000000000000000ACME", "slug": "acme", "name": "Acme Robotics", "plan_id": "pro"},
+		},
+	}
+	gotAcct, ok := findSectionRecord(singleEntity, "accounts", map[string]string{"slug": "acme"})
+	if !ok {
+		t.Fatal("findSectionRecord failed to match single-entity Manifest{Entity: accounts, Records: ...}")
+	}
+	if fmt.Sprint(gotAcct["id"]) != "01J0000000000000000000ACME" {
+		t.Fatalf("single-entity record id = %v, want 01J0000000000000000000ACME", gotAcct["id"])
+	}
+
+	multiSection := seed.Manifest{
+		Version: 1,
+		Name:    "030-users",
+		Sections: []seed.Section{
+			{
+				Entity:     "memberships",
+				NaturalKey: []string{"account_id", "user_id"},
+				Records: []seed.Record{
+					{"account_id": "01J0000000000000000000ACME", "user_id": "01J00000000000000000ACME01", "created_at": "2026-01-01T00:00:00Z"},
+				},
+			},
+		},
+	}
+	gotMem, ok := findSectionRecord(multiSection, "memberships", map[string]string{
+		"account_id": "01J0000000000000000000ACME",
+		"user_id":    "01J00000000000000000ACME01",
+	})
+	if !ok {
+		t.Fatal("findSectionRecord failed to match multi-section composite key")
+	}
+	if fmt.Sprint(gotMem["created_at"]) != "2026-01-01T00:00:00Z" {
+		t.Fatalf("multi-section record created_at = %v, want 2026-01-01T00:00:00Z", gotMem["created_at"])
+	}
 }
 
 func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
@@ -157,7 +207,12 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 		t.Fatalf("Run #2 RowsChanged = %d, want 0 (idempotent)", r2.RowsChanged)
 	}
 
-	// 4) Verify seeded human endpoints, canonical companion exclusion, and Ed25519 keys.
+	// 4) Verify seeded owner membership, human endpoints, canonical companion exclusion, and Ed25519 keys.
+	memberships := store.tables["memberships"]
+	if _, ok := memberships["01J0000000000000000000ACME|01J00000000000000000ACME01"]; !ok {
+		t.Fatalf("missing seeded owner@acme.test membership row in 283-notification-endpoints.yaml: %+v", memberships)
+	}
+
 	devices := store.tables["devices"]
 	pushTokens := store.tables["push_tokens"]
 	notifs := store.tables["notifications"]
@@ -251,7 +306,8 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 	}
 
 	// 5) Mirror guard: when parent manifests exist in seed/manifests, 283's verbatim
-	//    copies of acme, owner@acme.test, and acme-companion-01 must match byte-for-byte.
+	//    copies of acme, owner@acme.test, owner membership, and acme-companion-01
+	//    must match byte-for-byte across both single-entity and multi-section manifests.
 	m283, ok := loadManifestFromDisk(t, filepath.Join(manifestsDir, "283-notification-endpoints.yaml"))
 	if !ok {
 		t.Fatal("283-notification-endpoints.yaml not found")
@@ -259,29 +315,32 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 	mirrors := []struct {
 		parentFile string
 		entity     string
-		field      string
-		value      string
+		match      map[string]string
 	}{
-		{"020-accounts.yaml", "accounts", "slug", "acme"},
-		{"030-users.yaml", "users", "email", "owner@acme.test"},
-		{"210-devices.yaml", "devices", "name", "acme-companion-01"},
+		{"020-accounts.yaml", "accounts", map[string]string{"slug": "acme"}},
+		{"030-users.yaml", "users", map[string]string{"email": "owner@acme.test"}},
+		{"030-users.yaml", "memberships", map[string]string{
+			"account_id": "01J0000000000000000000ACME",
+			"user_id":    "01J00000000000000000ACME01",
+		}},
+		{"210-devices.yaml", "devices", map[string]string{"name": "acme-companion-01"}},
 	}
 	for _, mc := range mirrors {
 		parent, exists := loadManifestFromDisk(t, filepath.Join(manifestsDir, mc.parentFile))
 		if !exists {
 			continue
 		}
-		wantRec, ok := findSectionRecord(parent, mc.entity, mc.field, mc.value)
+		wantRec, ok := findSectionRecord(parent, mc.entity, mc.match)
 		if !ok {
-			t.Fatalf("%s missing %s[%s=%s]", mc.parentFile, mc.entity, mc.field, mc.value)
+			t.Fatalf("%s missing %s matching %v", mc.parentFile, mc.entity, mc.match)
 		}
-		gotRec, ok := findSectionRecord(m283, mc.entity, mc.field, mc.value)
+		gotRec, ok := findSectionRecord(m283, mc.entity, mc.match)
 		if !ok {
-			t.Fatalf("283-notification-endpoints.yaml missing mirrored %s[%s=%s]", mc.entity, mc.field, mc.value)
+			t.Fatalf("283-notification-endpoints.yaml missing mirrored %s matching %v", mc.entity, mc.match)
 		}
 		if !reflect.DeepEqual(gotRec, wantRec) {
-			t.Errorf("283-notification-endpoints.yaml copy of %s[%s=%s] drifted from %s:\ngot:  %#v\nwant: %#v",
-				mc.entity, mc.field, mc.value, mc.parentFile, gotRec, wantRec)
+			t.Errorf("283-notification-endpoints.yaml copy of %s[%v] drifted from %s:\ngot:  %#v\nwant: %#v",
+				mc.entity, mc.match, mc.parentFile, gotRec, wantRec)
 		}
 	}
 

@@ -3,11 +3,20 @@ package notifications_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,6 +29,7 @@ import (
 	notifapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/notify"
+	"github.com/hugo-ai/hugo/internal/seed"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	notifstore "github.com/hugo-ai/hugo/internal/store/notifications"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -752,5 +762,403 @@ func TestWireHugod_ReusesAppSQLiteAndIdempotencyConflict(t *testing.T) {
 	}
 	if len(list.Items) != 1 || list.Items[0].Title != "Local alert" {
 		t.Fatalf("hugod GET list = %+v, want 1 persisted notification 'Local alert'", list.Items)
+	}
+}
+
+func TestAC3_MarkReadAndSendIdempotencyPrincipalIsolation(t *testing.T) {
+	h := newTestHarness(t)
+
+	owner := &enforcer.Principal{
+		Subject:   "role:owner",
+		UserID:    userOwner,
+		AccountID: acctAcme,
+	}
+	member := &enforcer.Principal{
+		Subject:   "role:member",
+		UserID:    userMember,
+		AccountID: acctAcme,
+	}
+	apiKey := &enforcer.Principal{
+		Subject:   "role:member",
+		UserID:    "",
+		AccountID: acctAcme,
+	}
+
+	// Create two private notifications owned by userOwner inside acme.
+	createPrivate := func(title string) string {
+		t.Helper()
+		resp := h.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+			map[string]any{
+				"scope":   "account",
+				"user_id": userOwner,
+				"title":   title,
+				"body":    "Owner-only secret payload",
+			},
+			owner, nil)
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("createPrivate(%s) status = %d body=%s", title, resp.Code, resp.Body.String())
+		}
+		var out gen.NotificationMessage
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode send result: %v", err)
+		}
+		return out.Id
+	}
+
+	priv1 := createPrivate("Owner Private #1")
+	priv2 := createPrivate("Owner Private #2")
+
+	// 1) Owner calls MarkRead first with Idempotency-Key -> 200.
+	ownerRead1 := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv1+"/read",
+		nil, owner, map[string]string{"Idempotency-Key": "shared-read-idem-1"})
+	if ownerRead1.Code != http.StatusOK {
+		t.Fatalf("owner MarkRead status = %d, want 200: %s", ownerRead1.Code, ownerRead1.Body.String())
+	}
+
+	// Member in the SAME account reusing Owner's Idempotency-Key MUST get 404 (never Owner's cached 200 payload).
+	memberRead1 := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv1+"/read",
+		nil, member, map[string]string{"Idempotency-Key": "shared-read-idem-1"})
+	if memberRead1.Code != http.StatusNotFound {
+		t.Fatalf("member reusing owner Idempotency-Key status = %d, want 404 (body=%s)", memberRead1.Code, memberRead1.Body.String())
+	}
+	if strings.Contains(memberRead1.Body.String(), "Owner-only secret payload") {
+		t.Fatalf("member response leaked owner private notification body: %s", memberRead1.Body.String())
+	}
+
+	// API-key principal (UserID=="") in the SAME account reusing the same key MUST also get 404.
+	apiKeyRead1 := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv1+"/read",
+		nil, apiKey, map[string]string{"Idempotency-Key": "shared-read-idem-1"})
+	if apiKeyRead1.Code != http.StatusNotFound {
+		t.Fatalf("api-key caller reusing owner Idempotency-Key status = %d, want 404 (body=%s)", apiKeyRead1.Code, apiKeyRead1.Body.String())
+	}
+
+	// Owner replaying its own key still gets 200.
+	ownerReplay1 := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv1+"/read",
+		nil, owner, map[string]string{"Idempotency-Key": "shared-read-idem-1"})
+	if ownerReplay1.Code != http.StatusOK {
+		t.Fatalf("owner replay MarkRead status = %d, want 200: %s", ownerReplay1.Code, ownerReplay1.Body.String())
+	}
+
+	// 2) Reverse order: out-of-scope Member calls FIRST with Idempotency-Key -> 404.
+	//    Owner calling SECOND with the exact same raw Idempotency-Key MUST succeed (200), never poisoned by Member's 404.
+	memberFirst := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv2+"/read",
+		nil, member, map[string]string{"Idempotency-Key": "shared-read-idem-2"})
+	if memberFirst.Code != http.StatusNotFound {
+		t.Fatalf("member first MarkRead status = %d, want 404: %s", memberFirst.Code, memberFirst.Body.String())
+	}
+	ownerSecond := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv2+"/read",
+		nil, owner, map[string]string{"Idempotency-Key": "shared-read-idem-2"})
+	if ownerSecond.Code != http.StatusOK {
+		t.Fatalf("owner second MarkRead after member 404 status = %d, want 200: %s", ownerSecond.Code, ownerSecond.Body.String())
+	}
+	var readMsg gen.NotificationMessage
+	if err := json.NewDecoder(ownerSecond.Body).Decode(&readMsg); err != nil {
+		t.Fatalf("decode ownerSecond: %v", err)
+	}
+	if readMsg.Id != priv2 || readMsg.ReadAt == nil {
+		t.Fatalf("ownerSecond = %+v, want id=%s with non-nil read_at", readMsg, priv2)
+	}
+
+	// 3) SendNotification is also principal-scoped: Owner and Member using the same raw Idempotency-Key
+	//    get independent creations without cross-principal payload replay.
+	ownerSend := h.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+		map[string]any{"scope": "account", "user_id": userOwner, "title": "Owner send", "body": "Owner secret"},
+		owner, map[string]string{"Idempotency-Key": "shared-send-idem-1"})
+	if ownerSend.Code != http.StatusCreated {
+		t.Fatalf("ownerSend status = %d, want 201: %s", ownerSend.Code, ownerSend.Body.String())
+	}
+	var ownerSendOut gen.NotificationMessage
+	if err := json.NewDecoder(ownerSend.Body).Decode(&ownerSendOut); err != nil {
+		t.Fatalf("decode ownerSend: %v", err)
+	}
+
+	memberSend := h.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+		map[string]any{"scope": "account", "user_id": userMember, "title": "Member send", "body": "Member body"},
+		member, map[string]string{"Idempotency-Key": "shared-send-idem-1"})
+	if memberSend.Code != http.StatusCreated {
+		t.Fatalf("memberSend status = %d, want 201 (not 409 or owner replay): %s", memberSend.Code, memberSend.Body.String())
+	}
+	var memberSendOut gen.NotificationMessage
+	if err := json.NewDecoder(memberSend.Body).Decode(&memberSendOut); err != nil {
+		t.Fatalf("decode memberSend: %v", err)
+	}
+	if memberSendOut.Id == ownerSendOut.Id {
+		t.Fatalf("memberSend replayed ownerSend notification id %s", ownerSendOut.Id)
+	}
+
+	// 4) Overlong raw Idempotency-Key (>128 chars) is still rejected with 400 invalid_request.
+	overlong := strings.Repeat("k", httpx.MaxIdempotencyKeyLength+1)
+	badKeyResp := h.doReq(t, http.MethodPost, "/api/v1/notifications/"+priv1+"/read",
+		nil, owner, map[string]string{"Idempotency-Key": overlong})
+	if badKeyResp.Code != http.StatusBadRequest {
+		t.Fatalf("overlong Idempotency-Key status = %d, want 400: %s", badKeyResp.Code, badKeyResp.Body.String())
+	}
+}
+
+// sqliteSeedStore adapts *sql.DB to seed.Store so end-to-end tests can execute
+// real seed/manifests/*.yaml files against an in-memory SQLite database using
+// the exact same DeterministicULID and base64: decoding rules as PostgresStore.
+type sqliteSeedStore struct {
+	db *sql.DB
+}
+
+func (s *sqliteSeedStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (s *sqliteSeedStore) Upsert(ctx context.Context, section seed.Section, record seed.Record) (bool, error) {
+	row := maps.Clone(record)
+	if _, hasID := row["id"]; !hasID {
+		row["id"] = seed.DeterministicULID(section.Entity, section.NaturalKey, record)
+	}
+	cols := make([]string, 0, len(row))
+	for k := range row {
+		cols = append(cols, k)
+	}
+	sort.Strings(cols)
+
+	placeholders := make([]string, len(cols))
+	args := make([]any, len(cols))
+	for i, c := range cols {
+		placeholders[i] = "?"
+		v := row[c]
+		if str, ok := v.(string); ok && strings.HasPrefix(str, "base64:") {
+			dec, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(str, "base64:"))
+			if err != nil {
+				return false, fmt.Errorf("decode base64 column %s.%s: %w", section.Entity, c, err)
+			}
+			args[i] = dec
+		} else if _, isMap := v.(map[string]any); isMap {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return false, fmt.Errorf("marshal json column %s.%s: %w", section.Entity, c, err)
+			}
+			args[i] = string(raw)
+		} else if _, isSlice := v.([]any); isSlice {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return false, fmt.Errorf("marshal json column %s.%s: %w", section.Entity, c, err)
+			}
+			args[i] = string(raw)
+		} else {
+			args[i] = v
+		}
+	}
+
+	stmt := fmt.Sprintf("INSERT OR REPLACE INTO %s (%s) VALUES (%s)",
+		section.Entity, strings.Join(cols, ", "), strings.Join(placeholders, ", "))
+	if _, err := s.db.ExecContext(ctx, stmt, args...); err != nil {
+		return false, fmt.Errorf("sqliteSeedStore upsert %s: %w", section.Entity, err)
+	}
+	return true, nil
+}
+
+func (s *sqliteSeedStore) Reset(ctx context.Context, entity string, _ bool) (int, error) {
+	res, err := s.db.ExecContext(ctx, "DELETE FROM "+entity)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+func TestAC4_StandaloneSeed283AllowsUserTargetedSendToAccount(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
+
+	cs, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     ":memory:",
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("open core sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	if err := cs.Migrate(ctx); err != nil {
+		t.Fatalf("migrate core sqlite: %v", err)
+	}
+	if _, err := cs.SQLDB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS plans (
+		id TEXT NOT NULL PRIMARY KEY,
+		name TEXT NOT NULL,
+		entitlements TEXT NOT NULL
+	);`); err != nil {
+		t.Fatalf("create plans table: %v", err)
+	}
+	if _, err := cs.SQLDB().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS devices (
+		id TEXT NOT NULL PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		public_key BLOB NOT NULL,
+		version TEXT,
+		last_seen_at DATETIME,
+		revoked_at DATETIME,
+		created_at DATETIME NOT NULL
+	);`); err != nil {
+		t.Fatalf("create devices table: %v", err)
+	}
+	if err := notifstore.MigrateSQLite(ctx, cs.SQLDB()); err != nil {
+		t.Fatalf("MigrateSQLite: %v", err)
+	}
+
+	// Load 010-plans.yaml + 283-notification-endpoints.yaml from disk into a standalone seed.Runner
+	// (no 020-accounts.yaml, no 030-users.yaml, no 210-devices.yaml — simulating pre-SEED-CORE make seed).
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", ".."))
+	plansBytes, err := os.ReadFile(filepath.Join(repoRoot, "seed", "manifests", "010-plans.yaml"))
+	if err != nil {
+		t.Fatalf("read 010-plans.yaml: %v", err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(repoRoot, "seed", "manifests", "283-notification-endpoints.yaml"))
+	if err != nil {
+		t.Fatalf("read 283-notification-endpoints.yaml: %v", err)
+	}
+	standaloneFS := fstest.MapFS{
+		"000-index.yaml": &fstest.MapFile{
+			Data: []byte("version: 1\nmanifests:\n  - 010-plans.yaml\n  - 283-notification-endpoints.yaml\n"),
+		},
+		"010-plans.yaml": &fstest.MapFile{
+			Data: plansBytes,
+		},
+		"283-notification-endpoints.yaml": &fstest.MapFile{
+			Data: manifestBytes,
+		},
+	}
+
+	runner, err := seed.NewRunner(&sqliteSeedStore{db: cs.SQLDB()}, seed.WithFS(standaloneFS))
+	if err != nil {
+		t.Fatalf("seed.NewRunner: %v", err)
+	}
+	if _, err := runner.Run(ctx, seed.RunOptions{}); err != nil {
+		t.Fatalf("standalone seed Run: %v", err)
+	}
+
+	// Verify memberships row for owner@acme.test was seeded standalone.
+	var memCount int
+	if err := cs.SQLDB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM memberships WHERE account_id = ? AND user_id = ?`,
+		acctAcme, userOwner,
+	).Scan(&memCount); err != nil {
+		t.Fatalf("query memberships: %v", err)
+	}
+	if memCount != 1 {
+		t.Fatalf("standalone seeded memberships count = %d, want 1", memCount)
+	}
+
+	// Wire real GORM Store + notify.Service + Casbin enforcer + HTTP Handler.
+	nStore, err := notifstore.OpenGORM(cs.DB(), notifstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("OpenGORM: %v", err)
+	}
+	pushFake := miscfakes.NewPush()
+	svc, err := notify.NewService(notify.Config{
+		Store: nStore,
+		Push:  pushFake,
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	if _, err := authzload.LoadDefaultGORM(ctx, cs.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+	auditor := &recordingAuditor{}
+	enf, err := enforcer.New(enforcer.Config{
+		DB:    cs.DB(),
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("enforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = enf.Close(context.Background()) })
+
+	idempRepo := corefakes.NewMemoryRepo(httpx.IdempotencyRecordID, corefakes.WithClone(httpx.CloneIdempotencyRecord))
+	handler := notifapi.NewHandler(notifapi.Config{
+		Service:           svc,
+		Enforcer:          enf,
+		Auditor:           auditor,
+		CrossTenantLookup: nStore,
+		IdempotencyRepo:   idempRepo,
+		Clock:             clk,
+	})
+	r := chi.NewRouter()
+	wrapper := &gen.ServerInterfaceWrapper{
+		Handler: notifapi.WrapServer(gen.Unimplemented{}, handler),
+		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		},
+	}
+	r.Post("/api/v1/notifications/send", wrapper.SendNotification)
+	r.Get("/api/v1/notifications/{notificationId}", wrapper.GetNotification)
+
+	th := &testHarness{router: r}
+	owner := &enforcer.Principal{
+		Subject:   "role:owner",
+		UserID:    userOwner,
+		AccountID: acctAcme,
+	}
+
+	// 1) User-targeted SendToAccount for owner@acme.test MUST return 201 Created (not 404!),
+	//    delivering to all 5 human endpoints and skipping the seeded acme-companion-01 device.
+	sendResp := th.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+		map[string]any{
+			"scope":   "account",
+			"user_id": userOwner,
+			"title":   "Standalone seed owner alert",
+			"body":    "Verify memberships row seeded in 283-notification-endpoints.yaml",
+		},
+		owner, nil)
+	if sendResp.Code != http.StatusCreated {
+		t.Fatalf("standalone user-targeted SendToAccount status = %d, want 201: %s", sendResp.Code, sendResp.Body.String())
+	}
+	var sendOut gen.NotificationMessage
+	if err := json.NewDecoder(sendResp.Body).Decode(&sendOut); err != nil {
+		t.Fatalf("decode sendOut: %v", err)
+	}
+	if sendOut.DeliveredCount != 5 || sendOut.SkippedCompanionCount != 1 {
+		t.Fatalf("standalone SendToAccount counts = (delivered=%d, skipped_companion=%d), want (5, 1)",
+			sendOut.DeliveredCount, sendOut.SkippedCompanionCount)
+	}
+	if len(pushFake.Sent()) != 5 {
+		t.Fatalf("pushFake.Sent() len = %d, want 5", len(pushFake.Sent()))
+	}
+
+	// 2) Unknown/non-member user_id still returns 404 (UserInAccount actually checks memberships).
+	nonMemResp := th.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+		map[string]any{
+			"scope":   "account",
+			"user_id": "01J00000000000000000NONMEM",
+			"title":   "Should fail",
+			"body":    "Not a member of acme",
+		},
+		owner, nil)
+	if nonMemResp.Code != http.StatusNotFound {
+		t.Fatalf("non-member SendToAccount status = %d, want 404: %s", nonMemResp.Code, nonMemResp.Body.String())
+	}
+
+	// 3) Seeded notifications 501 (account-wide) and 502 (private) are readable, and
+	//    targeting seeded companion device 01J0SEED000000000000DEV002 returns 422.
+	for _, id := range []string{"01J00000000000000000000501", "01J00000000000000000000502"} {
+		getResp := th.doReq(t, http.MethodGet, "/api/v1/notifications/"+id, nil, owner, nil)
+		if getResp.Code != http.StatusOK {
+			t.Fatalf("GET seeded notification %s status = %d, want 200: %s", id, getResp.Code, getResp.Body.String())
+		}
+	}
+	compResp := th.doReq(t, http.MethodPost, "/api/v1/notifications/send",
+		map[string]any{
+			"scope":     "device",
+			"device_id": devComp,
+			"title":     "No companion push",
+			"body":      "Must be 422",
+		},
+		owner, nil)
+	if compResp.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("seeded companion target status = %d, want 422: %s", compResp.Code, compResp.Body.String())
 	}
 }
