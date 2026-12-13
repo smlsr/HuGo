@@ -3062,8 +3062,30 @@ async function installS45Fixture(page: Page): Promise<void> {
   }));
   await page.route('**/api/v1/token-policies**', (route) => {
     if (isWriteMethod(route)) {
+      const pathname = new URL(route.request().url()).pathname;
+      const urlMatch = /\/api\/v1\/token-policies\/([^/]+)\/?$/.exec(pathname);
       const body = readJsonBody<Record<string, unknown>>(route);
-      return json(route, { ...policies[0], ...body, version: 2, updated_at: FUTURE_ISO });
+      const targetClass =
+        (urlMatch && urlMatch[1] ? decodeURIComponent(urlMatch[1]) : undefined) ??
+        (typeof body.token_class === 'string' ? body.token_class : undefined);
+      const idx = targetClass ? policies.findIndex((p) => p.token_class === targetClass) : -1;
+      if (idx < 0) {
+        return json(
+          route,
+          { code: 'not_found', message: `Unknown token class ${targetClass ?? ''}` },
+          404,
+        );
+      }
+      const existing = policies[idx]!;
+      const updated = {
+        ...existing,
+        ...body,
+        token_class: existing.token_class,
+        version: existing.version + 1,
+        updated_at: FUTURE_ISO,
+      };
+      policies[idx] = updated;
+      return json(route, updated);
     }
     return json(route, { items: policies });
   });

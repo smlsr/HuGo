@@ -77,10 +77,15 @@ async function toggleSwitch(page: Page, testid: string): Promise<void> {
   await expect(el, `switch [${testid}] must be visible`).toBeVisible();
   const ariaBefore = await el.getAttribute('aria-checked');
   const dataBefore = await el.getAttribute('data-checked');
+  if (ariaBefore === null && dataBefore === null) {
+    throw new Error(
+      `toggleSwitch(${testid}) expected aria-checked or data-checked attribute on switch`,
+    );
+  }
   await el.click();
   if (ariaBefore !== null) {
     await expect(el).toHaveAttribute('aria-checked', ariaBefore === 'true' ? 'false' : 'true');
-  } else if (dataBefore !== null) {
+  } else {
     await expect(el).toHaveAttribute('data-checked', dataBefore === 'true' ? 'false' : 'true');
   }
 }
@@ -122,21 +127,12 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('login-google').or(page.getByTestId('login-sso')).first()).toBeVisible();
   },
   'S01:login-account-pick': async ({ page }) => {
-    const manualInput = page.getByTestId('login-account-id-input');
     const pickButton = page.getByTestId('login-account-pick').first();
-    await expect(pickButton.or(manualInput).first()).toBeVisible();
-    if (await pickButton.isVisible()) {
-      await Promise.all([
-        page.waitForResponse((r) => r.url().includes('/api/v1/auth/choose-account') && r.ok()),
-        pickButton.click(),
-      ]);
-    } else {
-      await manualInput.fill('01J0000000000000000000ACME');
-      await Promise.all([
-        page.waitForResponse((r) => r.url().includes('/api/v1/auth/choose-account') && r.ok()),
-        page.getByTestId('login-account-submit').click(),
-      ]);
-    }
+    await expect(pickButton).toBeVisible();
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/v1/auth/choose-account') && r.ok()),
+      pickButton.click(),
+    ]);
     await expect(page.getByTestId('screen-roster')).toBeVisible();
   },
   'S01:login-error-retry': async ({ page }) => {
@@ -253,7 +249,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
       mimeType: 'text/plain',
       buffer: Buffer.from('suite attachment'),
     });
-    await expect(page.getByTestId('screen-chat')).toContainText('suite-note.txt');
+    await expect(page.getByTestId('composer-attachments')).toContainText('suite-note.txt');
   },
   'S03:model-selector-pill': async ({ page }) => {
     await openModelPopover(page);
