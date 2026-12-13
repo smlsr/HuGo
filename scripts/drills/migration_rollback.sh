@@ -223,7 +223,7 @@ def scan_sql(sql: str, *, blank_string_literals: bool = False) -> str:
         #     (e.g. VALUES ($$it's ok$$); DROP TABLE users;),
         #   - comments inside DO $$ ... $$ are still stripped, AND
         #   - dynamic DDL like AS $$ BEGIN EXECUTE 'DROP TABLE x'; END; $$ is still caught.
-        if ch == "$" and not (prev.isalnum() or prev == "_"):
+        if ch == "$" and not (prev.isalnum() or prev in ("_", "$")):
             m = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
             if m:
                 tag = m.group(0)

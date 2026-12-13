@@ -858,8 +858,15 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("write bot sql: %v", err)
 		}
 		// Safe cloud migration containing PostgreSQL E'...' literal with escaped \' and '-- DROP TABLE',
-		// plus identifiers containing '$' without a matching closing $tag$ -> must pass!
-		safeCloudSQL := "-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY, note TEXT DEFAULT E'it\\'s -- DROP TABLE safe');\nCREATE TABLE foo$bar$baz (id TEXT PRIMARY KEY);\nSELECT '$unclosed$' AS tag_literal;\n"
+		// plus identifiers containing '$' and consecutive '$$' without falsely opening a dollar-quoted tag -> must pass!
+		safeCloudSQL := "-- +goose Up\n" +
+			"CREATE TABLE ok_tbl (id TEXT PRIMARY KEY, note TEXT DEFAULT E'it\\'s -- DROP TABLE safe');\n" +
+			"CREATE TABLE foo$bar$baz (id TEXT PRIMARY KEY);\n" +
+			"CREATE TABLE foo$$bar (id TEXT PRIMARY KEY);\n" +
+			"CREATE TABLE foo$$bar$baz (id TEXT PRIMARY KEY);\n" +
+			"SELECT 'DROP TABLE safe_literal' AS not_ddl;\n" +
+			"CREATE TABLE qux$$bar$quux (id TEXT PRIMARY KEY);\n" +
+			"SELECT '$unclosed$' AS tag_literal;\n"
 		if err := os.WriteFile(filepath.Join(tmpMig, "0001_init.sql"), []byte(safeCloudSQL), 0o644); err != nil {
 			t.Fatalf("write safe cloud sql: %v", err)
 		}
@@ -893,12 +900,18 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("expected AS $$ BEGIN EXECUTE 'DROP TABLE x'; END; $$ to fail closed, code=%d stderr=%s", code, stderr)
 		}
 
-		// Identifiers containing matching '$bar$' substrings MUST NOT swallow DROP TABLE between them!
+		// Identifiers containing matching '$bar$' or consecutive '$$' substrings MUST NOT swallow DROP TABLE!
 		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nCREATE TABLE foo$bar$baz (id INT); DROP TABLE foo$bar$baz;\n"), 0o644); err != nil {
 			t.Fatalf("write dollar-ident sql: %v", err)
 		}
 		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
 			t.Fatalf("expected DROP TABLE between foo$bar$baz identifiers to fail closed, code=%d stderr=%s", code, stderr)
+		}
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nCREATE TABLE foo$$bar (id INT); DROP TABLE foo$$bar;\n"), 0o644); err != nil {
+			t.Fatalf("write double-dollar-ident sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected DROP TABLE between foo$$bar identifiers to fail closed, code=%d stderr=%s", code, stderr)
 		}
 
 		// Lone unclosed $tag$ token (no closing delimiter) MUST NOT swallow following DROP TABLE!
