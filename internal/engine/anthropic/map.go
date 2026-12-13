@@ -54,7 +54,11 @@ func mapTurnRequest(req ports.TurnRequest) (sdk.MessageNewParams, error) {
 		if b.Text == "" {
 			continue
 		}
-		systemBlocks = append(systemBlocks, sdk.TextBlockParam{Text: b.Text})
+		tb := sdk.TextBlockParam{Text: b.Text}
+		if strings.EqualFold(strings.TrimSpace(b.CacheControl), "ephemeral") {
+			tb.CacheControl = sdk.NewCacheControlEphemeralParam()
+		}
+		systemBlocks = append(systemBlocks, tb)
 	}
 
 	wireMessages := make([]sdk.MessageParam, 0, len(req.Messages))

@@ -103,6 +103,16 @@ module "observability" {
   labels                               = var.labels
 }
 
+locals {
+  # Permanent global external static IPv4 reserved for dev in hugo-517401 (CR-020).
+  # Automatically pinned for hugo-517401 so Terraform refuses DNS drift if hugo-dev-edge-ip ever changes.
+  effective_edge_expected_static_ip = (
+    trimspace(var.edge_expected_static_ip) != ""
+    ? trimspace(var.edge_expected_static_ip)
+    : (var.project_id == "hugo-517401" ? "34.160.60.200" : "")
+  )
+}
+
 module "edge" {
   source = "../../modules/edge"
 
@@ -111,6 +121,8 @@ module "edge" {
   site_domain                 = var.site_domain
   host_overrides              = var.edge_host_overrides
   enabled_services            = module.foundation.enabled_services
+  manage_static_ip            = var.edge_manage_static_ip
+  expected_static_ip_address  = local.effective_edge_expected_static_ip
   manage_dns_zone             = var.edge_manage_dns_zone
   create_dns_zone             = var.edge_create_dns_zone
   dns_zone_domain             = var.edge_dns_zone_domain

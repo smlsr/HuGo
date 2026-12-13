@@ -69,6 +69,20 @@ const (
 	MetricInferenceStageOps         = "hugo.inference.stage.ops"
 	MetricInferenceSelections       = "hugo.inference.selections"
 	MetricInferenceSelectorDuration = "hugo.inference.selector.duration"
+	MetricPipelineStageDuration     = "hugo.pipeline.stage.duration"
+	MetricPipelineSideCalls         = "hugo.pipeline.side_calls"
+	MetricPromptPackBytes           = "hugo.prompt.pack.bytes"
+	MetricPromptOverridesActive     = "hugo.prompt.overrides.active"
+	MetricRunSentinels              = "hugo.run.sentinels"
+	MetricAttachmentsBytes          = "hugo.attachments.bytes"
+	MetricTransferEvents            = "hugo.transfer.events"
+	MetricTransferDuration          = "hugo.transfer.duration"
+	MetricKVOps                     = "hugo.kv.ops"
+	MetricCalendarWakes             = "hugo.calendar.wakes"
+	MetricPeerDeliveries            = "hugo.peer.deliveries"
+	MetricPeerRequestsDecided       = "hugo.peer.requests.decided"
+	MetricPeerGuardTripped          = "hugo.peer.guard.tripped"
+	MetricBoardPosts                = "hugo.board.posts"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -345,6 +359,104 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "ms",
 		Description: "Model selector end-to-end decision latency in milliseconds by mode and decision_source.",
 		Attributes:  []string{"mode", "decision_source"},
+	},
+	{
+		Name:        MetricPipelineStageDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "Agent prompt pipeline stage duration in milliseconds by stage and outcome.",
+		Attributes:  []string{"stage", "outcome"},
+	},
+	{
+		Name:        MetricPipelineSideCalls,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Agent prompt pipeline side-model calls by caller and outcome.",
+		Attributes:  []string{"caller", "outcome"},
+	},
+	{
+		Name:        MetricPromptPackBytes,
+		Kind:        KindHistogram,
+		Unit:        "By",
+		Description: "Assembled prompt pack payload size in bytes by placement.",
+		Attributes:  []string{"placement"},
+	},
+	{
+		Name:        MetricPromptOverridesActive,
+		Kind:        KindGauge,
+		Unit:        "1",
+		Description: "Count of active prompt slot overrides by scope kind.",
+		Attributes:  []string{"scope_kind"},
+	},
+	{
+		Name:        MetricRunSentinels,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Unattended run reply sentinels settled by sentinel kind and origin.",
+		Attributes:  []string{"sentinel", "origin"},
+	},
+	{
+		Name:        MetricAttachmentsBytes,
+		Kind:        KindCounter,
+		Unit:        "By",
+		Description: "Task attachment and artifact bytes recorded by direction and source.",
+		Attributes:  []string{"direction", "source"},
+	},
+	{
+		Name:        MetricTransferEvents,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Bidirectional host/companion task transfer state transitions by mode and status.",
+		Attributes:  []string{"mode", "status"},
+	},
+	{
+		Name:        MetricTransferDuration,
+		Kind:        KindHistogram,
+		Unit:        "s",
+		Description: "End-to-end bidirectional task transfer duration in seconds by mode.",
+		Attributes:  []string{"mode"},
+	},
+	{
+		Name:        MetricKVOps,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Typed KV store operations by op (get, set, delete, list, expire) and outcome (ok, conflict, too_large, denied).",
+		Attributes:  []string{"op", "outcome"},
+	},
+	{
+		Name:        MetricCalendarWakes,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Calendar reminder and wake dispatches by kind and lateness.",
+		Attributes:  []string{"kind", "late"},
+	},
+	{
+		Name:        MetricPeerDeliveries,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer delivery gate outcomes by channel and outcome.",
+		Attributes:  []string{"channel", "outcome"},
+	},
+	{
+		Name:        MetricPeerRequestsDecided,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer inbound approval requests decided or expired by decision.",
+		Attributes:  []string{"decision"},
+	},
+	{
+		Name:        MetricPeerGuardTripped,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer loop and volume guard refusals by guard name.",
+		Attributes:  []string{"guard"},
+	},
+	{
+		Name:        MetricBoardPosts,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Message board post deliveries by board tier, topic kind, and delivery outcome.",
+		Attributes:  []string{"tier", "kind", "delivery"},
 	},
 }
 
@@ -757,7 +869,63 @@ func NewInferenceSelectorDuration(meter metric.Meter) (Float64Histogram, error) 
 	return newCatalogFloat64Histogram(meter, MetricInferenceSelectorDuration)
 }
 
-// Instruments bundles all 38 typed instruments defined in
+func NewPipelineStageDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricPipelineStageDuration)
+}
+
+func NewPipelineSideCalls(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPipelineSideCalls)
+}
+
+func NewPromptPackBytes(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricPromptPackBytes)
+}
+
+func NewPromptOverridesActive(meter metric.Meter) (Int64Gauge, error) {
+	return newCatalogInt64Gauge(meter, MetricPromptOverridesActive)
+}
+
+func NewRunSentinels(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricRunSentinels)
+}
+
+func NewAttachmentsBytes(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricAttachmentsBytes)
+}
+
+func NewTransferEvents(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricTransferEvents)
+}
+
+func NewTransferDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricTransferDuration)
+}
+
+func NewKVOps(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricKVOps)
+}
+
+func NewCalendarWakes(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricCalendarWakes)
+}
+
+func NewPeerDeliveries(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerDeliveries)
+}
+
+func NewPeerRequestsDecided(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerRequestsDecided)
+}
+
+func NewPeerGuardTripped(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerGuardTripped)
+}
+
+func NewBoardPosts(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricBoardPosts)
+}
+
+// Instruments bundles all 52 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration        Float64Histogram
@@ -798,6 +966,20 @@ type Instruments struct {
 	InferenceStageOps         Int64Counter
 	InferenceSelections       Int64Counter
 	InferenceSelectorDuration Float64Histogram
+	PipelineStageDuration     Float64Histogram
+	PipelineSideCalls         Int64Counter
+	PromptPackBytes           Float64Histogram
+	PromptOverridesActive     Int64Gauge
+	RunSentinels              Int64Counter
+	AttachmentsBytes          Int64Counter
+	TransferEvents            Int64Counter
+	TransferDuration          Float64Histogram
+	KVOps                     Int64Counter
+	CalendarWakes             Int64Counter
+	PeerDeliveries            Int64Counter
+	PeerRequestsDecided       Int64Counter
+	PeerGuardTripped          Int64Counter
+	BoardPosts                Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -921,6 +1103,48 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.InferenceSelectorDuration, err = NewInferenceSelectorDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelineStageDuration, err = NewPipelineStageDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.PipelineSideCalls, err = NewPipelineSideCalls(meter); err != nil {
+		return nil, err
+	}
+	if inst.PromptPackBytes, err = NewPromptPackBytes(meter); err != nil {
+		return nil, err
+	}
+	if inst.PromptOverridesActive, err = NewPromptOverridesActive(meter); err != nil {
+		return nil, err
+	}
+	if inst.RunSentinels, err = NewRunSentinels(meter); err != nil {
+		return nil, err
+	}
+	if inst.AttachmentsBytes, err = NewAttachmentsBytes(meter); err != nil {
+		return nil, err
+	}
+	if inst.TransferEvents, err = NewTransferEvents(meter); err != nil {
+		return nil, err
+	}
+	if inst.TransferDuration, err = NewTransferDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.KVOps, err = NewKVOps(meter); err != nil {
+		return nil, err
+	}
+	if inst.CalendarWakes, err = NewCalendarWakes(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerDeliveries, err = NewPeerDeliveries(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerRequestsDecided, err = NewPeerRequestsDecided(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerGuardTripped, err = NewPeerGuardTripped(meter); err != nil {
+		return nil, err
+	}
+	if inst.BoardPosts, err = NewBoardPosts(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

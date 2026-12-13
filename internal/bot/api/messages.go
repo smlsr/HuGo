@@ -13,6 +13,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
@@ -222,6 +223,14 @@ func (s *Server) SendMessage(w http.ResponseWriter, r *http.Request, conversatio
 		History:        history,
 		MaxSteps:       s.maxSteps,
 		Fence:          &fenceCopy,
+	}
+
+	if s.hydrator != nil {
+		if _, err := s.hydrator.Hydrate(ctx, runReq, hydrate.Options{ConversationID: conv.ID}); err != nil {
+			s.markRunFailed(ctx, ident.AccountID, runID)
+			httpx.FromError(w, r, err)
+			return
+		}
 	}
 
 	handle, err := s.queue.Enqueue(ctx, runReq)

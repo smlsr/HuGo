@@ -1,0 +1,5 @@
+lead_id,company,stage,amount_usd,owner
+LD-101,Northwind Holdings,validation,85000,alice@acme.test
+LD-102,Contoso Logistics,proposal,110000,bob@acme.test
+LD-103,Fabrikam Retail,discovery,45000,alice@acme.test
+LD-104,Tailspin Aerospace,negotiation,180000,carol@acme.test

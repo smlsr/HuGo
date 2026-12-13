@@ -38,6 +38,12 @@ mock_provider "google" {
     }
   }
 
+  mock_data "google_compute_global_address" {
+    defaults = {
+      address = "34.111.222.10"
+    }
+  }
+
   mock_resource "google_compute_global_address" {
     defaults = {
       address = "34.111.222.10"
@@ -158,8 +164,8 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   }
 
   assert {
-    condition     = output.edge_static_ip_name == "hugo-dev-edge-ip" && output.edge_dns_mode == "external" && output.edge_dns_zone_name == null && can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", output.edge_certificate_name)) && output.edge_certificate_map_name == "hugo-dev-cert-map" && output.edge_security_policy_name == "hugo-dev-edge-armor"
-    error_message = "Expected dev environment edge static IP in external DNS mode (no Cloud DNS zone), hashed certificate name, certificate map, and Cloud Armor policy."
+    condition     = output.edge_static_ip_name == "hugo-dev-edge-ip" && output.edge_static_ip_managed == false && output.edge_dns_mode == "external" && output.edge_dns_zone_name == null && can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", output.edge_certificate_name)) && output.edge_certificate_map_name == "hugo-dev-cert-map" && output.edge_security_policy_name == "hugo-dev-edge-armor"
+    error_message = "Expected dev environment edge static IP in permanent read-only mode (edge_static_ip_managed = false), external DNS mode (no Cloud DNS zone), hashed certificate name, certificate map, and Cloud Armor policy."
   }
 
   assert {
@@ -254,6 +260,43 @@ run "AC1_dev_env_adaptive_protection_defaults_false_and_opts_in" {
   }
 }
 
+run "AC1_dev_env_hugo_517401_pins_permanent_edge_ip" {
+  command = apply
+
+  variables {
+    project_id = "hugo-517401"
+  }
+
+  override_data {
+    target = module.edge.data.google_compute_global_address.existing[0]
+    values = {
+      address = "34.160.60.200"
+    }
+  }
+
+  assert {
+    condition = (
+      output.edge_static_ip_managed == false &&
+      output.edge_expected_static_ip == "34.160.60.200" &&
+      output.edge_static_ip_name == "hugo-dev-edge-ip" &&
+      output.edge_public_ip == "34.160.60.200" &&
+      output.required_dns_records[0].value == "34.160.60.200"
+    )
+    error_message = "Expected dev in hugo-517401 to pin permanent read-only static IP 34.160.60.200."
+  }
+}
+
+run "AC2_dev_env_invalid_expected_edge_ip_rejected" {
+  command = plan
+
+  variables {
+    edge_expected_static_ip = "not-an-ip"
+  }
+
+  expect_failures = [
+    var.edge_expected_static_ip,
+  ]
+}
 run "AC3_dev_env_second_plan_converges" {
   command = plan
 

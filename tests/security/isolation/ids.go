@@ -95,7 +95,8 @@ func ClassifyRouteScope(op PathOperation) RouteScope {
 		return ScopePlatform
 	}
 	switch op.OperationID {
-	case "putTokenPolicy", "getShowcaseTemplate", "planShowcaseTemplate":
+	case "putTokenPolicy", "getShowcaseTemplate", "planShowcaseTemplate",
+		"getPromptSlot", "getEffectivePromptSlot", "getAccountKV", "putAccountKV", "deleteAccountKV":
 		return ScopeCallerImplicit
 	}
 	return ScopeTenantResource
@@ -155,6 +156,19 @@ func CollectSeededAcmeIDs(repoRoot string) (*SeededAcmeCatalog, error) {
 		"selectionId":    "01J0SEED000000000000SEL001",
 		"backendId":      "01J0SEED000000000000BRW001",
 		"templateId":     "home-travel",
+		// CR-018 path parameters.
+		"attachmentId": "01J0SEED000000000000ATT001",
+		"boardId":      "01J0SEED000000000000BRD001",
+		"dmId":         "01J0SEED000000000000DM0001",
+		"eventId":      "01J0SEED000000000000EVT001",
+		"grantId":      "01J0SEED000000000000PGR001",
+		"key":          "report.last_sent_at",
+		"memberId":     "01J0SEED0000000000000B0T01",
+		"memberKind":   "bot",
+		"postId":       "01J0SEED000000000000PST001",
+		"slotId":       "turn.clock",
+		"topicId":      "01J0SEED000000000000TOP001",
+		"transferId":   "01J0SEED000000000000XFR001",
 	}
 
 	leakSet := map[string]struct{}{

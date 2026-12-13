@@ -827,6 +827,28 @@ func requestBodyForIsolationOp(op PathOperation) []byte {
 		return []byte(`{"bot_ids":[]}`)
 	case "updateMcpServer":
 		return []byte(`{"name":"probe"}`)
+	case "createBoardPost":
+		return []byte(`{"body":"probe"}`)
+	case "createBoardTopic":
+		return []byte(`{"title":"probe","kind":"discussion","body":"probe"}`)
+	case "createRunTransfer":
+		return []byte(`{"mode":"checkpoint","target_placement":"companion","target_device_id":"01J0SEED000000000000DEV002"}`)
+	case "transferBotTasks":
+		return []byte(`{"mode":"checkpoint","target_placement":"companion","target_device_id":"01J0SEED000000000000DEV002"}`)
+	case "decidePeerRequest":
+		return []byte(`{"decision":"deny"}`)
+	case "joinBoard":
+		return []byte(`{"member_kind":"bot","member_id":"01J0SEED0000000000000B0T01","mode":"subscribed","notify":"mentions"}`)
+	case "putBoardSubscription":
+		return []byte(`{"mode":"subscribed","notify":"mentions"}`)
+	case "putBotIdentity":
+		return []byte(`{"handle":"atlas-probe","peer_card":"probe"}`)
+	case "putBotPeerPolicy":
+		return []byte(`{"inbound_mode":"approve_requests","max_inbound_per_hour":30}`)
+	case "sendDirectMessage":
+		return []byte(`{"intent":"fyi","text":"probe"}`)
+	case "setRunTaskName":
+		return []byte(`{"task_name":"probe-task"}`)
 	case "putMcpToolPolicy":
 		return []byte(`{"decision":"ask"}`)
 	case "decideDiscoveredIntegration":

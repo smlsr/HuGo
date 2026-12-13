@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -16,6 +17,7 @@ import {
   createRouter,
   redirect,
   useNavigate,
+  useParams,
   useRouterState,
   type RouterHistory,
 } from '@tanstack/react-router';
@@ -118,6 +120,18 @@ import { SsoProvidersRoute } from '../routes/sso-providers/route';
 import { StorageScreen } from '../routes/storage/route';
 import { TeachRoute } from '../routes/teach/route';
 import { TerminalFilesRoute } from '../routes/terminal-files/route';
+import { PromptPackInspector, PromptStudioScreen } from '../routes/prompts';
+import { BoardTopicScreen, BoardsScreen } from '../routes/boards';
+import {
+  AgentDmsScreen,
+  ApprovalsInboxWithPeers,
+  BotIdentityPanel,
+} from '../routes/agent-dms';
+import {
+  KvCalendarScreen,
+  RoutinesOutputBridge,
+  RunTransferAttachmentsScreen,
+} from '../routes/kv-calendar';
 
 export {
   SHELL_NAV_ITEMS,
@@ -333,6 +347,63 @@ function navSectionLabel(section: NavSection): string {
   }
 }
 
+function screenDef(id: ScreenId): ScreenRouteDefinition {
+  const found = WEB_SCREEN_ROUTES.find((d) => d.id === id);
+  if (!found) {
+    throw new Error(`Missing ScreenRouteDefinition for ${id}`);
+  }
+  return found;
+}
+
+const PROMPT_PACK_SCREEN_DEF: Pick<
+  ScreenRouteDefinition,
+  'testId' | 'public' | 'requiredPermissions'
+> = {
+  testId: 'screen-prompt-pack',
+  requiredPermissions: [{ obj: 'run', act: 'read' }],
+};
+
+/**
+ * Loading-aware screen permission gate: shows loading while `!permissionsLoaded`,
+ * shows `shell-forbidden` only after permissions load and fail, and otherwise
+ * renders the screen content.
+ */
+export function ScreenGate({
+  def,
+  children,
+}: {
+  def: Pick<ScreenRouteDefinition, 'testId' | 'public' | 'requiredPermissions'>;
+  children: ReactNode;
+}) {
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+
+  if (!permissionsLoaded && !def.public) {
+    return (
+      <section data-testid={def.testId} className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  const permitted =
+    def.requiredPermissions.length === 0 || hasAnyPermission(def.requiredPermissions);
+
+  if (!permitted) {
+    return (
+      <section data-testid={def.testId} className="space-y-4">
+        <div data-testid="shell-forbidden">
+          <ScreenState
+            state="error"
+            errorMessage="You do not have permission to view this screen."
+          />
+        </div>
+      </section>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 export interface ShellScreenViewProps {
   definition: ScreenRouteDefinition;
   state?: ScreenLifecycleState;
@@ -447,8 +518,13 @@ function DefaultProtectedScreen({
   buildInfo: UiBuildInfo;
   screens?: ScreenOverrides;
 }) {
-  const hash = useRouterState({
-    select: (s) => s.location.hash ?? '',
+  const navigate = useNavigate();
+  const params = useParams({ strict: false }) as Record<string, string | undefined>;
+  const { hash, searchStr } = useRouterState({
+    select: (s) => ({
+      hash: s.location.hash ?? '',
+      searchStr: s.location.searchStr ?? '',
+    }),
   });
   const { permissionsLoaded, hasAnyPermission, hasPermission } = usePermissions();
 
@@ -465,9 +541,15 @@ function DefaultProtectedScreen({
   }
 
   const normalizedHash = hash.replace(/^#/, '');
+  const queryApprovalId = searchStr
+    ? new URLSearchParams(searchStr).get('approvalId')?.trim() ?? ''
+    : '';
   const isCardFragment =
     definition.id === 'S03' &&
-    (normalizedHash === 'card' || normalizedHash.startsWith('card='));
+    (normalizedHash === 'card' ||
+      normalizedHash.startsWith('card=') ||
+      normalizedHash.startsWith('card:') ||
+      queryApprovalId !== '');
 
   const permitted = isCardFragment
     ? hasPermission('approval', 'read')
@@ -512,7 +594,20 @@ function DefaultProtectedScreen({
       }
       return <ChatRoute />;
     case 'S05':
-      return <BotPanelRoute />;
+      return (
+        <div className="space-y-6">
+          <BotPanelRoute />
+          {params.botId && (
+            <BotIdentityPanel
+              botId={params.botId}
+              embedded
+              onNavigatePeer={(id) =>
+                void navigate({ to: '/bots/$botId/peer', params: { botId: id } })
+              }
+            />
+          )}
+        </div>
+      );
     case 'S06':
       return <CreateBotRoute />;
     case 'S07':
@@ -522,9 +617,27 @@ function DefaultProtectedScreen({
     case 'S09':
       return <TeachRoute />;
     case 'S10':
-      return <ApprovalsInboxRoute />;
+      return (
+        <div className="space-y-6">
+          <ApprovalsInboxRoute />
+          <ApprovalsInboxWithPeers embedded />
+        </div>
+      );
     case 'S11':
-      return <RoutinesRoute />;
+      return (
+        <div className="space-y-6">
+          <RoutinesRoute />
+          <RoutinesOutputBridge
+            embedded
+            onOpenRoutineOutput={(routineId, fireId) =>
+              void navigate({
+                to: '/routines/$routineId/runs/$fireId',
+                params: { routineId, fireId },
+              })
+            }
+          />
+        </div>
+      );
     case 'S12':
       return <SkillsRoute />;
     case 'S13':
@@ -571,6 +684,27 @@ function DefaultProtectedScreen({
       return <SettingsProfileScreen />;
     case 'S45':
       return <PortalTokenPoliciesPage />;
+    case 'S46':
+      return <PromptStudioScreen />;
+    case 'S47':
+      return (
+        <BoardsScreen
+          onNavigateTopic={(boardId, topicId) =>
+            void navigate({
+              to: '/boards/$boardId/topics/$topicId',
+              params: { boardId, topicId },
+            })
+          }
+        />
+      );
+    case 'S48':
+      return <BoardTopicScreen boardId={params.boardId!} topicId={params.topicId!} />;
+    case 'S49':
+      return <AgentDmsScreen botId={params.botId!} />;
+    case 'S50':
+      return <KvCalendarScreen botId={params.botId!} />;
+    case 'S51':
+      return <RunTransferAttachmentsScreen runId={params.runId!} />;
     default:
       return <ShellScreenView definition={definition} />;
   }
@@ -1025,6 +1159,146 @@ export function createAppRouter({
     }),
   );
 
+  // Secondary sub-routes for CR-018 screens S46..S51 from docs/spec/SCREENS.md.
+  const collabAliasRoutes = [
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/prompts',
+      component: () => {
+        const Custom = screens?.S46;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S46')}>
+            <PromptStudioScreen initialBotId={params.botId!} initialScope="bot" />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/runs/$runId/prompt-pack',
+      component: () => {
+        const Custom = screens?.S46;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={PROMPT_PACK_SCREEN_DEF}>
+            <PromptPackInspector runId={params.runId!} />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/boards/$boardId',
+      component: () => {
+        const Custom = screens?.S47;
+        const navigate = useNavigate();
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S47')}>
+            <BoardsScreen
+              initialBoardId={params.boardId!}
+              onNavigateTopic={(boardId, topicId) =>
+                void navigate({
+                  to: '/boards/$boardId/topics/$topicId',
+                  params: { boardId, topicId },
+                })
+              }
+            />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/dms/$dmId',
+      component: () => {
+        const Custom = screens?.S49;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S49')}>
+            <AgentDmsScreen botId={params.botId!} initialDmId={params.dmId!} />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/peer',
+      component: () => {
+        const Custom = screens?.S49;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S49')}>
+            <AgentDmsScreen botId={params.botId!} initialFocus="peer" />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/settings/kv',
+      component: () => {
+        const Custom = screens?.S50;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen initialNamespace="account" />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/calendar',
+      component: () => {
+        const Custom = screens?.S50;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen botId={params.botId!} initialSection="calendar" />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/calendar',
+      component: () => {
+        const Custom = screens?.S50;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S50')}>
+            <KvCalendarScreen initialSection="calendar" />
+          </ScreenGate>
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/routines/$routineId/runs/$fireId',
+      component: () => {
+        const Custom = screens?.S51;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        if (Custom) return <Custom />;
+        return (
+          <ScreenGate def={screenDef('S51')}>
+            <RunTransferAttachmentsScreen
+              routineId={params.routineId!}
+              fireId={params.fireId!}
+            />
+          </ScreenGate>
+        );
+      },
+    }),
+  ];
+
   // Admin System Health tab alias from VERSIONING.md §V5, gated by Casbin capabilities.
   const adminHealthRoute = createRoute({
     getParentRoute: () => protectedLayoutRoute,
@@ -1032,24 +1306,17 @@ export function createAppRouter({
     component: () => {
       const Custom = screens?.S21;
       return (
-        <PermissionGate
-          require={[
-            { obj: 'audit', act: 'read' },
-            { obj: 'platform', act: 'read' },
-          ]}
-          fallback={
-            <section data-testid="system-health-page">
-              <div data-testid="shell-forbidden">
-                <ScreenState
-                  state="error"
-                  errorMessage="You do not have permission to view admin system health."
-                />
-              </div>
-            </section>
-          }
+        <ScreenGate
+          def={{
+            testId: 'system-health-page',
+            requiredPermissions: [
+              { obj: 'audit', act: 'read' },
+              { obj: 'platform', act: 'read' },
+            ],
+          }}
         >
           {Custom ? <Custom /> : <HealthRoute buildInfo={buildInfo} />}
-        </PermissionGate>
+        </ScreenGate>
       );
     },
   });
@@ -1252,6 +1519,7 @@ export function createAppRouter({
     healthRoute,
     protectedLayoutRoute.addChildren([
       ...protectedRoutes,
+      ...collabAliasRoutes,
       adminHealthRoute,
       authAppCompleteRoute,
       assignmentsRoute,

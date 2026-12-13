@@ -160,3 +160,11 @@ Mounted at `/fake/idp/google` via append-only `cmd/hugo-fakes/wire.go` (`cmd/hug
 - `unverified@gmail.test` (`email_verified: false`) — unverified Gmail persona refused with canonical `401 invalid_credentials` and zero PII/token logging.
 - `disallowed@blocked.test` (`email_verified: true`) — disallowed-domain persona for `allowed_email_domains` refusal verification.
 - `multi@acme.test` (`email_verified: true`) — multi-account persona for `202` account chooser verification.
+
+## Task attachment seed fixtures (`fixtures/data/attachments/`, `CAP-TASK-TRANSFER-ATTACH-03`, `CR-018`)
+
+- Deterministic offline payloads backing the 4 seeded `task_attachments` rows in `seed/manifests/294-attachments-transfers.yaml` (verified for exact `blob_sha256` and `size_bytes` parity by `tests/e2e/transfer/transfer_e2e_test.go` `TestSeedFixturesAndPlanPathParamsMatchManifests`):
+  - `report.md` (338 bytes) — routine output attachment `01J0000000000000000000AF01` on `morning-brief` fire `3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a01`.
+  - `morning-brief-context.md` (286 bytes) — standing rubric attachment `01J0000000000000000000AF02` on `morning-brief` (`01J0SEED000000000000RTN001`).
+  - `leads-input.csv` (269 bytes) — person-uploaded input attachment `01J0000000000000000000AF03` on `atlas` run `01J0SEED000000000000RVN001`.
+  - `leads-summary.md` (231 bytes) — tool output attachment `01J0000000000000000000AF04` on `atlas` run `01J0SEED000000000000RVN001`.

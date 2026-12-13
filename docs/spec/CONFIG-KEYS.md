@@ -11,7 +11,9 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `edge_host_overrides` (Terraform) / `edge.hosts.{app,api,otlp}` (Helm) | empty: every role on `site_domain` (`CR-019`) | deploy | no |
 | `edge_manage_dns_zone` (Terraform) | `false`: external DNS, one `A` record, load-balancer-authorized certificate; `true` creates/uses a Cloud DNS zone (`CR-019`) | deploy | no |
 | `edge_enable_cloud_armor`, `edge_armor_rate_limit_per_minute` (Terraform) / `edge.securityPolicyName` (Helm) | `true`, `1200`, `hugo-<env>-edge-armor` (`CR-019`) | deploy | no |
-| `RELEASE_EDGE_IP` (`make cloud-down`) | `0`: keep `hugo-<env>-edge-ip` so the published `A` record stays valid (`CR-019`) | deploy | no |
+| `edge_manage_static_ip` (Terraform) | `false`: read permanent `hugo-<env>-edge-ip` via read-only data source (immune to `terraform destroy` / `make cloud-down`); `true` opts back into Terraform-owned resource (`CR-020`) | deploy | no |
+| `edge_expected_static_ip` (Terraform) / `EXPECTED_EDGE_IP` (`make cloud-ip`, `edge-ip.yml` var) | empty (auto-pinned to `34.160.60.200` in `envs/dev` for `hugo-517401` and tracked in `deploy/terraform/envs/dev/dev.tfvars`); fails closed at plan/adopt/provision time if `hugo-<env>-edge-ip` drifts or is missing (`CR-020`) | deploy | no |
+| `RELEASE_EDGE_IP` / `DESTROY_EDGE_IP` (`make cloud-down`) | `0` / `false`: keep permanent `hugo-<env>-edge-ip` (read-only data source + legacy state detachment, fail-closed on state errors) so the published `A` record survives teardowns and re-creates; `RELEASE_EDGE_IP=1` or `DESTROY_EDGE_IP=true` explicitly deletes it (`CR-019`, `CR-020`) | deploy | no |
 | `DNS_WAIT_SEC` (`make set-domain`) | `0`: print `make ready ENV=<env>` instead of waiting for DNS (`CR-019`) | deploy | no |
 | `CLOUD_SEED` (`make cloud-up ENV=dev`) | unset: auto-seeds only when `SITE_DOMAIN` is unset or `hugo.localtest.me`; `0` skips automatic `cloud-seed` (default for non-local `SITE_DOMAIN` so `281-google-oidc-preset.yaml` never overwrites cloud Google OIDC), `1` forces `cloud-seed` (`CR-019`) | deploy | no |
 | `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` read via `gcloud`, not by `hugo-cloud-api` (`CR-019`, G-055) | deploy | no |
@@ -146,3 +148,17 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `CLEAN_LOGS_OTEL_FILE` | `.local/otel/logs.jsonl` | local | no | `CAP-CLEAN-LOG-SWEEP`; override path for local OTel collector JSONL log inspection |
 | `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |
 | `VERIFY_CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; Make variable forwarding `--allowlist-file` into `verify-clean-logs`, `verify-smoke`, and `verify` |
+| `HUGO_PROMPT_OVERRIDES_ENABLED` | `true` | cloud / bot | no | `PIPELINE-02`; kill switch that resolves every slot to its code default (overrides ignored, still listed) |
+| `HUGO_PROMPT_MAX_TEMPLATE_BYTES` | `16384` | cloud / bot | no | `PIPELINE-01`; upper bound on a saved override template; each slot may set a lower `MaxBytes` |
+| `HUGO_PIPELINE_SIDE_CALL_BUDGET` | `8` | cloud / bot | no | `PIPELINE-05`; side calls allowed per run before `budget_exhausted` |
+| `HUGO_PIPELINE_LEARN_INTERVAL_TURNS` | `10` | cloud / bot | no | `PIPELINE-06`; user turns between post-run learning reviews |
+| `HUGO_ROUTINE_LATE_MINUTES` | `15` | cloud / bot | no | `PIPELINE-05`; lateness threshold that renders `routine.late` |
+| `HUGO_TRANSFER_MAX_BUNDLE_BYTES` | `2147483648` | cloud / bot | no | `XFER-02`; refuse a transfer whose snapshot plus attachments exceed this size |
+| `HUGO_KV_MAX_VALUE_BYTES` | `65536` | cloud / bot | no | `KVC-01`; matches the `kv_entries.size_bytes` CHECK |
+| `HUGO_KV_PINNED_BUDGET_BYTES` | `2048` | cloud / bot | no | `KVC-01`; budget for `ctx.kv.pinned` |
+| `HUGO_CALENDAR_AGENDA_ITEMS` | `5` | cloud / bot | no | `KVC-02`; items rendered into `turn.calendar` (48 hour horizon) |
+| `HUGO_PEER_MAX_HOP` | `20` | cloud / bot | no | `ROOMS-02`; bot-started delivery hops before refusal; a person message resets to 0 |
+| `HUGO_PEER_REQUEST_TTL_UNATTENDED` | `30m` | cloud / bot | no | `ROOMS-02`; held peer request expiry when the sender run is unattended |
+| `HUGO_PEER_REQUEST_TTL` | `24h` | cloud / bot | no | `ROOMS-02`; held peer request expiry otherwise |
+| `HUGO_BOARD_MAX_OPEN_TASK_TOPICS` | `200` | cloud | no | `ROOMS-05`; open task topics per board |
+| `HUGO_BOARD_COMMUNITY_ENABLED` | `true` | cloud | no | `ROOMS-05`; enables community board creation and discovery |

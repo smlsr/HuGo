@@ -511,26 +511,27 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Result, error
 
 	scrub := newSecretScrubber(req.Secrets)
 	state := &execState{
-		runID:          cp.RunID,
-		accountID:      accountID,
-		botID:          cp.BotID,
-		convID:         cp.ConversationID,
-		parentRunID:    cp.ParentRunID,
-		origin:         normalizeOrigin(cp.Origin),
-		policyMode:     normalizePolicyMode(cp.PolicyMode),
-		fence:          cloneInt64Ptr(cp.Fence),
-		pinnedModels:   cloneModelRoles(cp.PinnedModels),
-		authType:       cp.AuthType,
-		roleAuthTypes:  maps.Clone(cp.RoleAuthTypes),
-		modelName:      firstNonEmpty(cp.PinnedModels.Main.Model, cp.Context.Model),
-		stepsExecuted:  cp.StepsExecuted,
-		maxSteps:       cp.MaxSteps,
-		usage:          cp.Usage,
-		startedAt:      cp.StartedAt,
-		resumed:        true,
-		answeredWaitID: cp.WaitID,
-		idempotencyKey: strings.TrimSpace(req.IdempotencyKey),
-		scrub:          scrub,
+		runID:                   cp.RunID,
+		accountID:               accountID,
+		botID:                   cp.BotID,
+		convID:                  cp.ConversationID,
+		parentRunID:             cp.ParentRunID,
+		origin:                  normalizeOrigin(cp.Origin),
+		policyMode:              normalizePolicyMode(cp.PolicyMode),
+		fence:                   cloneInt64Ptr(cp.Fence),
+		pinnedModels:            cloneModelRoles(cp.PinnedModels),
+		authType:                cp.AuthType,
+		roleAuthTypes:           maps.Clone(cp.RoleAuthTypes),
+		modelName:               firstNonEmpty(cp.PinnedModels.Main.Model, cp.Context.Model),
+		stepsExecuted:           cp.StepsExecuted,
+		maxSteps:                cp.MaxSteps,
+		usage:                   cp.Usage,
+		startedAt:               cp.StartedAt,
+		resumed:                 true,
+		answeredWaitID:          cp.WaitID,
+		idempotencyKey:          strings.TrimSpace(req.IdempotencyKey),
+		pendingTransferEnvelope: cp.TransferEnvelope,
+		scrub:                   scrub,
 	}
 	if state.maxSteps <= 0 {
 		state.maxSteps = m.maxSteps
@@ -587,6 +588,8 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Result, error
 		if res, callErr := m.resumeUserCall(ctx, rootSpan, state, tc, cp, *req.User); callErr != nil {
 			return res, callErr
 		}
+	case StatusTransferring:
+		// Transferred checkpoint wakes directly without a human answer.
 	default:
 		return m.finalizeTerminal(ctx, rootSpan, state, loop.StatusFailed, "invalid_checkpoint", "invalid_checkpoint", fmt.Sprintf("unsupported checkpoint status %q", cp.Status), nil, fmt.Errorf("%w: status %q", ErrInvalidCheckpoint, cp.Status))
 	}
@@ -603,6 +606,13 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Result, error
 			return res, callErr
 		}
 	}
+
+	// Step 3b: Append any deferred transfer envelope strictly AFTER all tool_result blocks
+	// so assistant tool_use -> user tool_result adjacency is never violated.
+	if res, envErr := m.appendTransferEnvelope(ctx, rootSpan, state, tc, state.pendingTransferEnvelope); envErr != nil {
+		return res, envErr
+	}
+	state.pendingTransferEnvelope = ""
 
 	if _, compactErr := tc.CompactIfNeeded(ctx); compactErr != nil {
 		if ctx.Err() != nil {
@@ -672,26 +682,27 @@ const (
 )
 
 type execState struct {
-	runID          string
-	accountID      string
-	botID          string
-	convID         string
-	parentRunID    string
-	origin         string
-	policyMode     ports.PolicyMode
-	fence          *int64
-	pinnedModels   registry.ModelRoles
-	authType       string
-	roleAuthTypes  map[registry.RoleName]string
-	modelName      string
-	stepsExecuted  int
-	maxSteps       int
-	usage          ports.TokenUsage
-	startedAt      time.Time
-	resumed        bool
-	answeredWaitID string
-	idempotencyKey string
-	scrub          func(string) string
+	runID                   string
+	accountID               string
+	botID                   string
+	convID                  string
+	parentRunID             string
+	origin                  string
+	policyMode              ports.PolicyMode
+	fence                   *int64
+	pinnedModels            registry.ModelRoles
+	authType                string
+	roleAuthTypes           map[registry.RoleName]string
+	modelName               string
+	stepsExecuted           int
+	maxSteps                int
+	usage                   ports.TokenUsage
+	startedAt               time.Time
+	resumed                 bool
+	answeredWaitID          string
+	idempotencyKey          string
+	pendingTransferEnvelope string
+	scrub                   func(string) string
 }
 
 type resolvedDrivers struct {
@@ -1558,6 +1569,7 @@ func (m *Manager) persistParkCheckpoint(
 		PendingDecision:  pendingDecision,
 		PendingSummary:   state.scrub(summary),
 		RemainingCalls:   cloneToolCalls(remaining),
+		TransferEnvelope: state.pendingTransferEnvelope,
 		PinnedModels:     cloneModelRoles(state.pinnedModels),
 		AuthType:         state.authType,
 		RoleAuthTypes:    maps.Clone(state.roleAuthTypes),
@@ -1890,6 +1902,8 @@ func validateResumeAnswer(cp Checkpoint, req ResumeRequest) error {
 		if req.User == nil {
 			return fmt.Errorf("%w: user answer is required for waiting_user checkpoint %q", ports.ErrInvalidInput, cp.RunID)
 		}
+	case StatusTransferring:
+		return nil
 	}
 	return nil
 }

@@ -1,0 +1,119 @@
+# Contract test cases for CAP-TASK-TRANSFER-ATTACH-02 (5 bidirectional host <->
+# companion task transfer operations: createRunTransfer, listRunTransfers,
+# transferBotTasks, getRunTransfer, cancelRunTransfer).
+# Covers allow personas, Casbin 403 deny personas, and cross-tenant 404 isolation
+# per docs/spec/VERIFICATION.md and docs/spec/AUTH-TENANCY.md.
+cases:
+  - id: transfers-run-create
+    name: "CAP-TASK-TRANSFER-ATTACH-02 createRunTransfer persona matrix"
+    operationId: createRunTransfer
+    area: transfers
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-02
+      - transfers
+    method: POST
+    path: /api/v1/runs/{runId}/transfers
+    path_params:
+      runId: 01J0SEED000000000000RVN001
+    body:
+      target_placement: companion
+      target_device_id: 01J0SEED000000000000DEV002
+      mode: checkpoint
+      reason: Move active run to always-on companion
+    expected_statuses: [202, 409, 422]
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: transfers-run-list
+    name: "CAP-TASK-TRANSFER-ATTACH-02 listRunTransfers persona matrix"
+    operationId: listRunTransfers
+    area: transfers
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-02
+      - transfers
+    method: GET
+    path: /api/v1/runs/{runId}/transfers
+    path_params:
+      runId: 01J0SEED000000000000RVN001
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: transfers-bot-batch
+    name: "CAP-TASK-TRANSFER-ATTACH-02 transferBotTasks persona matrix"
+    operationId: transferBotTasks
+    area: transfers
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-02
+      - transfers
+    method: POST
+    path: /api/v1/bots/{botId}/transfers
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
+    body:
+      target_placement: host
+      target_device_id: 01J0SEED000000000000DEV001
+      mode: checkpoint
+      pin_placement: true
+      reason: Move bot tasks back to desktop host
+    expected_statuses: [202, 409, 422]
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"
+
+  - id: transfers-get
+    name: "CAP-TASK-TRANSFER-ATTACH-02 getRunTransfer persona matrix"
+    operationId: getRunTransfer
+    area: transfers
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-02
+      - transfers
+    method: GET
+    path: /api/v1/transfers/{transferId}
+    path_params:
+      transferId: 01J0000000000000000000TX01
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+    cross_tenant: "404"
+
+  - id: transfers-cancel
+    name: "CAP-TASK-TRANSFER-ATTACH-02 cancelRunTransfer persona matrix"
+    operationId: cancelRunTransfer
+    area: transfers
+    tags:
+      - CAP-TASK-TRANSFER-ATTACH-02
+      - transfers
+    method: POST
+    path: /api/v1/transfers/{transferId}/cancel
+    path_params:
+      transferId: 01J0000000000000000000TX02
+    expected_statuses: [200, 409]
+    allow:
+      - owner
+      - admin
+      - member
+    deny:
+      - viewer
+      - approver
+    cross_tenant: "404"

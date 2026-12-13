@@ -218,9 +218,11 @@ def reaches(start, goal):
     return False
 
 required = [
+    ("[root] module.edge.data.google_compute_global_address.existing (expand)", "[root] module.foundation.google_project_service.required (expand)"),
     ("[root] module.edge.google_compute_global_address.edge (expand)", "[root] module.foundation.google_project_service.required (expand)"),
     ("[root] module.edge.google_dns_managed_zone.env (expand)", "[root] module.foundation.google_project_service.required (expand)"),
     ("[root] module.edge.google_certificate_manager_dns_authorization.hosts (expand)", "[root] module.foundation.google_project_service.required (expand)"),
+    ("[root] module.edge.google_dns_record_set.hosts (expand)", "[root] module.edge.data.google_compute_global_address.existing (expand)"),
     ("[root] module.edge.google_dns_record_set.hosts (expand)", "[root] module.edge.google_compute_global_address.edge (expand)"),
     ("[root] module.edge.google_dns_record_set.hosts (expand)", "[root] module.edge.google_dns_managed_zone.env (expand)"),
     ("[root] module.edge.google_dns_record_set.cert_auth (expand)", "[root] module.edge.google_certificate_manager_dns_authorization.hosts (expand)"),

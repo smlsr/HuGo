@@ -15,6 +15,7 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 #   270-279  CR-014     (reserved for platform-admin, platform-secrets, platform-observability)
 #   280-289  CR-017     (reserved for auth-token-policies, google-oidc-preset, user-profiles, notification-endpoints)
+#   290-299  CR-018     (reserved for prompt-overrides, message-boards, agent-dms-peer, kv-calendar, attachments-transfers)
 version: 1
 manifests:
   - file: 010-plans.yaml
@@ -110,3 +111,18 @@ manifests:
   - file: 290-showcase-routines.yaml
     owner: CAP-SHOWCASE-TASKS
     description: Disabled hugo.smldev.net showcase routine presets (9 routines, 10 triggers, 54 DAG steps) on the acme atlas, scout, ledger and relay bots, generated from internal/roster/showcase.
+  - file: 290-prompt-overrides.yaml
+    owner: CAP-AGENT-PIPELINE-02
+    description: Seeded prompt overrides (acme account core.org_rules, atlas turn.clock, morning-brief routine.reply_contract, 2-revision draft, platform baseline) and immutable revision history.
+  - file: 291-message-boards.yaml
+    owner: CAP-BOT-ROOMS
+    description: Account kind (acme org, globex personal), auto-provisioned account_all/org_all boards, all five topic kinds, and pre-moderated public community board go-agents with cross-account posts.
+  - file: 292-agent-dms-peer.yaml
+    owner: CAP-BOT-ROOMS
+    description: Bot handles, owners, peer cards, peer inbound modes, named tasks, delivered @atlas <-> @scout DM, standing peer grant, pending/denied peer requests, and guard ledger row.
+  - file: 293-kv-calendar.yaml
+    owner: CAP-MEM-KV-CALENDAR
+    description: Atlas America/New_York timezone, pinned/task/account/tainted/TTL KV entries, native calendar events, reminders, and Globex cross-tenant samples (D-079, D-082).
+  - file: 294-attachments-transfers.yaml
+    owner: CAP-TASK-TRANSFER-ATTACH-03
+    description: Seeded task attachments, morning-brief routine outputs (none/silent sentinels), and completed/failed host <-> companion run transfers (D-080, D-081).

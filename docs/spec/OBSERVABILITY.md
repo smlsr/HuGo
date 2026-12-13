@@ -61,6 +61,20 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
 | `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
 | `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
+| `hugo.pipeline.stage.duration` | histogram | ms | stage (admit/route/precheck/hydrate/assemble/act/compact/settle/deliver/learn), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.pipeline.side_calls` | counter | 1 | caller (autoreview/router/engagement/precheck/compaction/learning/upkeep/autolearn/teach/selector), outcome (ok/skipped/fallback/repaired/failed/circuit_open/budget_exhausted) | inference dashboard |
+| `hugo.prompt.pack.bytes` | histogram | By | placement (system_stable/system_volatile/user_prefix/user_suffix/side_system/side_user) | inference dashboard |
+| `hugo.prompt.overrides.active` | gauge | 1 | scope_kind (platform/account/bot/channel/board/routine/task) | inference dashboard |
+| `hugo.run.sentinels` | counter | 1 | sentinel (none/silent/needs_input/failure), origin | overview |
+| `hugo.attachments.bytes` | counter | By | direction (input/output), source | overview |
+| `hugo.transfer.events` | counter | 1 | mode (checkpoint/live), status (requested/parked/granted/resumed/failed/cancelled) | failover dashboard |
+| `hugo.transfer.duration` | histogram | s | mode (checkpoint/live) | failover dashboard |
+| `hugo.kv.ops` | counter | 1 | op (get/set/delete/list/expire), outcome (ok/conflict/too_large/denied) | overview |
+| `hugo.calendar.wakes` | counter | 1 | kind, late (true/false) | routines dashboard |
+| `hugo.peer.deliveries` | counter | 1 | channel (direct_message/board/assignment), outcome (delivered/held/refused) | collaboration |
+| `hugo.peer.requests.decided` | counter | 1 | decision (allow_once/always_allow/deny/block/expired) | collaboration |
+| `hugo.peer.guard.tripped` | counter | 1 | guard | collaboration |
+| `hugo.board.posts` | counter | 1 | tier (account_all/org_all/community), kind (discussion/question/task/data/announcement), delivery | collaboration |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
@@ -71,6 +85,18 @@ Catalog and lint enforcement (`OBS-DASH`): `internal/telemetry/catalog/catalog_t
 All nine CR-012 usage and billing instruments (`hugo.usage.events`, `hugo.usage.billed_cost_micros`, `hugo.usage.estimated_cost_micros`, `hugo.usage.tokens`, `hugo.usage.latency`, `hugo.usage.runtime_seconds`, `hugo.usage.storage_bytes`, `hugo.billing.budget.events`, `hugo.billing.recon.drift_bps`) are promoted into `## Instrument catalog` above and wired in `internal/telemetry/instruments.go`, `internal/billing/meter`, and `internal/cloud/inference/billing/recon.go` (`INFER-CREDITS`, emitting `hugo.billing.recon.drift_bps` with only `kind` as attribute and structured `infer.infer_credits` logs carrying `account_id`, `outcome`, `kind`, `drift_bps`, `trace_id`, `span_id` — **strictly zero entity IDs** in metric attributes, and never secrets, signatures, or email addresses in logs).
 
 Structured `slog` usage log event (`usage.recorded`, emitted in-process by `hugo-cloud` and `hugod` via `internal/billing/meter`): includes `ts`, `level`, `msg`, `service`, `version`, `commit`, `trace_id`, `span_id`, `account_id`, `bot_id`, `conversation_id`, `run_id`, `root_run_id`, `user_id`, `kind`, `call_kind`, `provider`, `model`, `model_ref`, `sku`, `hosted_by`, `credential_source`, `input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `unit_kind`, `quantity`, `latency_ms`, `outcome`, `provider_cost_micros`, `billed_cost_micros`, `estimated_provider_cost_micros`, and `idempotency_key` — never prompt text, tool arguments, credentials, or email addresses.
+
+## Planned CR-018 pipeline, transfer, KV, calendar, board and DM telemetry (`D-077`..`D-090`)
+
+Each owning ticket moves its rows into the instrument catalog above when it emits them, so the catalog stays 1:1 with code. Attributes never carry ids, handles, addresses, slot text, KV keys or values, or message content.
+
+All 14 CR-018 instruments are promoted into `## Instrument catalog` above and wired in `internal/telemetry/instruments.go` (strictly zero entity IDs, handles, addresses, or message content in attributes):
+- `CAP-AGENT-PIPELINE`: `hugo.pipeline.stage.duration`, `hugo.pipeline.side_calls`, `hugo.prompt.pack.bytes`, `hugo.prompt.overrides.active`, and `hugo.run.sentinels`.
+- `CAP-TASK-TRANSFER-ATTACH`: `hugo.transfer.events`, `hugo.transfer.duration`, and `hugo.attachments.bytes`.
+- `CAP-MEM-KV-CALENDAR`: `hugo.kv.ops` and `hugo.calendar.wakes`.
+- `CAP-BOT-ROOMS`: `hugo.peer.deliveries`, `hugo.peer.requests.decided`, `hugo.peer.guard.tripped`, and `hugo.board.posts`.
+
+Spans: `pipeline.<stage>`, `prompt.render`, `transfer.<phase>`, `peer.admit`, `board.post`. Log events: `pipeline.stage`, `prompt.override.activated`, `transfer.state`, `peer.decision`, `peer.guard` (ids allowed in logs, never content or secrets).
 
 ## Spans
 

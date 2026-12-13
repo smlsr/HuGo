@@ -15,6 +15,8 @@ import (
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
 	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
+	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	googleengine "github.com/hugo-ai/hugo/internal/engine/google"
@@ -86,4 +88,6 @@ func init() {
 	register(browserbackendsapi.WireHugod)
 	register(syncconflict.WireBot)
 	register(platformotel.WireHugod)
+	register(promptsapi.WireHugod)
+	register(promptpackapi.WireHugod)
 }

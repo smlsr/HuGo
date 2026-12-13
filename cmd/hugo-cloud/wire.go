@@ -38,6 +38,8 @@ import (
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
 	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
+	promptpackapi "github.com/hugo-ai/hugo/internal/cloud/api/promptpack"
+	promptsapi "github.com/hugo-ai/hugo/internal/cloud/api/prompts"
 	publicapi "github.com/hugo-ai/hugo/internal/cloud/api/public"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	"github.com/hugo-ai/hugo/internal/cloud/api/research"
@@ -196,4 +198,6 @@ func init() {
 	register(cloudevents.WireApp)
 	register(research.WireApp)
 	register(showcaseapi.WireApp)
+	register(promptsapi.WireApp)
+	register(promptpackapi.WireApp)
 }

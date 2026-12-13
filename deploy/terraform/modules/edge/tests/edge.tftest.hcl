@@ -1,4 +1,10 @@
 mock_provider "google" {
+  mock_data "google_compute_global_address" {
+    defaults = {
+      address = "34.111.222.10"
+    }
+  }
+
   mock_resource "google_compute_global_address" {
     defaults = {
       address = "34.111.222.10"
@@ -53,8 +59,13 @@ run "AC1_external_dns_single_host_static_ip_lb_certificate_and_armor" {
   command = apply
 
   assert {
-    condition     = google_compute_global_address.edge.name == "hugo-dev-edge-ip" && google_compute_global_address.edge.address_type == "EXTERNAL" && google_compute_global_address.edge.ip_version == "IPV4"
-    error_message = "Expected global external IPv4 static address named hugo-dev-edge-ip."
+    condition = (
+      length(data.google_compute_global_address.existing) == 1 &&
+      length(google_compute_global_address.edge) == 0 &&
+      data.google_compute_global_address.existing[0].name == "hugo-dev-edge-ip" &&
+      output.static_ip_managed == false
+    )
+    error_message = "Expected default permanent mode to read hugo-dev-edge-ip via read-only data source (immune to terraform destroy)."
   }
 
   assert {
@@ -134,7 +145,7 @@ run "AC1_site_domain_rename_changes_only_hostname_resources" {
   assert {
     condition = (
       output.certificate_name != run.AC1_external_dns_single_host_static_ip_lb_certificate_and_armor.certificate_name &&
-      google_compute_global_address.edge.name == "hugo-dev-edge-ip" &&
+      output.static_ip_name == "hugo-dev-edge-ip" &&
       google_certificate_manager_certificate.edge.managed[0].domains == tolist(["hugo.example.org"]) &&
       output.public_base_url == "https://hugo.example.org"
     )
@@ -318,11 +329,67 @@ run "AC1_cloud_armor_adaptive_protection_opt_in" {
   }
 }
 
+run "AC1_opt_in_managed_static_ip_creates_global_address" {
+  command = plan
+
+  variables {
+    manage_static_ip = true
+  }
+
+  assert {
+    condition = (
+      length(google_compute_global_address.edge) == 1 &&
+      length(data.google_compute_global_address.existing) == 0 &&
+      google_compute_global_address.edge[0].name == "hugo-dev-edge-ip" &&
+      google_compute_global_address.edge[0].address_type == "EXTERNAL" &&
+      google_compute_global_address.edge[0].ip_version == "IPV4" &&
+      output.static_ip_managed == true
+    )
+    error_message = "Expected manage_static_ip = true to plan managed global external IPv4 address hugo-dev-edge-ip."
+  }
+}
+
+run "AC1_expected_static_ip_pin_passes_when_matched" {
+  command = apply
+
+  variables {
+    expected_static_ip_address = "34.111.222.10"
+  }
+
+  assert {
+    condition     = output.edge_public_ip == "34.111.222.10"
+    error_message = "Expected matching pinned static IP address to pass postcondition."
+  }
+}
+
+run "AC2_expected_static_ip_drift_rejected" {
+  command = plan
+
+  variables {
+    expected_static_ip_address = "34.160.60.200"
+  }
+
+  expect_failures = [
+    data.google_compute_global_address.existing,
+  ]
+}
+
+run "AC2_invalid_expected_static_ip_rejected" {
+  command = plan
+
+  variables {
+    expected_static_ip_address = "not-an-ip"
+  }
+
+  expect_failures = [
+    var.expected_static_ip_address,
+  ]
+}
 run "AC3_second_plan_converges_with_zero_drift" {
   command = plan
 
   assert {
-    condition     = google_compute_global_address.edge.name == "hugo-dev-edge-ip" && google_certificate_manager_certificate_map.edge.name == "hugo-dev-cert-map"
+    condition     = output.static_ip_name == "hugo-dev-edge-ip" && google_certificate_manager_certificate_map.edge.name == "hugo-dev-cert-map"
     error_message = "Expected second plan to converge cleanly with zero drift."
   }
 }

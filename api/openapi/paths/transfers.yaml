@@ -1,0 +1,423 @@
+/api/v1/runs/{runId}/transfers:
+  post:
+    operationId: createRunTransfer
+    tags:
+    - transfers
+    summary: Transfer a run between host and companion
+    description: |
+      Starts a voluntary host <-> companion transfer of one run (`D-080`): the source finishes the current tool call, parks the run (`transferring`), uploads the park snapshot, workspace manifest, attachments and KV snapshot as content-addressed blobs; the cloud grants the bot lease to the target with `fence + 1`; the target resumes with the pinned prompt pack (`prompt_pack_sha`) and pinned models. One transfer in flight per run; refused (`409`) while an approval card is open. Browser profiles never move.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: transfer
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/CreateRunTransferRequest
+          examples:
+            request:
+              summary: Transfer a run between host and companion
+              value:
+                target_placement: companion
+                mode: checkpoint
+                reason: Closing laptop; finish on Atlas box.
+                include_workspace: true
+                include_kv: true
+                pin_placement: false
+    responses:
+      '202':
+        description: Transfer a run between host and companion.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunTransfer
+            examples:
+              response:
+                summary: Transfer a run between host and companion
+                value:
+                  id: 01J0000000000000000000TX01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  run_id: 01J00000000000000000000R01
+                  source_device_id: 01J00000000000000000000101
+                  target_device_id: 01J00000000000000000000105
+                  mode: checkpoint
+                  status: requested
+                  from_fence: 41
+                  snapshot_sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  prompt_pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  kv_snapshot_version: 12
+                  attachment_count: 2
+                  bytes_total: 1048576
+                  bytes_moved: 0
+                  requested_by_kind: user
+                  requested_by_id: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  get:
+    operationId: listRunTransfers
+    tags:
+    - transfers
+    summary: List transfers of a run
+    description: |
+      Lists the transfer history of a run, newest first.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: read
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List transfers of a run.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunTransferList
+            examples:
+              response:
+                summary: List transfers of a run
+                value:
+                  items:
+                  - id: 01J0000000000000000000TX01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    source_device_id: 01J00000000000000000000101
+                    target_device_id: 01J00000000000000000000105
+                    mode: checkpoint
+                    status: parked
+                    from_fence: 41
+                    snapshot_sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    prompt_pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    kv_snapshot_version: 12
+                    attachment_count: 2
+                    bytes_total: 1048576
+                    bytes_moved: 524288
+                    requested_by_kind: user
+                    requested_by_id: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/transfers:
+  post:
+    operationId: transferBotTasks
+    tags:
+    - transfers
+    summary: Transfer all active tasks of a bot
+    description: |
+      Moves the bot lease and every active or parked run of the bot to the target in one batch. `pin_placement` also pins the bot's placement.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: transfer
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/TransferBotTasksRequest
+          examples:
+            request:
+              summary: Transfer all active tasks of a bot
+              value:
+                target_placement: host
+                mode: live
+                reason: Host is back online.
+                pin_placement: true
+    responses:
+      '202':
+        description: Transfer all active tasks of a bot.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunTransferBatch
+            examples:
+              response:
+                summary: Transfer all active tasks of a bot
+                value:
+                  batch_id: 01J0000000000000000000TB01
+                  bot_id: 01J000000000000000000AT1A5
+                  items:
+                  - id: 01J0000000000000000000TX01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    source_device_id: 01J00000000000000000000101
+                    target_device_id: 01J00000000000000000000105
+                    mode: checkpoint
+                    status: parked
+                    from_fence: 41
+                    snapshot_sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    prompt_pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    kv_snapshot_version: 12
+                    attachment_count: 2
+                    bytes_total: 1048576
+                    bytes_moved: 524288
+                    requested_by_kind: user
+                    requested_by_id: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/transfers/{transferId}:
+  get:
+    operationId: getRunTransfer
+    tags:
+    - transfers
+    summary: Get a run transfer
+    description: |
+      Returns one transfer with phase, fences, byte counts and failure code.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: read
+    parameters:
+    - name: transferId
+      in: path
+      required: true
+      description: Run transfer ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000TX01
+    responses:
+      '200':
+        description: Get a run transfer.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunTransfer
+            examples:
+              response:
+                summary: Get a run transfer
+                value:
+                  id: 01J0000000000000000000TX01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  run_id: 01J00000000000000000000R01
+                  source_device_id: 01J00000000000000000000101
+                  target_device_id: 01J00000000000000000000105
+                  mode: checkpoint
+                  status: resumed
+                  from_fence: 41
+                  snapshot_sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  prompt_pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  kv_snapshot_version: 12
+                  attachment_count: 2
+                  bytes_total: 1048576
+                  bytes_moved: 1048576
+                  requested_by_kind: user
+                  requested_by_id: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+                  to_fence: 42
+                  completed_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/transfers/{transferId}/cancel:
+  post:
+    operationId: cancelRunTransfer
+    tags:
+    - transfers
+    summary: Cancel a run transfer
+    description: |
+      Cancels a transfer before the lease is granted; the source resumes the run in place.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: transfer
+    parameters:
+    - name: transferId
+      in: path
+      required: true
+      description: Run transfer ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000TX01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '200':
+        description: Cancel a run transfer.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunTransfer
+            examples:
+              response:
+                summary: Cancel a run transfer
+                value:
+                  id: 01J0000000000000000000TX01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  run_id: 01J00000000000000000000R01
+                  source_device_id: 01J00000000000000000000101
+                  target_device_id: 01J00000000000000000000105
+                  mode: checkpoint
+                  status: cancelled
+                  from_fence: 41
+                  snapshot_sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  prompt_pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  kv_snapshot_version: 12
+                  attachment_count: 2
+                  bytes_total: 1048576
+                  bytes_moved: 524288
+                  requested_by_kind: user
+                  requested_by_id: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

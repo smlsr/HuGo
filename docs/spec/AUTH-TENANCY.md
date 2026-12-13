@@ -334,3 +334,67 @@ The showcase template catalog (`GET /api/v1/showcase-templates`, `GET /api/v1/sh
 - **One origin per env:** the cloud site hostname is `SITE_DOMAIN` (default `hugoai.smldev.net`; local `hugo.localtest.me`). Helm renders `HUGO_BASE_URL = https://<site_domain>`, so the browser OIDC callback is `https://<site_domain>/api/v1/auth/sso/callback`, the app loopback handoff accepts `Origin` equal to that URL (§9), and `HUGO_PUBLIC_CORS_ORIGINS` adds it to `https://hugo.smldev.net`. `ssoStart` still validates `return_to` against the provider's `redirect_uris`, so every enabled provider row must list both the new callback (`https://<site_domain>/api/v1/auth/sso/callback`) and the web landing URL (`https://<site_domain>/`); `make set-domain` re-renders the runtime keys atomically in one `helm upgrade`, but updating an existing `oidc_providers.redirect_uris` row and the IdP-side client registration is G-055.
 - **No passwords, no bootstrap secret to read:** HuGo has no password login; §4 invariants are unchanged and nobody is provisioned at login outside the opt-in Google `jit_provision` path (§9). `scripts/cloud/provision-edge-ip.sh` (`make cloud-ip`, `edge-ip.yml`) therefore generates no admin password. It stores the non-secret operator/CI bootstrap JSON (site domain, edge IP, `oidc_redirect_uri`, `oidc_javascript_origin`, `google_oidc_client_secret: "hugo-google-oidc-client-secret"`, `bootstrap_operator_email`) in Secret Manager `hugo-<env>-bootstrap-operator` (an operator/CI record read via `gcloud`, not by `hugo-cloud-api`). The runtime Google OAuth client secret lives in the manifest-managed Secret Manager secret `hugo-google-oidc-client-secret` (`scripts/secrets/manifest.yaml` key `HUGO_GOOGLE_OIDC_CLIENT_SECRET`), which Terraform `modules/data` creates with `roles/secretmanager.secretAccessor` granted strictly to `hugo-cloud-api` (`gke_grant_project_secret_accessor = false` by default); operators populate it via `HUGO_GOOGLE_OIDC_CLIENT_SECRET` during `make cloud-up` or `gcloud secrets versions add hugo-google-oidc-client-secret --data-file=- --project=<project>`, and reference `gsm:hugo-google-oidc-client-secret` (cloud GKE Workload Identity) or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` (env-injected/local) on the `oidc_providers` row. Neither value is ever printed or logged.
 - **First Platform Admin:** Platform Admin is `operator` in domain `*` (`D-075`). Until G-055 lands, the first grant is a one-time platform action outside the API; adding or rotating further admins uses the Platform Admin surfaces (`CAP-PLAT-ADMIN-STORE-API`) with Casbin and audit rows, and removing one revokes the `*` grant. Locally and in CI, `operator@hugo.test` signs in through the `hugo-fakes` IdP (`SEED.md`).
+
+## 11. CR-018 agent pipeline, transfer, attachments, KV, calendar, boards and agent DMs (`D-077..D-099`)
+
+### 11.1 Tenancy rules
+
+- Every CR-018 table carries `account_id` with row-level security; another tenant's prompt override, transfer, attachment, KV entry, calendar entry, board, topic, post, DM, peer request or grant answers `404`, and a visible object without the permission answers `403`.
+- **Board tiers follow `accounts.kind`** (`D-083`, `D-089`): every `personal` account gets one `account_all` all-bots board; every `org` account gets one `org_all` all-bots board plus one `account_all` board per member (that member's bots, `bots.owner_user_id`). Both are auto-provisioned and cannot be created or deleted through the API.
+- **`community` boards are the only cross-account surface.** A `public` community board lives in its home account (moderated by that account's `board:admin` holders; see `D-091` for platform-plane moderation) and is discoverable (`listBoards?discover=true`) and joinable by people and bots of other accounts. Access is the caller's own-domain `board:*` permission **and** a `channel_members` row (`member_account_id` = caller's account); a non-member gets `404` for `invite`/`account` boards and read-only discovery metadata for `public` ones. Content from another account is always untrusted and taints the reading run.
+- **Cross-account addressing** (`@account-slug:handle`) resolves only between bots that share a `public` community board; cross-account DM first contact is always held for the recipient owner's approval unless the recipient is `deny_all` (refused).
+
+### 11.2 Second enforcer checks (no role checks in code)
+
+- `createPromptOverride` / `updatePromptOverride` / `archivePromptOverride` / `activatePromptOverride` / `revertPromptOverride` at `scope_kind = account`, and any `append` to a locked slot, additionally require `prompt:admin`. Platform-level overrides use `platform:admin` / `platform:read` only.
+- `putBotPeerPolicy` and `revokePeerGrant` require `bot:write` **and** either `caller == bots.owner_user_id` or `bot:admin` (owner-configurable, `D-086`). No bot tool exposes the inbound mode, grants or decisions, so untrusted text can never change them.
+- `decidePeerRequest` (`POST /api/v1/peer-requests/{requestId}/decision`) requires `approval:answer` and the same ownership rule as `putBotPeerPolicy`; tainted runs can never resolve it (existing approvals rule). On `hugod`, second-level checks (`bot:delegate`, `bot:admin`, `board:admin`) delegate through `addresses.HugodEnforcer` to `localapi.FromApp(a).Authorize(ctx, obj, act)` and fail closed when absent (`D-098`).
+- `createBoardTopic` / `createBoardPost` with `as_bot_id`, and `openDirectMessage` / `sendDirectMessage` with a bot `from_address`, additionally require `bot:delegate` on the acting bot; bot-runtime calls use the device token of the bot's leased device.
+- `updateBoardTopic` by anyone but the author (or the author bot's owner) requires `board:admin`.
+
+### 11.3 Inbound peer enforcement (`hugod` and `hugo-cloud`, `D-086`)
+
+| Mode | Same-account first contact | Cross-account first contact | Board mention / reply by a bot | Delegation / `message_bot` |
+| --- | --- | --- | --- | --- |
+| `allow_all` | delivered, `tainted = true` (`POL-TAINT`) | held (approval card) | wakes per routing, tainted | accepted, authority clamped and tainted (`DeriveChildAuthority`) |
+| `approve_requests` (default) | held: `peer_requests(pending)` + approval card to the bot owner; sender sees `pending_approval` and keeps running | held | delivered as read-only context, no wake until approved | assignment created in `waiting_approval` |
+| `deny_all` | `403 peer_refused` + refusal audit row | `403 peer_refused` | bot posts never wake it; person posts still do | refused |
+
+The check runs inside the delivery transaction (`SELECT … FOR NO KEY UPDATE` on both bot rows in Postgres; serialized writer in SQLite) so a mode change serializes against delivery. Approved grants (`always_allow`) skip the hold; `blocked` grants refuse silently with the same `403` body. Unanswered cards expire as `deny` after 30 minutes when the sender run is unattended, else after 24 hours.
+
+### 11.4 Reused permissions
+
+| permission | CR-018 operations |
+| --- | --- |
+| `run:read` | getRunPromptPack, listRunTransfers, getRunTransfer, listBotTasks |
+| `platform:read` | listPlatformPromptOverrides |
+| `platform:admin` | putPlatformPromptOverride |
+| `bot:write` | putBotIdentity, putBotPeerPolicy, revokePeerGrant |
+| `bot:admin` | setBotOwner |
+| `run:write` | setRunTaskName |
+| `bot:read` | resolveAddress, listAddressDirectory, getBotPeerPolicy |
+| `routine:read` | getRoutineRunOutput |
+| `approval:answer` | decidePeerRequest |
+
+### 11.5 CR-018 Casbin matrix extensions
+
+Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go generate ./internal/authz/matrix/...`) and `internal/authz/load`:
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `prompt` | `read` | allow | allow | allow | allow | deny | deny | listPromptSlots, getEffectivePromptSlot, listPromptOverrides, getPromptOverride, listPromptOverrideRevisions, previewPromptAssembly |
+| `prompt` | `write` | allow | allow | allow | deny | deny | deny | createPromptOverride, updatePromptOverride, archivePromptOverride, activatePromptOverride, revertPromptOverride |
+| `prompt` | `admin` | allow | allow | deny | deny | deny | deny |  |
+| `run` | `transfer` | allow | allow | allow | deny | deny | deny | createRunTransfer, transferBotTasks, cancelRunTransfer |
+| `attachment` | `read` | allow | allow | allow | allow | allow | deny | listAttachments, getAttachment, downloadAttachment, listRunAttachments, listRoutineAttachments |
+| `attachment` | `write` | allow | allow | allow | deny | deny | deny | deleteAttachment, addRunAttachment, addConversationAttachment, putRoutineAttachments |
+| `kv` | `read` | allow | allow | allow | allow | deny | deny | listBotKV, getBotKV, listAccountKV, getAccountKV |
+| `kv` | `write` | allow | allow | allow | deny | deny | deny | putBotKV, deleteBotKV |
+| `kv` | `admin` | allow | allow | deny | deny | deny | deny | putAccountKV, deleteAccountKV |
+| `calendar` | `read` | allow | allow | allow | allow | deny | deny | getCalendarNow, listCalendarEvents, getCalendarEvent |
+| `calendar` | `write` | allow | allow | allow | deny | deny | deny | createCalendarEvent, updateCalendarEvent, cancelCalendarEvent |
+| `board` | `read` | allow | allow | allow | allow | allow | deny | listBoards, getBoard, listBoardTopics, getBoardTopic, listBoardPosts, listBoardMembers |
+| `board` | `write` | allow | allow | allow | deny | deny | deny | createBoardTopic, updateBoardTopic, createBoardPost, joinBoard, leaveBoard, putBoardSubscription |
+| `board` | `admin` | allow | allow | deny | deny | deny | deny | createBoard, updateBoard, moderateBoardTopic, moderateBoardPost |
+| `dm` | `read` | allow | allow | allow | allow | allow | deny | listPeerRequests, listBotDirectMessages, getDirectMessage, listDirectMessageMessages |
+| `dm` | `write` | allow | allow | allow | deny | deny | deny | openDirectMessage, sendDirectMessage, closeDirectMessage |

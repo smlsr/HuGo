@@ -3,6 +3,7 @@ export 'auth_repository.dart';
 export 'bot_repository.dart';
 export 'channel_repository.dart';
 export 'chat_session_provider.dart';
+export 'collab_repositories.dart';
 export 'conversation_repository.dart';
 export 'health_repository.dart';
 export 'repo_result.dart';
