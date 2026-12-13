@@ -243,8 +243,21 @@ func EvaluateThresholds(cfg HermeticSpecs, tunnelRes, streamRes, inferRes SuiteM
 
 // WriteVersionedResults writes tunnel.json, stream.json, inference.json, and summary.json
 // under `<baseDir>/<version>/load/` and returns the directory path.
-func WriteVersionedResults(baseDir, version string, suites ...SuiteMetrics) (string, error) {
-	loadDir := filepath.Join(baseDir, version, "load")
+// ResolveResultsDir returns the canonical leaf output directory for load
+// results, matching make/verify/suites.mk and tests/load/*.js:
+//   - When HUGO_LOAD_RESULTS_DIR is set, returns that exact leaf directory.
+//   - Otherwise returns <defaultBaseDir>/<version>/load.
+func ResolveResultsDir(defaultBaseDir, version string) string {
+	if envDir := strings.TrimSpace(os.Getenv("HUGO_LOAD_RESULTS_DIR")); envDir != "" {
+		return filepath.Clean(envDir)
+	}
+	return filepath.Join(defaultBaseDir, version, "load")
+}
+
+// WriteResultsToDir writes per-suite JSON artifacts and summary.json directly
+// into outDir (creating parent directories as needed).
+func WriteResultsToDir(outDir, version string, suites ...SuiteMetrics) (string, error) {
+	loadDir := filepath.Clean(outDir)
 	if err := os.MkdirAll(loadDir, 0o755); err != nil {
 		return "", fmt.Errorf("mkdir %s: %w", loadDir, err)
 	}
@@ -270,6 +283,12 @@ func WriteVersionedResults(baseDir, version string, suites ...SuiteMetrics) (str
 		return "", fmt.Errorf("write summary.json: %w", err)
 	}
 	return loadDir, nil
+}
+
+// WriteVersionedResults writes per-suite JSON artifacts and summary.json under
+// <baseDir>/<version>/load/.
+func WriteVersionedResults(baseDir, version string, suites ...SuiteMetrics) (string, error) {
+	return WriteResultsToDir(filepath.Join(baseDir, version, "load"), version, suites...)
 }
 
 // --- Hermetic Tunnel Load Benchmark (real tunnel/hub + yamux + forward) ---

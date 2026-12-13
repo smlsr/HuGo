@@ -28,7 +28,9 @@ import (
 	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
 	"github.com/hugo-ai/hugo/internal/cloud/api/assignments"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	"github.com/hugo-ai/hugo/internal/cloud/api/authloopback"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	cloudchannels "github.com/hugo-ai/hugo/internal/cloud/api/channels"
 	"github.com/hugo-ai/hugo/internal/cloud/api/computerctl"
 	computersapi "github.com/hugo-ai/hugo/internal/cloud/api/computers"
@@ -37,9 +39,12 @@ import (
 	cloudknowledge "github.com/hugo-ai/hugo/internal/cloud/api/knowledge"
 	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
+	modelprofilesapi "github.com/hugo-ai/hugo/internal/cloud/api/modelprofiles"
+	notificationsapi "github.com/hugo-ai/hugo/internal/cloud/api/notifications"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
 	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
 	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	profileapi "github.com/hugo-ai/hugo/internal/cloud/api/profile"
 	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
 	routinesapi "github.com/hugo-ai/hugo/internal/cloud/api/routines"
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
@@ -47,25 +52,36 @@ import (
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
+	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/cloud/registry"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/inference/selector"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
+	"github.com/hugo-ai/hugo/internal/routines/ingress"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	storebilling "github.com/hugo-ai/hugo/internal/store/billing"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
+	brwstore "github.com/hugo-ai/hugo/internal/store/browserbackends"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	computersstore "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
+	storeloopback "github.com/hugo-ai/hugo/internal/store/loopback"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	notificationsstore "github.com/hugo-ai/hugo/internal/store/notifications"
+	"github.com/hugo-ai/hugo/internal/store/platformadmin"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	routinesstore "github.com/hugo-ai/hugo/internal/store/routines"
+	storetp "github.com/hugo-ai/hugo/internal/store/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"github.com/hugo-ai/hugo/pkg/ports/modelselect"
+	modelselectfake "github.com/hugo-ai/hugo/pkg/ports/modelselect/fake"
 )
 
 const (
@@ -141,6 +157,12 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	}
 	if err := modelprofiles.MigrateSQLite(ctx, sqlDB); err != nil {
 		t.Fatalf("modelprofiles.MigrateSQLite: %v", err)
+	}
+	if err := notificationsstore.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("notificationsstore.MigrateSQLite: %v", err)
+	}
+	if err := platformadmin.ApplySQLiteSchema(ctx, sqlDB); err != nil {
+		t.Fatalf("platformadmin.ApplySQLiteSchema: %v", err)
 	}
 
 	extraDDL := []string{
@@ -219,6 +241,12 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	if err := meter.ApplySQLiteSchema(ctx, cStore.DB()); err != nil {
 		t.Fatalf("meter.ApplySQLiteSchema: %v", err)
 	}
+	if err := storeloopback.ApplySQLiteSchema(ctx, cStore.DB()); err != nil {
+		t.Fatalf("storeloopback.ApplySQLiteSchema: %v", err)
+	}
+	if err := storetp.MigrateSQLite(ctx, cStore.DB()); err != nil {
+		t.Fatalf("storetp.MigrateSQLite: %v", err)
+	}
 
 	bStore, err := botsstore.NewFromSQL(sqlDB, botsstore.DialectSQLite, botsstore.WithClock(clk))
 	if err != nil {
@@ -256,6 +284,15 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	if err != nil {
 		t.Fatalf("modelprofiles.New: %v", err)
 	}
+	brwStore, err := brwstore.NewStore(cStore.DB(), brwstore.DialectSQLite, brwstore.WithClock(clk), brwstore.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("brwstore.NewStore: %v", err)
+	}
+	notifStore, err := notificationsstore.OpenGORM(cStore.DB(), notificationsstore.WithClock(clk), notificationsstore.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("notificationsstore.OpenGORM: %v", err)
+	}
+	stagedStore := modelselectfake.NewStagedPromptStore(clk)
 	billStore, err := storebilling.New(storebilling.DialectSQLite, cStore.DB())
 	if err != nil {
 		t.Fatalf("storebilling.New: %v", err)
@@ -268,7 +305,7 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 	// Seed accounts, users, memberships, Casbin policy.csv + grouping rows, and
 	// real Acme resource rows across every table so cross-tenant 404 is proven
 	// against genuinely existing Acme records (never missing rows).
-	seedIsolationSQLiteData(t, ctx, now, cStore, bStore, dStore, appStore, rStore, capStore, mcpStore, pStore, compStore, cat)
+	seedIsolationSQLiteData(t, ctx, now, cStore, bStore, dStore, appStore, rStore, capStore, mcpStore, pStore, compStore, mpStore, brwStore, notifStore, stagedStore, cat)
 
 	bus := fakes.NewMemoryBus(clk)
 	auditor := authzenforcer.NewMemoryAuditRecorder()
@@ -347,6 +384,16 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 				a.Repos.Register("modelselect.policies", mpStore.Policies())
 				a.Repos.Register("modelselect.profiles", mpStore.Profiles())
 				a.Repos.Register("modelselect.receipts", mpStore.Receipts())
+				a.Repos.Register(modelprofiles.RepoNameModelProfiles, mpStore.Profiles())
+				a.Repos.Register(modelprofiles.RepoNameAccountModelPolicies, mpStore.Policies())
+				a.Repos.Register(modelprofiles.RepoNameSelectionReceipts, mpStore.Receipts())
+				a.Repos.Register(stage.RepoKey, stagedStore)
+				a.Repos.Register("modelselect.staged_prompts", stagedStore)
+				a.Repos.Register("browser_backends.store", brwStore)
+				a.Repos.Register("browser_backends", brwStore.Backends())
+				a.Repos.Register("browser_routing", brwStore.Routing())
+				a.Repos.Register("browser_sessions", brwStore.Sessions())
+				a.Repos.Register(notificationsstore.RepoKeyStore, notifStore)
 				a.Repos.Register("computers.store", compStore)
 				a.Repos.Register("computers", compStore.Computers())
 				a.Repos.Register(apisignin.RepoNameSignInRequests, compStore.SignInRequests())
@@ -420,6 +467,14 @@ func bootRealCloudIsolationEnv(t *testing.T, cat *SeededAcmeCatalog) *cloudIsola
 			scimusers.WireApp,
 			scimgroups.WireApp,
 			computersapi.WireApp,
+			profileapi.WireApp,
+			authloopback.WireApp,
+			tokenpolicyapi.WireApp,
+			notificationsapi.WireApp,
+			browserbackendsapi.WireApp,
+			ingress.WireApp,
+			selector.WireApp,
+			modelprofilesapi.WireApp,
 		),
 	)
 	if err != nil {
@@ -482,6 +537,10 @@ func seedIsolationSQLiteData(
 	mcpStore *mcpskills.Store,
 	pStore *prodcapstore.Store,
 	compStore *computersstore.Store,
+	mpStore *modelprofiles.Store,
+	brwStore *brwstore.Store,
+	notifStore *notificationsstore.SQLStore,
+	stagedStore *modelselectfake.StagedPromptStore,
 	cat *SeededAcmeCatalog,
 ) {
 	t.Helper()
@@ -902,5 +961,91 @@ func seedIsolationSQLiteData(
 		ExpiresAt:      now.Add(24 * time.Hour),
 	}); err != nil {
 		t.Fatalf("seed acme discovered_integration: %v", err)
+	}
+
+	// Seed real Acme CR-010 model profile, account model policy override, and staged prompt.
+	if err := mpStore.Profiles().Put(acmeCtx, modelselect.ModelProfile{
+		ID:                     cat.ParamIDs["profileId"],
+		AccountID:              AccountAcmeID,
+		Scope:                  modelselect.ProfileScopeAccount,
+		OwnerUserID:            UserAcmeOwnerID,
+		Name:                   "Acme Adaptive NEON",
+		Slug:                   "acme-adaptive-neon",
+		Description:            "Seeded Acme isolation model profile",
+		Instructions:           "use NEON model adjusting thinking based on complexity",
+		FallbackModelRef:       "cloud:google/gemini-4-neon",
+		DefaultReasoningEffort: modelselect.ReasoningEffortAuto,
+		IsDefault:              true,
+		Version:                1,
+		CreatedAt:              now,
+		UpdatedAt:              now,
+	}); err != nil {
+		t.Fatalf("seed acme model_profile: %v", err)
+	}
+	if err := mpStore.Policies().Put(acmeCtx, modelselect.AccountModelPolicy{
+		ID:                     cat.ParamIDs["overrideId"],
+		AccountID:              AccountAcmeID,
+		RoleName:               "member",
+		LockMode:               modelselect.LockModeCurated,
+		DefaultCloudModel:      "cloud:google/gemini-4-neon",
+		AllowedModes:           []modelselect.SelectionMode{modelselect.SelectionModeCloud, modelselect.SelectionModeProfile},
+		AllowCustomProfileText: true,
+		AllowLocalBYOK:         true,
+		MaxReasoningEffort:     modelselect.ReasoningEffortHigh,
+		MaxCostTier:            modelselect.CostTierFlagship,
+		Version:                1,
+		UpdatedBy:              UserAcmeOwnerID,
+		UpdatedAt:              now,
+	}); err != nil {
+		t.Fatalf("seed acme account_model_policy override: %v", err)
+	}
+	if _, err := stagedStore.Put(acmeCtx, modelselect.StagedPrompt{
+		SelectionID:     cat.ParamIDs["selectionId"],
+		AccountID:       AccountAcmeID,
+		BotID:           cat.ParamIDs["botId"],
+		ConversationID:  cat.ParamIDs["conversationId"],
+		ActorUserID:     UserAcmeOwnerID,
+		ModeRequested:   modelselect.SelectionModeCloud,
+		ResolvedTarget:  "cloud:google/gemini-4-neon",
+		ReasoningEffort: modelselect.ReasoningEffortAuto,
+		PromptPayload:   []byte(`{"text":"acme confidential staged prompt"}`),
+		ContentType:     "application/json",
+		CreatedAt:       now,
+		ExpiresAt:       now.Add(15 * time.Minute),
+	}, 15*time.Minute); err != nil {
+		t.Fatalf("seed acme staged_prompt: %v", err)
+	}
+
+	// Seed real Acme CR-007 browser backend.
+	if err := brwStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+		ID:               cat.ParamIDs["backendId"],
+		AccountID:        AccountAcmeID,
+		Name:             "acme-browserbase",
+		Kind:             ports.BrowserBackendBrowserbaseMCP,
+		RunsOn:           ports.BrowserRunsOnGateway,
+		Enabled:          true,
+		EndpointURL:      "https://hugo.localtest.me/fake/browser-mcp/browserbase",
+		CredentialSource: ports.BrowserCredentialNone,
+		Health:           ports.BrowserHealthHealthy,
+		Version:          1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}); err != nil {
+		t.Fatalf("seed acme browser_backend: %v", err)
+	}
+
+	// Seed real Acme CR-017 universal notification.
+	if _, _, err := notifStore.CreateNotificationWithDeliveries(acmeCtx, notificationsstore.Notification{
+		ID:          cat.ParamIDs["notificationId"],
+		AccountID:   AccountAcmeID,
+		Scope:       "account",
+		SenderActor: "seed",
+		Title:       "Acme Isolation Notification",
+		Body:        "Confidential Acme notification body",
+		Metadata:    notificationsstore.JSONMap{},
+		Priority:    "normal",
+		CreatedAt:   now,
+	}, nil); err != nil {
+		t.Fatalf("seed acme notification: %v", err)
 	}
 }

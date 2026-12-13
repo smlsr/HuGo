@@ -226,6 +226,9 @@ func TestVerIsolation_AC1_CrossTenant404AndZeroLeakage(t *testing.T) {
 		{"getTeachDraft", "/api/v1/teach/sessions/" + cat.ParamIDs["sessionId"] + "/draft"},
 		{"listMemoryFiles", "/api/v1/bots/" + cat.ParamIDs["botId"] + "/memory"},
 		{"scimGetUser", "/scim/v2/Users/" + cat.ParamIDs["userId"]},
+		{"getModelProfile", "/api/v1/model-profiles/" + cat.ParamIDs["profileId"]},
+		{"getBrowserBackend", "/api/v1/browser/backends/" + cat.ParamIDs["backendId"]},
+		{"getNotification", "/api/v1/notifications/" + cat.ParamIDs["notificationId"]},
 	}
 	for _, check := range positiveOwnerPaths {
 		rec := doWithBearer(router, acmeOwnerTok, http.MethodGet, check.path, nil)
@@ -837,6 +840,12 @@ func requestBodyForIsolationOp(op PathOperation) []byte {
 		return []byte(`{"name":"probe"}`)
 	case "putTokenPolicy":
 		return []byte(`{"max_ttl_seconds":3600}`)
+	case "approveReauthRequest":
+		return []byte(`{"decision":"approve"}`)
+	case "updateBrowserBackend":
+		return []byte(`{"version":1,"name":"globex-probe"}`)
+	case "updateModelProfile":
+		return []byte(`{"version":1,"name":"globex-probe"}`)
 	case "updatePlugin":
 		return []byte(`{"version":"1.0.1","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","signature_ok":true}`)
 	default:

@@ -20,6 +20,11 @@ const SEEDED_TERMINAL_RUNS = [
   '01J0SEED000000000000RVN004',
 ];
 const OVERRIDE_RUN_ID = __ENV.HUGO_TARGET_RUN_ID || '';
+// Set HUGO_STREAM_REQUIRE_EVENTS=1 when targeting a run known to have persisted
+// device_events beyond cursor (seed manifests contain 0 device_events for RVN001..RVN004,
+// for which writeTerminalRunSSE legitimately returns HTTP 200 text/event-stream with an
+// empty body).
+const REQUIRE_EVENTS = __ENV.HUGO_STREAM_REQUIRE_EVENTS === '1';
 
 const replayLatency = new Trend('stream_replay_latency_ms', true);
 const streamErrors = new Rate('stream_error_rate');
@@ -51,6 +56,53 @@ function authHeaders(cursor) {
   return headers;
 }
 
+// isValidSSEBody accepts an empty body when no device_events exist after cursor
+// (valid HTTP 200 text/event-stream replay), and validates strict SSE framing
+// whenever body bytes are present.
+export function isValidSSEBody(body) {
+  if (!body || body.length === 0) {
+    return !REQUIRE_EVENTS;
+  }
+  const normalized = body.replace(/\r\n/g, '\n');
+  const blocks = normalized.split('\n\n').filter((blk) => blk.trim().length > 0);
+  if (blocks.length === 0) {
+    return !REQUIRE_EVENTS;
+  }
+  for (let i = 0; i < blocks.length; i++) {
+    const lines = blocks[i].split('\n').filter((line) => line.length > 0);
+    let hasData = false;
+    let hasOnlyComments = true;
+    for (let j = 0; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.startsWith(':')) {
+        continue;
+      }
+      hasOnlyComments = false;
+      if (line.startsWith('data:')) {
+        hasData = true;
+        const payload = line.slice('data:'.length).trim();
+        if (payload.length > 0 && payload !== '[DONE]') {
+          try {
+            JSON.parse(payload);
+          } catch (_err) {
+            return false;
+          }
+        }
+      } else if (
+        !line.startsWith('id:') &&
+        !line.startsWith('event:') &&
+        !line.startsWith('retry:')
+      ) {
+        return false;
+      }
+    }
+    if (!hasOnlyComments && !hasData) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function subscribeWithReplay() {
   const cursor = (__ITER % 10);
   const runId = OVERRIDE_RUN_ID || SEEDED_TERMINAL_RUNS[(__VU + __ITER) % SEEDED_TERMINAL_RUNS.length];
@@ -63,14 +115,19 @@ export function subscribeWithReplay() {
   replayLatency.add(res.timings.waiting);
   const ok = check(res, {
     'stream status 200': (r) => r.status === 200,
-    'stream body non-empty': (r) => r.body && r.body.length > 0,
+    'stream content-type is event-stream': (r) => {
+      const ct = String(r.headers['Content-Type'] || r.headers['content-type'] || '').toLowerCase();
+      return ct.indexOf('text/event-stream') !== -1;
+    },
+    'stream valid SSE payload': (r) => isValidSSEBody(r.body || ''),
   });
   streamErrors.add(!ok);
   sleep(0.25);
 }
 
 export function handleSummary(data) {
-  const outPath = `${__ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`}/stream.json`;
+  const outDir = __ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`;
+  const outPath = `${outDir.replace(/\/+$/, '')}/stream.json`;
   const payload = {
     suite: 'stream',
     ticket: 'VER-LOAD',

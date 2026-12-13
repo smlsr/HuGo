@@ -150,6 +150,10 @@ func CollectSeededAcmeIDs(repoRoot string) (*SeededAcmeCatalog, error) {
 		"tokenClass":     "companion_daemon",
 		"adminId":        UserPlatformOpID,
 		"secretId":       "01J0SEED000000000000SEC001",
+		"profileId":      "01J0SEED000000000000MP0001",
+		"overrideId":     "01J0SEED000000000000AP0001",
+		"selectionId":    "01J0SEED000000000000SEL001",
+		"backendId":      "01J0SEED000000000000BRW001",
 	}
 
 	leakSet := map[string]struct{}{
@@ -163,20 +167,24 @@ func CollectSeededAcmeIDs(repoRoot string) (*SeededAcmeCatalog, error) {
 	}
 
 	entityToParam := map[string]string{
-		"bots":              "botId",
-		"channels":          "channelId",
-		"conversations":     "conversationId",
-		"runs":              "runId",
-		"approvals":         "approvalId",
-		"routines":          "routineId",
-		"skills":            "skillId",
-		"mcp_servers":       "serverId",
-		"devices":           "deviceId",
-		"computers":         "computerId",
-		"knowledge_entries": "entryId",
-		"webhook_endpoints": "endpointId",
-		"teach_recordings":  "sessionId",
-		"publishers":        "publisherId",
+		"bots":                   "botId",
+		"channels":               "channelId",
+		"conversations":          "conversationId",
+		"runs":                   "runId",
+		"approvals":              "approvalId",
+		"routines":               "routineId",
+		"skills":                 "skillId",
+		"mcp_servers":            "serverId",
+		"devices":                "deviceId",
+		"computers":              "computerId",
+		"knowledge_entries":      "entryId",
+		"webhook_endpoints":      "endpointId",
+		"teach_recordings":       "sessionId",
+		"publishers":             "publisherId",
+		"model_profiles":         "profileId",
+		"account_model_policies": "overrideId",
+		"browser_backends":       "backendId",
+		"notifications":          "notificationId",
 	}
 
 	firstSeen := make(map[string]bool)

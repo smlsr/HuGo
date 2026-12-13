@@ -2,15 +2,19 @@
 // Drives 200 HTTP forwards/sec against hugo-cloud's real bot endpoint targeting
 // the seeded device (01J0SEED000000000000DEV001).
 //
-// Scope note (see docs/spec/GAP-REPORT.md): the tunnel hub enforces one active
-// Ed25519-signed session per device (second connection evicts the first with
-// CloseCodeReplaced) and switches to yamux binary framing after ReadyFrame,
+// Scope note (see docs/spec/GAP-REPORT.md G-055): the tunnel hub enforces one
+// active Ed25519-signed session per device (second connection evicts the first
+// with CloseCodeReplaced) and switches to yamux binary framing after ReadyFrame,
 // which vanilla k6 cannot speak; seed manifests store only DEV001's public key.
-// Concurrent multi-device Ed25519 + yamux tunnel sessions (2,000 target /
-// hermetic harness) are therefore driven by tests/load/harness.go
-// (RunTunnelBenchmark) with freshly generated per-device Ed25519 keypairs.
-// Set HUGO_TUNNEL_WS_PROBE=1 with HUGO_TUNNEL_SIGNATURE to also exercise a
-// single-VU hugo.tunnel.v1 WebSocket challenge/auth probe here.
+// Concurrent multi-device Ed25519 + yamux tunnel sessions are therefore driven
+// by tests/load/harness.go (RunTunnelBenchmark) with freshly generated per-device
+// Ed25519 keypairs.
+//
+// Set HUGO_TUNNEL_WS_PROBE=1 together with HUGO_TUNNEL_SIGNER_URL (a local
+// loopback signer endpoint that signs `nonce || device_id || server_name` with
+// the linked device's Ed25519 private key and returns `{"signature":"<b64>"}`)
+// to also run a strict single-VU hugo.tunnel.v1 WebSocket challenge/auth probe
+// that requires `ready` and fails deterministically on `4401` auth rejections.
 import http from 'k6/http';
 import ws from 'k6/ws';
 import { check, sleep } from 'k6';
@@ -27,13 +31,17 @@ const TARGET_DEVICE_ID = __ENV.HUGO_TARGET_DEVICE_ID || '01J0SEED000000000000DEV
 const TARGET_BOT_ID = __ENV.HUGO_TARGET_BOT_ID || '01J0SEED0000000000000B0T01';
 const TUNNEL_SUBPROTOCOL = 'hugo.tunnel.v1';
 const WS_PROBE_ENABLED = __ENV.HUGO_TUNNEL_WS_PROBE === '1';
+const SIGNER_URL = (__ENV.HUGO_TUNNEL_SIGNER_URL || '').trim();
+const HTTP_ENABLED = __ENV.HUGO_TUNNEL_HTTP !== '0';
 
 const forwardLatency = new Trend('tunnel_forward_latency_ms', true);
 const forwardErrors = new Rate('tunnel_forward_error_rate');
 const wsConnectErrors = new Rate('tunnel_ws_error_rate');
 
-const scenarios = {
-  forwards_http: {
+const scenarios = {};
+
+if (HTTP_ENABLED) {
+  scenarios.forwards_http = {
     executor: 'constant-arrival-rate',
     rate: FORWARD_RPS,
     timeUnit: '1s',
@@ -41,8 +49,8 @@ const scenarios = {
     preAllocatedVUs: Math.min(250, Math.max(20, FORWARD_RPS)),
     maxVUs: Math.max(50, FORWARD_RPS * 2),
     exec: 'forwardRequest',
-  },
-};
+  };
+}
 
 if (WS_PROBE_ENABLED) {
   scenarios.device_ws_probe = {
@@ -53,13 +61,19 @@ if (WS_PROBE_ENABLED) {
   };
 }
 
+const thresholds = {};
+if (HTTP_ENABLED) {
+  thresholds.tunnel_forward_latency_ms = ['p(95)<250'];
+  thresholds.tunnel_forward_error_rate = ['rate<0.005'];
+  thresholds.http_req_failed = ['rate<0.005'];
+}
+if (WS_PROBE_ENABLED) {
+  thresholds.tunnel_ws_error_rate = ['rate<0.005'];
+}
+
 export const options = {
   scenarios,
-  thresholds: {
-    tunnel_forward_latency_ms: ['p(95)<250'],
-    tunnel_forward_error_rate: ['rate<0.005'],
-    http_req_failed: ['rate<0.005'],
-  },
+  thresholds,
 };
 
 function authHeaders(extra) {
@@ -70,8 +84,40 @@ function authHeaders(extra) {
   return headers;
 }
 
+function signChallengeLive(nonce, deviceId, serverName) {
+  if (!SIGNER_URL) {
+    return '';
+  }
+  const resp = http.post(
+    SIGNER_URL,
+    JSON.stringify({
+      nonce,
+      device_id: deviceId,
+      server_name: serverName,
+    }),
+    {
+      headers: { 'Content-Type': 'application/json' },
+      timeout: '2s',
+      tags: { scenario: 'tunnel_ws_signer' },
+    },
+  );
+  if (!resp || resp.status !== 200) {
+    return '';
+  }
+  try {
+    const parsed = JSON.parse(resp.body);
+    return typeof parsed.signature === 'string' ? parsed.signature : '';
+  } catch (_err) {
+    return '';
+  }
+}
+
 export function holdTunnel() {
+  let challengeReceived = false;
   let readyReceived = false;
+  let closeCode = 0;
+  let transportErr = false;
+
   const params = {
     headers: authHeaders({ 'Sec-WebSocket-Protocol': TUNNEL_SUBPROTOCOL }),
   };
@@ -84,27 +130,43 @@ export function holdTunnel() {
         return;
       }
       if (frame && frame.type === 'challenge') {
+        challengeReceived = true;
+        const signature = signChallengeLive(
+          frame.nonce || '',
+          TARGET_DEVICE_ID,
+          frame.server_name || '',
+        );
         socket.send(JSON.stringify({
           type: 'auth',
           device_id: TARGET_DEVICE_ID,
-          signature: __ENV.HUGO_TUNNEL_SIGNATURE || frame.nonce || '',
+          signature,
           version: HUGO_VERSION,
           platform: 'hugod',
         }));
       } else if (frame && frame.type === 'ready') {
         readyReceived = true;
+        // Close cleanly once hub accepts Ed25519 auth and emits ReadyFrame;
+        // subsequent wire bytes are binary yamux frames tested in Go harness.
+        socket.close(1000);
       }
     });
+    socket.on('close', function (code) {
+      closeCode = Number(code) || 0;
+    });
     socket.on('error', function () {
-      wsConnectErrors.add(true);
+      transportErr = true;
     });
     socket.setTimeout(function () {
       socket.close();
-    }, 5000);
+    }, 3000);
   });
+
+  // Require real ReadyFrame acceptance and explicitly fail on 4401 auth rejection
+  // (never mask auth failure behind HTTP 101 WebSocket upgrade status).
   const ok = check(res, {
-    'tunnel ws handshake ok': (r) => r && (r.status === 101 || r.status === 200),
-    'tunnel ready or negotiated': (r) => readyReceived || (r && r.status === 101),
+    'tunnel ws upgrade 101': (r) => Boolean(r && r.status === 101),
+    'tunnel challenge received': () => challengeReceived === true,
+    'tunnel auth ready received (not 4401)': () => readyReceived === true && closeCode !== 4401 && !transportErr,
   });
   wsConnectErrors.add(!ok);
   sleep(0.5);
@@ -124,7 +186,8 @@ export function forwardRequest() {
 }
 
 export function handleSummary(data) {
-  const outPath = `${__ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`}/tunnel.json`;
+  const outDir = __ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`;
+  const outPath = `${outDir.replace(/\/+$/, '')}/tunnel.json`;
   const payload = {
     suite: 'tunnel',
     ticket: 'VER-LOAD',

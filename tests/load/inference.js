@@ -67,7 +67,8 @@ export function streamCompletion() {
 }
 
 export function handleSummary(data) {
-  const outPath = `${__ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`}/inference.json`;
+  const outDir = __ENV.HUGO_LOAD_RESULTS_DIR || `tests/plan/results/${HUGO_VERSION}/load`;
+  const outPath = `${outDir.replace(/\/+$/, '')}/inference.json`;
   const payload = {
     suite: 'inference',
     ticket: 'VER-LOAD',
