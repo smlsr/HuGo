@@ -69,6 +69,12 @@ const (
 	// HTTPCloudStatePuller.
 	DefaultCloudPullHTTPTimeout = 10 * time.Second
 
+	// DefaultCancelWaitTimeout bounds how long CancelTrackedRun waits for a
+	// cancelled run goroutine to unwind before forcing once-only cancellation.
+	DefaultCancelWaitTimeout = 2 * time.Second
+
+	defaultPersistTimeout = 5 * time.Second
+	maxFinalizedRunCache  = 4096
 	maxCloudPullRespBytes = 4 << 20
 )
 
@@ -278,6 +284,11 @@ type ActivatorConfig struct {
 	// ActivationTimeout bounds bot.activate pull + hydration (defaults to 25s).
 	ActivationTimeout time.Duration
 
+	// CancelWaitTimeout bounds how long CancelTrackedRun waits for an in-flight
+	// run to unwind after queue.Cancel before forcing once-only cancellation
+	// (defaults to DefaultCancelWaitTimeout = 2s).
+	CancelWaitTimeout time.Duration
+
 	// HistoryLimit caps recent messages requested per conversation (default 50).
 	HistoryLimit int
 
@@ -325,6 +336,7 @@ type Activator struct {
 	repos             app.Repos
 	events            *eventlog.Log
 	eventSink         loop.EventSink
+	runnerEventSink   loop.EventSink
 	memStore          *memstore.FileStore
 	memToolset        *memstore.Toolset
 	registry          *engregistry.Registry
@@ -337,20 +349,29 @@ type Activator struct {
 	defaultModelRef   engregistry.ModelRef
 	maxSteps          int
 	activationTimeout time.Duration
+	cancelWaitTimeout time.Duration
 	historyLimit      int
 	clock             ports.Clock
 	telemetry         *telemetry.Providers
 	logger            *slog.Logger
 	tracer            trace.Tracer
 
-	mu         sync.RWMutex
-	bots       map[botKey]*activeBotEntry
-	botLocksMu sync.Mutex
-	botLocks   map[botKey]*sync.Mutex
-	handlesMu  sync.Mutex
-	handles    map[string]trackedCompanionRun
-	bgWG       sync.WaitGroup
-	closed     bool
+	mu             sync.RWMutex
+	bots           map[botKey]*activeBotEntry
+	botLocksMu     sync.Mutex
+	botLocks       map[botKey]*sync.Mutex
+	handlesMu      sync.Mutex
+	handles        map[string]trackedCompanionRun
+	finalizedMu    sync.Mutex
+	finalized      map[string]*finalizedRunEntry
+	finalizedOrder []string
+	bgWG           sync.WaitGroup
+	closed         bool
+}
+
+type finalizedRunEntry struct {
+	status loop.RunStatus
+	ready  chan struct{}
 }
 
 type trackedCompanionRun struct {
@@ -447,12 +468,16 @@ func NewActivator(cfg ActivatorConfig) (*Activator, error) {
 	if actTimeout <= 0 {
 		actTimeout = DefaultActivationTimeout
 	}
+	cancelWaitTimeout := cfg.CancelWaitTimeout
+	if cancelWaitTimeout <= 0 {
+		cancelWaitTimeout = DefaultCancelWaitTimeout
+	}
 	histLimit := cfg.HistoryLimit
 	if histLimit <= 0 {
 		histLimit = DefaultHistoryLimit
 	}
 
-	return &Activator{
+	act := &Activator{
 		deviceID:          strings.TrimSpace(cfg.DeviceID),
 		accountID:         strings.TrimSpace(cfg.AccountID),
 		puller:            cfg.Puller,
@@ -472,6 +497,7 @@ func NewActivator(cfg ActivatorConfig) (*Activator, error) {
 		defaultModelRef:   defaultModel,
 		maxSteps:          maxSteps,
 		activationTimeout: actTimeout,
+		cancelWaitTimeout: cancelWaitTimeout,
 		historyLimit:      histLimit,
 		clock:             clk,
 		telemetry:         cfg.Telemetry,
@@ -480,7 +506,13 @@ func NewActivator(cfg ActivatorConfig) (*Activator, error) {
 		bots:              make(map[botKey]*activeBotEntry),
 		botLocks:          make(map[botKey]*sync.Mutex),
 		handles:           make(map[string]trackedCompanionRun),
-	}, nil
+		finalized:         make(map[string]*finalizedRunEntry),
+	}
+	act.runnerEventSink = &companionPersistingEventSink{
+		activator: act,
+		inner:     sink,
+	}
+	return act, nil
 }
 
 // MemoryStore returns the companion's hydrated Markdown memory FileStore.
@@ -722,7 +754,7 @@ func (a *Activator) ApplyActivate(ctx context.Context, cmd ports.Command) (ports
 	// pass policy gating with ActionKindRead (preserving the pre-dispatch audit
 	// row) and never stall on approval prompts or deny rules.
 	runner, err := loop.NewRunner(loop.RunnerConfig{
-		Events:         a.eventSink,
+		Events:         a.runnerEventSink,
 		Tools:          toolReg,
 		Policy:         NewHostOfflinePolicy(a.policy, wrappedHostTools),
 		Approvals:      a.approvals,
@@ -1153,51 +1185,40 @@ func (a *Activator) RunMessage(ctx context.Context, req MessageRequest) (Message
 	}
 
 	runRes, runErr := handle.Wait(acctCtx)
-	endedAt := a.clock.Now().UTC()
 	finalStatus := loop.StatusDone
 	if runRes != nil && runRes.Status != "" {
 		finalStatus = runRes.Status
 	} else if runErr != nil {
-		finalStatus = loop.StatusFailed
+		if errors.Is(runErr, loop.ErrRunCancelled) || errors.Is(runErr, context.Canceled) {
+			finalStatus = loop.StatusCancelled
+		} else {
+			finalStatus = loop.StatusFailed
+		}
 	}
 
 	var replyText string
 	var finalMsg *ports.Message
-	if runRes != nil && runRes.FinalMessage != nil {
-		finalMsg = runRes.FinalMessage
-		replyText = finalMsg.Text()
+	var usage *ports.TokenUsage
+	if runRes != nil {
+		if runRes.FinalMessage != nil {
+			finalMsg = runRes.FinalMessage
+			replyText = finalMsg.Text()
+		}
+		if runRes.Usage.InputTokens != 0 || runRes.Usage.OutputTokens != 0 || runRes.Usage.TotalTokens != 0 {
+			u := runRes.Usage
+			usage = &u
+		}
 	}
 
-	_ = a.inTx(acctCtx, func(txCtx context.Context) error {
-		if a.repos.Runs != nil {
-			_ = a.repos.Runs.Put(txCtx, app.RunRecord{
-				ID:             runID,
-				AccountID:      accountID,
-				BotID:          botID,
-				ConversationID: convID,
-				Origin:         origin,
-				Status:         string(finalStatus),
-				Fence:          entry.fence,
-				StartedAt:      now,
-				EndedAt:        &endedAt,
-			})
-		}
-		if finalMsg != nil && a.repos.Messages != nil {
-			asstBlocks, marshalErr := json.Marshal(portBlocksToEventBlocks(finalMsg.Blocks))
-			if marshalErr == nil {
-				_ = a.repos.Messages.Put(txCtx, app.MessageRecord{
-					ID:             storedevices.NewULID(endedAt),
-					AccountID:      accountID,
-					ConversationID: convID,
-					Role:           string(ports.RoleAssistant),
-					BlocksJSON:     string(asstBlocks),
-					RunID:          runID,
-					CreatedAt:      endedAt,
-				})
-			}
-		}
-		return nil
-	})
+	a.finalizeCompanionRunFallback(acctCtx, app.RunRecord{
+		ID:             runID,
+		AccountID:      accountID,
+		BotID:          botID,
+		ConversationID: convID,
+		Origin:         origin,
+		Fence:          entry.fence,
+		StartedAt:      now,
+	}, finalStatus, finalMsg, usage, false)
 
 	if runErr != nil {
 		span.RecordError(runErr)
@@ -2834,9 +2855,9 @@ func (a *Activator) EnqueueConversationMessage(
 		return "", "", err
 	}
 
-	if a.events != nil {
+	if a.eventSink != nil {
 		fenceVal := entry.fence
-		if _, evErr := a.events.Append(acctCtx, eventlog.AppendRequest{
+		if _, evErr := a.eventSink.Append(acctCtx, eventlog.AppendRequest{
 			Event: gen.MessageCreatedEvent{
 				ID:             userMsgID,
 				Role:           string(ports.RoleUser),
@@ -2851,7 +2872,7 @@ func (a *Activator) EnqueueConversationMessage(
 			Fence:          &fenceVal,
 			At:             now,
 		}); evErr != nil {
-			a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+			a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
 			return "", "", evErr
 		}
 	}
@@ -2883,7 +2904,7 @@ func (a *Activator) EnqueueConversationMessage(
 	}
 	if a.memToolset != nil {
 		if err := a.memToolset.ApplyToRun(acctCtx, entry.tools, runReq); err != nil {
-			a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+			a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
 			return "", "", fmt.Errorf("companion: hydrate run memory: %w", err)
 		}
 	}
@@ -2891,13 +2912,13 @@ func (a *Activator) EnqueueConversationMessage(
 	a.mu.RLock()
 	if a.closed {
 		a.mu.RUnlock()
-		a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+		a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
 		return "", "", loop.ErrQueueClosed
 	}
 	handle, enqErr := entry.queue.Enqueue(acctCtx, runReq)
 	if enqErr != nil {
 		a.mu.RUnlock()
-		a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+		a.finalizeCompanionRunFallback(acctCtx, runRec, loop.StatusFailed, nil, nil, false)
 		return "", "", enqErr
 	}
 	doneCh := make(chan struct{})
@@ -2934,28 +2955,16 @@ func (a *Activator) EnqueueConversationMessage(
 			}
 		}
 		var finalMsg *ports.Message
+		var usage *ports.TokenUsage
 		if runRes != nil {
 			finalMsg = runRes.FinalMessage
+			if runRes.Usage.InputTokens != 0 || runRes.Usage.OutputTokens != 0 || runRes.Usage.TotalTokens != 0 {
+				u := runRes.Usage
+				usage = &u
+			}
 		}
 		bgCtx := ports.WithAccount(context.Background(), accountID)
-		a.persistCompanionRunOutcome(bgCtx, runRec, finalStatus, finalMsg)
-		if runRes == nil && finalStatus == loop.StatusCancelled && a.events != nil {
-			fenceVal := runRec.Fence
-			now := a.clock.Now().UTC()
-			_, _ = a.events.Append(bgCtx, eventlog.AppendRequest{
-				Event: gen.RunCancelledEvent{
-					RunID:   runRec.ID,
-					Status:  string(loop.StatusCancelled),
-					EndedAt: now.Format(time.RFC3339Nano),
-					Reason:  "cancelled",
-				},
-				BotID:          runRec.BotID,
-				ConversationID: runRec.ConversationID,
-				RunID:          runRec.ID,
-				Fence:          &fenceVal,
-				At:             now,
-			})
-		}
+		a.finalizeCompanionRunFallback(bgCtx, runRec, finalStatus, finalMsg, usage, runRes == nil && finalStatus == loop.StatusCancelled)
 	}()
 
 	a.logOutcome(acctCtx, accountID, botID, runID, "run_enqueued", "send_message", entry.fence)
@@ -2963,7 +2972,7 @@ func (a *Activator) EnqueueConversationMessage(
 }
 
 // CancelTrackedRun cancels an active companion-dispatched run and persists the
-// cancelled RunRecord and run.cancelled event if needed.
+// cancelled RunRecord and run.cancelled event strictly once-only per runID.
 func (a *Activator) CancelTrackedRun(ctx context.Context, accountID, runID, actor, reason string) (app.RunRecord, error) {
 	acctCtx := ports.WithAccount(ctx, accountID)
 	rec, err := a.repos.Runs.Get(acctCtx, runID)
@@ -2997,7 +3006,11 @@ func (a *Activator) CancelTrackedRun(ctx context.Context, accountID, runID, acto
 	}
 
 	tracked.entry.queue.Cancel(runID)
-	waitCtx, cancel := context.WithTimeout(acctCtx, 2*time.Second)
+	waitTimeout := a.cancelWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = DefaultCancelWaitTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(acctCtx, waitTimeout)
 	defer cancel()
 	if tracked.done != nil {
 		select {
@@ -3008,66 +3021,553 @@ func (a *Activator) CancelTrackedRun(ctx context.Context, accountID, runID, acto
 		_, _ = tracked.handle.Wait(waitCtx)
 	}
 
+	ready, existing, claimed := a.claimRunTerminal(runID, loop.StatusCancelled)
+	if !claimed {
+		if existing != nil && existing.ready != nil {
+			select {
+			case <-existing.ready:
+			case <-acctCtx.Done():
+			}
+		}
+		updated, getErr := a.repos.Runs.Get(acctCtx, runID)
+		if getErr != nil {
+			return app.RunRecord{}, getErr
+		}
+		existingStatus := a.getRunTerminalStatus(runID)
+		if existingStatus == loop.StatusCancelled || loop.RunStatus(updated.Status) == loop.StatusCancelled {
+			return updated, nil
+		}
+		statusLabel := updated.Status
+		if existingStatus != "" {
+			statusLabel = string(existingStatus)
+		}
+		return app.RunRecord{}, fmt.Errorf("%w: run completed as %q before cancellation took effect", ports.ErrConflict, statusLabel)
+	}
+
 	updated, err := a.repos.Runs.Get(acctCtx, runID)
 	if err != nil {
+		a.unclaimRunTerminal(runID, ready)
 		return app.RunRecord{}, err
 	}
-	if loop.RunStatus(updated.Status) != loop.StatusCancelled && loop.RunStatus(updated.Status).IsTerminal() {
+	if st := loop.RunStatus(updated.Status); st != loop.StatusCancelled && st.IsTerminal() {
+		a.setRunTerminalStatus(runID, st)
+		close(ready)
 		return app.RunRecord{}, fmt.Errorf("%w: run completed as %q before cancellation took effect", ports.ErrConflict, updated.Status)
 	}
+
 	now := a.clock.Now().UTC()
-	if loop.RunStatus(updated.Status) != loop.StatusCancelled {
-		updated.Status = string(loop.StatusCancelled)
+	updated.Status = string(loop.StatusCancelled)
+	if updated.EndedAt == nil {
 		updated.EndedAt = &now
-		if putErr := a.repos.Runs.Put(acctCtx, updated); putErr != nil {
-			return app.RunRecord{}, putErr
-		}
-		if a.events != nil {
-			fenceVal := updated.Fence
-			_, _ = a.events.Append(acctCtx, eventlog.AppendRequest{
-				Event: gen.RunCancelledEvent{
-					RunID:       updated.ID,
-					Status:      string(loop.StatusCancelled),
-					CancelledBy: actor,
-					EndedAt:     now.Format(time.RFC3339Nano),
-					Reason:      reason,
-				},
-				BotID:          updated.BotID,
-				ConversationID: updated.ConversationID,
-				RunID:          updated.ID,
-				Fence:          &fenceVal,
-				At:             now,
-			})
-		}
 	}
+	if putErr := a.repos.Runs.Put(acctCtx, updated); putErr != nil {
+		a.unclaimRunTerminal(runID, ready)
+		return app.RunRecord{}, putErr
+	}
+	if a.eventSink != nil {
+		fenceVal := updated.Fence
+		_, _ = a.eventSink.Append(acctCtx, eventlog.AppendRequest{
+			Event: gen.RunCancelledEvent{
+				RunID:       updated.ID,
+				Status:      string(loop.StatusCancelled),
+				CancelledBy: actor,
+				EndedAt:     now.Format(time.RFC3339Nano),
+				Reason:      reason,
+			},
+			BotID:          updated.BotID,
+			ConversationID: updated.ConversationID,
+			RunID:          updated.ID,
+			Fence:          &fenceVal,
+			At:             now,
+		})
+	}
+	close(ready)
 	return updated, nil
 }
 
-func (a *Activator) persistCompanionRunOutcome(ctx context.Context, runRec app.RunRecord, finalStatus loop.RunStatus, finalMsg *ports.Message) {
-	endedAt := a.clock.Now().UTC()
-	_ = a.inTx(ctx, func(txCtx context.Context) error {
-		if a.repos.Runs != nil {
-			rec := runRec
-			rec.Status = string(finalStatus)
-			rec.EndedAt = &endedAt
-			_ = a.repos.Runs.Put(txCtx, rec)
+// companionPersistingEventSink mirrors run lifecycle transitions and assistant
+// messages into SQLite synchronously BEFORE publishing events to the underlying
+// event sink / SSE fan-out hub, and enforces strictly once-only terminal state
+// transitions per runID so a timed-out CancelTrackedRun and a slow-unwinding
+// loop.Runner never emit duplicate terminal events or clobber SQLite status.
+type companionPersistingEventSink struct {
+	activator *Activator
+	inner     loop.EventSink
+}
+
+func (s *companionPersistingEventSink) Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	if s == nil || s.inner == nil {
+		return gen.EventEnvelope{}, nil
+	}
+	act := s.activator
+	if act == nil {
+		return s.inner.Append(ctx, req)
+	}
+	accountID, _ := ports.AccountFromContext(ctx)
+	if strings.TrimSpace(accountID) == "" {
+		accountID = act.accountID
+	}
+	now := req.At
+	if now.IsZero() {
+		now = act.clock.Now().UTC()
+	}
+
+	// Terminal run events acquire the once-only finalization lock for runID,
+	// commit final status + UsageJSON + EndedAt to SQLite BEFORE forwarding to
+	// s.inner, and suppress both SQLite overwrite and duplicate event emission
+	// when runID has already reached a terminal state (e.g. CancelTrackedRun).
+	if termRunID, termStatus, termUsage, termEnded, isTerm := extractTerminalRunEvent(req, now); isTerm {
+		if termRunID == "" {
+			return s.inner.Append(ctx, req)
 		}
-		if finalMsg != nil && a.repos.Messages != nil {
-			asstBlocks, marshalErr := json.Marshal(portBlocksToEventBlocks(finalMsg.Blocks))
-			if marshalErr == nil {
-				_ = a.repos.Messages.Put(txCtx, app.MessageRecord{
-					ID:             storedevices.NewULID(endedAt),
-					AccountID:      runRec.AccountID,
-					ConversationID: runRec.ConversationID,
-					Role:           string(ports.RoleAssistant),
-					BlocksJSON:     string(asstBlocks),
-					RunID:          runRec.ID,
-					CreatedAt:      endedAt,
-				})
+		ready, _, claimed := act.claimRunTerminal(termRunID, termStatus)
+		if !claimed {
+			return gen.EventEnvelope{}, nil
+		}
+		defer close(ready)
+
+		if accountID != "" {
+			act.updateRunTransition(ctx, accountID, termRunID, termStatus, termUsage, &termEnded)
+		}
+		env, err := s.inner.Append(ctx, req)
+		if err != nil {
+			reconciled := loop.StatusFailed
+			if errors.Is(err, eventlog.ErrStaleFence) {
+				reconciled = loop.StatusInterrupted
+			} else if termStatus != loop.StatusDone {
+				reconciled = termStatus
+			}
+			act.setRunTerminalStatus(termRunID, reconciled)
+			if accountID != "" {
+				act.forceRunTerminalTransition(ctx, accountID, termRunID, reconciled, termUsage, &termEnded)
 			}
 		}
-		return nil
+		return env, err
+	}
+
+	// Suppress late non-terminal run events (started, deltas, assistant
+	// messages, park prompts) emitted by a slow-unwinding runner after runID
+	// has already been finalized (e.g. CancelTrackedRun timeout).
+	if suppressedRunID, canSuppress := extractSuppressibleNonTerminalRunID(req); canSuppress && suppressedRunID != "" && act.isRunFinalized(suppressedRunID) {
+		return gen.EventEnvelope{}, nil
+	}
+
+	if accountID != "" {
+		s.mirrorNonTerminalBeforePublish(ctx, accountID, req, now)
+	}
+	return s.inner.Append(ctx, req)
+}
+
+func (s *companionPersistingEventSink) mirrorNonTerminalBeforePublish(
+	ctx context.Context,
+	accountID string,
+	req eventlog.AppendRequest,
+	now time.Time,
+) {
+	act := s.activator
+	switch ev := req.Event.(type) {
+	case gen.RunStartedEvent:
+		if runID := firstNonEmpty(ev.RunID, req.RunID); runID != "" {
+			act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+		}
+	case *gen.RunStartedEvent:
+		if ev != nil {
+			if runID := firstNonEmpty(ev.RunID, req.RunID); runID != "" {
+				act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+			}
+		}
+	case gen.ApprovalRequestedEvent:
+		if runID := strings.TrimSpace(req.RunID); runID != "" {
+			act.updateRunTransition(ctx, accountID, runID, loop.StatusWaitingApproval, nil, nil)
+		}
+	case *gen.ApprovalRequestedEvent:
+		if ev != nil {
+			if runID := strings.TrimSpace(req.RunID); runID != "" {
+				act.updateRunTransition(ctx, accountID, runID, loop.StatusWaitingApproval, nil, nil)
+			}
+		}
+	case gen.QuestionAskedEvent:
+		if runID := strings.TrimSpace(req.RunID); runID != "" {
+			act.updateRunTransition(ctx, accountID, runID, loop.StatusWaitingUser, nil, nil)
+		}
+	case *gen.QuestionAskedEvent:
+		if ev != nil {
+			if runID := strings.TrimSpace(req.RunID); runID != "" {
+				act.updateRunTransition(ctx, accountID, runID, loop.StatusWaitingUser, nil, nil)
+			}
+		}
+	case gen.ApprovalAnsweredEvent:
+		if runID := strings.TrimSpace(req.RunID); runID != "" {
+			act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+		}
+	case *gen.ApprovalAnsweredEvent:
+		if ev != nil {
+			if runID := strings.TrimSpace(req.RunID); runID != "" {
+				act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+			}
+		}
+	case gen.QuestionAnsweredEvent:
+		if runID := strings.TrimSpace(req.RunID); runID != "" {
+			act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+		}
+	case *gen.QuestionAnsweredEvent:
+		if ev != nil {
+			if runID := strings.TrimSpace(req.RunID); runID != "" {
+				act.updateRunTransition(ctx, accountID, runID, loop.StatusRunning, nil, nil)
+			}
+		}
+	case gen.MessageCreatedEvent:
+		act.persistEventMessage(ctx, accountID, req, ev, now)
+	case *gen.MessageCreatedEvent:
+		if ev != nil {
+			act.persistEventMessage(ctx, accountID, req, *ev, now)
+		}
+	}
+}
+
+func extractTerminalRunEvent(req eventlog.AppendRequest, fallback time.Time) (
+	runID string,
+	status loop.RunStatus,
+	usage *ports.TokenUsage,
+	endedAt time.Time,
+	ok bool,
+) {
+	switch ev := req.Event.(type) {
+	case gen.RunFinishedEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), loop.StatusDone, companionEventUsageToPorts(&ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+	case *gen.RunFinishedEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), loop.StatusDone, companionEventUsageToPorts(&ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+		}
+	case gen.RunFailedEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), loop.StatusFailed, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+	case *gen.RunFailedEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), loop.StatusFailed, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+		}
+	case gen.RunCancelledEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), loop.StatusCancelled, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+	case *gen.RunCancelledEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), loop.StatusCancelled, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+		}
+	case gen.RunInterruptedEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), loop.StatusInterrupted, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+	case *gen.RunInterruptedEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), loop.StatusInterrupted, companionEventUsageToPorts(ev.Usage), parseCompanionEventTimeOr(ev.EndedAt, fallback), true
+		}
+	}
+	return "", "", nil, time.Time{}, false
+}
+
+func extractSuppressibleNonTerminalRunID(req eventlog.AppendRequest) (string, bool) {
+	switch ev := req.Event.(type) {
+	case gen.RunStartedEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), true
+	case *gen.RunStartedEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), true
+		}
+	case gen.RunDeltaEvent:
+		return firstNonEmpty(ev.RunID, req.RunID), true
+	case *gen.RunDeltaEvent:
+		if ev != nil {
+			return firstNonEmpty(ev.RunID, req.RunID), true
+		}
+	case gen.MessageCreatedEvent:
+		if strings.EqualFold(ev.Role, string(ports.RoleAssistant)) {
+			return firstNonEmpty(ev.RunID, req.RunID), true
+		}
+	case *gen.MessageCreatedEvent:
+		if ev != nil && strings.EqualFold(ev.Role, string(ports.RoleAssistant)) {
+			return firstNonEmpty(ev.RunID, req.RunID), true
+		}
+	case gen.ApprovalRequestedEvent:
+		return strings.TrimSpace(req.RunID), true
+	case *gen.ApprovalRequestedEvent:
+		if ev != nil {
+			return strings.TrimSpace(req.RunID), true
+		}
+	case gen.QuestionAskedEvent:
+		return strings.TrimSpace(req.RunID), true
+	case *gen.QuestionAskedEvent:
+		if ev != nil {
+			return strings.TrimSpace(req.RunID), true
+		}
+	}
+	return "", false
+}
+
+func (a *Activator) claimRunTerminal(runID string, status loop.RunStatus) (ready chan struct{}, existing *finalizedRunEntry, claimed bool) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		ch := make(chan struct{})
+		return ch, nil, true
+	}
+	a.finalizedMu.Lock()
+	defer a.finalizedMu.Unlock()
+	if prev, exists := a.finalized[runID]; exists {
+		return nil, prev, false
+	}
+	ch := make(chan struct{})
+	a.finalized[runID] = &finalizedRunEntry{status: status, ready: ch}
+	a.finalizedOrder = append(a.finalizedOrder, runID)
+	for len(a.finalizedOrder) > maxFinalizedRunCache {
+		oldest := a.finalizedOrder[0]
+		a.finalizedOrder = a.finalizedOrder[1:]
+		if oldest == runID {
+			continue
+		}
+		delete(a.finalized, oldest)
+	}
+	return ch, nil, true
+}
+
+func (a *Activator) unclaimRunTerminal(runID string, ready chan struct{}) {
+	runID = strings.TrimSpace(runID)
+	a.finalizedMu.Lock()
+	if cur, ok := a.finalized[runID]; ok && cur.ready == ready {
+		delete(a.finalized, runID)
+	}
+	a.finalizedMu.Unlock()
+	if ready != nil {
+		close(ready)
+	}
+}
+
+func (a *Activator) setRunTerminalStatus(runID string, status loop.RunStatus) {
+	runID = strings.TrimSpace(runID)
+	a.finalizedMu.Lock()
+	if cur, ok := a.finalized[runID]; ok {
+		cur.status = status
+	}
+	a.finalizedMu.Unlock()
+}
+
+func (a *Activator) getRunTerminalStatus(runID string) loop.RunStatus {
+	runID = strings.TrimSpace(runID)
+	a.finalizedMu.Lock()
+	defer a.finalizedMu.Unlock()
+	if cur, ok := a.finalized[runID]; ok {
+		return cur.status
+	}
+	return ""
+}
+
+func (a *Activator) isRunFinalized(runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false
+	}
+	a.finalizedMu.Lock()
+	_, ok := a.finalized[runID]
+	a.finalizedMu.Unlock()
+	return ok
+}
+
+func (a *Activator) persistEventMessage(
+	ctx context.Context,
+	accountID string,
+	req eventlog.AppendRequest,
+	ev gen.MessageCreatedEvent,
+	fallback time.Time,
+) {
+	if a.repos.Messages == nil {
+		return
+	}
+	if !strings.EqualFold(ev.Role, string(ports.RoleAssistant)) {
+		return
+	}
+	convID := firstNonEmpty(ev.ConversationID, req.ConversationID)
+	runID := firstNonEmpty(ev.RunID, req.RunID)
+	msgID := strings.TrimSpace(ev.ID)
+	if convID == "" || msgID == "" {
+		return
+	}
+	blocksJSON, err := json.Marshal(ev.Blocks)
+	if err != nil {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), defaultPersistTimeout)
+	defer cancel()
+	_ = a.repos.Messages.Put(persistCtx, app.MessageRecord{
+		ID:             msgID,
+		AccountID:      accountID,
+		ConversationID: convID,
+		Role:           string(ports.RoleAssistant),
+		BlocksJSON:     string(blocksJSON),
+		RunID:          runID,
+		CreatedAt:      parseCompanionEventTimeOr(ev.CreatedAt, fallback),
 	})
+}
+
+func (a *Activator) updateRunTransition(
+	ctx context.Context,
+	accountID, runID string,
+	status loop.RunStatus,
+	usage *ports.TokenUsage,
+	endedAt *time.Time,
+) {
+	if a.repos.Runs == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), defaultPersistTimeout)
+	defer cancel()
+
+	rec, err := a.repos.Runs.Get(persistCtx, runID)
+	if err != nil {
+		return
+	}
+	// Never roll back or overwrite a run that has already reached a terminal state.
+	if loop.RunStatus(rec.Status).IsTerminal() {
+		return
+	}
+	rec.Status = string(status)
+	if usage != nil {
+		if b, mErr := json.Marshal(usage); mErr == nil {
+			rec.UsageJSON = string(b)
+		}
+	}
+	if endedAt != nil && rec.EndedAt == nil {
+		t := endedAt.UTC()
+		rec.EndedAt = &t
+	}
+	_ = a.repos.Runs.Put(persistCtx, rec)
+}
+
+func (a *Activator) forceRunTerminalTransition(
+	ctx context.Context,
+	accountID, runID string,
+	status loop.RunStatus,
+	usage *ports.TokenUsage,
+	endedAt *time.Time,
+) {
+	if a.repos.Runs == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), accountID), defaultPersistTimeout)
+	defer cancel()
+
+	rec, err := a.repos.Runs.Get(persistCtx, runID)
+	if err != nil {
+		return
+	}
+	rec.Status = string(status)
+	if usage != nil {
+		if b, mErr := json.Marshal(usage); mErr == nil {
+			rec.UsageJSON = string(b)
+		}
+	}
+	if endedAt != nil && rec.EndedAt == nil {
+		t := endedAt.UTC()
+		rec.EndedAt = &t
+	}
+	_ = a.repos.Runs.Put(persistCtx, rec)
+}
+
+func (a *Activator) persistAssistantMessageIfAbsent(ctx context.Context, runRec app.RunRecord, finalMsg *ports.Message) {
+	if finalMsg == nil || a.repos.Messages == nil {
+		return
+	}
+	persistCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(ctx), runRec.AccountID), defaultPersistTimeout)
+	defer cancel()
+
+	page, err := a.repos.Messages.List(persistCtx, ports.ListOpts{
+		Limit:  200,
+		Filter: map[string]string{"conversation_id": runRec.ConversationID},
+	})
+	if err == nil {
+		for _, m := range page.Items {
+			if m.RunID == runRec.ID && strings.EqualFold(m.Role, string(ports.RoleAssistant)) {
+				return
+			}
+		}
+	}
+	asstBlocks, marshalErr := json.Marshal(portBlocksToEventBlocks(finalMsg.Blocks))
+	if marshalErr != nil {
+		return
+	}
+	now := a.clock.Now().UTC()
+	_ = a.repos.Messages.Put(persistCtx, app.MessageRecord{
+		ID:             storedevices.NewULID(now),
+		AccountID:      runRec.AccountID,
+		ConversationID: runRec.ConversationID,
+		Role:           string(ports.RoleAssistant),
+		BlocksJSON:     string(asstBlocks),
+		RunID:          runRec.ID,
+		CreatedAt:      now,
+	})
+}
+
+func (a *Activator) finalizeCompanionRunFallback(
+	ctx context.Context,
+	runRec app.RunRecord,
+	finalStatus loop.RunStatus,
+	finalMsg *ports.Message,
+	usage *ports.TokenUsage,
+	emitCancelledEvent bool,
+) {
+	if finalMsg != nil && finalStatus == loop.StatusDone && !a.isRunFinalized(runRec.ID) {
+		a.persistAssistantMessageIfAbsent(ctx, runRec, finalMsg)
+	}
+	ready, _, claimed := a.claimRunTerminal(runRec.ID, finalStatus)
+	if !claimed {
+		return
+	}
+	defer close(ready)
+
+	endedAt := a.clock.Now().UTC()
+	a.updateRunTransition(ctx, runRec.AccountID, runRec.ID, finalStatus, usage, &endedAt)
+	if emitCancelledEvent && finalStatus == loop.StatusCancelled && a.eventSink != nil {
+		fenceVal := runRec.Fence
+		_, _ = a.eventSink.Append(ports.WithAccount(context.WithoutCancel(ctx), runRec.AccountID), eventlog.AppendRequest{
+			Event: gen.RunCancelledEvent{
+				RunID:   runRec.ID,
+				Status:  string(loop.StatusCancelled),
+				EndedAt: endedAt.Format(time.RFC3339Nano),
+				Reason:  "cancelled",
+			},
+			BotID:          runRec.BotID,
+			ConversationID: runRec.ConversationID,
+			RunID:          runRec.ID,
+			Fence:          &fenceVal,
+			At:             endedAt,
+		})
+	}
+}
+
+func companionEventUsageToPorts(u *gen.EventRunUsage) *ports.TokenUsage {
+	if u == nil {
+		return nil
+	}
+	tu := ports.TokenUsage{
+		InputTokens:  int(u.InputTokens),
+		OutputTokens: int(u.OutputTokens),
+		TotalTokens:  int(u.InputTokens + u.OutputTokens),
+	}
+	if u.CacheReadTokens != nil {
+		tu.CacheReadTokens = int(*u.CacheReadTokens)
+	}
+	if u.CacheWriteTokens != nil {
+		tu.CacheWriteTokens = int(*u.CacheWriteTokens)
+	}
+	if tu.InputTokens == 0 && tu.OutputTokens == 0 && tu.TotalTokens == 0 {
+		return nil
+	}
+	return &tu
+}
+
+func parseCompanionEventTimeOr(raw string, fallback time.Time) time.Time {
+	if s := strings.TrimSpace(raw); s != "" {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return fallback.UTC()
 }
 
 func writeCompanionValidationError(w http.ResponseWriter, r *http.Request, errs []httpx.FieldError) {
@@ -3232,6 +3732,12 @@ func companionRunRecordToGen(rec app.RunRecord) gen.Run {
 	}
 	fence := rec.Fence
 	out.Fence = &fence
+	if strings.TrimSpace(rec.UsageJSON) != "" {
+		var usage any
+		if err := json.Unmarshal([]byte(rec.UsageJSON), &usage); err == nil && usage != nil {
+			out.Usage = usage
+		}
+	}
 	if !rec.StartedAt.IsZero() {
 		t := rec.StartedAt.UTC()
 		out.StartedAt = &t

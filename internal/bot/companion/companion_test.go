@@ -3219,3 +3219,708 @@ func TestR1b_10_PollUntilLinkedHonorsServerBackoffAnd429RetryAfter(t *testing.T)
 		t.Fatalf("sleep[1] = %v, want 3s (429 Retry-After must back off and retry)", sleeps[1])
 	}
 }
+
+// TestR2_1_LoadExistingLinkCloudURLPrecedenceAndSplitOriginIssuerNormalization
+// verifies Bugbot Round 2 Finding #1 (HIGH):
+//   - In loadExistingLink recovery (missing device.json or empty cloud_url),
+//     explicit LinkConfig.CloudURL, HUGO_CLOUD_URL, HUGO_API_URL,
+//     HUGO_API_BASE_URL, and HUGO_TUNNEL_URL MUST take precedence over JWT
+//     claims.Issuer so a web-origin issuer never poisons device.json.
+//   - When no explicit endpoint is set, split-origin web issuers
+//     (https://app.<zone>) normalize to https://api.<zone> matching
+//     tunnelclient.ResolveIssuerTunnelURL, while single-origin hosts
+//     (https://hugo.localtest.me, loopback) stay intact.
+func TestR2_1_LoadExistingLinkCloudURLPrecedenceAndSplitOriginIssuerNormalization(t *testing.T) {
+	ctx := context.Background()
+
+	makeCredForIssuer := func(t *testing.T, priv ed25519.PrivateKey, deviceID, issuer string) string {
+		t.Helper()
+		pub := priv.Public().(ed25519.PublicKey)
+		pkSum := sha256.Sum256(pub)
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"EdDSA","typ":"JWT"}`))
+		payloadMap := map[string]any{
+			"iss":       issuer,
+			"sub":       "device:" + deviceID,
+			"aud":       "hugo-device",
+			"acct":      testAccountAcme,
+			"pk_sha256": hex.EncodeToString(pkSum[:]),
+			"kind":      companion.DeviceKind,
+		}
+		payloadBytes, err := json.Marshal(payloadMap)
+		if err != nil {
+			t.Fatalf("marshal jwt payload: %v", err)
+		}
+		pld := base64.RawURLEncoding.EncodeToString(payloadBytes)
+		sig := base64.RawURLEncoding.EncodeToString([]byte("test-sig"))
+		return hdr + "." + pld + "." + sig
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+	}
+	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+
+	t.Run("explicit_cfg_and_env_override_claims_issuer_and_persist_clean_device_json", func(t *testing.T) {
+		cred := makeCredForIssuer(t, priv, "dev-r2-prec", "https://app.hugo.example")
+
+		cases := []struct {
+			name     string
+			cfgCloud string
+			cfgTun   string
+			env      map[string]string
+			want     string
+		}{
+			{
+				name:     "cfg_cloud_url",
+				cfgCloud: "https://api.cfg.example",
+				env:      map[string]string{companion.EnvCloudURL: "https://api.env.example"},
+				want:     "https://api.cfg.example",
+			},
+			{
+				name: "env_cloud_url",
+				env:  map[string]string{companion.EnvCloudURL: "https://api.env-cloud.example"},
+				want: "https://api.env-cloud.example",
+			},
+			{
+				name: "env_api_url",
+				env:  map[string]string{companion.EnvAPIURL: "https://api.env-api.example"},
+				want: "https://api.env-api.example",
+			},
+			{
+				name: "env_api_base_url",
+				env:  map[string]string{companion.EnvAPIBaseURL: "https://api.env-base.example"},
+				want: "https://api.env-base.example",
+			},
+			{
+				name: "env_tunnel_url",
+				env:  map[string]string{companion.EnvTunnelURL: "wss://api.env-tun.example/api/v1/tunnel"},
+				want: "https://api.env-tun.example",
+			},
+			{
+				name:   "cfg_tunnel_url",
+				cfgTun: "wss://api.cfg-tun.example/hugo/api/v1/tunnel",
+				want:   "https://api.cfg-tun.example/hugo",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), tc.name)
+				secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+				_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+				_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, cred)
+
+				linker, err := companion.NewLinker(companion.LinkConfig{
+					DataDir:   dir,
+					Secrets:   secrets,
+					CloudURL:  tc.cfgCloud,
+					TunnelURL: tc.cfgTun,
+					Getenv:    func(k string) string { return tc.env[k] },
+				})
+				if err != nil {
+					t.Fatalf("NewLinker: %v", err)
+				}
+				res, err := linker.LinkIfNeeded(ctx)
+				if err != nil {
+					t.Fatalf("LinkIfNeeded: %v", err)
+				}
+				if !res.AlreadyLinked || res.CloudURL != tc.want {
+					t.Fatalf("CloudURL = %q (alreadyLinked=%v), want %q", res.CloudURL, res.AlreadyLinked, tc.want)
+				}
+
+				rawFile, err := os.ReadFile(filepath.Join(dir, tunnelclient.DeviceConfigFile))
+				if err != nil {
+					t.Fatalf("expected backfilled device.json: %v", err)
+				}
+				var persisted struct {
+					CloudURL string `json:"cloud_url"`
+				}
+				if err := json.Unmarshal(rawFile, &persisted); err != nil {
+					t.Fatalf("decode backfilled device.json: %v", err)
+				}
+				if persisted.CloudURL != tc.want {
+					t.Fatalf("persisted device.json cloud_url = %q, want %q", persisted.CloudURL, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("issuer_fallback_normalizes_split_origin_and_preserves_single_origin", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			issuer string
+			want   string
+		}{
+			{
+				name:   "split_origin_app_to_api",
+				issuer: "https://app.hugo.example",
+				want:   "https://api.hugo.example",
+			},
+			{
+				name:   "split_origin_with_subpath",
+				issuer: "https://app.dev.hugo.example.com/hugo",
+				want:   "https://api.dev.hugo.example.com/hugo",
+			},
+			{
+				name:   "single_origin_localtest_me_intact",
+				issuer: "https://hugo.localtest.me",
+				want:   "https://hugo.localtest.me",
+			},
+			{
+				name:   "loopback_intact",
+				issuer: "https://127.0.0.1:8443",
+				want:   "https://127.0.0.1:8443",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), tc.name)
+				secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+				_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+				_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, makeCredForIssuer(t, priv, "dev-r2-iss", tc.issuer))
+
+				linker, err := companion.NewLinker(companion.LinkConfig{
+					DataDir: dir,
+					Secrets: secrets,
+					Getenv:  func(string) string { return "" },
+				})
+				if err != nil {
+					t.Fatalf("NewLinker: %v", err)
+				}
+				res, err := linker.LinkIfNeeded(ctx)
+				if err != nil {
+					t.Fatalf("LinkIfNeeded: %v", err)
+				}
+				if !res.AlreadyLinked || res.CloudURL != tc.want {
+					t.Fatalf("issuer %q -> CloudURL = %q, want %q", tc.issuer, res.CloudURL, tc.want)
+				}
+				rawFile, err := os.ReadFile(filepath.Join(dir, tunnelclient.DeviceConfigFile))
+				if err != nil {
+					t.Fatalf("read backfilled device.json: %v", err)
+				}
+				var persisted struct {
+					CloudURL string `json:"cloud_url"`
+				}
+				if err := json.Unmarshal(rawFile, &persisted); err != nil {
+					t.Fatalf("unmarshal device.json: %v", err)
+				}
+				if persisted.CloudURL != tc.want {
+					t.Fatalf("persisted cloud_url = %q, want %q", persisted.CloudURL, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("existing_device_json_empty_cloud_url_honors_explicit_env_over_issuer", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "existing-empty-cloud")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, tunnelclient.DeviceConfigFile), []byte(`{"device_id":"dev-r2-empty","account_id":"acme","kind":"companion"}`), 0o600); err != nil {
+			t.Fatalf("write device.json: %v", err)
+		}
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+		_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, makeCredForIssuer(t, priv, "dev-r2-empty", "https://app.hugo.example"))
+
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir: dir,
+			Secrets: secrets,
+			Getenv: func(k string) string {
+				if k == companion.EnvCloudURL {
+					return "https://api.override.example"
+				}
+				return ""
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		res, err := linker.LinkIfNeeded(ctx)
+		if err != nil {
+			t.Fatalf("LinkIfNeeded: %v", err)
+		}
+		if res.CloudURL != "https://api.override.example" {
+			t.Fatalf("CloudURL = %q, want https://api.override.example", res.CloudURL)
+		}
+	})
+}
+
+type observingEventSink struct {
+	inner    loop.EventSink
+	onAppend func(ctx context.Context, req eventlog.AppendRequest)
+}
+
+func (o *observingEventSink) Append(ctx context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	if o.onAppend != nil {
+		o.onAppend(ctx, req)
+	}
+	return o.inner.Append(ctx, req)
+}
+
+// TestR2_2_SynchronousPreSSEPersistenceMatchingMessageIDsRunningStatusAndUsage
+// verifies Bugbot Round 2 Finding #2 (MEDIUM):
+//   - run.started transitions SQLite Runs.Status to "running" BEFORE publishing;
+//   - Every assistant message.created (both intermediate tool-call turns and
+//     final answer turns) is persisted in SQLite using the EXACT ev.ID BEFORE
+//     publishing (zero mismatched/duplicate ULIDs);
+//   - Terminal run.finished commits Status="done", EndedAt, and UsageJSON BEFORE
+//     publishing, so an SSE consumer calling GetRun / ListMessages immediately
+//     on the terminal frame observes complete, consistent SQLite state.
+func TestR2_2_SynchronousPreSSEPersistenceMatchingMessageIDsRunningStatusAndUsage(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC))
+
+	dir := filepath.Join(t.TempDir(), "r2-2")
+	store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{
+		Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+
+	const convID = "conv-r2-2"
+	var (
+		obsMu             sync.Mutex
+		sawRunningOnStart bool
+		seenAssistantIDs  []string
+		terminalRunSnap   app.RunRecord
+		terminalMsgsSnap  []app.MessageRecord
+		terminalObserved  bool
+		obsErrs           []string
+	)
+	doneNotified := make(chan struct{}, 1)
+
+	spySink := &observingEventSink{
+		inner: evLog,
+		onAppend: func(evCtx context.Context, req eventlog.AppendRequest) {
+			obsMu.Lock()
+			defer obsMu.Unlock()
+			switch ev := req.Event.(type) {
+			case gen.RunStartedEvent:
+				rec, gErr := store.Repos().Runs.Get(evCtx, ev.RunID)
+				if gErr != nil {
+					obsErrs = append(obsErrs, fmt.Sprintf("run.started GetRun: %v", gErr))
+					return
+				}
+				if rec.Status == string(loop.StatusRunning) {
+					sawRunningOnStart = true
+				} else {
+					obsErrs = append(obsErrs, fmt.Sprintf("run.started status=%q, want running", rec.Status))
+				}
+			case gen.MessageCreatedEvent:
+				if ev.Role != string(ports.RoleAssistant) {
+					return
+				}
+				rec, gErr := store.Repos().Messages.Get(evCtx, ev.ID)
+				if gErr != nil {
+					obsErrs = append(obsErrs, fmt.Sprintf("message.created Get(%s): %v", ev.ID, gErr))
+					return
+				}
+				if rec.ID != ev.ID {
+					obsErrs = append(obsErrs, fmt.Sprintf("message ID mismatch: stored=%q event=%q", rec.ID, ev.ID))
+				}
+				seenAssistantIDs = append(seenAssistantIDs, ev.ID)
+			case gen.RunFinishedEvent:
+				rec, gErr := store.Repos().Runs.Get(evCtx, ev.RunID)
+				if gErr != nil {
+					obsErrs = append(obsErrs, fmt.Sprintf("run.finished GetRun: %v", gErr))
+					return
+				}
+				page, lErr := store.Repos().Messages.List(evCtx, ports.ListOpts{
+					Limit:  50,
+					Filter: map[string]string{"conversation_id": convID},
+				})
+				if lErr != nil {
+					obsErrs = append(obsErrs, fmt.Sprintf("run.finished ListMessages: %v", lErr))
+					return
+				}
+				terminalRunSnap = rec
+				terminalMsgsSnap = append([]app.MessageRecord(nil), page.Items...)
+				terminalObserved = true
+				select {
+				case doneNotified <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}
+
+	drv := &scriptedDriver{
+		steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				return &ports.Message{
+					Role:  ports.RoleAssistant,
+					Model: req.Model,
+					Blocks: []ports.ContentBlock{
+						ports.ToolCallBlock(ports.ToolCall{
+							ID:        "tc-r2-1",
+							Name:      "box__ping",
+							Arguments: json.RawMessage(`{}`),
+						}),
+					},
+					Usage: ports.TokenUsage{InputTokens: 40, OutputTokens: 15, TotalTokens: 55},
+				}, nil
+			},
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				return &ports.Message{
+					Role:   ports.RoleAssistant,
+					Model:  req.Model,
+					Blocks: []ports.ContentBlock{ports.TextBlock("Pong received and verified.")},
+					Usage:  ports.TokenUsage{InputTokens: 60, OutputTokens: 25, TotalTokens: 85},
+				}, nil
+			},
+		},
+	}
+	engReg := engregistry.New(engregistry.WithClock(clk))
+	if err := engReg.RegisterDriver("scripted", drv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	act, err := companion.NewActivator(companion.ActivatorConfig{
+		DeviceID:  "dev-r2-2",
+		AccountID: testAccountAcme,
+		DataDir:   filepath.Join(dir, "memory"),
+		Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+			return companion.BotSnapshot{
+				Bot: app.BotRecord{
+					ID:           req.BotID,
+					AccountID:    req.AccountID,
+					Name:         "Atlas",
+					Instructions: "Run ping tool then reply.",
+					ApprovalMode: "full",
+					MemoryOn:     true,
+					ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+					Version:      1,
+				},
+				Conversations: []app.ConversationRecord{{
+					ID:        convID,
+					AccountID: req.AccountID,
+					BotID:     req.BotID,
+					Kind:      "direct",
+					Title:     "Sync check",
+				}},
+			}, nil
+		}),
+		Store:     store,
+		Events:    evLog,
+		EventSink: spySink,
+		Registry:  engReg,
+		Clock:     clk,
+		BaseTools: func(_ context.Context, _ string, r *loop.ToolRegistry) error {
+			return r.Register("box__ping", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+				return loop.ToolResult{Content: "pong"}, nil
+			}, &ports.ToolAnnotations{ReadOnlyHint: true}, loop.WithActionKind(ports.ActionKindRead))
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewActivator: %v", err)
+	}
+	defer func() { _ = act.Close(ctx) }()
+
+	p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r2-2", Fence: 3})
+	if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+		t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+	}
+
+	convRec, err := store.Repos().Conversations.Get(ctx, convID)
+	if err != nil {
+		t.Fatalf("Conversations.Get: %v", err)
+	}
+	runID, userMsgID, err := act.EnqueueConversationMessage(ctx, testAccountAcme, convRec, []gen.EventMessageBlock{{Kind: "text", Text: "Ping"}}, "user", "")
+	if err != nil {
+		t.Fatalf("EnqueueConversationMessage: %v", err)
+	}
+
+	select {
+	case <-doneNotified:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RunFinishedEvent")
+	}
+
+	// Drain background goroutine so we also assert post-Wait fallback does NOT
+	// insert any extra/mismatched assistant message row.
+	if err := act.Close(ctx); err != nil {
+		t.Fatalf("act.Close: %v", err)
+	}
+
+	obsMu.Lock()
+	defer obsMu.Unlock()
+	if len(obsErrs) > 0 {
+		t.Fatalf("pre-publish persistence violations: %v", obsErrs)
+	}
+	if !sawRunningOnStart {
+		t.Fatal("expected SQLite Runs.Status == running BEFORE RunStartedEvent was published")
+	}
+	if !terminalObserved {
+		t.Fatal("expected RunFinishedEvent to be observed")
+	}
+	if terminalRunSnap.Status != string(loop.StatusDone) {
+		t.Fatalf("on RunFinishedEvent, SQLite Status = %q, want done", terminalRunSnap.Status)
+	}
+	if terminalRunSnap.EndedAt == nil {
+		t.Fatal("on RunFinishedEvent, SQLite EndedAt was nil")
+	}
+	var usage ports.TokenUsage
+	if err := json.Unmarshal([]byte(terminalRunSnap.UsageJSON), &usage); err != nil {
+		t.Fatalf("on RunFinishedEvent, SQLite UsageJSON = %q failed decode: %v", terminalRunSnap.UsageJSON, err)
+	}
+	if usage.InputTokens != 100 || usage.OutputTokens != 40 || usage.TotalTokens != 140 {
+		t.Fatalf("SQLite Usage = %+v, want in=100 out=40 total=140", usage)
+	}
+	if len(seenAssistantIDs) != 2 {
+		t.Fatalf("expected 2 assistant MessageCreatedEvents (tool-call + final), got %v", seenAssistantIDs)
+	}
+	if seenAssistantIDs[0] != runID+"-msg-1" || seenAssistantIDs[1] != runID+"-msg-2" {
+		t.Fatalf("unexpected assistant message IDs: %v", seenAssistantIDs)
+	}
+
+	// Verify final SQLite message list (both at terminal SSE instant and after Close)
+	// has EXACTLY 1 user message + 2 assistant messages with matching IDs and ZERO duplicates.
+	finalPage, err := store.Repos().Messages.List(ctx, ports.ListOpts{
+		Limit:  50,
+		Filter: map[string]string{"conversation_id": convID},
+	})
+	if err != nil {
+		t.Fatalf("final Messages.List: %v", err)
+	}
+	for label, snap := range map[string][]app.MessageRecord{
+		"at_terminal_sse": terminalMsgsSnap,
+		"after_close":     finalPage.Items,
+	} {
+		if len(snap) != 3 {
+			t.Fatalf("%s: expected 3 messages (1 user + 2 assistant), got %d: %+v", label, len(snap), snap)
+		}
+		gotIDs := map[string]string{}
+		for _, m := range snap {
+			gotIDs[m.ID] = m.Role
+		}
+		if gotIDs[userMsgID] != "user" || gotIDs[runID+"-msg-1"] != "assistant" || gotIDs[runID+"-msg-2"] != "assistant" {
+			t.Fatalf("%s: message IDs mismatch (duplicate/re-generated ULID?): %v", label, gotIDs)
+		}
+	}
+}
+
+// TestR2_3_SlowUnwindingCancelTrackedRunEmitsRunCancelledOnceWithoutClobber
+// verifies Bugbot Round 2 Finding #3 (MEDIUM): when CancelTrackedRun times out
+// waiting for a slow-unwinding run and marks the run cancelled + emits
+// RunCancelledEvent once, the eventual runner unwind (whether returning a late
+// assistant message + RunFinishedEvent OR a late RunCancelledEvent) MUST NOT
+// emit a second terminal event, MUST NOT clobber SQLite Runs.Status, and MUST
+// NOT persist post-cancel late assistant messages.
+func TestR2_3_SlowUnwindingCancelTrackedRunEmitsRunCancelledOnceWithoutClobber(t *testing.T) {
+	cases := []struct {
+		name              string
+		driverReturnsDone bool // true: ignores ctx and returns final msg -> Runner tries RunFinishedEvent; false: returns ctx.Err() -> Runner tries RunCancelledEvent
+	}{
+		{name: "slow_driver_returns_late_done_after_cancel_timeout", driverReturnsDone: true},
+		{name: "slow_driver_returns_late_cancel_after_cancel_timeout", driverReturnsDone: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := ports.WithAccount(context.Background(), testAccountAcme)
+			clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 30, 0, 0, time.UTC))
+
+			dir := filepath.Join(t.TempDir(), tc.name)
+			store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+			if err != nil {
+				t.Fatalf("OpenSQLiteStore: %v", err)
+			}
+			defer func() { _ = store.Close() }()
+
+			evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{
+				Clock: clk,
+			})
+			if err != nil {
+				t.Fatalf("eventlog.New: %v", err)
+			}
+
+			const convID = "conv-r2-3"
+			inFlight := make(chan struct{})
+			releaseDriver := make(chan struct{})
+
+			drv := &scriptedDriver{
+				steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+					func(stepCtx context.Context, req ports.TurnRequest) (*ports.Message, error) {
+						close(inFlight)
+						// Intentionally block past CancelWaitTimeout even after stepCtx cancels.
+						<-releaseDriver
+						if tc.driverReturnsDone {
+							return &ports.Message{
+								Role:   ports.RoleAssistant,
+								Model:  req.Model,
+								Blocks: []ports.ContentBlock{ports.TextBlock("Late response after cancel")},
+								Usage:  ports.TokenUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+							}, nil
+						}
+						if stepCtx.Err() != nil {
+							return nil, stepCtx.Err()
+						}
+						return nil, context.Canceled
+					},
+				},
+			}
+			engReg := engregistry.New(engregistry.WithClock(clk))
+			if err := engReg.RegisterDriver("scripted", drv); err != nil {
+				t.Fatalf("RegisterDriver: %v", err)
+			}
+
+			act, err := companion.NewActivator(companion.ActivatorConfig{
+				DeviceID:          "dev-r2-3",
+				AccountID:         testAccountAcme,
+				DataDir:           filepath.Join(dir, "memory"),
+				CancelWaitTimeout: 40 * time.Millisecond,
+				Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+					return companion.BotSnapshot{
+						Bot: app.BotRecord{
+							ID:           req.BotID,
+							AccountID:    req.AccountID,
+							Name:         "Atlas",
+							ApprovalMode: "full",
+							MemoryOn:     true,
+							ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+							Version:      1,
+						},
+						Conversations: []app.ConversationRecord{{
+							ID:        convID,
+							AccountID: req.AccountID,
+							BotID:     req.BotID,
+							Kind:      "direct",
+							Title:     "Cancel race",
+						}},
+					}, nil
+				}),
+				Store:    store,
+				Events:   evLog,
+				Registry: engReg,
+				Clock:    clk,
+			})
+			if err != nil {
+				t.Fatalf("NewActivator: %v", err)
+			}
+			defer func() { _ = act.Close(ctx) }()
+
+			p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r2-3", Fence: 4})
+			if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+				t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+			}
+
+			convRec, err := store.Repos().Conversations.Get(ctx, convID)
+			if err != nil {
+				t.Fatalf("Conversations.Get: %v", err)
+			}
+			runID, _, err := act.EnqueueConversationMessage(ctx, testAccountAcme, convRec, []gen.EventMessageBlock{{Kind: "text", Text: "Start slow work"}}, "user", "")
+			if err != nil {
+				t.Fatalf("EnqueueConversationMessage: %v", err)
+			}
+
+			select {
+			case <-inFlight:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for driver to enter execution")
+			}
+
+			// Cancel while driver is blocked; CancelWaitTimeout (40ms) forces once-only cancellation.
+			cancelledRec, err := act.CancelTrackedRun(ctx, testAccountAcme, runID, "owner@acme.test", "user_abort")
+			if err != nil {
+				t.Fatalf("CancelTrackedRun: %v", err)
+			}
+			if cancelledRec.Status != string(loop.StatusCancelled) || cancelledRec.EndedAt == nil {
+				t.Fatalf("unexpected cancelled RunRecord: %+v", cancelledRec)
+			}
+
+			// Now unblock the slow driver so loop.Runner.Execute finishes unwinding.
+			close(releaseDriver)
+
+			// Drain all background goroutines via Close.
+			if err := act.Close(ctx); err != nil {
+				t.Fatalf("act.Close: %v", err)
+			}
+
+			// 1. SQLite status MUST stay "cancelled" (never clobbered to done/failed).
+			finalRec, err := store.Repos().Runs.Get(ctx, runID)
+			if err != nil {
+				t.Fatalf("Runs.Get after unwind: %v", err)
+			}
+			if finalRec.Status != string(loop.StatusCancelled) {
+				t.Fatalf("SQLite Runs.Status clobbered to %q after unwind, want cancelled", finalRec.Status)
+			}
+
+			// 2. Event log MUST contain EXACTLY 1 run.cancelled, 0 run.finished/run.failed,
+			// and 0 late post-cancel assistant messages.
+			evs, err := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, SinceSeq: 0, Limit: 100})
+			if err != nil {
+				t.Fatalf("evLog.ListAfter: %v", err)
+			}
+			var cancelledCount, finishedCount, failedCount, lateAsstMsgCount int
+			for _, ev := range evs {
+				if ev.RunID != runID {
+					continue
+				}
+				switch ev.Type {
+				case "run.cancelled":
+					cancelledCount++
+				case "run.finished":
+					finishedCount++
+				case "run.failed":
+					failedCount++
+				case "message.created":
+					if bytes.Contains(ev.Data, []byte(`"role":"assistant"`)) {
+						lateAsstMsgCount++
+					}
+				}
+			}
+			if cancelledCount != 1 {
+				t.Fatalf("run.cancelled event count = %d, want exactly 1", cancelledCount)
+			}
+			if finishedCount != 0 || failedCount != 0 {
+				t.Fatalf("unexpected non-cancel terminal events: finished=%d failed=%d", finishedCount, failedCount)
+			}
+			if lateAsstMsgCount != 0 {
+				t.Fatalf("expected 0 post-cancel assistant message.created events, got %d", lateAsstMsgCount)
+			}
+
+			// 3. SQLite Messages MUST NOT contain the post-cancel late assistant reply.
+			msgs, err := store.Repos().Messages.List(ctx, ports.ListOpts{
+				Limit:  20,
+				Filter: map[string]string{"conversation_id": convID},
+			})
+			if err != nil {
+				t.Fatalf("Messages.List: %v", err)
+			}
+			for _, m := range msgs.Items {
+				if m.Role == "assistant" && strings.Contains(m.BlocksJSON, "Late response after cancel") {
+					t.Fatalf("late post-cancel assistant message leaked into SQLite: %+v", m)
+				}
+			}
+
+			// 4. Repeat CancelTrackedRun is idempotent (still 1 run.cancelled event).
+			repeatRec, err := act.CancelTrackedRun(ctx, testAccountAcme, runID, "owner@acme.test", "user_abort")
+			if err != nil || repeatRec.Status != string(loop.StatusCancelled) {
+				t.Fatalf("idempotent repeat CancelTrackedRun: rec=%+v err=%v", repeatRec, err)
+			}
+			evsAfter, _ := evLog.ListAfter(ctx, eventlog.ListFilter{BotID: testBotAtlas, SinceSeq: 0, Limit: 100})
+			var cancelledAfter int
+			for _, ev := range evsAfter {
+				if ev.RunID == runID && ev.Type == "run.cancelled" {
+					cancelledAfter++
+				}
+			}
+			if cancelledAfter != 1 {
+				t.Fatalf("repeat cancel emitted duplicate event: count=%d", cancelledAfter)
+			}
+		})
+	}
+}

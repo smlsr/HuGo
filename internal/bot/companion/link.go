@@ -994,17 +994,19 @@ func (l *Linker) loadExistingLink(ctx context.Context) (LinkResult, bool, error)
 				accountID := strings.TrimSpace(meta.AccountID)
 				accountSlug := ""
 				cloudURL := strings.TrimSpace(meta.CloudURL)
-				if claims, okClaims := parseDeviceCredentialClaims(rawCred); okClaims {
-					if claims.PKSHA256 != "" && !strings.EqualFold(claims.PKSHA256, expectedPKSHA) {
+				var claims recoveredCredentialClaims
+				if parsed, okClaims := parseDeviceCredentialClaims(rawCred); okClaims {
+					if parsed.PKSHA256 != "" && !strings.EqualFold(parsed.PKSHA256, expectedPKSHA) {
 						return LinkResult{}, false, nil
 					}
+					claims = parsed
 					if accountID == "" {
 						accountID = claims.AccountID
 					}
 					accountSlug = claims.AccountSlug
-					if cloudURL == "" {
-						cloudURL = sanitizeBaseURL(claims.Issuer)
-					}
+				}
+				if cloudURL == "" {
+					cloudURL = l.resolveRecoveredCloudURL(claims)
 				}
 				return LinkResult{
 					AlreadyLinked: true,
@@ -1046,15 +1048,8 @@ func (l *Linker) loadExistingLink(ctx context.Context) (LinkResult, bool, error)
 		}
 	}
 
-	cloudURL := firstNonEmpty(
-		sanitizeBaseURL(claims.Issuer),
-		l.cfg.CloudURL,
-		sanitizeBaseURL(l.getenv(EnvCloudURL)),
-		sanitizeBaseURL(l.getenv(EnvAPIURL)),
-		sanitizeBaseURL(l.getenv(EnvAPIBaseURL)),
-		deriveCloudBaseFromTunnelURL(firstNonEmpty(l.cfg.TunnelURL, l.getenv(EnvTunnelURL))),
-	)
-	tunnelURL := firstNonEmpty(l.cfg.TunnelURL, sanitizeBaseURL(l.getenv(EnvTunnelURL)))
+	cloudURL := l.resolveRecoveredCloudURL(claims)
+	tunnelURL := firstNonEmpty(sanitizeBaseURL(l.cfg.TunnelURL), sanitizeBaseURL(l.getenv(EnvTunnelURL)))
 	computerID := firstNonEmpty(l.cfg.ComputerID, l.getenv(EnvComputerID))
 	name := resolveCompanionName(l.cfg.DeviceName, "", l.getenv(EnvCompanionName), computerID)
 
@@ -1346,7 +1341,36 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 
 type recoveredCredentialClaims struct {
 	devices.DeviceCredentialClaims
-	Kind string `json:"kind,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	APIURL    string `json:"api_url,omitempty"`
+	TunnelURL string `json:"tunnel_url,omitempty"`
+}
+
+// resolveRecoveredCloudURL resolves the companion's cloud API base URL during
+// secret-based recovery. Explicit configuration and environment variables
+// always take precedence over JWT claims; only when none are configured does
+// recovery fall back to JWT api_url/tunnel_url or normalized iss (applying
+// tunnelclient.ResolveIssuerTunnelURL's split-origin app.<zone> -> api.<zone>
+// rule while preserving single-origin localtest.me and loopback issuers).
+func (l *Linker) resolveRecoveredCloudURL(claims recoveredCredentialClaims) string {
+	return firstNonEmpty(
+		sanitizeBaseURL(l.cfg.CloudURL),
+		sanitizeBaseURL(l.getenv(EnvCloudURL)),
+		sanitizeBaseURL(l.getenv(EnvAPIURL)),
+		sanitizeBaseURL(l.getenv(EnvAPIBaseURL)),
+		deriveCloudBaseFromTunnelURL(firstNonEmpty(l.cfg.TunnelURL, l.getenv(EnvTunnelURL))),
+		sanitizeBaseURL(claims.APIURL),
+		deriveCloudBaseFromTunnelURL(claims.TunnelURL),
+		resolveIssuerCloudURL(claims.Issuer),
+	)
+}
+
+func resolveIssuerCloudURL(raw string) string {
+	resolvedTunnel, ok := tunnelclient.ResolveIssuerTunnelURL(raw)
+	if !ok {
+		return ""
+	}
+	return deriveCloudBaseFromTunnelURL(resolvedTunnel)
 }
 
 func parseDeviceCredentialClaims(rawJWT string) (recoveredCredentialClaims, bool) {
