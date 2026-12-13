@@ -2945,3 +2945,72 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: listResearchBundles
+  method: GET
+  path: /api/v1/research/bundles
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: createResearchBundle
+  method: POST
+  path: /api/v1/research/bundles
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+  body:
+    bot_id: 01J0ATLS000000000000000001
+    title: Q4 Competitive Landscape Contract Check
+    query: Compare enterprise agent orchestration platforms on Q4 revenue and latency.
+    artifact_format: md
+    storage_tier: cloud
+- operationId: getResearchBundle
+  method: GET
+  path: /api/v1/research/bundles/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+- operationId: cancelResearchBundle
+  method: DELETE
+  path: /api/v1/research/bundles/{id}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+- operationId: exportResearchArtifact
+  method: GET
+  path: /api/v1/research/bundles/{id}/export
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: '404'
+  path_params:
+    id: 01J0RBND000000000000000001
+  query:
+    format: md

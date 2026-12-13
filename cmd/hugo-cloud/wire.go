@@ -47,6 +47,7 @@ import (
 	storageapi "github.com/hugo-ai/hugo/internal/cloud/api/storage"
 	teachapi "github.com/hugo-ai/hugo/internal/cloud/api/teach"
 	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
+	"github.com/hugo-ai/hugo/internal/cloud/api/research"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
@@ -189,4 +190,5 @@ func init() {
 	register(modelprofilesapi.WireApp)
 	register(cloudoffline.WireApp)
 	register(cloudevents.WireApp)
+	register(research.WireApp)
 }
