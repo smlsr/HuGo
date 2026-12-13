@@ -17,6 +17,7 @@ import type { WebAuthFlowAdapter } from '../oauth.ts';
 async function buildApi(handlers: {
   permissions?: Array<{ obj: string; act: string }>;
   failPermissions?: boolean;
+  onRequest?: (req: { url: string; method: string; body: Record<string, unknown> | null }) => void;
 }) {
   const storage = new InMemoryExtensionStorage();
   await writeCloudBaseUrl(storage, 'https://hugo.localtest.me');
@@ -33,6 +34,11 @@ async function buildApi(handlers: {
   const fakeFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
     const method = init?.method ?? 'GET';
+    const body =
+      typeof init?.body === 'string' && init.body.trim().startsWith('{')
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : null;
+    handlers.onRequest?.({ url, method, body });
 
     if (url.endsWith('/api/v1/me/permissions')) {
       if (handlers.failPermissions) {
@@ -291,5 +297,107 @@ describe('EXT-EXTRAS panel UI states and interactions', () => {
     expect(screen.getByTestId('ext-teach-goal')).toBeDisabled();
     expect(screen.getByTestId('ext-watch-page')).toBeDisabled();
     expect(screen.getByTestId('ext-rule-run-rule_any')).toBeDisabled();
+  });
+
+  it('Bugbot R3a (#4): guards loadPanel with a monotonic request counter so a stale earlier load cannot overwrite newer matchedRules', async () => {
+    const { api, storage } = await buildApi({});
+    const ruleStore = new PageRuleStore({ storage, defaultRules: [CRM_RULE] });
+
+    let resolveStaleMatch!: (value: Awaited<ReturnType<PageRuleStore['matchUrl']>>) => void;
+    const origMatchUrl = ruleStore.matchUrl.bind(ruleStore);
+    let callCount = 0;
+    ruleStore.matchUrl = (rawUrl, options) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveStaleMatch = resolve;
+        });
+      }
+      return origMatchUrl(rawUrl, options);
+    };
+
+    const view = render(
+      <ExtensionExtrasPanel
+        api={api}
+        botId=""
+        currentTabUrl=""
+        ruleStore={ruleStore}
+      />,
+    );
+    expect(callCount).toBe(1);
+
+    // Re-render with resolved botId & CRM URL before the initial load settles.
+    view.rerender(
+      <ExtensionExtrasPanel
+        api={api}
+        botId="bot_atlas"
+        currentTabUrl="https://hugo.localtest.me/fake/sites/crm/leads"
+        ruleStore={ruleStore}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('ext-rule-offer-rule_crm')).toBeTruthy());
+
+    // Now resolve the stale first matchUrl call with empty matches and blocked=true.
+    resolveStaleMatch({
+      url: '',
+      blocked: true,
+      blockMessage: 'Stale empty URL error',
+      matches: [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Newer matchedRules and unblocked state must remain intact!
+    expect(screen.getByTestId('ext-rule-offer-rule_crm')).toBeTruthy();
+    expect(screen.queryByTestId('ext-extras-blocked')).toBeNull();
+  });
+
+  it('Bugbot R3a (#5): sanitizes currentTabUrl via sanitizeSourceUrl before interpolating into Teach goal and rule skill prompt', async () => {
+    const user = userEvent.setup();
+    const captured: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    const { api, storage } = await buildApi({
+      onRequest: (req) => captured.push(req),
+    });
+    const ruleStore = new PageRuleStore({ storage, defaultRules: [CRM_RULE] });
+
+    const sensitiveUrl =
+      'https://hugo.localtest.me/fake/sites/crm/leads?token=super_secret_tok&view=open#private-fragment';
+
+    render(
+      <ExtensionExtrasPanel
+        api={api}
+        botId="bot_atlas"
+        currentTabUrl={sensitiveUrl}
+        currentTabTitle=""
+        ruleStore={ruleStore}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('ext-extras-ready')).toBeTruthy());
+
+    // Start Teach without typing a custom goal or providing a tab title -> uses sanitized URL.
+    await user.click(screen.getByTestId('ext-teach-start'));
+    await waitFor(() => expect(screen.getByTestId('ext-teach-stop')).toBeTruthy());
+
+    const teachStartReq = captured.find((r) => r.url.endsWith('/teach/sessions'));
+    expect(teachStartReq?.body?.goal).toBe(
+      'Demonstrate task on https://hugo.localtest.me/fake/sites/crm/leads?token=%5BREDACTED%5D&view=open',
+    );
+    expect(String(teachStartReq?.body?.goal ?? '')).not.toContain('super_secret_tok');
+    expect(String(teachStartReq?.body?.goal ?? '')).not.toContain('private-fragment');
+
+    // Run matching rule skill -> prompt uses sanitized URL.
+    await user.click(screen.getByTestId('ext-rule-run-rule_crm'));
+    await waitFor(() =>
+      expect(screen.getByTestId('ext-rules-status').textContent).toContain('export-crm-leads'),
+    );
+
+    const msgReq = captured.find((r) => r.url.endsWith('/conversations/conv_1/messages'));
+    const sentText = String(msgReq?.body?.text ?? '');
+    expect(sentText).toContain(
+      'Apply on https://hugo.localtest.me/fake/sites/crm/leads?token=%5BREDACTED%5D&view=open',
+    );
+    expect(sentText).not.toContain('super_secret_tok');
+    expect(sentText).not.toContain('private-fragment');
   });
 });

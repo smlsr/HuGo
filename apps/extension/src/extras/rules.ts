@@ -455,7 +455,7 @@ function isSelfExtrasExtensionUrl(
   url: string | undefined,
   selfUrl?: string,
 ): boolean {
-  if (!url || !url.trim()) return true;
+  if (!url || !url.trim()) return false;
   const trimmed = url.trim();
   if (selfUrl && trimmed.split('#')[0] === selfUrl.trim().split('#')[0]) {
     return true;
@@ -549,11 +549,11 @@ export async function resolveExtrasTargetTab(options: {
     if (Number.isInteger(tabId) && tabId >= 0) {
       const explicitTab = await getTabById(options.chromeTabs, tabId);
       if (
-        explicitTab?.url &&
+        explicitTab &&
         !isSelfExtrasExtensionUrl(explicitTab.url, options.selfUrl)
       ) {
         return {
-          url: explicitTab.url,
+          url: explicitTab.url ?? '',
           title: explicitTab.title ?? paramTitle,
         };
       }
@@ -565,23 +565,23 @@ export async function resolveExtrasTargetTab(options: {
     currentWindow: true,
   });
   const activeTarget = activeInCurrent.find(
-    (t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
+    (t) => !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
   );
-  if (activeTarget?.url) {
-    return { url: activeTarget.url, title: activeTarget.title ?? '' };
+  if (activeTarget) {
+    return { url: activeTarget.url ?? '', title: activeTarget.title ?? '' };
   }
 
-  // If the active tab in the current window is extras.html itself, pick the
-  // most recently accessed non-self tab in the SAME window (preserving restricted URLs).
+  // If the active tab in the current window is extras.html itself (or none), pick the
+  // most recently accessed non-self tab in the SAME window (preserving restricted/unexposed URLs).
   const currentWindowTabs = await queryTabs(options.chromeTabs, {
     currentWindow: true,
   });
   const currentCandidates = currentWindowTabs
-    .filter((t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl))
+    .filter((t) => !isSelfExtrasExtensionUrl(t.url, options.selfUrl))
     .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
-  if (currentCandidates[0]?.url) {
+  if (currentCandidates[0]) {
     return {
-      url: currentCandidates[0].url,
+      url: currentCandidates[0].url ?? '',
       title: currentCandidates[0].title ?? '',
     };
   }
@@ -593,10 +593,10 @@ export async function resolveExtrasTargetTab(options: {
     windowType: 'normal',
   });
   const normalTarget = normalActive.find(
-    (t) => t.url && !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
+    (t) => !isSelfExtrasExtensionUrl(t.url, options.selfUrl),
   );
-  if (normalTarget?.url) {
-    return { url: normalTarget.url, title: normalTarget.title ?? '' };
+  if (normalTarget) {
+    return { url: normalTarget.url ?? '', title: normalTarget.title ?? '' };
   }
 
   return { url: '', title: '' };

@@ -108,6 +108,8 @@ async function bootBackgroundWithMockChrome(options: {
     },
     runtime: {
       id: 'ext-hugo-test',
+      getURL: (path: string) =>
+        `chrome-extension://ext-hugo-test/${path.replace(/^\/+/, '')}`,
       lastError: undefined as undefined | { message: string },
       sendNativeMessage: vi.fn(
         (
@@ -149,24 +151,46 @@ async function bootBackgroundWithMockChrome(options: {
     message: unknown,
     sender?: { id?: string; url?: string; tab?: { id?: number; url?: string } },
   ): Promise<unknown> =>
+    dispatchRuntimeMessageDetailed(message, sender).then((r) => r.response);
+
+  const dispatchRuntimeMessageDetailed = (
+    message: unknown,
+    sender?: { id?: string; url?: string; tab?: { id?: number; url?: string } },
+  ): Promise<{
+    response: unknown;
+    responseCount: number;
+    returnValues: Array<boolean | void>;
+  }> =>
     new Promise((resolve) => {
       let responded = false;
-      const sendResponse = (res: unknown) => {
-        if (!responded) {
-          responded = true;
-          resolve(res);
+      let firstResponse: unknown = undefined;
+      let responseCount = 0;
+      const returnValues: Array<boolean | void> = [];
+      let settled = false;
+      const finish = () => {
+        if (!settled) {
+          settled = true;
+          resolve({
+            response: firstResponse,
+            responseCount,
+            returnValues,
+          });
         }
       };
-      for (const listener of runtimeListeners) {
-        const handled = listener(message, sender, sendResponse);
-        if (handled || responded) {
-          break;
+      const sendResponse = (res: unknown) => {
+        responseCount += 1;
+        if (!responded) {
+          responded = true;
+          firstResponse = res;
+          queueMicrotask(finish);
         }
+      };
+      // Real Chrome invokes every registered onMessage listener regardless of earlier return values.
+      for (const listener of runtimeListeners) {
+        returnValues.push(listener(message, sender, sendResponse));
       }
       if (!responded) {
-        setTimeout(() => {
-          if (!responded) resolve(undefined);
-        }, 50);
+        setTimeout(finish, 50);
       }
     });
 
@@ -184,6 +208,7 @@ async function bootBackgroundWithMockChrome(options: {
     duplicateMenuIds,
     sentTabMessages,
     dispatchRuntimeMessage,
+    dispatchRuntimeMessageDetailed,
     emitStorageChange,
   };
 }
@@ -390,5 +415,193 @@ describe('Bugbot R2 background entrypoint regressions (#1, #2, #6)', () => {
 
     expect(Array.from(harness.activeMenuIds)).toEqual(['hugo-send-root']);
     expect(harness.duplicateMenuIds).toHaveLength(0);
+  });
+
+  it('Bugbot R3a (#1): treats extension tab pages (extras.html/consent.html) as privileged and passes through registerBackgroundRuntime messages without calling sendResponse', async () => {
+    const grant: TabConsentGrant = {
+      id: 'tgrant-r3',
+      origin: 'https://crm.acme.test',
+      tabId: 7,
+      botId: 'atlas',
+      botName: 'Atlas',
+      sessionId: 'sess-7',
+      accountId: 'acc_1',
+      grantedAt: '2026-12-13T00:00:00Z',
+      active: true,
+    };
+    const harness = await bootBackgroundWithMockChrome({
+      initialSessionData: {
+        [TAB_CONSENT_STORAGE_KEY]: [grant],
+      },
+      sendNativeMessage: async (_host, message) => {
+        if (message.type === 'ping') {
+          return { id: message.id, ok: true, status: 200 };
+        }
+        if (message.path === '/api/v1/bots') {
+          return {
+            id: message.id,
+            ok: true,
+            status: 200,
+            body: { items: [{ id: 'bot_atlas', name: 'Atlas' }] },
+          };
+        }
+        return { id: message.id, ok: true, status: 200, body: {} };
+      },
+    });
+
+    const extrasTabSender = {
+      id: 'ext-hugo-test',
+      url: 'chrome-extension://ext-hugo-test/extras.html',
+      tab: {
+        id: 12,
+        url: 'chrome-extension://ext-hugo-test/extras.html',
+      },
+    };
+    const consentTabSender = {
+      id: 'ext-hugo-test',
+      url: 'chrome-extension://ext-hugo-test/consent.html',
+      tab: {
+        id: 13,
+        url: 'chrome-extension://ext-hugo-test/consent.html',
+      },
+    };
+    const contentScriptSender = {
+      id: 'ext-hugo-test',
+      url: 'https://crm.acme.test/leads',
+      tab: { id: 7, url: 'https://crm.acme.test/leads' },
+    };
+
+    // 1. extras.html opened in a browser tab is privileged and can call hugo.ext.rules.match.
+    const rulesRes = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.rules.match',
+        url: 'https://crm.acme.test/leads',
+        botId: 'bot_atlas',
+      },
+      extrasTabSender,
+    )) as { ok: boolean; result?: { blocked: boolean; matches: unknown[] } };
+    expect(rulesRes.ok).toBe(true);
+    expect(rulesRes.result?.blocked).toBe(false);
+
+    // 2. consent.html opened in a browser tab can revoke another tabId (not pinned to its own tab 13).
+    const revokeRes = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.tab.revoke_tab',
+        tabId: 7,
+      },
+      consentTabSender,
+    )) as { ok: boolean; count?: number };
+    expect(revokeRes).toEqual({ ok: true, count: 1 });
+
+    // 3. Untrusted content script is still refused privileged operations.
+    const deniedRes = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.rules.match',
+        url: 'https://crm.acme.test/leads',
+      },
+      contentScriptSender,
+    )) as { ok: boolean; error?: string };
+    expect(deniedRes).toEqual({
+      ok: false,
+      error: 'privileged_message_requires_extension_context',
+    });
+
+    // 4. Messages owned by registerBackgroundRuntime (hugo.ext.status, hugo.ext.list_bots)
+    // must NOT be hijacked by background.ts's listener, even when sent from an extension tab or content tab.
+    const statusDetailed = await harness.dispatchRuntimeMessageDetailed(
+      { type: 'hugo.ext.status' },
+      extrasTabSender,
+    );
+    expect(statusDetailed.responseCount).toBe(1);
+    expect(statusDetailed.returnValues).toEqual([true, undefined]);
+    expect(statusDetailed.response).toMatchObject({
+      ok: true,
+      state: { mode: 'native' },
+    });
+
+    const listBotsDetailed = await harness.dispatchRuntimeMessageDetailed(
+      { type: 'hugo.ext.list_bots' },
+      extrasTabSender,
+    );
+    expect(listBotsDetailed.responseCount).toBe(1);
+    expect(listBotsDetailed.returnValues).toEqual([true, undefined]);
+    expect(listBotsDetailed.response).toMatchObject({
+      ok: true,
+      result: { kind: 'ok', bots: [{ id: 'bot_atlas', name: 'Atlas' }] },
+    });
+  });
+
+  it('Bugbot R3a (#2): check_consent evaluates blocklist on sender.tab.url and sender.url for content scripts while excluding about:blank and chrome-extension://', async () => {
+    const grant: TabConsentGrant = {
+      id: 'tgrant-crm',
+      origin: 'https://crm.acme.test',
+      tabId: 7,
+      botId: 'atlas',
+      botName: 'Atlas',
+      sessionId: 'sess-7',
+      accountId: 'acc_1',
+      grantedAt: '2026-12-13T00:00:00Z',
+      active: true,
+    };
+    const harness = await bootBackgroundWithMockChrome({
+      initialSessionData: {
+        [TAB_CONSENT_STORAGE_KEY]: [grant],
+      },
+    });
+
+    // Content script on a blocked tab passes an allowed req.url -> MUST be refused as blocked_site!
+    const spoofedFromBlockedTab = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.tab.check_consent',
+        url: 'https://crm.acme.test/leads',
+        botId: 'atlas',
+        sessionId: 'sess-7',
+      },
+      {
+        id: 'ext-hugo-test',
+        url: 'https://secure.chase.com/accounts',
+        tab: { id: 7, url: 'https://secure.chase.com/accounts' },
+      },
+    )) as { ok: boolean; result?: { allowed: boolean; code?: string; category?: string } };
+    expect(spoofedFromBlockedTab.ok).toBe(true);
+    expect(spoofedFromBlockedTab.result?.allowed).toBe(false);
+    expect(spoofedFromBlockedTab.result?.code).toBe('blocked_site');
+    expect(spoofedFromBlockedTab.result?.category).toBe('banking');
+
+    // Content script inside a blocked frame on an allowed tab passes an allowed req.url -> MUST be refused!
+    const spoofedFromBlockedFrame = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.tab.check_consent',
+        url: 'https://crm.acme.test/leads',
+        botId: 'atlas',
+        sessionId: 'sess-7',
+      },
+      {
+        id: 'ext-hugo-test',
+        url: 'https://vault.1password.com/embed',
+        tab: { id: 7, url: 'https://crm.acme.test/leads' },
+      },
+    )) as { ok: boolean; result?: { allowed: boolean; code?: string; category?: string } };
+    expect(spoofedFromBlockedFrame.ok).toBe(true);
+    expect(spoofedFromBlockedFrame.result?.allowed).toBe(false);
+    expect(spoofedFromBlockedFrame.result?.code).toBe('blocked_site');
+    expect(spoofedFromBlockedFrame.result?.category).toBe('password_managers');
+
+    // Content script in an about:blank frame on an allowed tab is NOT falsely blocked by about:blank.
+    const blankSubframeAllowed = (await harness.dispatchRuntimeMessage(
+      {
+        type: 'hugo.ext.tab.check_consent',
+        url: 'https://crm.acme.test/leads',
+        botId: 'atlas',
+        sessionId: 'sess-7',
+      },
+      {
+        id: 'ext-hugo-test',
+        url: 'about:blank',
+        tab: { id: 7, url: 'https://crm.acme.test/leads' },
+      },
+    )) as { ok: boolean; result?: { allowed: boolean } };
+    expect(blankSubframeAllowed.ok).toBe(true);
+    expect(blankSubframeAllowed.result?.allowed).toBe(true);
   });
 });

@@ -254,4 +254,50 @@ describe('EXT-EXTRAS page rules and watch-this-page shortcut', () => {
     });
     expect(selfActive).toEqual({ url: 'chrome://flags', title: 'Experiments' });
   });
+
+  it('Bugbot R3a (#3): resolveExtrasTargetTab treats empty/undefined tab URL as non-self and does not fall through to other tabs or windows', async () => {
+    let queriedAllCurrentTabs = false;
+    let queriedNormalOtherWindow = false;
+    const unexposedActive = await resolveExtrasTargetTab({
+      search: '',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+      chromeTabs: {
+        async query(q) {
+          if (q.currentWindow && q.active) {
+            return [{ id: 1, url: undefined, title: 'Restricted Active Tab' }];
+          }
+          if (q.currentWindow && !q.active) {
+            queriedAllCurrentTabs = true;
+            return [{ id: 2, url: 'https://unrelated.example.com', title: 'Other Tab', lastAccessed: 999 }];
+          }
+          if (q.lastFocusedWindow) {
+            queriedNormalOtherWindow = true;
+            return [{ id: 9, url: 'https://other-window.example.com', title: 'Other Window' }];
+          }
+          return [];
+        },
+      },
+    });
+    expect(unexposedActive).toEqual({ url: '', title: 'Restricted Active Tab' });
+    expect(queriedAllCurrentTabs).toBe(false);
+    expect(queriedNormalOtherWindow).toBe(false);
+
+    // Empty activeInCurrent still falls through to normalActive in another window.
+    const emptyActive = await resolveExtrasTargetTab({
+      search: '',
+      selfUrl: 'chrome-extension://ext123/extras.html',
+      chromeTabs: {
+        async query(q) {
+          if (q.currentWindow) {
+            return [];
+          }
+          if (q.lastFocusedWindow) {
+            return [{ id: 9, url: 'https://crm.acme.test/leads', title: 'CRM' }];
+          }
+          return [];
+        },
+      },
+    });
+    expect(emptyActive).toEqual({ url: 'https://crm.acme.test/leads', title: 'CRM' });
+  });
 });

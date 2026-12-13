@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import '@hugo/tokens/css';
 import { EXTENSION_BUILD_INFO } from '../core/buildinfo.ts';
 import { hasCapability, type ExtensionApiClient, type MyPermissions } from '../send/client.ts';
-import { evaluateSiteBlocklist } from '../send/blocklist.ts';
+import { evaluateSiteBlocklist, sanitizeSourceUrl } from '../send/blocklist.ts';
 import {
   ExtensionTeachClient,
   type TeachRecorderEvent,
@@ -117,7 +117,10 @@ export function ExtensionExtrasPanel({
     });
   }
 
+  const loadSeqRef = useRef(0);
+
   const loadPanel = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!isOnlineRef.current()) {
       setPanelState('offline');
       return;
@@ -129,6 +132,9 @@ export function ExtensionExtrasPanel({
         api.getMyPermissions(),
         ruleStore.matchUrl(currentTabUrl, { botId, accountId }),
       ]);
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       if (!permsOutcome.ok) {
         if (permsOutcome.kind === 'offline') {
           setPanelState('offline');
@@ -150,6 +156,9 @@ export function ExtensionExtrasPanel({
         hasCapability(perms, 'routine', 'write');
       setPanelState(hasAnyFeature ? 'ready' : 'empty');
     } catch (err) {
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       setErrorText(err instanceof Error ? err.message : 'Unable to load extension tools.');
       setPanelState('error');
     }
@@ -157,6 +166,9 @@ export function ExtensionExtrasPanel({
 
   useEffect(() => {
     void loadPanel();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [loadPanel]);
 
   const effectiveBotId = botId.trim();
@@ -172,10 +184,11 @@ export function ExtensionExtrasPanel({
   const canRunSkill = hasCapability(permissions, 'conversation', 'write');
 
   const blockCheck = evaluateSiteBlocklist(currentTabUrl);
+  const safeTabUrl = sanitizeSourceUrl(currentTabUrl);
 
   const handleStartTeach = async () => {
     if (!hasBot || !canTeach || teachBusy || blockCheck.blocked) return;
-    const goal = teachGoal.trim() || `Demonstrate task on ${currentTabTitle || currentTabUrl}`;
+    const goal = teachGoal.trim() || `Demonstrate task on ${currentTabTitle || safeTabUrl}`;
     setTeachBusy(true);
     setTeachFeedback('');
     try {
@@ -307,7 +320,7 @@ export function ExtensionExtrasPanel({
       await teachClientRef.current!.runSavedSkill({
         botId: targetBotId,
         skillName: rule.skillName,
-        prompt: `Apply on ${currentTabUrl}`,
+        prompt: `Apply on ${safeTabUrl}`,
         accountId,
       });
       setRuleFeedback(`Running skill "${rule.skillName}" for this page.`);

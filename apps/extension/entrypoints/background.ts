@@ -33,6 +33,60 @@ interface RuntimeSenderLike {
   };
 }
 
+interface RuntimeOriginLike {
+  readonly id?: string;
+  readonly getURL?: (path: string) => string;
+}
+
+const OWNED_BACKGROUND_MESSAGE_TYPES = new Set<string>([
+  'hugo.ext.tab.check_consent',
+  'hugo.ext.tab.revoke_tab',
+  'hugo.ext.oauth.complete',
+  'hugo.ext.rules.match',
+]);
+
+function isPrivilegedExtensionSender(
+  sender: RuntimeSenderLike | undefined,
+  runtime: RuntimeOriginLike | undefined,
+): boolean {
+  const runtimeId = runtime?.id;
+  if (!runtimeId || sender?.id !== runtimeId) {
+    return false;
+  }
+  const extensionOriginPrefix =
+    typeof runtime?.getURL === 'function'
+      ? runtime.getURL('')
+      : `chrome-extension://${runtimeId}/`;
+  if (!sender.tab) {
+    if (sender.url && extensionOriginPrefix) {
+      return sender.url.startsWith(extensionOriginPrefix);
+    }
+    return true;
+  }
+  if (!extensionOriginPrefix) {
+    return false;
+  }
+  const senderUrl = sender.url ?? sender.tab.url ?? '';
+  return senderUrl.startsWith(extensionOriginPrefix);
+}
+
+function shouldEvaluateSenderBlocklistUrl(
+  candidate: string | undefined,
+): candidate is string {
+  if (typeof candidate !== 'string') {
+    return false;
+  }
+  const trimmed = candidate.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === 'about:blank' || lower.startsWith('chrome-extension://')) {
+    return false;
+  }
+  return true;
+}
+
 function parseStoredConsentGrants(raw: unknown): TabConsentGrant[] {
   if (!Array.isArray(raw)) {
     return [];
@@ -99,6 +153,7 @@ export default defineBackground(() => {
         };
         runtime?: {
           id?: string;
+          getURL?: (path: string) => string;
           onMessage?: {
             addListener?: (
               fn: (
@@ -233,17 +288,11 @@ export default defineBackground(() => {
 
   chromeObj?.runtime?.onMessage?.addListener?.((message, sender, sendResponse) => {
     if (!message || typeof message !== 'object' || !('type' in message)) {
-      return false;
-    }
-
-    const runtimeId = chromeObj.runtime?.id;
-    if (runtimeId && sender?.id !== runtimeId) {
-      sendResponse({ ok: false, error: 'unauthorized_sender' });
-      return false;
+      return undefined;
     }
 
     const req = message as {
-      type: string;
+      type: unknown;
       tabId?: number;
       url?: string;
       serverId?: string;
@@ -254,17 +303,51 @@ export default defineBackground(() => {
       extraBlockedDomains?: string[];
     };
 
+    if (
+      typeof req.type !== 'string' ||
+      !OWNED_BACKGROUND_MESSAGE_TYPES.has(req.type)
+    ) {
+      return undefined;
+    }
+
+    const runtimeId = chromeObj.runtime?.id;
+    if (runtimeId && sender?.id !== runtimeId) {
+      sendResponse({ ok: false, error: 'unauthorized_sender' });
+      return false;
+    }
+
+    const privilegedSender = isPrivilegedExtensionSender(
+      sender,
+      chromeObj.runtime,
+    );
+
     if (req.type === 'hugo.ext.tab.check_consent') {
-      const fromContentScript = Boolean(sender?.tab);
+      const fromContentScript = !privilegedSender;
       const effectiveTabId = fromContentScript ? sender?.tab?.id : req.tabId;
       const requestedUrl =
         typeof req.url === 'string' && req.url.trim() !== ''
           ? req.url.trim()
           : undefined;
       const effectiveUrl = requestedUrl ?? sender?.tab?.url ?? sender?.url;
-      if (effectiveUrl) {
+
+      const urlsToEvaluate: string[] = [];
+      if (fromContentScript) {
+        for (const candidate of [sender?.tab?.url, sender?.url]) {
+          if (shouldEvaluateSenderBlocklistUrl(candidate)) {
+            const trimmed = candidate.trim();
+            if (!urlsToEvaluate.includes(trimmed)) {
+              urlsToEvaluate.push(trimmed);
+            }
+          }
+        }
+      }
+      if (effectiveUrl && !urlsToEvaluate.includes(effectiveUrl)) {
+        urlsToEvaluate.push(effectiveUrl);
+      }
+
+      for (const candidateUrl of urlsToEvaluate) {
         const decision = evaluateSiteBlocklist(
-          effectiveUrl,
+          candidateUrl,
           req.extraBlockedDomains,
         );
         if (decision.blocked || !decision.origin) {
@@ -311,7 +394,7 @@ export default defineBackground(() => {
     }
 
     if (req.type === 'hugo.ext.tab.revoke_tab') {
-      const fromContentScript = Boolean(sender?.tab);
+      const fromContentScript = !privilegedSender;
       const effectiveTabId = fromContentScript ? sender?.tab?.id : req.tabId;
       if (typeof effectiveTabId !== 'number') {
         sendResponse({ ok: false, error: 'invalid_tab_id' });
@@ -330,12 +413,16 @@ export default defineBackground(() => {
     }
 
     // Privileged operations are restricted to trusted extension UI pages (never content scripts).
-    if (sender?.tab) {
+    if (!privilegedSender) {
       sendResponse({ ok: false, error: 'privileged_message_requires_extension_context' });
       return false;
     }
 
-    if (req.type === 'hugo.ext.oauth.complete' && req.serverId) {
+    if (req.type === 'hugo.ext.oauth.complete') {
+      if (!req.serverId) {
+        sendResponse({ ok: false, error: 'invalid_oauth_request' });
+        return false;
+      }
       void oauth
         .completeMcpOAuth({
           serverId: req.serverId,
@@ -352,7 +439,11 @@ export default defineBackground(() => {
       return true;
     }
 
-    if (req.type === 'hugo.ext.rules.match' && req.url) {
+    if (req.type === 'hugo.ext.rules.match') {
+      if (!req.url) {
+        sendResponse({ ok: false, error: 'invalid_rules_match_request' });
+        return false;
+      }
       void ruleStore
         .matchUrl(req.url, { botId: req.botId })
         .then((result) => sendResponse({ ok: true, result }))
@@ -365,6 +456,6 @@ export default defineBackground(() => {
       return true;
     }
 
-    return false;
+    return undefined;
   });
 });
