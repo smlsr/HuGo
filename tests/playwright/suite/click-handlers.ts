@@ -936,8 +936,16 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('billing-notice')).toBeVisible();
   },
   'S23:budget-save': async ({ page }) => {
-    await clickVisible(page, 'budget-save');
-    await expect(page.getByTestId('billing-budget-status')).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().includes('/api/v1/billing/budget') &&
+          (r.request().method() === 'PUT' || r.request().method() === 'POST') &&
+          r.ok(),
+      ),
+      clickVisible(page, 'budget-save'),
+    ]);
+    await expect(page.getByTestId('billing-notice')).toContainText(/Budget saved/i);
   },
   'S23:invoice-open': async ({ page }) => {
     await clickVisible(page, 'invoice-open');
@@ -1271,8 +1279,18 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('storage-clear-dialog')).toBeVisible();
   },
   'S36:storage-object-pin-<sha>': async ({ page }) => {
-    await clickVisible(page, 'storage-object-pin-<sha>');
-    await expect(page.getByTestId('storage-notice')).toBeVisible();
+    const pinButton = locateClickable(page, 'storage-object-pin-<sha>');
+    await expect(pinButton).toBeVisible();
+    const beforeLabel = (await pinButton.textContent())?.trim() ?? '';
+    const expectedAfter = /^unpin$/i.test(beforeLabel) ? /^pin$/i : /^unpin$/i;
+    await Promise.all([
+      page.waitForResponse(
+        (r) => /\/api\/v1\/storage\/objects\/[^/]+\/(pin|unpin)\/?/.test(r.url()) && r.ok(),
+      ),
+      pinButton.click(),
+    ]);
+    await expect(page.getByTestId('storage-notice')).toContainText(/Pinned|Unpinned/i);
+    await expect(pinButton).toHaveText(expectedAfter);
   },
   'S36:storage-clear-cache-btn': async ({ page }) => {
     await clickVisible(page, 'storage-clear-cache-btn');
@@ -1441,7 +1459,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S42 Platform OTel ===
   'S42:otel-config-validate': async ({ page }) => {
     await clickVisible(page, 'otel-config-validate');
-    await expect(page.getByTestId('otel-validation-result')).toContainText(/valid/i);
+    await expect(page.getByTestId('otel-validation-result')).toContainText(/Validation passed/i);
   },
   'S42:otel-config-save': async ({ page }) => {
     await clickVisible(page, 'otel-config-save');
@@ -1478,7 +1496,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S43:bifrost-config-validate': async ({ page }) => {
     await clickVisible(page, 'bifrost-config-validate');
-    await expect(page.getByTestId('bifrost-validation-result')).toContainText(/valid/i);
+    await expect(page.getByTestId('bifrost-validation-result')).toContainText(/Config valid/i);
   },
   'S43:bifrost-config-save': async ({ page }) => {
     await clickVisible(page, 'bifrost-config-save');

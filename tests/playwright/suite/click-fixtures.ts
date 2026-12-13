@@ -1765,22 +1765,40 @@ async function installS21Fixture(page: Page, testid: string): Promise<void> {
         route,
         {
           status: 'ok',
+          service: 'hugo-cloud',
+          mode: 'detail',
+          checkedAt: NOW_ISO,
           version: '9.9.9.999.deadbeef0',
-          commit: 'deadbeef0',
+          baseVersion: '9.9.9',
+          build: '999',
+          hash: 'deadbeef0',
           shortHash: 'deadbeef0',
+          buildDate: NOW_ISO,
           allUp: true,
           allVersionMatch: false,
+          totalServices: 1,
+          upServices: 1,
+          matchedServices: 0,
           services: [
             {
-              name: 'hugo-cloud',
+              service: 'hugo-cloud',
+              program: 'Cloud',
+              module: 'API',
+              kind: 'gateway',
               status: 'ok',
-              up: true,
               version: '9.9.9.999.deadbeef0',
-              commit: 'deadbeef0',
+              baseVersion: '9.9.9',
+              build: '999',
+              hash: 'deadbeef0',
               shortHash: 'deadbeef0',
+              buildDate: NOW_ISO,
+              go: 'go1.26.12',
+              uptimeSec: '1200',
               latencyMs: 5,
+              versionMatch: false,
             },
           ],
+          runnerd: [],
         },
         200,
         { 'X-Hugo-Version': '9.9.9.999.deadbeef0', 'X-Hugo-Commit': 'deadbeef0' },
@@ -1913,22 +1931,44 @@ async function installS23Fixture(page: Page): Promise<void> {
       status: 'open',
     }),
   );
-  await page.route('**/api/v1/billing/budget*', (route) =>
-    json(route, {
+  let budget = {
+    id: '01J00000000000000000000BG1',
+    monthly_limit_micros: 500_000_000,
+    alert_threshold_pct: 80,
+    hard_stop_enabled: false,
+    version: 3,
+    updated_at: NOW_ISO,
+    created_at: NOW_ISO,
+  };
+  await page.route('**/api/v1/billing/budget*', (route) => {
+    if (isWriteMethod(route)) {
+      const body = readJsonBody<Record<string, unknown>>(route);
+      budget = {
+        ...budget,
+        monthly_limit_micros:
+          typeof body.monthly_limit_micros === 'number'
+            ? body.monthly_limit_micros
+            : budget.monthly_limit_micros,
+        alert_threshold_pct:
+          typeof body.alert_threshold_pct === 'number'
+            ? body.alert_threshold_pct
+            : budget.alert_threshold_pct,
+        hard_stop_enabled:
+          typeof body.hard_stop_enabled === 'boolean'
+            ? body.hard_stop_enabled
+            : budget.hard_stop_enabled,
+        version: budget.version + 1,
+        updated_at: FUTURE_ISO,
+      };
+      return json(route, budget);
+    }
+    return json(route, {
       period: '2026-12',
       monthly_cloud_spend_micros: 12_500_000,
-      budget: {
-        id: '01J00000000000000000000BG1',
-        monthly_limit_micros: 500_000_000,
-        alert_threshold_pct: 80,
-        hard_stop_enabled: false,
-        version: 3,
-        updated_at: NOW_ISO,
-        created_at: NOW_ISO,
-      },
+      budget,
       items: [],
-    }),
-  );
+    });
+  });
   await page.route('**/api/v1/billing/price-list*', (route) => json(route, { items: [] }));
 }
 
@@ -2559,12 +2599,14 @@ async function installS36Fixture(page: Page): Promise<void> {
     if (actionMatch && actionMatch[1]) {
       const targetId = decodeURIComponent(actionMatch[1]);
       const nextPinned = actionMatch[2] === 'pin';
-      const target = objects.find((o) => o.id === targetId);
+      const target = objects.find((o) => o.blob_sha === targetId || o.id === targetId);
       if (!target) {
         return json(route, { code: 'not_found', message: `Object ${targetId} not found` }, 404);
       }
-      objects = objects.map((o) => (o.id === targetId ? { ...o, pinned: nextPinned } : o));
-      return json(route, objects.find((o) => o.id === targetId)!);
+      objects = objects.map((o) =>
+        o.blob_sha === targetId || o.id === targetId ? { ...o, pinned: nextPinned } : o,
+      );
+      return json(route, objects.find((o) => o.blob_sha === targetId || o.id === targetId)!);
     }
     return json(route, { items: objects });
   });
