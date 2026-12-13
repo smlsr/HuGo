@@ -19,6 +19,7 @@ import (
 	"time"
 
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
@@ -1353,5 +1354,212 @@ func TestAC4_HugodAppliersWritePreMutationAuditWhenAuditRepoPresent(t *testing.T
 	}
 	if _, statErr := os.Stat(cfgPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("config file must not be written when local audit put fails, statErr=%v", statErr)
+	}
+}
+
+func TestAC4_HugodAuditMirrorMonotonicULIDUnderSameMsAndClockSkew(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+	t.Setenv("OTEL_RUNTIME_CONFIG_PATH", cfgPath)
+	t.Setenv("OTEL_PID_FILE", "")
+	t.Setenv("OTEL_HEALTHZ_URL", "")
+	t.Setenv("HUGO_ENV", "local")
+
+	baseTime := time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
+	frozenClock := &fixedClock{now: baseTime}
+	memRepo := fakes.NewMemoryRepo[botapp.AuditEventRecord](func(r botapp.AuditEventRecord) string { return r.ID })
+
+	// Seed a simulated clock-skew prior audit record whose ULID timestamp is 10 minutes
+	// ahead of frozenClock.Now(), forcing every subsequent write to advance monotonically past it.
+	acct := "acct_acme"
+	acctCtx := ports.WithAccount(ctx, acct)
+	skewTime := baseTime.Add(10 * time.Minute)
+	skewID, err := approvals.NewULID(skewTime)
+	if err != nil {
+		t.Fatalf("NewULID skew: %v", err)
+	}
+	kind := string(ports.ActionKindAccountSetting)
+	target := "platform_otel:otel-r0:device:dev_skew"
+	skewChainEv := approvals.AuditEvent{
+		ID:        skewID,
+		AccountID: acct,
+		At:        skewTime,
+		Actor:     "hugod:device:dev_skew:cseq:0",
+		Action:    "platform.otel.reload",
+		Kind:      &kind,
+		Target:    &target,
+		Outcome:   "allow",
+		HashPrev:  approvals.GenesisHash,
+	}
+	skewRec := botapp.AuditEventRecord{
+		ID:        skewID,
+		AccountID: acct,
+		At:        skewTime,
+		Actor:     skewChainEv.Actor,
+		Action:    skewChainEv.Action,
+		Kind:      kind,
+		Target:    target,
+		Outcome:   skewChainEv.Outcome,
+		HashPrev:  approvals.GenesisHash,
+		Hash:      approvals.ComputeAuditHash(approvals.GenesisHash, skewChainEv),
+	}
+	if err := memRepo.Put(acctCtx, skewRec); err != nil {
+		t.Fatalf("seed skew record: %v", err)
+	}
+
+	appliers := fakes.NewMemoryAppliers()
+	app := &botapp.App{
+		Appliers: appliers,
+		Clock:    frozenClock,
+		Repos: botapp.Repos{
+			AuditEvents: memRepo,
+		},
+	}
+	if err := platformotel.WireHugod(app); err != nil {
+		t.Fatalf("WireHugod: %v", err)
+	}
+
+	// Execute 100 rapid back-to-back commands in the EXACT same millisecond under clock skew.
+	const totalWrites = 100
+	for i := 1; i <= totalWrites; i++ {
+		cmdType := platformotel.CommandReloadOtel
+		if i%2 == 0 {
+			cmdType = platformotel.CommandRestartOtel
+		}
+		res, applyErr := appliers.Apply(ctx, ports.Command{
+			AccountID: acct,
+			DeviceID:  "dev_01",
+			CSeq:      int64(i),
+			Type:      cmdType,
+			Payload:   []byte(fmt.Sprintf(`{"reason":"burst-%d"}`, i)),
+		})
+		if applyErr != nil || res.Rejected {
+			t.Fatalf("burst command %d failed: res=%+v err=%v", i, res, applyErr)
+		}
+	}
+
+	// List all records in lexicographical id ASC order and verify strict monotonicity + full hash chain!
+	page, err := memRepo.List(acctCtx, ports.ListOpts{Limit: 200})
+	if err != nil {
+		t.Fatalf("list audit records: %v", err)
+	}
+	if len(page.Items) != totalWrites+1 {
+		t.Fatalf("got %d audit records, want %d", len(page.Items), totalWrites+1)
+	}
+	if page.Items[0].ID != skewID {
+		t.Fatalf("expected seeded skew record %q first, got %q", skewID, page.Items[0].ID)
+	}
+	for i := 1; i < len(page.Items); i++ {
+		if page.Items[i].ID <= page.Items[i-1].ID {
+			t.Fatalf("non-monotonic audit IDs at index %d: %q <= %q", i, page.Items[i].ID, page.Items[i-1].ID)
+		}
+		if page.Items[i].HashPrev != page.Items[i-1].Hash {
+			t.Fatalf("broken hash_prev at index %d: got %q, want %q", i, page.Items[i].HashPrev, page.Items[i-1].Hash)
+		}
+	}
+	if err := cloudaudit.NewSQLiteRepoAdapter(memRepo).Verify(ctx, acct); err != nil {
+		t.Fatalf("SQLiteRepoAdapter.Verify failed on monotonic hugod audit chain: %v", err)
+	}
+}
+
+func TestAC4_BaselineReloadZeroWatermarkPreservesConcurrentPut(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	concurrentYAML := platformotel.DefaultCloudConfigYAML("hugo-517401") + "# concurrent-during-baseline-reload\n"
+
+	reloadEntered := make(chan struct{})
+	releaseReload := make(chan struct{})
+	var firstReload atomic.Bool
+
+	svc1 := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc: func(_ context.Context, _ string) error {
+			if firstReload.CompareAndSwap(false, true) {
+				close(reloadEntered)
+				<-releaseReload
+			}
+			return nil
+		},
+		HealthCheckFunc: func(_ context.Context) error { return nil },
+	})
+	svc2 := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc:     func(_ context.Context) error { return nil },
+	})
+
+	// Start a baseline reload when ZERO revisions exist in the DB (watermarkOut == 0).
+	reloadErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc1.Reload(ctx, "operator@hugo.test", "baseline reload")
+		reloadErrCh <- err
+	}()
+
+	<-reloadEntered
+	// While baseline reload is in flight, a second replica persists a validated revision (rev 1).
+	putSnap, err := svc2.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   concurrentYAML,
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+		Reason:       "put during baseline reload",
+	})
+	if err != nil {
+		t.Fatalf("concurrent PutConfig during baseline reload: %v", err)
+	}
+	close(releaseReload)
+
+	// Baseline reload now finishes and writes active revision 2 with processed_through="0".
+	if err := <-reloadErrCh; err != nil {
+		t.Fatalf("baseline Reload failed: %v", err)
+	}
+
+	// Verify rev 2 really carries processed_through="0" and rev 1 is still pending validated.
+	revs, err := store.ConfigRevisions().ListByComponent(ctx, platformadmin.ConfigComponentOtel, 10)
+	if err != nil {
+		t.Fatalf("list revisions: %v", err)
+	}
+	if len(revs) != 2 || revs[0].Status != "active" || revs[0].Metadata["processed_through"] != "0" {
+		t.Fatalf("expected active rev 2 with processed_through=\"0\", got %+v", revs)
+	}
+
+	// GetConfig MUST pick up rev 1 (validated) because processed_through="0" < 1!
+	cfgSnap, err := svc1.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig after baseline reload: %v", err)
+	}
+	if cfgSnap.Digest != putSnap.Digest || cfgSnap.RevisionNumber != putSnap.RevisionNumber {
+		t.Fatalf("GetConfig skipped concurrent validated rev %d (digest %s); got rev %d (digest %s)",
+			putSnap.RevisionNumber, putSnap.Digest, cfgSnap.RevisionNumber, cfgSnap.Digest)
+	}
+
+	// Subsequent Reload MUST apply rev 1 to disk!
+	applied, err := svc1.Reload(ctx, "operator@hugo.test", "apply concurrent put")
+	if err != nil {
+		t.Fatalf("second Reload failed: %v", err)
+	}
+	if applied.ConfigDigest != putSnap.Digest {
+		t.Fatalf("second Reload applied digest %s, want %s", applied.ConfigDigest, putSnap.Digest)
+	}
+	diskNow, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read disk after second reload: %v", err)
+	}
+	if string(diskNow) != concurrentYAML {
+		t.Fatalf("expected disk to contain concurrentYAML after second reload")
 	}
 }

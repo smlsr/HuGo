@@ -1144,10 +1144,17 @@ func (s *Service) latestRevision(ctx context.Context, statuses []string, afterRe
 
 // processedThrough returns the newest validated revision a terminal row has
 // consumed; legacy rows without the metadata key count as consumed through
-// their own revision number.
+// their own revision number. An explicit "0" watermark (written by a baseline
+// reload before any validated revision existed) returns 0 rather than r.Revision.
 func processedThrough(r platformadmin.PlatformConfigRevision) int64 {
-	if n, err := strconv.ParseInt(metaString(r.Metadata, "processed_through"), 10, 64); err == nil && n > 0 {
-		return n
+	if r.Metadata != nil {
+		if raw, ok := r.Metadata["processed_through"]; ok {
+			if s, ok := raw.(string); ok {
+				if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && n >= 0 {
+					return n
+				}
+			}
+		}
 	}
 	return r.Revision
 }

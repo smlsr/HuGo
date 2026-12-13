@@ -102,18 +102,21 @@ func newHugodAuditMirror(repo ports.AuditEventRepo[botapp.AuditEventRecord], clk
 		}
 		acctCtx := ports.WithAccount(ctx, acct)
 
-		prevHash, err := latestBotAuditHash(acctCtx, repo)
+		tailID, prevHash, err := latestBotAuditState(acctCtx, repo)
 		if err != nil {
 			return fmt.Errorf("hugod otel audit lookup tail: %w", err)
 		}
 
-		id := strings.TrimSpace(ev.ID)
-		if id == "" {
-			id = platformadmin.NewULID(clk)
-		}
 		at := ev.At.UTC().Truncate(time.Microsecond)
 		if at.IsZero() {
 			at = clk.Now().UTC().Truncate(time.Microsecond)
+		}
+		// Always mint a strictly monotonic ULID (> tailID) so lexicographical
+		// id ASC scans (SQLiteAuditEventRepo.List / SQLiteRepoAdapter.Verify)
+		// preserve the exact append hash chain within a millisecond or under clock skew.
+		id, err := approvals.NextMonotonicULID(at, tailID)
+		if err != nil {
+			return fmt.Errorf("hugod otel audit mint monotonic ulid: %w", err)
 		}
 		kind := string(ports.ActionKindAccountSetting)
 		target := ev.ResourceType + ":" + ev.ResourceID
@@ -153,22 +156,23 @@ func newHugodAuditMirror(repo ports.AuditEventRepo[botapp.AuditEventRecord], clk
 	}
 }
 
-func latestBotAuditHash(ctx context.Context, repo ports.AuditEventRepo[botapp.AuditEventRecord]) (string, error) {
-	prev := approvals.GenesisHash
+func latestBotAuditState(ctx context.Context, repo ports.AuditEventRepo[botapp.AuditEventRecord]) (tailID, prevHash string, err error) {
+	prevHash = approvals.GenesisHash
 	cursor := ""
 	for {
-		page, err := repo.List(ctx, ports.ListOpts{Cursor: cursor, Limit: 200})
-		if err != nil {
-			return "", err
+		page, listErr := repo.List(ctx, ports.ListOpts{Cursor: cursor, Limit: 200})
+		if listErr != nil {
+			return "", "", listErr
 		}
 		if len(page.Items) > 0 {
 			last := page.Items[len(page.Items)-1]
+			tailID = strings.TrimSpace(last.ID)
 			if last.Hash != "" {
-				prev = last.Hash
+				prevHash = last.Hash
 			}
 		}
 		if page.NextCursor == "" || len(page.Items) == 0 {
-			return prev, nil
+			return tailID, prevHash, nil
 		}
 		cursor = page.NextCursor
 	}
