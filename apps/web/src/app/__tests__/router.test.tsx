@@ -90,6 +90,13 @@ const FULL_PERMISSIONS: readonly PermissionCheck[] = [
   { obj: 'policy', act: 'read' },
   { obj: 'registry', act: 'read' },
   { obj: 'platform', act: 'read' },
+  { obj: 'prompt', act: 'read' },
+  { obj: 'board', act: 'read' },
+  { obj: 'dm', act: 'read' },
+  { obj: 'kv', act: 'read' },
+  { obj: 'calendar', act: 'read' },
+  { obj: 'run', act: 'read' },
+  { obj: 'attachment', act: 'read' },
 ];
 
 const VIEWER_PERMISSIONS: readonly PermissionCheck[] = [

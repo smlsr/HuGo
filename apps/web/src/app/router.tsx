@@ -16,6 +16,7 @@ import {
   createRouter,
   redirect,
   useNavigate,
+  useParams,
   useRouterState,
   type RouterHistory,
 } from '@tanstack/react-router';
@@ -69,6 +70,18 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { PromptPackInspector, PromptStudioScreen } from '../routes/prompts';
+import { BoardTopicScreen, BoardsScreen } from '../routes/boards';
+import {
+  AgentDmsScreen,
+  ApprovalsInboxWithPeers,
+  BotIdentityPanel,
+} from '../routes/agent-dms';
+import {
+  KvCalendarScreen,
+  RoutinesOutputBridge,
+  RunTransferAttachmentsScreen,
+} from '../routes/kv-calendar';
 
 export {
   SHELL_NAV_ITEMS,
@@ -683,16 +696,189 @@ export function createAppRouter({
     component: () => <ProtectedShellLayout initialTheme={initialTheme} />,
   });
 
+  function renderDefaultScreen(def: ScreenRouteDefinition) {
+    return function DefaultScreenRoute() {
+      const Custom = screens?.[def.id];
+      const navigate = useNavigate();
+      const params = useParams({ strict: false }) as Record<string, string | undefined>;
+      if (Custom) {
+        return <Custom />;
+      }
+      switch (def.id) {
+        case 'S05':
+          return (
+            <BotIdentityPanel
+              botId={params.botId ?? 'atlas'}
+              onNavigatePeer={(id) => void navigate({ to: '/bots/$botId/peer', params: { botId: id } })}
+            />
+          );
+        case 'S10':
+          return <ApprovalsInboxWithPeers />;
+        case 'S11':
+          return (
+            <RoutinesOutputBridge
+              onOpenRoutineOutput={(routineId, fireId) =>
+                void navigate({
+                  to: '/routines/$routineId/runs/$fireId',
+                  params: { routineId, fireId },
+                })
+              }
+            />
+          );
+        case 'S46':
+          return <PromptStudioScreen />;
+        case 'S47':
+          return (
+            <BoardsScreen
+              onNavigateTopic={(boardId, topicId) =>
+                void navigate({
+                  to: '/boards/$boardId/topics/$topicId',
+                  params: { boardId, topicId },
+                })
+              }
+            />
+          );
+        case 'S48':
+          return (
+            <BoardTopicScreen
+              boardId={params.boardId ?? 'brd_01'}
+              topicId={params.topicId ?? 'top_01'}
+            />
+          );
+        case 'S49':
+          return <AgentDmsScreen botId={params.botId ?? 'atlas'} />;
+        case 'S50':
+          return <KvCalendarScreen botId={params.botId ?? 'atlas'} />;
+        case 'S51':
+          return <RunTransferAttachmentsScreen runId={params.runId ?? 'run_01'} />;
+        default:
+          return <ShellScreenView definition={def} />;
+      }
+    };
+  }
+
   const protectedRoutes = WEB_SCREEN_ROUTES.filter((def) => !def.public).map((def) =>
     createRoute({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
-      component: () => {
-        const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
-      },
+      component: renderDefaultScreen(def),
     }),
   );
+
+  // Secondary sub-routes for CR-018 screens S46..S51 from docs/spec/SCREENS.md.
+  const collabAliasRoutes = [
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/prompts',
+      component: () => {
+        const Custom = screens?.S46;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? <Custom /> : <PromptStudioScreen initialBotId={params.botId} initialScope="bot" />;
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/runs/$runId/prompt-pack',
+      component: () => {
+        const Custom = screens?.S46;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? <Custom /> : <PromptPackInspector runId={params.runId ?? 'run_01'} />;
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/boards/$boardId',
+      component: () => {
+        const Custom = screens?.S47;
+        const navigate = useNavigate();
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? (
+          <Custom />
+        ) : (
+          <BoardsScreen
+            initialBoardId={params.boardId}
+            onNavigateTopic={(boardId, topicId) =>
+              void navigate({
+                to: '/boards/$boardId/topics/$topicId',
+                params: { boardId, topicId },
+              })
+            }
+          />
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/dms/$dmId',
+      component: () => {
+        const Custom = screens?.S49;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? (
+          <Custom />
+        ) : (
+          <AgentDmsScreen botId={params.botId ?? 'atlas'} initialDmId={params.dmId} />
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/peer',
+      component: () => {
+        const Custom = screens?.S49;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? (
+          <Custom />
+        ) : (
+          <AgentDmsScreen botId={params.botId ?? 'atlas'} initialFocus="peer" />
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/settings/kv',
+      component: () => {
+        const Custom = screens?.S50;
+        return Custom ? <Custom /> : <KvCalendarScreen initialNamespace="account" />;
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/bots/$botId/calendar',
+      component: () => {
+        const Custom = screens?.S50;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? (
+          <Custom />
+        ) : (
+          <KvCalendarScreen botId={params.botId ?? 'atlas'} initialSection="calendar" />
+        );
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/calendar',
+      component: () => {
+        const Custom = screens?.S50;
+        return Custom ? <Custom /> : <KvCalendarScreen initialSection="calendar" />;
+      },
+    }),
+    createRoute({
+      getParentRoute: () => protectedLayoutRoute,
+      path: '/routines/$routineId/runs/$fireId',
+      component: () => {
+        const Custom = screens?.S51;
+        const params = useParams({ strict: false }) as Record<string, string | undefined>;
+        return Custom ? (
+          <Custom />
+        ) : (
+          <RunTransferAttachmentsScreen
+            routineId={params.routineId ?? 'rt_01'}
+            fireId={params.fireId ?? 'fire_01'}
+          />
+        );
+      },
+    }),
+  ];
 
   // Admin System Health tab alias from VERSIONING.md §V5, gated by Casbin capabilities.
   const adminHealthRoute = createRoute({
@@ -726,7 +912,7 @@ export function createAppRouter({
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute]),
+    protectedLayoutRoute.addChildren([...protectedRoutes, ...collabAliasRoutes, adminHealthRoute]),
   ]);
 
   return createRouter({

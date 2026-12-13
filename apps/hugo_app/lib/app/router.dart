@@ -1,8 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/agent_dms/agent_dms.dart';
+import '../features/boards/boards.dart';
+import '../features/kv_calendar/kv_calendar.dart';
+import '../features/prompts/prompts.dart';
 import '../platform/build_info.dart';
 import 'auth_state.dart';
 import 'logging.dart';
@@ -34,6 +39,19 @@ abstract final class HugoRoutes {
   static const String health = '/health'; // S21
   static const String settings = '/settings'; // S22
   static const String link = '/link'; // S30
+  static const String boards = '/boards'; // S47
+  static const String boardDetail = '/boards/:boardId'; // S47
+  static const String boardTopic = '/boards/:boardId/topics/:topicId'; // S48
+  static const String botDms = '/bots/:botId/dms'; // S49
+  static const String botDmDetail = '/bots/:botId/dms/:dmId'; // S49
+  static const String botPeer = '/bots/:botId/peer'; // S49
+  static const String botKv = '/bots/:botId/kv'; // S50
+  static const String accountKv = '/settings/kv'; // S50
+  static const String botCalendar = '/bots/:botId/calendar'; // S50
+  static const String calendar = '/calendar'; // S50
+  static const String runDetail = '/runs/:runId'; // S51
+  static const String routineRunOutput = '/routines/:routineId/runs/:fireId'; // S51
+  static const String runPromptPack = '/runs/:runId/prompt-pack'; // S46 inspector
 
   static String chatPath(
     String botId,
@@ -65,6 +83,36 @@ abstract final class HugoRoutes {
 
   static String channelPath(String channelId) =>
       '/channels/${Uri.encodeComponent(channelId)}';
+
+  static String boardDetailPath(String boardId) =>
+      '/boards/${Uri.encodeComponent(boardId)}';
+
+  static String boardTopicPath(String boardId, String topicId) =>
+      '/boards/${Uri.encodeComponent(boardId)}/topics/${Uri.encodeComponent(topicId)}';
+
+  static String botDmsPath(String botId) =>
+      '/bots/${Uri.encodeComponent(botId)}/dms';
+
+  static String botDmDetailPath(String botId, String dmId) =>
+      '/bots/${Uri.encodeComponent(botId)}/dms/${Uri.encodeComponent(dmId)}';
+
+  static String botPeerPath(String botId) =>
+      '/bots/${Uri.encodeComponent(botId)}/peer';
+
+  static String botKvPath(String botId) =>
+      '/bots/${Uri.encodeComponent(botId)}/kv';
+
+  static String botCalendarPath(String botId) =>
+      '/bots/${Uri.encodeComponent(botId)}/calendar';
+
+  static String runDetailPath(String runId) =>
+      '/runs/${Uri.encodeComponent(runId)}';
+
+  static String routineRunOutputPath(String routineId, String fireId) =>
+      '/routines/${Uri.encodeComponent(routineId)}/runs/${Uri.encodeComponent(fireId)}';
+
+  static String runPromptPackPath(String runId) =>
+      '/runs/${Uri.encodeComponent(runId)}/prompt-pack';
 }
 
 /// Returns `true` strictly for public routes accessible without a session:
@@ -153,6 +201,12 @@ class HugoScreenRegistry {
     this.healthBuilder,
     this.settingsBuilder,
     this.linkBuilder,
+    this.boardsBuilder,
+    this.boardTopicBuilder,
+    this.agentDmsBuilder,
+    this.kvCalendarBuilder,
+    this.runTransferBuilder,
+    this.promptPackBuilder,
   });
 
   final ScreenBuilder? loginBuilder;
@@ -177,6 +231,12 @@ class HugoScreenRegistry {
   final ScreenBuilder? healthBuilder;
   final ScreenBuilder? settingsBuilder;
   final ScreenBuilder? linkBuilder;
+  final ScreenBuilder? boardsBuilder;
+  final ScreenBuilder? boardTopicBuilder;
+  final ScreenBuilder? agentDmsBuilder;
+  final ScreenBuilder? kvCalendarBuilder;
+  final ScreenBuilder? runTransferBuilder;
+  final ScreenBuilder? promptPackBuilder;
 }
 
 final hugoScreenRegistryProvider = Provider<HugoScreenRegistry>(
@@ -493,6 +553,114 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
                   subtitle:
                       'Approve a device or extension by entering its code or scanning a QR.',
                 ),
+          ),
+          GoRoute(
+            path: HugoRoutes.boards,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.boardsBuilder?.call(context, state) ??
+                const BoardsScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.boardDetail,
+            builder: (BuildContext context, GoRouterState state) {
+              final boardId = state.pathParameters['boardId'];
+              return registry.boardsBuilder?.call(context, state) ??
+                  BoardsScreen(initialBoardId: boardId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.boardTopic,
+            builder: (BuildContext context, GoRouterState state) {
+              final boardId = state.pathParameters['boardId'] ?? '';
+              final topicId = state.pathParameters['topicId'] ?? '';
+              return registry.boardTopicBuilder?.call(context, state) ??
+                  BoardTopicScreen(boardId: boardId, topicId: topicId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.botDms,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.pathParameters['botId'] ?? 'atlas';
+              return registry.agentDmsBuilder?.call(context, state) ??
+                  AgentDmsScreen(botId: botId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.botDmDetail,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.pathParameters['botId'] ?? 'atlas';
+              final dmId = state.pathParameters['dmId'];
+              return registry.agentDmsBuilder?.call(context, state) ??
+                  AgentDmsScreen(botId: botId, initialDmId: dmId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.botPeer,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.pathParameters['botId'] ?? 'atlas';
+              return registry.agentDmsBuilder?.call(context, state) ??
+                  AgentDmsScreen(botId: botId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.botKv,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.pathParameters['botId'] ?? 'atlas';
+              return registry.kvCalendarBuilder?.call(context, state) ??
+                  KvCalendarScreen(botId: botId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.accountKv,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.kvCalendarBuilder?.call(context, state) ??
+                const KvCalendarScreen(
+                  botId: 'atlas',
+                  initialNamespace: KVNamespace.account,
+                ),
+          ),
+          GoRoute(
+            path: HugoRoutes.botCalendar,
+            builder: (BuildContext context, GoRouterState state) {
+              final botId = state.pathParameters['botId'] ?? 'atlas';
+              return registry.kvCalendarBuilder?.call(context, state) ??
+                  KvCalendarScreen(botId: botId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.calendar,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.kvCalendarBuilder?.call(context, state) ??
+                const KvCalendarScreen(botId: 'atlas'),
+          ),
+          GoRoute(
+            path: HugoRoutes.runDetail,
+            builder: (BuildContext context, GoRouterState state) {
+              final runId = state.pathParameters['runId'] ?? '';
+              return registry.runTransferBuilder?.call(context, state) ??
+                  RunTransferAttachmentsScreen(runId: runId);
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.routineRunOutput,
+            builder: (BuildContext context, GoRouterState state) {
+              final routineId = state.pathParameters['routineId'] ?? '';
+              final fireId = state.pathParameters['fireId'] ?? '';
+              return registry.runTransferBuilder?.call(context, state) ??
+                  RunTransferAttachmentsScreen(
+                    runId: fireId,
+                    routineId: routineId,
+                    fireId: fireId,
+                  );
+            },
+          ),
+          GoRoute(
+            path: HugoRoutes.runPromptPack,
+            builder: (BuildContext context, GoRouterState state) {
+              final runId = state.pathParameters['runId'] ?? '';
+              return registry.promptPackBuilder?.call(context, state) ??
+                  PromptPackViewerScreen(runId: runId);
+            },
           ),
         ],
       ),
