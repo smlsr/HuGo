@@ -207,27 +207,47 @@ func (s *Server) CreateBrowserBackend(w http.ResponseWriter, r *http.Request, _ 
 		}
 
 		ctx := ports.WithAccount(req.Context(), accountID)
-		var stored ports.BrowserBackendConfig
-		err = s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			if err := s.backends.PutIfVersion(txCtx, cfg, 0); err != nil {
-				return AuditEntry{}, err
-			}
-			if len(secretPlaintext) > 0 {
-				if err := s.storeEncryptedSecret(txCtx, accountID, id, secretPlaintext); err != nil {
-					// Best-effort rollback when not running inside a SQL transaction.
-					if s.tx == nil {
-						_ = s.backends.Delete(txCtx, id)
+		var (
+			stored    ports.BrowserBackendConfig
+			presealed []byte
+		)
+		err = s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				if len(secretPlaintext) > 0 {
+					ct, _, perr := s.prepareEncryptedSecret(preCtx, accountID, id, secretPlaintext)
+					if perr != nil {
+						return AuditEntry{}, perr
 					}
+					presealed = ct
+				}
+				if _, gerr := s.backends.Get(preCtx, id); gerr == nil {
+					return AuditEntry{}, ports.ErrConflict
+				} else if !errors.Is(gerr, ports.ErrNotFound) {
+					return AuditEntry{}, gerr
+				}
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.create", string(cfg.Kind), cfg.ID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				if err := s.backends.PutIfVersion(txCtx, cfg, 0); err != nil {
 					return AuditEntry{}, err
 				}
-			}
-			got, gerr := s.backends.Get(txCtx, id)
-			if gerr != nil {
-				return AuditEntry{}, gerr
-			}
-			stored = got
-			return s.buildAuditEntry(accountID, principal, "", "browser_backend.create", string(stored.Kind), stored.ID, "ok"), nil
-		})
+				if len(secretPlaintext) > 0 {
+					if err := s.storeEncryptedSecret(txCtx, accountID, id, secretPlaintext, presealed); err != nil {
+						// Best-effort rollback when not running inside a SQL transaction.
+						if s.tx == nil {
+							_ = s.backends.Delete(txCtx, id)
+						}
+						return AuditEntry{}, err
+					}
+				}
+				got, gerr := s.backends.Get(txCtx, id)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
+				stored = got
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.create", string(stored.Kind), stored.ID, "ok"), nil
+			},
+		)
 		for i := range secretPlaintext {
 			secretPlaintext[i] = 0
 		}
@@ -358,27 +378,42 @@ func (s *Server) UpdateBrowserBackend(w http.ResponseWriter, r *http.Request, ba
 			return
 		}
 
-		var stored ports.BrowserBackendConfig
-		err = s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			if err := s.backends.PutIfVersion(txCtx, updated, body.Version); err != nil {
-				return AuditEntry{}, err
-			}
-			if clearSecret {
-				if err := s.storeEncryptedSecret(txCtx, accountID, backendID, nil); err != nil {
+		var (
+			stored    ports.BrowserBackendConfig
+			presealed []byte
+		)
+		err = s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				if !clearSecret && len(secretPlaintext) > 0 {
+					ct, _, perr := s.prepareEncryptedSecret(preCtx, accountID, backendID, secretPlaintext)
+					if perr != nil {
+						return AuditEntry{}, perr
+					}
+					presealed = ct
+				}
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.update", string(updated.Kind), backendID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				if err := s.backends.PutIfVersion(txCtx, updated, body.Version); err != nil {
 					return AuditEntry{}, err
 				}
-			} else if len(secretPlaintext) > 0 {
-				if err := s.storeEncryptedSecret(txCtx, accountID, backendID, secretPlaintext); err != nil {
-					return AuditEntry{}, err
+				if clearSecret {
+					if err := s.storeEncryptedSecret(txCtx, accountID, backendID, nil, nil); err != nil {
+						return AuditEntry{}, err
+					}
+				} else if len(secretPlaintext) > 0 {
+					if err := s.storeEncryptedSecret(txCtx, accountID, backendID, secretPlaintext, presealed); err != nil {
+						return AuditEntry{}, err
+					}
 				}
-			}
-			got, gerr := s.backends.Get(txCtx, backendID)
-			if gerr != nil {
-				return AuditEntry{}, gerr
-			}
-			stored = got
-			return s.buildAuditEntry(accountID, principal, "", "browser_backend.update", string(stored.Kind), stored.ID, "ok"), nil
-		})
+				got, gerr := s.backends.Get(txCtx, backendID)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
+				stored = got
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.update", string(stored.Kind), stored.ID, "ok"), nil
+			},
+		)
 		for i := range secretPlaintext {
 			secretPlaintext[i] = 0
 		}
@@ -406,26 +441,43 @@ func (s *Server) DeleteBrowserBackend(w http.ResponseWriter, r *http.Request, ba
 		}
 
 		ctx := ports.WithAccount(req.Context(), accountID)
-		err := s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			existing, gerr := s.backends.Get(txCtx, backendID)
-			if gerr != nil {
-				return AuditEntry{}, gerr
-			}
-			if existing.AccountID != "" && existing.AccountID != accountID {
-				return AuditEntry{}, ports.ErrNotFound
-			}
+		err := s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				existing, gerr := s.backends.Get(preCtx, backendID)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
+				if existing.AccountID != "" && existing.AccountID != accountID {
+					return AuditEntry{}, ports.ErrNotFound
+				}
+				if sessions := s.resolveSessions(); sessions != nil {
+					if _, serr := inspectBackendSessions(preCtx, sessions, accountID, backendID); serr != nil {
+						return AuditEntry{}, serr
+					}
+				}
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.delete", string(existing.Kind), backendID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				existing, gerr := s.backends.Get(txCtx, backendID)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
+				if existing.AccountID != "" && existing.AccountID != accountID {
+					return AuditEntry{}, ports.ErrNotFound
+				}
 
-			if sessions := s.resolveSessions(); sessions != nil {
-				if err := cleanupTerminalSessionsForBackend(txCtx, sessions, accountID, backendID); err != nil {
+				if sessions := s.resolveSessions(); sessions != nil {
+					if err := cleanupTerminalSessionsForBackend(txCtx, sessions, accountID, backendID); err != nil {
+						return AuditEntry{}, err
+					}
+				}
+
+				if err := s.backends.Delete(txCtx, backendID); err != nil {
 					return AuditEntry{}, err
 				}
-			}
-
-			if err := s.backends.Delete(txCtx, backendID); err != nil {
-				return AuditEntry{}, err
-			}
-			return s.buildAuditEntry(accountID, principal, "", "browser_backend.delete", string(existing.Kind), backendID, "ok"), nil
-		})
+				return s.buildAuditEntry(accountID, principal, "", "browser_backend.delete", string(existing.Kind), backendID, "ok"), nil
+			},
+		)
 		if err != nil {
 			s.writeStoreError(rw, req, accountID, backendID, "delete_browser_backend", err)
 			return
@@ -436,11 +488,10 @@ func (s *Server) DeleteBrowserBackend(w http.ResponseWriter, r *http.Request, ba
 	})
 }
 
-// cleanupTerminalSessionsForBackend inspects all browser_sessions referencing
-// backendID inside txCtx. If any session is still open (active or waiting_signin),
-// it returns errBackendInUse (HTTP 409). Otherwise it deletes closed/failed
-// historical rows so deleting the backend never triggers an FK violation (500).
-func cleanupTerminalSessionsForBackend(ctx context.Context, sessions BrowserSessionStore, accountID, backendID string) error {
+// inspectBackendSessions scans all browser_sessions referencing backendID. If
+// any session is still open (active or waiting_signin), it returns
+// errBackendInUse (HTTP 409). Otherwise it returns all terminal session IDs.
+func inspectBackendSessions(ctx context.Context, sessions BrowserSessionStore, accountID, backendID string) ([]string, error) {
 	var (
 		cursor      string
 		terminalIDs []string
@@ -452,7 +503,7 @@ func cleanupTerminalSessionsForBackend(ctx context.Context, sessions BrowserSess
 			Filter: map[string]string{"backend_id": backendID},
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, sess := range page.Items {
 			if sess.AccountID != "" && sess.AccountID != accountID {
@@ -463,7 +514,7 @@ func cleanupTerminalSessionsForBackend(ctx context.Context, sessions BrowserSess
 			}
 			state := ports.BrowserSessionState(strings.TrimSpace(sess.State))
 			if state != ports.BrowserSessionClosed && state != ports.BrowserSessionFailed {
-				return errBackendInUse
+				return nil, errBackendInUse
 			}
 			terminalIDs = append(terminalIDs, sess.ID)
 		}
@@ -471,6 +522,18 @@ func cleanupTerminalSessionsForBackend(ctx context.Context, sessions BrowserSess
 			break
 		}
 		cursor = page.NextCursor
+	}
+	return terminalIDs, nil
+}
+
+// cleanupTerminalSessionsForBackend inspects all browser_sessions referencing
+// backendID inside txCtx. If any session is still open (active or waiting_signin),
+// it returns errBackendInUse (HTTP 409). Otherwise it deletes closed/failed
+// historical rows so deleting the backend never triggers an FK violation (500).
+func cleanupTerminalSessionsForBackend(ctx context.Context, sessions BrowserSessionStore, accountID, backendID string) error {
+	terminalIDs, err := inspectBackendSessions(ctx, sessions, accountID, backendID)
+	if err != nil {
+		return err
 	}
 	for _, sid := range terminalIDs {
 		if err := sessions.Delete(ctx, sid); err != nil && !errors.Is(err, ports.ErrNotFound) {
@@ -524,12 +587,17 @@ func (s *Server) TestBrowserBackend(w http.ResponseWriter, r *http.Request, back
 		outcome = "unhealthy"
 	}
 
-	err = s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-		if perr := s.backends.PutIfVersion(txCtx, updated, cfg.Version); perr != nil && !errors.Is(perr, ports.ErrConflict) {
-			return AuditEntry{}, perr
-		}
-		return s.buildAuditEntry(accountID, principal, "", "browser_backend.test", string(cfg.Kind), backendID, outcome), nil
-	})
+	err = s.mutateAndAudit(ctx,
+		func(_ context.Context) (AuditEntry, error) {
+			return s.buildAuditEntry(accountID, principal, "", "browser_backend.test", string(cfg.Kind), backendID, outcome), nil
+		},
+		func(txCtx context.Context) (AuditEntry, error) {
+			if perr := s.backends.PutIfVersion(txCtx, updated, cfg.Version); perr != nil && !errors.Is(perr, ports.ErrConflict) {
+				return AuditEntry{}, perr
+			}
+			return s.buildAuditEntry(accountID, principal, "", "browser_backend.test", string(cfg.Kind), backendID, outcome), nil
+		},
+	)
 	if err != nil {
 		s.writeStoreError(w, r, accountID, backendID, "test_browser_backend_save", err)
 		return

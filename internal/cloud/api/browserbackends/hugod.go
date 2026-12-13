@@ -14,6 +14,7 @@ import (
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	brwstore "github.com/hugo-ai/hugo/internal/store/browserbackends"
@@ -56,12 +57,19 @@ func hugodRouterFor(a *botapp.App) ports.BrowserRouter {
 	if a == nil {
 		return nil
 	}
-	v, ok := hugodRouters.Load(a)
-	if !ok {
-		return nil
+	// Prefer explicit per-app test/override hook first.
+	if v, ok := hugodRouters.Load(a); ok {
+		if r, ok := v.(ports.BrowserRouter); ok && r != nil {
+			return r
+		}
 	}
-	r, _ := v.(ports.BrowserRouter)
-	return r
+	// Otherwise resolve the live daemon BrowserRouter registered by
+	// browserrouter.Wire (returning untyped nil when absent so Server falls back
+	// to defaultRouter instead of boxing a typed-nil *browserrouter.Router).
+	if r := browserrouter.FromApp(a); r != nil {
+		return r
+	}
+	return nil
 }
 
 type hugodBotLookupAdapter struct {

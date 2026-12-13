@@ -85,45 +85,67 @@ func (s *Server) PutOrgBrowserRouting(w http.ResponseWriter, r *http.Request, _ 
 			persisted      ports.BrowserRoutingPolicy
 			persistedRules []ports.BrowserRoutingRule
 		)
-		err = s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			existing, gerr := s.routing.GetOrgPolicy(txCtx)
-			switch {
-			case gerr == nil:
-				if existing.Version != body.Version {
-					return AuditEntry{}, ports.ErrConflict
+		err = s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				existing, gerr := s.routing.GetOrgPolicy(preCtx)
+				switch {
+				case gerr == nil:
+					if existing.Version != body.Version {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = existing.ID
+				case errors.Is(gerr, ports.ErrNotFound):
+					if body.Version != 0 {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = newULID()
+				default:
+					return AuditEntry{}, gerr
 				}
-				policy.ID = existing.ID
-			case errors.Is(gerr, ports.ErrNotFound):
-				if body.Version != 0 {
-					return AuditEntry{}, ports.ErrConflict
+				return s.buildAuditEntry(accountID, principal, "", "browser_routing.org.put", "org", policy.ID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				existing, gerr := s.routing.GetOrgPolicy(txCtx)
+				switch {
+				case gerr == nil:
+					if existing.Version != body.Version {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = existing.ID
+				case errors.Is(gerr, ports.ErrNotFound):
+					if body.Version != 0 {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					if policy.ID == "" {
+						policy.ID = newULID()
+					}
+				default:
+					return AuditEntry{}, gerr
 				}
-				policy.ID = newULID()
-			default:
-				return AuditEntry{}, gerr
-			}
 
-			if err := s.routing.PutOrgPolicy(txCtx, policy, body.Version); err != nil {
-				return AuditEntry{}, err
-			}
+				if err := s.routing.PutOrgPolicy(txCtx, policy, body.Version); err != nil {
+					return AuditEntry{}, err
+				}
 
-			// Re-fetch to guarantee canonical policy ID and version.
-			got, gerr := s.routing.GetOrgPolicy(txCtx)
-			if gerr != nil {
-				return AuditEntry{}, gerr
-			}
+				// Re-fetch to guarantee canonical policy ID and version.
+				got, gerr := s.routing.GetOrgPolicy(txCtx)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
 
-			prepared := prepareRulesForSave(accountID, got.ID, rules, now)
-			if err := s.routing.ReplaceRules(txCtx, got.ID, prepared); err != nil {
-				return AuditEntry{}, err
-			}
-			savedRules, rerr := s.routing.ListRules(txCtx, got.ID)
-			if rerr != nil {
-				return AuditEntry{}, rerr
-			}
-			persisted = got
-			persistedRules = savedRules
-			return s.buildAuditEntry(accountID, principal, "", "browser_routing.org.put", "org", persisted.ID, "ok"), nil
-		})
+				prepared := prepareRulesForSave(accountID, got.ID, rules, now)
+				if err := s.routing.ReplaceRules(txCtx, got.ID, prepared); err != nil {
+					return AuditEntry{}, err
+				}
+				savedRules, rerr := s.routing.ListRules(txCtx, got.ID)
+				if rerr != nil {
+					return AuditEntry{}, rerr
+				}
+				persisted = got
+				persistedRules = savedRules
+				return s.buildAuditEntry(accountID, principal, "", "browser_routing.org.put", "org", persisted.ID, "ok"), nil
+			},
+		)
 		if err != nil {
 			s.writeStoreError(rw, req, accountID, policy.ID, "put_org_browser_routing", err)
 			return
@@ -221,59 +243,94 @@ func (s *Server) PutBotBrowserRouting(w http.ResponseWriter, r *http.Request, bo
 			persisted      ports.BrowserRoutingPolicy
 			persistedRules []ports.BrowserRoutingRule
 		)
-		err = s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			// Enforce AC3 / D-046 inside the mutation transaction so a concurrent
-			// org PUT + bot PUT cannot race around locked org rules.
-			orgPol, oerr := s.routing.GetOrgPolicy(txCtx)
-			if oerr == nil {
-				orgRules, rerr := s.routing.ListRules(txCtx, orgPol.ID)
+		err = s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				orgPol, oerr := s.routing.GetOrgPolicy(preCtx)
+				if oerr == nil {
+					orgRules, rerr := s.routing.ListRules(preCtx, orgPol.ID)
+					if rerr != nil {
+						return AuditEntry{}, rerr
+					}
+					if verr := validateBotDoesNotWeakenOrgLockedRules(policy, rules, orgRules); verr != nil {
+						return AuditEntry{}, verr
+					}
+				} else if !errors.Is(oerr, ports.ErrNotFound) {
+					return AuditEntry{}, oerr
+				}
+
+				existing, gerr := s.routing.GetBotPolicy(preCtx, botID)
+				switch {
+				case gerr == nil:
+					if existing.Version != body.Version {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = existing.ID
+				case errors.Is(gerr, ports.ErrNotFound):
+					if body.Version != 0 {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = newULID()
+				default:
+					return AuditEntry{}, gerr
+				}
+				return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.put", "bot", policy.ID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				// Re-enforce AC3 / D-046 inside the mutation transaction so a concurrent
+				// org PUT + bot PUT cannot race around locked org rules.
+				orgPol, oerr := s.routing.GetOrgPolicy(txCtx)
+				if oerr == nil {
+					orgRules, rerr := s.routing.ListRules(txCtx, orgPol.ID)
+					if rerr != nil {
+						return AuditEntry{}, rerr
+					}
+					if verr := validateBotDoesNotWeakenOrgLockedRules(policy, rules, orgRules); verr != nil {
+						return AuditEntry{}, verr
+					}
+				} else if !errors.Is(oerr, ports.ErrNotFound) {
+					return AuditEntry{}, oerr
+				}
+
+				existing, gerr := s.routing.GetBotPolicy(txCtx, botID)
+				switch {
+				case gerr == nil:
+					if existing.Version != body.Version {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					policy.ID = existing.ID
+				case errors.Is(gerr, ports.ErrNotFound):
+					if body.Version != 0 {
+						return AuditEntry{}, ports.ErrConflict
+					}
+					if policy.ID == "" {
+						policy.ID = newULID()
+					}
+				default:
+					return AuditEntry{}, gerr
+				}
+
+				if err := s.routing.PutBotPolicy(txCtx, policy, body.Version); err != nil {
+					return AuditEntry{}, err
+				}
+
+				got, gerr := s.routing.GetBotPolicy(txCtx, botID)
+				if gerr != nil {
+					return AuditEntry{}, gerr
+				}
+
+				prepared := prepareRulesForSave(accountID, got.ID, rules, now)
+				if err := s.routing.ReplaceRules(txCtx, got.ID, prepared); err != nil {
+					return AuditEntry{}, err
+				}
+				savedRules, rerr := s.routing.ListRules(txCtx, got.ID)
 				if rerr != nil {
 					return AuditEntry{}, rerr
 				}
-				if verr := validateBotDoesNotWeakenOrgLockedRules(policy, rules, orgRules); verr != nil {
-					return AuditEntry{}, verr
-				}
-			} else if !errors.Is(oerr, ports.ErrNotFound) {
-				return AuditEntry{}, oerr
-			}
-
-			existing, gerr := s.routing.GetBotPolicy(txCtx, botID)
-			switch {
-			case gerr == nil:
-				if existing.Version != body.Version {
-					return AuditEntry{}, ports.ErrConflict
-				}
-				policy.ID = existing.ID
-			case errors.Is(gerr, ports.ErrNotFound):
-				if body.Version != 0 {
-					return AuditEntry{}, ports.ErrConflict
-				}
-				policy.ID = newULID()
-			default:
-				return AuditEntry{}, gerr
-			}
-
-			if err := s.routing.PutBotPolicy(txCtx, policy, body.Version); err != nil {
-				return AuditEntry{}, err
-			}
-
-			got, gerr := s.routing.GetBotPolicy(txCtx, botID)
-			if gerr != nil {
-				return AuditEntry{}, gerr
-			}
-
-			prepared := prepareRulesForSave(accountID, got.ID, rules, now)
-			if err := s.routing.ReplaceRules(txCtx, got.ID, prepared); err != nil {
-				return AuditEntry{}, err
-			}
-			savedRules, rerr := s.routing.ListRules(txCtx, got.ID)
-			if rerr != nil {
-				return AuditEntry{}, rerr
-			}
-			persisted = got
-			persistedRules = savedRules
-			return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.put", "bot", persisted.ID, "ok"), nil
-		})
+				persisted = got
+				persistedRules = savedRules
+				return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.put", "bot", persisted.ID, "ok"), nil
+			},
+		)
 		if err != nil {
 			s.writeStoreError(rw, req, accountID, botID, "put_bot_browser_routing", err)
 			return
@@ -297,12 +354,20 @@ func (s *Server) DeleteBotBrowserRouting(w http.ResponseWriter, r *http.Request,
 		}
 
 		ctx := ports.WithAccount(req.Context(), accountID)
-		err := s.mutateAndAudit(ctx, func(txCtx context.Context) (AuditEntry, error) {
-			if err := s.routing.DeleteBotPolicy(txCtx, botID); err != nil {
-				return AuditEntry{}, err
-			}
-			return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.delete", "bot", botID, "ok"), nil
-		})
+		err := s.mutateAndAudit(ctx,
+			func(preCtx context.Context) (AuditEntry, error) {
+				if _, gerr := s.routing.GetBotPolicy(preCtx, botID); gerr != nil {
+					return AuditEntry{}, gerr
+				}
+				return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.delete", "bot", botID, "ok"), nil
+			},
+			func(txCtx context.Context) (AuditEntry, error) {
+				if err := s.routing.DeleteBotPolicy(txCtx, botID); err != nil {
+					return AuditEntry{}, err
+				}
+				return s.buildAuditEntry(accountID, principal, botID, "browser_routing.bot.delete", "bot", botID, "ok"), nil
+			},
+		)
 		if err != nil {
 			s.writeStoreError(rw, req, accountID, botID, "delete_bot_browser_routing", err)
 			return

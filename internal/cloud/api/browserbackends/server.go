@@ -866,32 +866,52 @@ func (s *Server) recordAuditEntry(ctx context.Context, entry AuditEntry) error {
 	return nil
 }
 
-// mutateAndAudit executes mutate inside s.inTx and persists the returned
-// AuditEntry fail-closed. Tx-compatible AuditRecorders execute inside the same
-// transaction so an audit error rolls back the mutation atomically; separate-tx
-// AuditRecorders (such as approvals.AuditChain on SQLite MaxOpenConns(1))
-// execute immediately after commit and still fail closed before any 2xx response.
-func (s *Server) mutateAndAudit(ctx context.Context, mutate func(txCtx context.Context) (AuditEntry, error)) error {
-	var entry AuditEntry
-	separateTx := s.auditRequiresSeparateTx()
-	err := s.inTx(ctx, func(txCtx context.Context) error {
-		var merr error
-		entry, merr = mutate(txCtx)
+// mutateAndAudit persists the mutation and its tamper-evident audit_events row
+// so no mutation is ever committed without a corresponding audit row:
+//   - For separate-tx AuditRecorders (such as approvals.AuditChain on SQLite
+//     MaxOpenConns(1)), precheck validates preconditions first (avoiding phantom
+//     audit rows on 404/409/422/503), writes the audit_events row FIRST (failing
+//     closed with 500 before any mutation begins if auditing fails or ctx is
+//     canceled), and then executes mutate inside s.inTx using
+//     context.WithoutCancel(ctx) so a client disconnect after auditing cannot
+//     leave a half-aborted request.
+//   - For tx-compatible AuditRecorders, mutate and recordAuditEntry run inside
+//     the same s.inTx transaction so an audit failure rolls back atomically.
+func (s *Server) mutateAndAudit(
+	ctx context.Context,
+	precheck func(ctx context.Context) (AuditEntry, error),
+	mutate func(txCtx context.Context) (AuditEntry, error),
+) error {
+	if s.auditRequiresSeparateTx() {
+		entry, err := precheck(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.recordAuditEntry(ctx, entry); err != nil {
+			return err
+		}
+		// Mutation starts only after audit_events is durably appended.
+		txCtx := context.WithoutCancel(ctx)
+		if err := s.inTx(txCtx, func(innerCtx context.Context) error {
+			_, merr := mutate(innerCtx)
+			return merr
+		}); err != nil {
+			abortEntry := entry
+			abortEntry.Outcome = "aborted"
+			abortEntry.At = s.clock.Now().UTC()
+			_ = s.recordAuditEntry(txCtx, abortEntry)
+			return err
+		}
+		return nil
+	}
+
+	return s.inTx(ctx, func(txCtx context.Context) error {
+		entry, merr := mutate(txCtx)
 		if merr != nil {
 			return merr
 		}
-		if !separateTx {
-			return s.recordAuditEntry(txCtx, entry)
-		}
-		return nil
+		return s.recordAuditEntry(txCtx, entry)
 	})
-	if err != nil {
-		return err
-	}
-	if separateTx {
-		return s.recordAuditEntry(ctx, entry)
-	}
-	return nil
 }
 
 func (s *Server) buildAuditEntry(accountID string, principal enforcer.Principal, botID, action, kind, target, outcome string) AuditEntry {
@@ -1054,7 +1074,35 @@ func logWireError(logger *slog.Logger, msg string, err error) {
 
 // ---- Secret encryption helper ----
 
-func (s *Server) storeEncryptedSecret(ctx context.Context, accountID, backendID string, plaintext []byte) error {
+// prepareEncryptedSecret seals plaintext via s.cipher ahead of starting a
+// mutation transaction (so missing/unavailable KMS fails closed with 503 before
+// auditing or mutating). When s.cipher is nil, returns (nil, true, nil) only if
+// the backing repo exposes SetSecretPlaintext so the repo itself can seal;
+// otherwise returns errKMSUnavailable immediately.
+func (s *Server) prepareEncryptedSecret(ctx context.Context, accountID, backendID string, plaintext []byte) (ciphertext []byte, delegatePlaintext bool, err error) {
+	if len(plaintext) == 0 {
+		return nil, false, nil
+	}
+	if s.cipher == nil {
+		type plaintextSetter interface {
+			SetSecretPlaintext(ctx context.Context, id string, plaintext []byte) error
+		}
+		if _, ok := s.backends.(plaintextSetter); ok {
+			return nil, true, nil
+		}
+		return nil, false, errKMSUnavailable
+	}
+	ct, err := s.cipher.Seal(ctx, accountID, "browser_backends.secret_enc:"+backendID, plaintext)
+	if err != nil {
+		return nil, false, errKMSUnavailable
+	}
+	return ct, false, nil
+}
+
+func (s *Server) storeEncryptedSecret(ctx context.Context, accountID, backendID string, plaintext []byte, presealed []byte) error {
+	if len(presealed) > 0 {
+		return s.backends.SetEncryptedSecret(ctx, backendID, presealed)
+	}
 	if len(plaintext) == 0 {
 		return s.backends.SetEncryptedSecret(ctx, backendID, nil)
 	}
