@@ -295,6 +295,7 @@ probe_ws_version() {
   local expect_mode="$4" # "blocked" or "allowed"
   python3 - "$ws_url" "$client_ver" "$platform" "$expect_mode" <<'PY'
 import base64
+import http.client
 import json
 import os
 import socket
@@ -322,6 +323,7 @@ if u.scheme == "wss":
         ctx.verify_mode = ssl.CERT_NONE
     sock = ctx.wrap_socket(raw_sock, server_hostname=host)
 
+resp = None
 try:
     ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
     host_hdr = f"{host}:{port}" if u.port else host
@@ -338,59 +340,17 @@ try:
     ).encode("ascii")
     sock.sendall(req)
 
-    buf = b""
-    while b"\r\n\r\n" not in buf:
-        chunk = sock.recv(4096)
-        if not chunk:
-            break
-        buf += chunk
-    if b"\r\n\r\n" not in buf:
-        raise SystemExit("incomplete HTTP response on WebSocket handshake")
-    head, rest = buf.split(b"\r\n\r\n", 1)
-    header_lines = head.decode("latin1").split("\r\n")
-    parts = header_lines[0].split()
-    http_status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
-    headers = {}
-    for line in header_lines[1:]:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            headers[k.strip().lower()] = v.strip()
-
-    def recv_exact(n: int) -> bytes:
-        global rest
-        while len(rest) < n:
-            chunk = sock.recv(4096)
-            if not chunk:
-                raise EOFError("unexpected EOF reading WS bytes")
-            rest += chunk
-        out, rest = rest[:n], rest[n:]
-        return out
+    # Parse HTTP status/headers (and chunked or Content-Length bodies) via stdlib
+    # http.client.HTTPResponse so reverse-proxied Transfer-Encoding: chunked 426
+    # responses decode cleanly and any buffered post-101 WS bytes stay in resp.fp.
+    resp = http.client.HTTPResponse(sock)
+    resp.begin()
+    http_status = int(resp.status)
 
     result = {"http_status": http_status, "ws_close_code": None, "upgraded": http_status == 101, "error_code": None}
 
     if http_status == 426:
-        # Read HTTP response body and require HUGO_FORCE_UPDATE_REQUIRED so a generic 426
-        # (e.g. missing Upgrade header) can never produce a false pass.
-        body_bytes = rest
-        cl = headers.get("content-length")
-        if cl and cl.isdigit():
-            need = int(cl)
-            while len(body_bytes) < need:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                body_bytes += chunk
-            body_bytes = body_bytes[:need]
-        else:
-            sock.settimeout(1)
-            try:
-                while True:
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        break
-                    body_bytes += chunk
-            except (TimeoutError, socket.timeout):
-                pass
+        body_bytes = resp.read()
         try:
             body_doc = json.loads(body_bytes.decode("utf-8", errors="replace"))
             result["error_code"] = body_doc.get("code")
@@ -398,6 +358,19 @@ try:
             result["error_code"] = None
     elif http_status == 101:
         sock.settimeout(5)
+        stream = resp.fp
+
+        def recv_exact(n: int) -> bytes:
+            chunks = []
+            remaining = n
+            while remaining > 0:
+                data = stream.read(remaining) if stream is not None else sock.recv(remaining)
+                if not data:
+                    raise EOFError("unexpected EOF reading WS bytes")
+                chunks.append(data)
+                remaining -= len(data)
+            return b"".join(chunks)
+
         for _ in range(8):
             try:
                 hdr = recv_exact(2)
@@ -435,6 +408,11 @@ try:
             )
     print(json.dumps(result))
 finally:
+    if resp is not None:
+        try:
+            resp.close()
+        except Exception:
+            pass
     sock.close()
 PY
 }

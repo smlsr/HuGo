@@ -150,13 +150,39 @@ def slice_goose_up_raw(text: str) -> str:
 
 
 def scan_sql(sql: str, *, blank_string_literals: bool = False) -> str:
-    """Quote-aware SQL comment stripper preserving '--' and '/*' inside string/identifier/dollar quotes."""
+    """Quote-aware SQL comment stripper preserving '--' and '/*' inside quotes.
+
+    When blank_string_literals=True (expand-only DDL audit):
+      - Strips -- line comments and /* ... */ (including nested) block comments.
+      - Blanks single-quoted literals ('...' and PostgreSQL E'...' with \\' escapes).
+      - Keeps PostgreSQL dollar-quoted ($$...$$ / $tag$...$tag$) executable bodies
+        visible so DO $$ BEGIN DROP TABLE ... END $$; is always audited by DESTRUCTIVE_RE.
+    """
     out = []
     i = 0
     n = len(sql)
     while i < n:
         ch = sql[i]
         nxt = sql[i + 1] if i + 1 < n else ""
+        prev = sql[i - 1] if i > 0 else ""
+
+        # PostgreSQL escape string literal (E'...' / e'...' with \', \\, and '' escapes)
+        if ch in ("E", "e") and nxt == "'" and not (prev.isalnum() or prev in ("_", "$")):
+            j = i + 2
+            while j < n:
+                if sql[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if sql[j] == "'":
+                    if j + 1 < n and sql[j + 1] == "'":
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            out.append("''" if blank_string_literals else sql[i:j])
+            i = j
+            continue
 
         # Single-quoted string literal ('...' with '' escapes)
         if ch == "'":
@@ -188,15 +214,21 @@ def scan_sql(sql: str, *, blank_string_literals: bool = False) -> str:
             i = j
             continue
 
-        # PostgreSQL dollar-quoted literal ($tag$...$tag$)
+        # PostgreSQL dollar-quoted block ($tag$...$tag$):
+        # Preserve verbatim during execution, but keep body visible during DDL auditing
+        # so destructive DDL inside DO $$ ... $$ or PL/pgSQL functions cannot hide.
         if ch == "$":
             m = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
             if m:
                 tag = m.group(0)
+                if blank_string_literals:
+                    out.append(" ")
+                    i += len(tag)
+                    continue
                 end_pos = sql.find(tag, i + len(tag))
                 if end_pos != -1:
                     j = end_pos + len(tag)
-                    out.append("''" if blank_string_literals else sql[i:j])
+                    out.append(sql[i:j])
                     i = j
                     continue
 
@@ -209,13 +241,21 @@ def scan_sql(sql: str, *, blank_string_literals: bool = False) -> str:
             i = j + 1
             continue
 
-        # Block SQL comment (/* ... */)
+        # Block SQL comment (/* ... */, supporting PostgreSQL nested block comments)
         if ch == "/" and nxt == "*":
-            end_pos = sql.find("*/", i + 2)
-            if end_pos == -1:
-                break
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if sql[j] == "/" and j + 1 < n and sql[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif sql[j] == "*" and j + 1 < n and sql[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
             out.append(" ")
-            i = end_pos + 2
+            i = j
             continue
 
         out.append(ch)

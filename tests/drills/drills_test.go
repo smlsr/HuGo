@@ -127,6 +127,34 @@ func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t 
 		}
 	})
 
+	t.Run("drill_dry_run_env_overrides_live_flag", func(t *testing.T) {
+		t.Parallel()
+		mockMake, logFile := writeMockMake(t, "")
+		code, stdout, stderr := runScript(
+			t,
+			root,
+			"tests/drills/install.sh",
+			[]string{"INSTALL_MAKE_BIN=" + mockMake, "DRILL_DRY_RUN=1"},
+			"--env", "ci", "--live", "--json",
+		)
+		if code != 0 {
+			t.Fatalf("install.sh with DRILL_DRY_RUN=1 --live exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		var res struct {
+			OK     bool `json:"ok"`
+			DryRun bool `json:"dry_run"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+			t.Fatalf("decode install.sh json: %v\nraw:\n%s", err, stdout)
+		}
+		if !res.OK || !res.DryRun {
+			t.Fatalf("expected DRILL_DRY_RUN=1 to override --live with dry_run=true, got %+v", res)
+		}
+		if _, err := os.Stat(logFile); err == nil {
+			t.Fatal("DRILL_DRY_RUN=1 --live must not invoke make")
+		}
+	})
+
 	t.Run("live_shared_env_dev_refused_without_allow_cloud_down", func(t *testing.T) {
 		t.Parallel()
 		mockMake, logFile := writeMockMake(t, "")
@@ -617,6 +645,155 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		}
 	})
 
+	t.Run("shell_backup_restore_postgres_dsn_and_ambient_pg_isolation", func(t *testing.T) {
+		t.Parallel()
+		makeMockPGTools := func(t *testing.T) (string, string) {
+			t.Helper()
+			dir := t.TempDir()
+			binDir := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatalf("mkdir bin: %v", err)
+			}
+			captureFile := filepath.Join(dir, "pg-capture.log")
+			genesis := strings.Repeat("0", 64)
+			hash1 := strings.Repeat("a", 64)
+			hash2 := strings.Repeat("b", 64)
+
+			psqlScript := "#!/usr/bin/env bash\n" +
+				"set -euo pipefail\n" +
+				"pass_mode=\"\"; pass_content=\"\"\n" +
+				"if [ -n \"${PGPASSFILE:-}\" ] && [ -f \"${PGPASSFILE}\" ]; then\n" +
+				"  pass_mode=\"$(stat -c '%a' \"${PGPASSFILE}\" 2>/dev/null || stat -f '%Lp' \"${PGPASSFILE}\")\"\n" +
+				"  pass_content=\"$(cat \"${PGPASSFILE}\")\"\n" +
+				"fi\n" +
+				"printf 'CMD=psql ARGS=%s PGHOST=%s PGPORT=%s PGUSER=%s PGDATABASE=%s PGPASSWORD=%s PGSSLMODE=%s PGSSLROOTCERT=%s PGSSLCERT=%s PGSSLKEY=%s PGOPTIONS=%s PGPASS_MODE=%s PGPASS_CONTENT=%s\\n' " +
+				"\"$*\" \"${PGHOST:-}\" \"${PGPORT:-}\" \"${PGUSER:-}\" \"${PGDATABASE:-}\" \"${PGPASSWORD:-}\" \"${PGSSLMODE:-}\" \"${PGSSLROOTCERT:-}\" \"${PGSSLCERT:-}\" \"${PGSSLKEY:-}\" \"${PGOPTIONS:-}\" \"$pass_mode\" \"$pass_content\" >> " + captureFile + "\n" +
+				"case \"$*\" in\n" +
+				"  *goose_db_version*) echo 7 ;;\n" +
+				"  *COUNT\\(*audit_events*) echo 2 ;;\n" +
+				"  *SELECT\\ account_id*) printf 'acct1\\t01J0001\\t" + genesis + "\\t" + hash1 + "\\nacct1\\t01J0002\\t" + hash1 + "\\t" + hash2 + "\\n' ;;\n" +
+				"  *) : ;;\n" +
+				"esac\n"
+
+			pgDumpScript := "#!/usr/bin/env bash\n" +
+				"set -euo pipefail\n" +
+				"printf 'CMD=pg_dump ARGS=%s PGHOST=%s PGPORT=%s PGUSER=%s PGDATABASE=%s PGPASSWORD=%s PGSSLMODE=%s PGSSLROOTCERT=%s PGSSLCERT=%s PGSSLKEY=%s PGOPTIONS=%s\\n' " +
+				"\"$*\" \"${PGHOST:-}\" \"${PGPORT:-}\" \"${PGUSER:-}\" \"${PGDATABASE:-}\" \"${PGPASSWORD:-}\" \"${PGSSLMODE:-}\" \"${PGSSLROOTCERT:-}\" \"${PGSSLCERT:-}\" \"${PGSSLKEY:-}\" \"${PGOPTIONS:-}\" >> " + captureFile + "\n" +
+				"out=\"\"\n" +
+				"for a in \"$@\"; do\n" +
+				"  case \"$a\" in --file=*) out=\"${a#--file=}\" ;; esac\n" +
+				"done\n" +
+				"printf 'PGDMP-MOCK' > \"$out\"\n"
+
+			pgRestoreScript := "#!/usr/bin/env bash\n" +
+				"set -euo pipefail\n" +
+				"printf 'CMD=pg_restore ARGS=%s PGHOST=%s PGDATABASE=%s PGPASSWORD=%s PGSSLMODE=%s\\n' " +
+				"\"$*\" \"${PGHOST:-}\" \"${PGDATABASE:-}\" \"${PGPASSWORD:-}\" \"${PGSSLMODE:-}\" >> " + captureFile + "\n"
+
+			for name, body := range map[string]string{
+				"psql":       psqlScript,
+				"pg_dump":    pgDumpScript,
+				"pg_restore": pgRestoreScript,
+			} {
+				if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+					t.Fatalf("write mock %s: %v", name, err)
+				}
+			}
+			return binDir, captureFile
+		}
+
+		ambientHostile := []string{
+			"PGHOST=ambient.invalid",
+			"PGPORT=9999",
+			"PGUSER=ambient_user",
+			"PGPASSWORD=ambient_secret",
+			"PGDATABASE=ambient_db",
+			"PGSSLMODE=disable",
+			"PGSSLROOTCERT=/ambient/ca.pem",
+			"PGSSLCERT=/ambient/client.pem",
+			"PGSSLKEY=/ambient/client.key",
+			"PGOPTIONS=-c ambient_opt=1",
+		}
+
+		// Case 1: URI with query parameters (including host, port, ssl*, options) and percent-encoded secret.
+		binURI, capURI := makeMockPGTools(t)
+		uriEnv := append([]string{
+			"PATH=" + binURI + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"DATABASE_URL=postgresql://uriuser:u%3Apass@/uridb?host=/cloudsql/proj:us-central1:inst&port=5433&sslmode=verify-full&sslrootcert=/etc/ca.pem&sslcert=/etc/client.pem&sslkey=/etc/client.key&options=-c%20search_path%3Dpublic",
+		}, ambientHostile...)
+		code, stdout, stderr := runScript(t, root, "scripts/drills/backup_restore.sh", uriEnv, "--mode", "postgres", "--json")
+		if code != 0 {
+			t.Fatalf("postgres URI drill exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		capTextBytes, err := os.ReadFile(capURI)
+		if err != nil {
+			t.Fatalf("read URI capture: %v", err)
+		}
+		capText := string(capTextBytes)
+		for _, bad := range []string{"ambient.invalid", "ambient_user", "ambient_secret", "ambient_db", "/ambient/ca.pem", "ambient_opt", "u:pass"} {
+			if strings.Contains(capText, bad) {
+				t.Errorf("URI postgres drill leaked ambient/un-escaped token %q in capture:\n%s", bad, capText)
+			}
+		}
+		for _, want := range []string{
+			"PGHOST=/cloudsql/proj:us-central1:inst",
+			"PGPORT=5433",
+			"PGUSER=uriuser",
+			"PGDATABASE=uridb",
+			"PGPASSWORD= ",
+			"PGSSLMODE=verify-full",
+			"PGSSLROOTCERT=/etc/ca.pem",
+			"PGSSLCERT=/etc/client.pem",
+			"PGSSLKEY=/etc/client.key",
+			"PGOPTIONS=-c search_path=public",
+			"PGPASS_MODE=600",
+			"PGPASS_CONTENT=*:*:*:*:u\\:pass",
+		} {
+			if !strings.Contains(capText, want) {
+				t.Errorf("URI postgres drill missing %q in capture:\n%s", want, capText)
+			}
+		}
+
+		// Case 2: Spaced keyword/value DSN with single-quoted password; ambient PG* must all be cleared.
+		binKV, capKV := makeMockPGTools(t)
+		kvEnv := append([]string{
+			"PATH=" + binKV + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"DATABASE_URL=host = 10.20.30.40 port = 5434 user = kvuser password = 'kv pass' dbname = kvdb sslmode = require sslrootcert = /etc/kv-ca.pem",
+		}, ambientHostile...)
+		code, stdout, stderr = runScript(t, root, "scripts/drills/backup_restore.sh", kvEnv, "--mode", "postgres", "--json")
+		if code != 0 {
+			t.Fatalf("postgres KV drill exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		kvTextBytes, err := os.ReadFile(capKV)
+		if err != nil {
+			t.Fatalf("read KV capture: %v", err)
+		}
+		kvText := string(kvTextBytes)
+		for _, bad := range []string{"ambient.invalid", "ambient_user", "ambient_secret", "ambient_db", "/ambient/ca.pem", "/ambient/client.pem", "/ambient/client.key", "ambient_opt"} {
+			if strings.Contains(kvText, bad) {
+				t.Errorf("KV postgres drill leaked ambient token %q in capture:\n%s", bad, kvText)
+			}
+		}
+		for _, want := range []string{
+			"PGHOST=10.20.30.40",
+			"PGPORT=5434",
+			"PGUSER=kvuser",
+			"PGDATABASE=kvdb",
+			"PGPASSWORD= ",
+			"PGSSLMODE=require",
+			"PGSSLROOTCERT=/etc/kv-ca.pem",
+			"PGSSLCERT= ",
+			"PGSSLKEY= ",
+			"PGOPTIONS= ",
+			"PGPASS_MODE=600",
+			"PGPASS_CONTENT=*:*:*:*:kv pass",
+		} {
+			if !strings.Contains(kvText, want) {
+				t.Errorf("KV postgres drill missing %q in capture:\n%s", want, kvText)
+			}
+		}
+	})
+
 	t.Run("shell_migration_rollback_sqlite", func(t *testing.T) {
 		t.Parallel()
 		code, stdout, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "sqlite", "--json")
@@ -649,15 +826,42 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		if err := os.WriteFile(filepath.Join(tmpMig, "bot", "0001_init.sql"), []byte(validBotSQL), 0o644); err != nil {
 			t.Fatalf("write bot sql: %v", err)
 		}
-		// Safe cloud migration -> drill must pass!
-		if err := os.WriteFile(filepath.Join(tmpMig, "0001_init.sql"), []byte("-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY);\n"), 0o644); err != nil {
+		// Safe cloud migration containing PostgreSQL E'...' literal with escaped \' and '-- DROP TABLE' -> must pass!
+		safeCloudSQL := "-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY, note TEXT DEFAULT E'it\\'s -- DROP TABLE safe');\n"
+		if err := os.WriteFile(filepath.Join(tmpMig, "0001_init.sql"), []byte(safeCloudSQL), 0o644); err != nil {
 			t.Fatalf("write safe cloud sql: %v", err)
 		}
 		if code, stdout, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "sqlite", "--migrations-dir", tmpMig, "--json"); code != 0 {
-			t.Fatalf("expected quoted '--' migration to pass, code=%d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			t.Fatalf("expected quoted '--' and E'...' migration to pass, code=%d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
+
+		// Destructive DDL inside PostgreSQL dollar-quoted DO $$ ... $$ block -> MUST fail closed!
+		badDoFile := filepath.Join(tmpMig, "0002_bad.sql")
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nDO $$ BEGIN DROP TABLE ok_tbl; END $$;\n"), 0o644); err != nil {
+			t.Fatalf("write DO $$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected DROP TABLE inside DO $$ ... $$ to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Destructive DDL inside tagged dollar-quoted $fn$ ... $fn$ block -> MUST fail closed!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nDO $fn$ BEGIN TRUNCATE ok_tbl; END $fn$;\n"), 0o644); err != nil {
+			t.Fatalf("write $fn$ sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "TRUNCATE") {
+			t.Fatalf("expected TRUNCATE inside $fn$ ... $fn$ to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
+		// Escaped trailing backslash inside E'...' followed by DROP TABLE -> MUST fail closed!
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nSELECT E'safe\\\\'; DROP TABLE ok_tbl;\n"), 0o644); err != nil {
+			t.Fatalf("write E-escape sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "DROP TABLE") {
+			t.Fatalf("expected DROP TABLE after E'safe\\\\' to fail closed, code=%d stderr=%s", code, stderr)
+		}
+
 		// Bare PostgreSQL TRUNCATE in Up block -> drill MUST fail closed!
-		if err := os.WriteFile(filepath.Join(tmpMig, "0002_bad.sql"), []byte("-- +goose Up\nTRUNCATE ok_tbl;\n"), 0o644); err != nil {
+		if err := os.WriteFile(badDoFile, []byte("-- +goose Up\nTRUNCATE ok_tbl;\n"), 0o644); err != nil {
 			t.Fatalf("write bad cloud sql: %v", err)
 		}
 		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "TRUNCATE") {
@@ -944,6 +1148,86 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		if !upRes.OK || upRes.TargetVersion != fullVersion || upRes.TargetVersionSource != "local-dir" {
 			t.Fatalf("unexpected upgrade result: %+v", upRes)
 		}
+
+		// Dry-run MUST stay strictly offline even when RELEASE_BUCKET / GCP_RELEASES_BUCKET / --bucket are set.
+		failGcloud := filepath.Join(t.TempDir(), "fail-gcloud.sh")
+		if err := os.WriteFile(failGcloud, []byte("#!/usr/bin/env bash\necho 'gcloud must not be invoked during --dry-run' >&2\nexit 99\n"), 0o755); err != nil {
+			t.Fatalf("write fail-gcloud: %v", err)
+		}
+		dryCode, dryOut, dryErr := runScript(
+			t, root, "scripts/drills/upgrade.sh",
+			[]string{
+				"RELEASE_BUCKET=gs://unreachable-env-bucket",
+				"GCP_RELEASES_BUCKET=gs://unreachable-gcp-bucket",
+				"GCLOUD_BIN=" + failGcloud,
+			},
+			"--env", "ci", "--bucket", "gs://unreachable-cli-bucket", "--dry-run", "--json",
+		)
+		if dryCode != 0 {
+			t.Fatalf("upgrade.sh --dry-run with bucket env/flag exited %d\nstdout:\n%s\nstderr:\n%s", dryCode, dryOut, dryErr)
+		}
+		var dryRes struct {
+			OK                  bool   `json:"ok"`
+			DryRun              bool   `json:"dry_run"`
+			TargetVersionSource string `json:"target_version_source"`
+		}
+		if err := json.Unmarshal([]byte(dryOut), &dryRes); err != nil {
+			t.Fatalf("decode upgrade.sh dry-run json: %v\nraw:\n%s", err, dryOut)
+		}
+		if !dryRes.OK || !dryRes.DryRun || dryRes.TargetVersionSource != "local-buildinfo" {
+			t.Fatalf("expected offline dry-run with local-buildinfo, got %+v", dryRes)
+		}
+
+		// Explicit CLI --bucket MUST clear ambient RELEASE_INDEX_LOCAL_DIR rather than silently using local mirror.
+		mockGcloud := filepath.Join(t.TempDir(), "mock-gcloud.sh")
+		mockGcloudBody := "#!/usr/bin/env bash\n" +
+			"set -euo pipefail\n" +
+			"case \"$*\" in\n" +
+			"  *\"buckets describe gs://explicit-cli-bucket\"*)\n" +
+			"    echo 'explicit-cli-bucket'\n" +
+			"    exit 0\n" +
+			"    ;;\n" +
+			"  *\"gs://explicit-cli-bucket/releases/latest\"*)\n" +
+			"    printf '%s' '" + string(ptrDoc) + "'\n" +
+			"    exit 0\n" +
+			"    ;;\n" +
+			"  *\"gs://explicit-cli-bucket/releases/" + fullVersion + "/release.json\"*)\n" +
+			"    printf '%s' '" + string(rawRel) + "'\n" +
+			"    exit 0\n" +
+			"    ;;\n" +
+			"esac\n" +
+			"echo \"unexpected gcloud args: $*\" >&2\n" +
+			"exit 1\n"
+		if err := os.WriteFile(mockGcloud, []byte(mockGcloudBody), 0o755); err != nil {
+			t.Fatalf("write mock-gcloud: %v", err)
+		}
+		staleMirror := t.TempDir()
+		bktCode, bktOut, bktErr := runScript(
+			t, root, "scripts/drills/upgrade.sh",
+			[]string{
+				"RELEASE_INDEX_LOCAL_DIR=" + staleMirror,
+				"GCLOUD_BIN=" + mockGcloud,
+				"NO_IMPERSONATE=1",
+			},
+			"--env", "ci", "--rel", "latest",
+			"--bucket", "gs://explicit-cli-bucket",
+			"--api-url", apiSrv.URL,
+			"--json",
+		)
+		if bktCode != 0 {
+			t.Fatalf("upgrade.sh with explicit --bucket overriding RELEASE_INDEX_LOCAL_DIR exited %d\nstdout:\n%s\nstderr:\n%s", bktCode, bktOut, bktErr)
+		}
+		var bktRes struct {
+			OK                  bool   `json:"ok"`
+			TargetVersion       string `json:"target_version"`
+			TargetVersionSource string `json:"target_version_source"`
+		}
+		if err := json.Unmarshal([]byte(bktOut), &bktRes); err != nil {
+			t.Fatalf("decode bucket upgrade json: %v\nraw:\n%s", err, bktOut)
+		}
+		if !bktRes.OK || bktRes.TargetVersion != fullVersion || bktRes.TargetVersionSource != "gcs-bucket" {
+			t.Fatalf("expected --bucket to resolve via gcs-bucket, got %+v", bktRes)
+		}
 	})
 }
 
@@ -1054,10 +1338,32 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		_ = ws.Close(websocket.StatusNormalClosure, "ok")
 	})
 
+	// Hub pre-upgrade chunked HTTP 426 tunnel route (simulating reverse-proxied Transfer-Encoding: chunked 426).
+	router.Get("/ws/tunnel-chunked", func(w http.ResponseWriter, r *http.Request) {
+		plat := prodcap.Platform(r.Header.Get(versiongate.HeaderClientPlatform))
+		ver := r.Header.Get(versiongate.HeaderClientVersion)
+		eval, evalErr := gate.Evaluate(r.Context(), plat, ver)
+		if evalErr == nil && eval.Status == prodcap.VersionUpdateRequired && eval.ForceUpdate {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			if fl, ok := w.(http.Flusher); ok {
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Upgrade Required","status":426,`))
+				fl.Flush()
+				_, _ = w.Write([]byte(`"code":"HUGO_FORCE_UPDATE_REQUIRED"}`))
+				fl.Flush()
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":"HUGO_FORCE_UPDATE_REQUIRED"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	})
+
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/tunnel"
+	chunkedWSURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/tunnel-chunked"
 
 	// 1. Run scripts/drills/force_update.sh WITH --ws-url against the real versiongate server!
 	code, stdout, stderr := runScript(
@@ -1102,10 +1408,12 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		t.Fatalf("expected force_update.sh --ws-url to observe WS close 4426, got %+v", fuRes)
 	}
 
-	// 1b. Also verify unauthenticated 401 protected route passes when upgraded/restored (prod behavior).
-	authCode, _, authErr := runScript(
+	// 1b. Also verify unauthenticated 401 protected route passes when upgraded/restored (prod behavior)
+	// and reverse-proxied Transfer-Encoding: chunked HTTP 426 on --ws-url parses cleanly via http.client.HTTPResponse.
+	authCode, authOut, authErr := runScript(
 		t, root, "tests/drills/force_update.sh", nil,
 		"--api-url", srv.URL,
+		"--ws-url", chunkedWSURL,
 		"--platform", "web",
 		"--outdated-version", "0.1.0.1.aaaaaaaaa",
 		"--min-version", "0.2.0",
@@ -1115,7 +1423,21 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		"--json",
 	)
 	if authCode != 0 {
-		t.Fatalf("force_update.sh against 401-protected prod route exited %d\nstderr:\n%s", authCode, authErr)
+		t.Fatalf("force_update.sh against 401-protected + chunked-426 WS route exited %d\nstdout:\n%s\nstderr:\n%s", authCode, authOut, authErr)
+	}
+	var chunkedRes struct {
+		OK         bool `json:"ok"`
+		WSChecked  bool `json:"ws_checked"`
+		WSOutdated struct {
+			HTTPStatus int    `json:"http_status"`
+			ErrorCode  string `json:"error_code"`
+		} `json:"ws_outdated"`
+	}
+	if err := json.Unmarshal([]byte(authOut), &chunkedRes); err != nil {
+		t.Fatalf("decode chunked force_update.sh json: %v\nraw:\n%s", err, authOut)
+	}
+	if !chunkedRes.OK || !chunkedRes.WSChecked || chunkedRes.WSOutdated.HTTPStatus != http.StatusUpgradeRequired || chunkedRes.WSOutdated.ErrorCode != versiongate.CodeForceUpdateRequired {
+		t.Fatalf("expected chunked 426 HUGO_FORCE_UPDATE_REQUIRED on --ws-url, got %+v", chunkedRes)
 	}
 
 	// Verify baseline policy (`0.1.0`) was restored cleanly.

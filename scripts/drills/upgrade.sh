@@ -73,19 +73,23 @@ while [ $# -gt 0 ]; do
     --local-dir)
       [ $# -ge 2 ] || { echo "error: --local-dir requires a value" >&2; exit 2; }
       LOCAL_DIR="$2"
+      BUCKET=""
       shift 2
       ;;
     --local-dir=*)
       LOCAL_DIR="${1#--local-dir=}"
+      BUCKET=""
       shift
       ;;
     --bucket)
       [ $# -ge 2 ] || { echo "error: --bucket requires a value" >&2; exit 2; }
       BUCKET="$2"
+      LOCAL_DIR=""
       shift 2
       ;;
     --bucket=*)
       BUCKET="${1#--bucket=}"
+      LOCAL_DIR=""
       shift
       ;;
     --api-url)
@@ -149,18 +153,28 @@ fi
 rel_display="${REL:-latest}"
 resolved_version=""
 target_version_source=""
-if [ -n "$LOCAL_DIR" ] && [ -n "$rel_display" ]; then
+if [ "$DRY_RUN" = "1" ]; then
+  # Dry-run stays strictly offline: never call resolve.sh against a remote GCS bucket
+  # even if RELEASE_BUCKET / GCP_RELEASES_BUCKET / --bucket is set.
+  if [ -n "$LOCAL_DIR" ] && [ -n "$rel_display" ]; then
+    resolved_version="$(bash "$DRILL_REPO_ROOT/scripts/deploy/resolve.sh" --rel "$rel_display" --local-dir "$LOCAL_DIR" --print-version)"
+    target_version_source="local-dir"
+  elif [[ "$rel_display" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-fA-F]{9}$ ]]; then
+    resolved_version="$(printf '%s' "$rel_display" | tr '[:upper:]' '[:lower:]')"
+    target_version_source="explicit-5part-rel"
+  else
+    resolved_version="$DRILL_VERSION"
+    target_version_source="local-buildinfo"
+  fi
+elif [ -n "$LOCAL_DIR" ] && [ -n "$rel_display" ]; then
   resolved_version="$(bash "$DRILL_REPO_ROOT/scripts/deploy/resolve.sh" --rel "$rel_display" --local-dir "$LOCAL_DIR" --print-version)"
   target_version_source="local-dir"
 elif [ -n "$BUCKET" ] && [ -n "$rel_display" ]; then
-  resolved_version="$(bash "$DRILL_REPO_ROOT/scripts/deploy/resolve.sh" --rel "$rel_display" --bucket "$BUCKET" --env "$ENV_NAME" --print-version)"
+  resolved_version="$(RELEASE_INDEX_LOCAL_DIR="" bash "$DRILL_REPO_ROOT/scripts/deploy/resolve.sh" --rel "$rel_display" --bucket "$BUCKET" --env "$ENV_NAME" --print-version)"
   target_version_source="gcs-bucket"
 elif [[ "$rel_display" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-fA-F]{9}$ ]]; then
   resolved_version="$(printf '%s' "$rel_display" | tr '[:upper:]' '[:lower:]')"
   target_version_source="explicit-5part-rel"
-elif [ "$DRY_RUN" = "1" ]; then
-  resolved_version="$DRILL_VERSION"
-  target_version_source="local-buildinfo"
 else
   # Live mode: resolve through scripts/deploy/resolve.sh (GCS via Terraform/env discovery);
   # fail closed rather than silently comparing a live cloud fleet against local worktree buildinfo.

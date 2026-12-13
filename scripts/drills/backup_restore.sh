@@ -170,19 +170,88 @@ if [ "$MODE" = "postgres" ]; then
   # Parse DSN via stdin (`python3 -c`, never argv and never a stdin-eating heredoc) into
   # 0600 PG* env vars + PGPASSFILE so credentials never touch process argv.
   if ! printf '%s' "$DSN" | python3 -c '
-import os, shlex, sys, urllib.parse
+import os, re, shlex, sys, urllib.parse
 
 env_path, pass_path = sys.argv[1:3]
 dsn = sys.stdin.read().strip()
 if not dsn:
     raise SystemExit("empty postgres DSN")
 
-cfg = {}
+LIBPQ_MAP = {
+    "host": "PGHOST",
+    "hostaddr": "PGHOSTADDR",
+    "port": "PGPORT",
+    "user": "PGUSER",
+    "password": "PGPASSWORD",
+    "dbname": "PGDATABASE",
+    "sslmode": "PGSSLMODE",
+    "sslrootcert": "PGSSLROOTCERT",
+    "sslcert": "PGSSLCERT",
+    "sslkey": "PGSSLKEY",
+    "options": "PGOPTIONS",
+    "application_name": "PGAPPNAME",
+    "connect_timeout": "PGCONNECT_TIMEOUT",
+    "target_session_attrs": "PGTARGETSESSIONATTRS",
+}
+
+
+def parse_kv_dsn(s: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    i, n = 0, len(s)
+    while i < n:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        k_start = i
+        while i < n and not s[i].isspace() and s[i] != "=":
+            i += 1
+        key = s[k_start:i].lower()
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n or s[i] != "=":
+            raise SystemExit(f"malformed libpq DSN near keyword {key!r}: missing =")
+        i += 1
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            val = ""
+        elif s[i] == "\x27":
+            i += 1
+            chars: list[str] = []
+            closed = False
+            while i < n:
+                if s[i] == "\\" and i + 1 < n:
+                    chars.append(s[i + 1])
+                    i += 2
+                elif s[i] == "\x27":
+                    i += 1
+                    closed = True
+                    break
+                else:
+                    chars.append(s[i])
+                    i += 1
+            if not closed:
+                raise SystemExit(f"unterminated single-quoted value for libpq keyword {key!r}")
+            val = "".join(chars)
+        else:
+            v_start = i
+            while i < n and not s[i].isspace():
+                if s[i] == "\\" and i + 1 < n:
+                    i += 2
+                else:
+                    i += 1
+            val = re.sub(r"\\(.)", r"\1", s[v_start:i])
+        parsed[key] = val
+    return parsed
+
+
+cfg: dict[str, str] = {}
 if "://" in dsn:
     u = urllib.parse.urlparse(dsn)
     if u.hostname:
-        cfg["PGHOST"] = u.hostname
-    if u.port:
+        cfg["PGHOST"] = urllib.parse.unquote(u.hostname)
+    if u.port is not None:
         cfg["PGPORT"] = str(u.port)
     if u.username:
         cfg["PGUSER"] = urllib.parse.unquote(u.username)
@@ -191,30 +260,24 @@ if "://" in dsn:
     db = u.path.lstrip("/")
     if db:
         cfg["PGDATABASE"] = urllib.parse.unquote(db)
-    qs = urllib.parse.parse_qs(u.query)
-    if qs.get("sslmode"):
-        cfg["PGSSLMODE"] = qs["sslmode"][0]
+    qs = urllib.parse.parse_qs(u.query, keep_blank_values=False)
+    for qk, vals in qs.items():
+        mapped = LIBPQ_MAP.get(qk.strip().lower())
+        if mapped and vals:
+            cfg[mapped] = vals[-1]
 else:
-    key_map = {
-        "host": "PGHOST",
-        "port": "PGPORT",
-        "user": "PGUSER",
-        "password": "PGPASSWORD",
-        "dbname": "PGDATABASE",
-        "sslmode": "PGSSLMODE",
-    }
-    for tok in shlex.split(dsn):
-        if "=" in tok:
-            k, v = tok.split("=", 1)
-            mapped = key_map.get(k.strip().lower())
-            if mapped:
-                cfg[mapped] = v
+    for k, v in parse_kv_dsn(dsn).items():
+        mapped = LIBPQ_MAP.get(k)
+        if mapped and v != "":
+            cfg[mapped] = v
 
 if not cfg.get("PGDATABASE"):
     raise SystemExit("postgres DSN must specify a database name")
 
 pw = cfg.pop("PGPASSWORD", None)
 if pw is not None:
+    if "\n" in pw or "\r" in pw:
+        raise SystemExit("postgres password cannot contain newline characters")
     esc = pw.replace("\\", "\\\\").replace(":", "\\:")
     fd = os.open(pass_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -231,6 +294,12 @@ with os.fdopen(fd, "w", encoding="utf-8") as fh:
     exit 2
   fi
 
+  # Clear ambient PG* variables before sourcing the parsed DSN so caller environment
+  # can never override or mix connection settings with the parsed DSN.
+  unset PGHOST PGHOSTADDR PGPORT PGUSER PGPASSWORD PGPASSFILE PGDATABASE \
+    PGSERVICE PGSERVICEFILE PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY \
+    PGSSLCRL PGSSLNEGOTIATION PGOPTIONS PGAPPNAME PGCONNECT_TIMEOUT \
+    PGTARGETSESSIONATTRS
   # shellcheck disable=SC1090
   source "$pg_env_file"
   source_db="${PGDATABASE:-}"

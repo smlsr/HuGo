@@ -124,6 +124,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Enforce DRILL_DRY_RUN=1 AFTER CLI parsing so it always overrides --live per safety contract.
+if [[ "${DRILL_DRY_RUN:-}" == "1" ]]; then
+  DRY_RUN=1
+fi
+
 if [[ ! "$ENV_NAME" =~ ^[a-z0-9-]+$ ]]; then
   printf 'error: invalid --env %q (expected ^[a-z0-9-]+$)\n' "$ENV_NAME" >&2
   exit 2
