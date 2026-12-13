@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1399,6 +1400,127 @@ func TestCR024_CI_EarlySetupTimeoutClassifiesRunTimeout(t *testing.T) {
 			usageText = string(*gotRun.Usage)
 		}
 		t.Fatalf("expected error_code=run_timeout on pre-runner deadline exceeded, got %q", usageText)
+	}
+}
+
+type shutdownTxDoneMessagesRepo struct {
+	ports.MessageRepo[bots.Message]
+	enteredOnce sync.Once
+	entered     chan struct{}
+}
+
+func (r *shutdownTxDoneMessagesRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[bots.Message], error) {
+	r.enteredOnce.Do(func() { close(r.entered) })
+	<-ctx.Done()
+	// Simulate database/sql returning sql.ErrTxDone on an open tx during
+	// graceful shutdown without wrapping context.Canceled.
+	return ports.Page[bots.Message]{}, sql.ErrTxDone
+}
+
+func TestCR024_R5_ShutdownCancelDuringEarlySetupMarksCancelled(t *testing.T) {
+	_, bStore, _ := setupCloudExecutorTestDB(t)
+	acctCtx := ports.WithAccount(context.Background(), cr024Acct)
+	botRec := bots.Bot{
+		ID:           "01J00000000000000000BOTT03",
+		AccountID:    cr024Acct,
+		Name:         "Shutdown Cancel Bot",
+		ApprovalMode: "normal",
+		Placement:    "cloud",
+		Models:       bots.JSON(`{"main":{"engine":"fake","model":"fake-smart"}}`),
+		Version:      1,
+		CreatedAt:    time.Now().UTC(),
+	}
+	_ = bStore.Bots().Put(acctCtx, botRec)
+	conv := bots.Conversation{
+		ID:        "01J00000000000000000CNVT03",
+		AccountID: cr024Acct,
+		BotID:     &botRec.ID,
+		Kind:      "direct",
+		CreatedAt: time.Now().UTC(),
+	}
+	_ = bStore.Conversations().Put(acctCtx, conv)
+	runRec := bots.Run{
+		ID:             "01J00000000000000000RUNT03",
+		AccountID:      cr024Acct,
+		BotID:          botRec.ID,
+		ConversationID: conv.ID,
+		Origin:         "user",
+		Status:         "queued",
+		StartedAt:      time.Now().UTC(),
+	}
+	_ = bStore.Runs().Put(acctCtx, runRec)
+
+	reg := engregistry.New()
+	_ = reg.RegisterDriver("fake", fake.New())
+
+	msgRepo := &shutdownTxDoneMessagesRepo{
+		MessageRepo: bStore.Messages(),
+		entered:     make(chan struct{}),
+	}
+	bus := newTestBus()
+	sub, err := bus.Subscribe(acctCtx, runs.CloudRunEventTopic(cr024Acct, runRec.ID))
+	if err != nil {
+		t.Fatalf("bus.Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	exec, err := runs.NewCloudExecutor(runs.CloudExecutorConfig{
+		Env:            "test",
+		Dialect:        corestore.DialectSQLite,
+		Messages:       msgRepo,
+		Runs:           bStore.Runs(),
+		Bus:            bus,
+		DriverResolver: reg.DriverForRole,
+		RunTimeout:     30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewCloudExecutor: %v", err)
+	}
+
+	if err := exec.EnqueueRun(acctCtx, botRec, conv, runRec, ""); err != nil {
+		t.Fatalf("EnqueueRun: %v", err)
+	}
+
+	select {
+	case <-msgRepo.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for loadConversationHistory")
+	}
+
+	if err := exec.Close(context.Background()); err != nil {
+		t.Fatalf("exec.Close: %v", err)
+	}
+
+	gotRun, err := bStore.Runs().Get(acctCtx, runRec.ID)
+	if err != nil {
+		t.Fatalf("Runs.Get: %v", err)
+	}
+	if gotRun.Status != "cancelled" {
+		t.Fatalf("shutdown-canceled run status = %q, want cancelled (not failed)", gotRun.Status)
+	}
+	if gotRun.Usage != nil && strings.Contains(string(*gotRun.Usage), `"cloud_execution_failed"`) {
+		t.Fatalf("unexpected cloud_execution_failed in shutdown-canceled run usage: %s", string(*gotRun.Usage))
+	}
+	var sawCancelled, sawFailed bool
+	for {
+		select {
+		case msg, ok := <-sub.Messages():
+			if !ok {
+				goto doneEvents
+			}
+			if strings.Contains(string(msg.Payload), `"run.cancelled"`) {
+				sawCancelled = true
+			}
+			if strings.Contains(string(msg.Payload), `"run.failed"`) {
+				sawFailed = true
+			}
+		default:
+			goto doneEvents
+		}
+	}
+doneEvents:
+	if !sawCancelled || sawFailed {
+		t.Fatalf("expected run.cancelled event without run.failed on shutdown cancel (sawCancelled=%v sawFailed=%v)", sawCancelled, sawFailed)
 	}
 }
 

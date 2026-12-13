@@ -2958,7 +2958,7 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 	if live != nil && live.cancelled.Load() {
 		return loop.StatusCancelled, "cancelled"
 	}
-	if errors.Is(context.Cause(ctx), errCloudRunTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if (ctx != nil && (errors.Is(context.Cause(ctx), errCloudRunTimeout) || errors.Is(ctx.Err(), context.DeadlineExceeded))) || errors.Is(err, context.DeadlineExceeded) {
 		return loop.StatusFailed, "run_timeout"
 	}
 	if res != nil && res.Status != "" {
@@ -2968,11 +2968,13 @@ func deriveCloudRunStatus(ctx context.Context, live *cloudLiveRun, res *loop.Run
 				return loop.StatusFailed, "insufficient_credit"
 			case errors.Is(err, ports.ErrBudgetExceeded):
 				return loop.StatusFailed, "budget_exceeded"
+			case ctx != nil && errors.Is(ctx.Err(), context.Canceled):
+				return loop.StatusCancelled, "cancelled"
 			}
 		}
 		return res.Status, ""
 	}
-	if errors.Is(err, loop.ErrRunCancelled) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, loop.ErrRunCancelled) || errors.Is(err, context.Canceled) || (err != nil && ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
 		return loop.StatusCancelled, "cancelled"
 	}
 	if err != nil {
