@@ -1,0 +1,167 @@
+# SEED-OPS: two open approval cards (send, pay) and five answered cards for acme.
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 120-conversations
+entity: approvals
+name: 230-approvals
+natural_key:
+  - account_id
+  - run_id
+  - tool_call_id
+records:
+  - account_id: 01J0000000000000000000ACME
+    answer: null
+    answered_at: null
+    answered_by: null
+    created_at: "2026-01-08T11:30:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV01
+      origin: conversation
+      reason: External or team email requires human approval
+      recipients:
+        - exec-team@acme.test
+      rule_id: default.send.ask
+      subject: Q1 Pipeline Update
+      target: exec-team@acme.test
+      tool: email__send
+      words: 420 words summarizing weekly qualified CRM leads
+    id: 01J0SEED000000000000APR001
+    kind: send
+    run_id: 01J0SEED000000000000RVN001
+    status: open
+    summary: Send Q1 pipeline update email to exec-team@acme.test
+    tool_call_id: 01J0SEED000000000000TC0011
+  - account_id: 01J0000000000000000000ACME
+    answer: null
+    answered_at: null
+    answered_by: null
+    created_at: "2026-01-08T11:45:00Z"
+    detail:
+      account: acme-corp-visa-4242
+      amount_usd: 149
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV02
+      currency: USD
+      origin: conversation
+      reason: Payment actions always require human approval
+      rule_id: default.pay.ask
+      site: crm.acme.localtest.me
+      target: https://crm.acme.localtest.me/billing/checkout
+      tool: billing__charge
+    id: 01J0SEED000000000000APR002
+    kind: pay
+    run_id: 01J0SEED000000000000RVN002
+    status: open
+    summary: Charge $149.00 USD on Acme corporate card for CRM export add-on
+    tool_call_id: 01J0SEED000000000000TC0012
+  - account_id: 01J0000000000000000000ACME
+    answer: allow_once
+    answered_at: "2026-01-04T10:15:00Z"
+    answered_by: 01J00000000000000000ACME01
+    created_at: "2026-01-04T10:10:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV01
+      note: Verified dates against forecast sheet
+      origin: conversation
+      reason: Bulk CRM record update
+      rule_id: default.change.ask
+      site: crm.acme.localtest.me
+      target: https://crm.acme.localtest.me/deals
+      tool: fixture__update_deals
+    id: 01J0SEED000000000000APR003
+    kind: change
+    run_id: 01J0SEED000000000000RVN001
+    status: answered
+    summary: Update Q1 target close dates on 4 CRM deals
+    tool_call_id: 01J0SEED000000000000TC0013
+  - account_id: 01J0000000000000000000ACME
+    answer: allow_once
+    answered_at: "2026-01-05T14:22:00Z"
+    answered_by: 01J00000000000000000ACME05
+    created_at: "2026-01-05T14:18:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV02
+      note: Approved for internal docs staging
+      origin: conversation
+      reason: External publication requires approval
+      rule_id: default.publish.ask
+      site: docs.acme.localtest.me
+      target: https://docs.acme.localtest.me/releases/v0.1
+      tool: docs__publish
+    id: 01J0SEED000000000000APR004
+    kind: publish
+    run_id: 01J0SEED000000000000RVN002
+    status: answered
+    summary: Publish weekly release changelog draft to Acme docs portal
+    tool_call_id: 01J0SEED000000000000TC0014
+  - account_id: 01J0000000000000000000ACME
+    answer: allow_conversation
+    answered_at: "2026-01-06T09:05:00Z"
+    answered_by: 01J00000000000000000ACME01
+    created_at: "2026-01-06T09:00:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV03
+      note: Allowed for remainder of conversation
+      origin: conversation
+      reason: Sharing workspace files requires approval
+      recipients:
+        - finance@acme.test
+      rule_id: default.share.ask
+      target: finance@acme.test
+      tool: drive__share
+    id: 01J0SEED000000000000APR005
+    kind: share
+    run_id: 01J0SEED000000000000RVN003
+    status: answered
+    summary: Share weekly pipeline CSV with finance@acme.test
+    tool_call_id: 01J0SEED000000000000TC0015
+  - account_id: 01J0000000000000000000ACME
+    answer: deny
+    answered_at: "2026-01-07T16:12:00Z"
+    answered_by: 01J00000000000000000ACME05
+    created_at: "2026-01-07T16:08:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV04
+      note: Keep archived records for quarterly audit
+      origin: channel
+      reason: Destructive deletion requires approval
+      rule_id: default.delete.ask
+      site: crm.acme.localtest.me
+      target: https://crm.acme.localtest.me/campaigns/2025-q4
+      tool: fixture__delete_records
+    id: 01J0SEED000000000000APR006
+    kind: delete
+    run_id: 01J0SEED000000000000RVN004
+    status: answered
+    summary: Delete archived Q4 campaign records from CRM
+    tool_call_id: 01J0SEED000000000000TC0016
+  - account_id: 01J0000000000000000000ACME
+    answer: allow_always
+    answered_at: "2026-01-08T08:30:00Z"
+    answered_by: 01J00000000000000000ACME01
+    created_at: "2026-01-08T08:25:00Z"
+    detail:
+      bot_id: 01J0SEED0000000000000B0T01
+      conversation_id: 01J0SEED000000000000C0NV04
+      kind_card: true
+      note: Trusted inventory check on Atlas box
+      origin: channel
+      reason: Shell execution on companion computer
+      rule_id: default.exec.ask
+      target: Atlas box:/home/hugo/scripts/inventory.sh
+      tool: computer__exec
+    id: 01J0SEED000000000000APR007
+    kind: exec
+    run_id: 01J0SEED000000000000RVN004
+    status: answered
+    summary: Run read-only workspace inventory script on Atlas box
+    tool_call_id: 01J0SEED000000000000TC0017
+tenant_scoped: true
+version: 1
