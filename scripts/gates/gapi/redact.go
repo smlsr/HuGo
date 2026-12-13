@@ -32,13 +32,16 @@ const baseSecretKeyPattern = `password|passwd|pwd|tokens?|secrets?|api[_-]?key|a
 	`[a-z0-9][a-z0-9_-]*_(?:tokens|data|private|link)`
 
 var (
-	pemBlockRe       = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
-	pemOpenRe        = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*$`)
-	authHeaderLineRe = regexp.MustCompile(`(?im)^([ \t]*(?:Proxy-)?Authorization[ \t]*:).*$`)
-	bearerRe         = regexp.MustCompile(`(?i)\b(Bearer|Basic)([ \t]+)([^\s'"\\,;}\])<]+)`)
-	jwtRe            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b`)
-	tokenRe          = regexp.MustCompile(`\b(?:hugo_sk_[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)
-	urlCredsRe       = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/?#'"<>()\[\]{}@]+)@`)
+	pemBlockRe = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
+	pemOpenRe  = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*$`)
+
+	authHeaderKeyRe      = regexp.MustCompile(`(?im)(^|[ \t,;{"'\[])((?:Proxy-)?Authorization)([ \t]*:[ \t]*)`)
+	authHeaderParamValRe = regexp.MustCompile(`^(?:[A-Za-z0-9._-]+[ \t]+)?[A-Za-z0-9._-]+=(?:"(?:\\.|[^"\\\r\n])*"|\\"(?:[^"\\\r\n]|\\\\)*\\"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;}\]\r\n]+)(?:[ \t]*,[ \t]*[A-Za-z0-9._-]+=(?:"(?:\\.|[^"\\\r\n])*"|\\"(?:[^"\\\r\n]|\\\\)*\\"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;}\]\r\n]+))*`)
+
+	bearerRe   = regexp.MustCompile(`(?i)\b(Bearer|Basic)([ \t]+)([^\s'"\\,;}\])<]+)`)
+	jwtRe      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b`)
+	tokenRe    = regexp.MustCompile(`\b(?:hugo_sk_[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)
+	urlCredsRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/?#'"<>()\[\]{}@]+)@`)
 
 	manifestKeyLineRe = regexp.MustCompile(`^\s*-?\s*(?:key|env_var|secret_id)\s*:\s*["']?([A-Za-z0-9_.-]+)["']?\s*$`)
 
@@ -71,7 +74,7 @@ func initSecretRegexes() {
 
 		// Unquoted values after ':' allow optional horizontal whitespace; after '=' require
 		// either tight "k=v" or spaced "k = v" so empty "password= next=ok" never eats "next=ok".
-		unquotedVal := `([^\s,;}\])&'"\\]+)`
+		unquotedVal := `(\[REDACTED\]|[^\s,;}\])&'"\\]+)`
 		kvUnquotedColonRe = regexp.MustCompile(`(?i)(` + keyPart + `[ \t]*:[ \t]*)` + unquotedVal)
 		kvUnquotedEqRe = regexp.MustCompile(`(?i)(` + keyPart + `(?:=|[ \t]+=[ \t]+))` + unquotedVal)
 	})
@@ -297,13 +300,216 @@ func unquoteGoOrJSONString(lit string) (string, bool) {
 	return "", false
 }
 
-// redactTextWithEmbeddedJSON redacts Authorization header lines first, then walks s
+func redactAuthHeaders(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	pos := 0
+	for pos < len(s) {
+		loc := authHeaderKeyRe.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			b.WriteString(s[pos:])
+			break
+		}
+		// Guard against (?m)^ matching index 0 of the sliced suffix s[pos:] mid-line.
+		if loc[2] == 0 && loc[3] == 0 && pos > 0 && s[pos-1] != '\n' && s[pos-1] != '\r' {
+			b.WriteByte(s[pos])
+			pos++
+			continue
+		}
+		// Match group 1 = leading delimiter (or empty at line start),
+		// group 2 = header name, group 3 = ": " separator.
+		delimEnd := pos + loc[3]
+		hdrStart := pos + loc[4]
+		hdrEnd := pos + loc[5]
+		valStart := pos + loc[7]
+
+		lineStart := strings.LastIndexAny(s[:hdrStart], "\r\n") + 1
+		lineEnd := len(s)
+		if nl := strings.IndexAny(s[valStart:], "\r\n"); nl >= 0 {
+			lineEnd = valStart + nl
+		}
+		atLineStart := strings.Trim(s[lineStart:hdrStart], " \t") == ""
+
+		valEnd := scanAuthHeaderValueEnd(s, lineStart, hdrStart, valStart, lineEnd, atLineStart)
+		val := strings.TrimRight(s[valStart:valEnd], " \t")
+		if val == redactedSecret {
+			b.WriteString(s[pos:valEnd])
+			pos = valEnd
+			continue
+		}
+		if val == "" && !atLineStart {
+			b.WriteString(s[pos:valStart])
+			pos = valStart
+			continue
+		}
+
+		// Preserve mid-sentence lowercase English prose such as
+		// "note: check authorization: role policy keeps trailing prose" while still
+		// redacting all header forms (capitalized, Proxy-Authorization, delimited,
+		// log-prefixed, 1-2 token values, or values containing non-prose characters).
+		if !atLineStart && s[hdrStart:hdrEnd] == "authorization" &&
+			isPrecededByLowercaseWord(s, lineStart, hdrStart) && isLowercaseProseValue(val) {
+			b.WriteString(s[pos:valStart])
+			pos = valStart
+			continue
+		}
+
+		b.WriteString(s[pos:delimEnd])
+		b.WriteString(s[hdrStart:hdrEnd])
+		if atLineStart {
+			b.WriteString(": ")
+		} else {
+			b.WriteString(s[hdrEnd:valStart])
+		}
+		b.WriteString(redactedSecret)
+		pos = valEnd
+	}
+	return b.String()
+}
+
+func scanAuthHeaderValueEnd(s string, lineStart, hdrStart, valStart, lineEnd int, atLineStart bool) int {
+	if atLineStart {
+		return lineEnd
+	}
+	rest := s[valStart:lineEnd]
+	inQuote := hasUnclosedQuote(s[lineStart:hdrStart])
+	i := valStart
+	if strings.HasPrefix(rest, redactedSecret) {
+		i = valStart + len(redactedSecret)
+	} else if loc := authHeaderParamValRe.FindStringIndex(rest); loc != nil && loc[1] > 0 {
+		end := valStart + loc[1]
+		if end < lineEnd && (s[end] == '"' || s[end] == '\'') && precededByOddBackslashes(s[valStart:end], end-valStart) {
+			return end - 1
+		}
+		i = end
+	}
+	for i < lineEnd {
+		ch := s[i]
+		if !inQuote && (ch == '{' || ch == '[') {
+			dec := json.NewDecoder(strings.NewReader(s[i:lineEnd]))
+			dec.UseNumber()
+			var v any
+			if err := dec.Decode(&v); err == nil && dec.InputOffset() > 0 {
+				i += int(dec.InputOffset())
+				continue
+			}
+		}
+		if ch == '"' || ch == '\'' || ch == ',' || ch == ';' || ch == '}' || ch == ']' {
+			// Do not swallow an escaping backslash immediately before a closing quote
+			// (e.g. \" inside an escaped JSON string literal).
+			if (ch == '"' || ch == '\'') && precededByOddBackslashes(s[valStart:i], i-valStart) {
+				return i - 1
+			}
+			return i
+		}
+		i++
+	}
+	return lineEnd
+}
+
+func hasUnclosedQuote(prefix string) bool {
+	inDouble := false
+	inSingle := false
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] == '\\' && i+1 < len(prefix) {
+			i++
+			continue
+		}
+		switch prefix[i] {
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		}
+	}
+	return inDouble || inSingle
+}
+
+func isPrecededByLowercaseWord(s string, lineStart, hdrStart int) bool {
+	j := hdrStart - 1
+	if j < lineStart || (s[j] != ' ' && s[j] != '\t') {
+		return false
+	}
+	for j >= lineStart && (s[j] == ' ' || s[j] == '\t') {
+		j--
+	}
+	return j >= lineStart && s[j] >= 'a' && s[j] <= 'z'
+}
+
+func isLowercaseProseValue(val string) bool {
+	words := strings.Fields(val)
+	if len(words) < 3 {
+		return false
+	}
+	for _, w := range words {
+		for i := 0; i < len(w); i++ {
+			if w[i] < 'a' || w[i] > 'z' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// containsSpannedJSON reports whether a candidate quoted span s[start:end] crosses
+// into an unescaped JSON object or array starting inside (start, end) whose decoded
+// extent runs past end (or is assigned to a secret key), indicating an unpaired quote
+// before a real JSON payload.
+func containsSpannedJSON(s string, start, end int) bool {
+	for j := start + 1; j < end; j++ {
+		if s[j] != '{' && s[j] != '[' {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(s[j:]))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err == nil {
+			n := int(dec.InputOffset())
+			if n > 0 && (j+n > end || endsWithSecretKeyAssignment(s[start+1:j])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// startsEscapedJSONLiteral reports whether s[pos:] begins with a quoted JSON string
+// literal (such as "{\"secret\":{...}}") so an earlier unpaired '"' cannot consume
+// its opening quote.
+func startsEscapedJSONLiteral(s string, pos int) bool {
+	end, ok := scanGoQuotedStringEnd(s, pos)
+	if !ok {
+		return false
+	}
+	lit := s[pos:end]
+	if !strings.Contains(lit, `\"`) || (!strings.Contains(lit, "{") && !strings.Contains(lit, "[")) {
+		return false
+	}
+	unquoted, ok := unquoteGoOrJSONString(lit)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(unquoted)
+	if len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return false
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	return dec.Decode(&v) == nil && strings.TrimSpace(trimmed[dec.InputOffset():]) == ""
+}
+
+// redactTextWithEmbeddedJSON redacts Authorization headers first, then walks s
 // deterministically to redact embedded JSON objects/arrays and quoted JSON string
 // literals via encoding/json while applying plain-text secret redaction elsewhere.
 func redactTextWithEmbeddedJSON(s string, depth int) string {
-	// Scrub start-of-line Authorization / Proxy-Authorization headers BEFORE embedded
-	// JSON scanning so JSON tokens inside a header never leak trailing header secrets.
-	s = authHeaderLineRe.ReplaceAllString(s, "${1} "+redactedSecret)
+	// Scrub Authorization / Proxy-Authorization headers BEFORE embedded JSON scanning
+	// so JSON tokens inside a header never leak trailing header secrets.
+	s = redactAuthHeaders(s)
 	if depth > maxJSONDepth {
 		return redactPlainText(s)
 	}
@@ -340,43 +546,50 @@ func redactTextWithEmbeddedJSON(s string, depth int) string {
 			continue
 		}
 		if ch == '"' && !precededByOddBackslashes(s, i) {
-			if end, ok := scanGoQuotedStringEnd(s, i); ok {
-				lit := s[i:end]
-				if strings.Contains(lit, `\"`) && (strings.Contains(lit, "{") || strings.Contains(lit, "[")) {
-					if unquoted, ok := unquoteGoOrJSONString(lit); ok {
-						prefix := s[last:i]
-						if endsWithSecretKeyAssignment(prefix) {
+			end, ok := scanGoQuotedStringEnd(s, i)
+			if !ok || containsSpannedJSON(s, i, end) || startsEscapedJSONLiteral(s, end-1) {
+				// Unterminated quote or unpaired quote crossing into a following JSON
+				// object/array or escaped-JSON literal: advance past only this '"'.
+				i++
+				continue
+			}
+			lit := s[i:end]
+			if strings.Contains(lit, `\"`) && (strings.Contains(lit, "{") || strings.Contains(lit, "[")) {
+				if unquoted, uok := unquoteGoOrJSONString(lit); uok {
+					prefix := s[last:i]
+					if endsWithSecretKeyAssignment(prefix) {
+						b.WriteString(redactPlainText(prefix))
+						b.WriteString(`"` + redactedSecret + `"`)
+						i = end
+						last = i
+						continue
+					}
+					if redactedJSON, rok := tryRedactWholeJSON(unquoted); rok && redactedJSON != unquoted {
+						if quoted, qok := marshalJSONNoEscape(redactedJSON); qok {
 							b.WriteString(redactPlainText(prefix))
-							b.WriteString(`"` + redactedSecret + `"`)
+							b.WriteString(quoted)
 							i = end
 							last = i
 							continue
 						}
-						if redactedJSON, ok := tryRedactWholeJSON(unquoted); ok && redactedJSON != unquoted {
-							if quoted, qok := marshalJSONNoEscape(redactedJSON); qok {
-								b.WriteString(redactPlainText(prefix))
-								b.WriteString(quoted)
-								i = end
-								last = i
-								continue
-							}
-						}
-						redactedSub := redactTextWithEmbeddedJSON(unquoted, depth+1)
-						if redactedSub != unquoted {
-							if quoted, qok := marshalJSONNoEscape(redactedSub); qok {
-								b.WriteString(redactPlainText(prefix))
-								b.WriteString(quoted)
-								i = end
-								last = i
-								continue
-							}
+					}
+					redactedSub := redactTextWithEmbeddedJSON(unquoted, depth+1)
+					if redactedSub != unquoted {
+						if quoted, qok := marshalJSONNoEscape(redactedSub); qok {
+							b.WriteString(redactPlainText(prefix))
+							b.WriteString(quoted)
+							i = end
+							last = i
+							continue
 						}
 					}
 				}
 			}
-			// Never skip past an unrewritten '"' span; an unpaired quote or escaped
-			// fragment would invert quote parity and skip subsequent JSON objects.
-			i++
+			// Self-contained quoted string that did not require JSON rewriting: advance
+			// past its closing '"' (keeping last unchanged so redactPlainText still
+			// inspects KV assignments like password="...") so the closing '"' is never
+			// rescanned as a new opening quote.
+			i = end
 			continue
 		}
 		i++
@@ -415,7 +628,7 @@ func redactPlainText(s string) string {
 	out := pemBlockRe.ReplaceAllString(s, redactedPEM)
 	out = pemOpenRe.ReplaceAllString(out, redactedPEM)
 	out = urlCredsRe.ReplaceAllString(out, "${1}"+redactedCreds+"@")
-	out = authHeaderLineRe.ReplaceAllString(out, "${1} "+redactedSecret)
+	out = redactAuthHeaders(out)
 	out = bearerRe.ReplaceAllString(out, "${1}${2}"+redactedSecret)
 	out = jwtRe.ReplaceAllString(out, redactedSecret)
 	out = tokenRe.ReplaceAllString(out, redactedSecret)
