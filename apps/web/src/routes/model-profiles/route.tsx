@@ -33,6 +33,7 @@ import {
   useSelectableModelCatalogQuery,
   useTestModelProfileMutation,
   useUpdateModelProfileMutation,
+  type AccountModelPolicy,
   type ModelCostTier,
   type ModelGovernanceLiveEvent,
   type ModelLockMode,
@@ -106,17 +107,41 @@ function decisionSourceLabel(source: SelectDecision['decision_source']): string 
   }
 }
 
-function defaultAllowedModesForLockMode(mode: ModelLockMode): ModelRoutingMode[] {
-  switch (mode) {
-    case 'unrestricted':
-    case 'curated':
-      return ['cloud', 'profile', 'manual'];
-    case 'profile_locked':
-      return ['profile'];
+function isValidCloudModelRef(ref: string): boolean {
+  return /^cloud:[^/\s]+\/\S+$/.test(ref);
+}
+
+function resolveCompatibleAllowedModes(
+  lockMode: ModelLockMode,
+  existingPolicy?: AccountModelPolicy,
+): ModelRoutingMode[] {
+  const existing = existingPolicy?.allowed_modes;
+  switch (lockMode) {
     case 'cloud_auto_only':
       return ['cloud'];
+    case 'profile_locked':
+      if (
+        existingPolicy?.lock_mode === 'profile_locked' &&
+        existing &&
+        existing.length > 0 &&
+        existing.includes('profile')
+      ) {
+        return [...existing];
+      }
+      return ['profile'];
+    case 'curated':
+    case 'unrestricted':
+      if (
+        existing &&
+        existing.length > 0 &&
+        (existingPolicy?.lock_mode === 'curated' ||
+          existingPolicy?.lock_mode === 'unrestricted')
+      ) {
+        return [...existing];
+      }
+      return ['cloud', 'profile', 'manual'];
     default: {
-      const _exhaustive: never = mode;
+      const _exhaustive: never = lockMode;
       return _exhaustive;
     }
   }
@@ -149,9 +174,7 @@ export function ModelProfilesScreen({
   const canAdminPolicy = hasPermission('model_policy', 'admin');
   const canViewScreen = canReadProfiles || canReadPolicy;
 
-  const [activeTab, setActiveTab] = useState<'profiles' | 'governance'>(
-    initialTab === 'governance' && canReadPolicy ? 'governance' : initialTab,
-  );
+  const [activeTab, setActiveTab] = useState<'profiles' | 'governance'>(initialTab);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [isCreatingNew, setIsCreatingNew] = useState<boolean>(false);
 
@@ -180,6 +203,7 @@ export function ModelProfilesScreen({
   const [allowCustomTextDraft, setAllowCustomTextDraft] = useState<boolean>(true);
   const [maxEffortDraft, setMaxEffortDraft] = useState<ModelReasoningEffort>('max');
   const [maxCostTierDraft, setMaxCostTierDraft] = useState<ModelCostTier>('unlimited');
+  const [defaultCloudModelDraft, setDefaultCloudModelDraft] = useState<string>('');
   const [allowedCloudModelsDraft, setAllowedCloudModelsDraft] = useState<string>('');
   const [overrideBotIdDraft, setOverrideBotIdDraft] = useState<string>('');
   const [overrideRoleDraft, setOverrideRoleDraft] = useState<string>('');
@@ -201,7 +225,7 @@ export function ModelProfilesScreen({
 
   const profiles = profilesQuery.data?.items ?? [];
   const catalogItems = catalogQuery.data?.items ?? [];
-  const defaultPolicy = policyBundleQuery.data?.default_policy;
+  const defaultPolicy = policyBundleQuery.data?.default_policy ?? undefined;
   const policyOverrides = useMemo(
     () =>
       (policyBundleQuery.data?.items ?? []).filter(
@@ -211,10 +235,14 @@ export function ModelProfilesScreen({
   );
   const effectivePolicy = effectivePolicyQuery.data ?? catalogQuery.data?.effective_policy;
 
-  const accountProfiles = useMemo(
-    () => profiles.filter((p) => p.scope === 'account'),
-    [profiles],
-  );
+  const lockableProfiles = useMemo(() => {
+    const scopedBotId = overrideBotIdDraft.trim();
+    return profiles.filter(
+      (p) =>
+        p.scope === 'account' ||
+        (p.scope === 'bot' && scopedBotId !== '' && p.bot_id === scopedBotId),
+    );
+  }, [profiles, overrideBotIdDraft]);
 
   const selectedProfile: ModelProfile | null = useMemo(() => {
     if (isCreatingNew) {
@@ -252,8 +280,28 @@ export function ModelProfilesScreen({
     setAllowCustomTextDraft(defaultPolicy.allow_custom_profile_text);
     setMaxEffortDraft(defaultPolicy.max_reasoning_effort);
     setMaxCostTierDraft(defaultPolicy.max_cost_tier);
+    setDefaultCloudModelDraft(defaultPolicy.default_cloud_model ?? '');
     setAllowedCloudModelsDraft((defaultPolicy.allowed_cloud_models ?? []).join(', '));
   }, [defaultPolicy]);
+
+  const resolvedActiveTab: 'profiles' | 'governance' = useMemo(() => {
+    if (activeTab === 'profiles' && !canReadProfiles && canReadPolicy) {
+      return 'governance';
+    }
+    if (activeTab === 'governance' && !canReadPolicy && canReadProfiles) {
+      return 'profiles';
+    }
+    return activeTab;
+  }, [activeTab, canReadProfiles, canReadPolicy]);
+
+  useEffect(() => {
+    if (!permissionsLoaded) {
+      return;
+    }
+    if (activeTab !== resolvedActiveTab) {
+      setActiveTab(resolvedActiveTab);
+    }
+  }, [permissionsLoaded, activeTab, resolvedActiveTab]);
 
   useEffect(() => {
     if (!subscribeToEvents) {
@@ -264,7 +312,15 @@ export function ModelProfilesScreen({
     });
   }, [subscribeToEvents, queryClient]);
 
-  if (permissionsLoaded && !canViewScreen) {
+  if (!permissionsLoaded) {
+    return (
+      <section data-testid="screen-model-profiles" className="space-y-4">
+        <ScreenState state="loading" />
+      </section>
+    );
+  }
+
+  if (!canViewScreen) {
     return (
       <section data-testid="screen-model-profiles" className="space-y-4">
         <div data-testid="shell-forbidden">
@@ -277,23 +333,30 @@ export function ModelProfilesScreen({
     );
   }
 
+  const primaryHasData =
+    resolvedActiveTab === 'profiles'
+      ? profilesQuery.data !== undefined
+      : policyBundleQuery.data !== undefined;
   const primaryLoading =
-    !permissionsLoaded ||
-    (activeTab === 'profiles' ? canReadProfiles && profilesQuery.isPending : canReadPolicy && policyBundleQuery.isPending);
+    resolvedActiveTab === 'profiles'
+      ? canReadProfiles && profilesQuery.isPending
+      : canReadPolicy && policyBundleQuery.isPending;
   const primaryError =
-    activeTab === 'profiles' ? profilesQuery.isError : policyBundleQuery.isError;
+    resolvedActiveTab === 'profiles' ? profilesQuery.isError : policyBundleQuery.isError;
   const primaryErrorObj =
-    activeTab === 'profiles' ? profilesQuery.error : policyBundleQuery.error;
+    resolvedActiveTab === 'profiles' ? profilesQuery.error : policyBundleQuery.error;
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (primaryLoading) {
+  if (!online && !primaryHasData) {
+    lifecycle = 'offline';
+  } else if (primaryLoading) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';
   } else if (primaryError) {
     lifecycle = 'error';
   } else if (
-    activeTab === 'profiles' &&
+    resolvedActiveTab === 'profiles' &&
     profiles.length === 0 &&
     !isCreatingNew
   ) {
@@ -414,16 +477,35 @@ export function ModelProfilesScreen({
       setNotice('Enter a sample prompt to dry-run the profile.');
       return;
     }
+    const trimmedInstructions = instructionsDraft.trim();
+    const useSavedProfile = Boolean(
+      selectedProfile &&
+        !isCreatingNew &&
+        trimmedInstructions === selectedProfile.instructions.trim(),
+    );
+
+    if (!useSavedProfile && !trimmedInstructions) {
+      setNotice('Enter routing instructions before running a dry-run test.');
+      return;
+    }
+
     setNotice(null);
     try {
-      const decision = await testProfileMutation.mutateAsync({
-        ...(selectedProfile && !isCreatingNew
-          ? { profile_id: selectedProfile.id }
-          : {}),
-        ...(instructionsDraft.trim() ? { profile_text: instructionsDraft.trim() } : {}),
-        ...(fallbackDraft.trim() ? { fallback_model_ref: fallbackDraft.trim() } : {}),
-        sample_prompt: prompt,
-      });
+      const payload =
+        useSavedProfile && selectedProfile
+          ? {
+              profile_id: selectedProfile.id,
+              ...(selectedProfile.bot_id ? { bot_id: selectedProfile.bot_id } : {}),
+              ...(fallbackDraft.trim() ? { fallback_model_ref: fallbackDraft.trim() } : {}),
+              sample_prompt: prompt,
+            }
+          : {
+              profile_text: trimmedInstructions,
+              ...(scopeDraft === 'bot' && botIdDraft.trim() ? { bot_id: botIdDraft.trim() } : {}),
+              ...(fallbackDraft.trim() ? { fallback_model_ref: fallbackDraft.trim() } : {}),
+              sample_prompt: prompt,
+            };
+      const decision = await testProfileMutation.mutateAsync(payload);
       setTestResult(decision);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Profile dry-run failed.');
@@ -440,23 +522,86 @@ export function ModelProfilesScreen({
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
+    const cleanBotId = overrideBotIdDraft.trim();
+    const cleanRole = overrideRoleDraft.trim();
+    const isDefaultScope = !cleanBotId && !cleanRole;
+    const targetExisting = isDefaultScope
+      ? defaultPolicy
+      : policyOverrides.find(
+          (ov) =>
+            (ov.bot_id ?? '') === cleanBotId &&
+            (ov.role_name ?? '').toLowerCase() === cleanRole.toLowerCase(),
+        );
+
+    const defaultPolicyCloudModel = defaultPolicy?.default_cloud_model ?? '';
+    const trimmedDefaultCloudDraft = defaultCloudModelDraft.trim();
+    const effectiveDefaultCloudModel = isDefaultScope
+      ? trimmedDefaultCloudDraft
+      : trimmedDefaultCloudDraft !== defaultPolicyCloudModel
+        ? trimmedDefaultCloudDraft
+        : (targetExisting?.default_cloud_model ?? '');
+
+    if (effectiveDefaultCloudModel && !isValidCloudModelRef(effectiveDefaultCloudModel)) {
+      setNotice(
+        "Default cloud model must use the 'cloud:' prefix (for example cloud:anthropic/claude-sonnet-4-5).",
+      );
+      return;
+    }
+
+    const defaultPolicyAllowlistStr = (defaultPolicy?.allowed_cloud_models ?? []).join(', ');
+    const effectiveAllowedCloudModels = isDefaultScope
+      ? parsedAllowlist
+      : allowedCloudModelsDraft.trim() !== defaultPolicyAllowlistStr.trim()
+        ? parsedAllowlist
+        : (targetExisting?.allowed_cloud_models ?? []);
+
+    if (lockModeDraft === 'profile_locked') {
+      if (!lockedProfileIdDraft) {
+        setNotice('Select a locked account or bot profile when lock mode is Profile Locked.');
+        return;
+      }
+      const chosenProfile = profiles.find((p) => p.id === lockedProfileIdDraft);
+      if (
+        chosenProfile &&
+        (chosenProfile.scope === 'user' ||
+          (chosenProfile.scope === 'bot' && chosenProfile.bot_id !== cleanBotId))
+      ) {
+        setNotice(
+          'Locked profile must be an account profile or a bot profile matching the override bot ID.',
+        );
+        return;
+      }
+    }
+
+    const effectiveLockedProfileId =
+      lockModeDraft === 'profile_locked' ? lockedProfileIdDraft : undefined;
+    const effectiveAllowLocal =
+      lockModeDraft === 'cloud_auto_only' ? false : allowLocalDraft;
+    const effectiveAllowCustomText =
+      lockModeDraft === 'cloud_auto_only' || lockModeDraft === 'profile_locked'
+        ? false
+        : allowCustomTextDraft;
+
     try {
       const saved = await putPolicyMutation.mutateAsync({
-        ...(overrideBotIdDraft.trim() ? { bot_id: overrideBotIdDraft.trim() } : {}),
-        ...(overrideRoleDraft.trim() ? { role_name: overrideRoleDraft.trim() } : {}),
+        ...(cleanBotId ? { bot_id: cleanBotId } : {}),
+        ...(cleanRole ? { role_name: cleanRole } : {}),
         lock_mode: lockModeDraft,
-        allowed_modes: defaultAllowedModesForLockMode(lockModeDraft),
-        ...(lockModeDraft === 'profile_locked' && lockedProfileIdDraft
-          ? { locked_profile_id: lockedProfileIdDraft }
+        allowed_modes: resolveCompatibleAllowedModes(lockModeDraft, targetExisting),
+        ...(effectiveLockedProfileId ? { locked_profile_id: effectiveLockedProfileId } : {}),
+        ...(effectiveDefaultCloudModel ? { default_cloud_model: effectiveDefaultCloudModel } : {}),
+        ...(effectiveAllowedCloudModels.length > 0
+          ? { allowed_cloud_models: effectiveAllowedCloudModels }
           : {}),
-        ...(parsedAllowlist.length > 0 ? { allowed_cloud_models: parsedAllowlist } : {}),
-        allow_local_byok: allowLocalDraft,
-        allow_custom_profile_text: allowCustomTextDraft,
+        ...(targetExisting?.allowed_local_providers &&
+        targetExisting.allowed_local_providers.length > 0
+          ? { allowed_local_providers: [...targetExisting.allowed_local_providers] }
+          : {}),
+        allow_local_byok: effectiveAllowLocal,
+        allow_custom_profile_text: effectiveAllowCustomText,
         max_reasoning_effort: maxEffortDraft,
         max_cost_tier: maxCostTierDraft,
-        ...(!overrideBotIdDraft.trim() && !overrideRoleDraft.trim() && defaultPolicy
-          ? { version: defaultPolicy.version }
-          : {}),
+        ...(targetExisting ? { version: targetExisting.version } : {}),
       });
       setOverrideBotIdDraft('');
       setOverrideRoleDraft('');
@@ -577,7 +722,7 @@ export function ModelProfilesScreen({
       )}
 
       <TabsRoot
-        value={activeTab}
+        value={resolvedActiveTab}
         onValueChange={(value) => setActiveTab(value as 'profiles' | 'governance')}
       >
         <TabsList>
@@ -987,13 +1132,15 @@ export function ModelProfilesScreen({
           <TabsPanel value="governance" className="pt-4">
             <ScreenState
               state={
-                !permissionsLoaded || policyBundleQuery.isPending
-                  ? 'loading'
-                  : !online
-                    ? 'offline'
-                    : policyBundleQuery.isError
-                      ? 'error'
-                      : 'ready'
+                !online && policyBundleQuery.data === undefined
+                  ? 'offline'
+                  : policyBundleQuery.isPending
+                    ? 'loading'
+                    : !online
+                      ? 'offline'
+                      : policyBundleQuery.isError
+                        ? 'error'
+                        : 'ready'
               }
               errorMessage={
                 policyBundleQuery.error instanceof Error
@@ -1067,7 +1214,7 @@ export function ModelProfilesScreen({
                             }}
                           >
                             <option value="">Select account profile…</option>
-                            {accountProfiles.map((prof) => (
+                            {lockableProfiles.map((prof) => (
                               <option key={prof.id} value={prof.id}>
                                 {prof.name} ({prof.slug})
                               </option>
@@ -1132,18 +1279,34 @@ export function ModelProfilesScreen({
                         </div>
                       </div>
 
-                      <div className="space-y-1">
-                        <label htmlFor="policy-cloud-allowlist" className="block text-xs font-medium">
-                          Allowed cloud models (comma-separated refs, optional)
-                        </label>
-                        <Input
-                          id="policy-cloud-allowlist"
-                          data-testid="policy-cloud-allowlist-input"
-                          placeholder="cloud:anthropic/claude-sonnet-4-5, cloud:openai/gpt-5-mini"
-                          disabled={!canAdminPolicy || !online}
-                          value={allowedCloudModelsDraft}
-                          onChange={(e) => setAllowedCloudModelsDraft(e.target.value)}
-                        />
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <label htmlFor="policy-default-cloud-model" className="block text-xs font-medium">
+                            Default cloud model (cloud:&lt;provider&gt;/&lt;model&gt;, optional)
+                          </label>
+                          <Input
+                            id="policy-default-cloud-model"
+                            data-testid="policy-default-cloud-model-input"
+                            placeholder="cloud:anthropic/claude-sonnet-4-5"
+                            disabled={!canAdminPolicy || !online}
+                            value={defaultCloudModelDraft}
+                            onChange={(e) => setDefaultCloudModelDraft(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label htmlFor="policy-cloud-allowlist" className="block text-xs font-medium">
+                            Allowed cloud models (comma-separated refs, optional)
+                          </label>
+                          <Input
+                            id="policy-cloud-allowlist"
+                            data-testid="policy-cloud-allowlist-input"
+                            placeholder="cloud:anthropic/claude-sonnet-4-5, cloud:openai/gpt-5-mini"
+                            disabled={!canAdminPolicy || !online}
+                            value={allowedCloudModelsDraft}
+                            onChange={(e) => setAllowedCloudModelsDraft(e.target.value)}
+                          />
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-6">
@@ -1170,6 +1333,7 @@ export function ModelProfilesScreen({
                           </label>
                           <Input
                             id="policy-override-bot"
+                            data-testid="policy-override-bot-input"
                             placeholder="Leave blank for account default"
                             disabled={!canAdminPolicy || !online}
                             value={overrideBotIdDraft}
@@ -1182,6 +1346,7 @@ export function ModelProfilesScreen({
                           </label>
                           <Input
                             id="policy-override-role"
+                            data-testid="policy-override-role-input"
                             placeholder="e.g. member or viewer"
                             disabled={!canAdminPolicy || !online}
                             value={overrideRoleDraft}

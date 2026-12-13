@@ -308,4 +308,99 @@ describe('S36 Storage & Local Cache Manager (CAP-CACHE-WEB)', () => {
       expect(screen.getByTestId('nav-storage')).toBeInTheDocument();
     });
   });
+
+  it('AC5: scopes objects/pin by device_id, treats 6 zero-count categories as empty, and allows fractional GB cap', async () => {
+    const user = userEvent.setup();
+    const seenObjectDeviceIds: Array<string | null> = [];
+    const pinBodies: Array<{ device_id?: string }> = [];
+    let savedCapBytes = 0;
+
+    // 6 zero-count categories (real backend shape) -> empty state, not ready or loading
+    const emptyView = renderStorage({
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (url.pathname === '/api/v1/storage/summary') {
+          return jsonResponse({
+            ...SAMPLE_SUMMARY,
+            total_bytes: 0,
+            local_cache_bytes: 0,
+            pinned_bytes: 0,
+            evictable_bytes: 0,
+            categories: [
+              'artifacts',
+              'recordings',
+              'memory',
+              'research',
+              'logs',
+              'browser_auth_profiles',
+            ].map((category) => ({
+              category,
+              object_count: 0,
+              total_bytes: 0,
+              pinned_bytes: 0,
+              evictable_bytes: 0,
+            })),
+          });
+        }
+        return jsonResponse({ items: [] });
+      },
+    });
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="empty"]')).toBeInTheDocument();
+    });
+    emptyView.unmount();
+
+    // Device-scoped objects + pin body + fractional GB cache cap
+    renderStorage({
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/storage/summary') {
+          return jsonResponse(SAMPLE_SUMMARY);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/storage/objects') {
+          seenObjectDeviceIds.push(url.searchParams.get('device_id'));
+          return jsonResponse({ items: SAMPLE_OBJECTS });
+        }
+        if (req.method === 'POST' && url.pathname.endsWith('/pin')) {
+          pinBodies.push((await req.json()) as { device_id?: string });
+          return jsonResponse({ ...SAMPLE_OBJECTS[0], pinned: true });
+        }
+        if (req.method === 'PUT' && url.pathname === '/api/v1/storage/policy') {
+          const payload = (await req.json()) as {
+            device_id: string;
+            default_tier: 'cloud' | 'host';
+            cache_cap_bytes: number;
+          };
+          savedCapBytes = payload.cache_cap_bytes;
+          return jsonResponse({
+            id: 'pol-1',
+            device_id: payload.device_id,
+            default_tier: payload.default_tier,
+            cache_cap_bytes: payload.cache_cap_bytes,
+            eviction_policy: 'lru_unpinned',
+            protect_auth_profiles: true,
+            updated_at: '2026-12-10T14:10:00Z',
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('storage-object-pin-sha256-artifact-aaa111')).toBeInTheDocument();
+    });
+    expect(seenObjectDeviceIds).toContain('dev-macbook-01');
+
+    await user.click(screen.getByTestId('storage-object-pin-sha256-artifact-aaa111'));
+    await waitFor(() => expect(pinBodies.length).toBe(1));
+    expect(pinBodies[0]).toEqual({ device_id: 'dev-macbook-01' });
+
+    const capInput = screen.getByTestId('storage-cache-cap-input');
+    expect(capInput).toHaveAttribute('step', 'any');
+    expect(capInput).toHaveAttribute('min', '0.01');
+    await user.clear(capInput);
+    await user.type(capInput, '0.5');
+    await user.click(screen.getByTestId('storage-cache-save-btn'));
+    await waitFor(() => expect(savedCapBytes).toBe(Math.round(0.5 * 1024 * 1024 * 1024)));
+  });
 });

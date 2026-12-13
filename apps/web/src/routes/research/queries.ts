@@ -1,26 +1,159 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type {
-  ApiClient,
-  ResearchBundleUpdatedEvent,
-  components,
-} from '@hugo/api-client-ts';
+import type { ApiClient, EventEnvelopeBase, components } from '@hugo/api-client-ts';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 
-export type ResearchBundle = components['schemas']['ResearchBundle'];
-export type ResearchBundleDetail = components['schemas']['ResearchBundleDetail'];
-export type ResearchBundleList = components['schemas']['ResearchBundleList'];
-export type CreateResearchBundleRequest = components['schemas']['CreateResearchBundleRequest'];
-export type ResearchStatus = components['schemas']['ResearchStatus'];
-export type ResearchArtifactFormat = components['schemas']['ResearchArtifactFormat'];
-export type ResearchSourceKind = components['schemas']['ResearchSourceKind'];
-export type ResearchNoteConfidence = components['schemas']['ResearchNoteConfidence'];
-export type GathererSource = components['schemas']['GathererSource'];
-export type GathererNote = components['schemas']['GathererNote'];
-export type ResearchContradiction = components['schemas']['ResearchContradiction'];
+// Already present in origin/main `@hugo/api-client-ts`.
 export type StorageTier = components['schemas']['StorageTier'];
+export type ResearchBot = components['schemas']['Bot'];
+
+// Local mirrors of CAP-RESEARCH-API OpenAPI/AsyncAPI contracts until
+// CAP-RESEARCH-API merges to main and `make gen` regenerates `@hugo/api-client-ts`.
+export type ResearchStatus = 'decomposing' | 'gathering' | 'synthesizing' | 'done' | 'failed';
+export type ResearchArtifactFormat = 'md' | 'html' | 'pdf';
+export type ResearchSourceKind = 'web' | 'mcp' | 'mail' | 'doc' | 'file';
+export type ResearchNoteConfidence = 'high' | 'medium' | 'low';
+
+export interface ResearchContradiction {
+  topic: string;
+  claim_a: string;
+  source_a: string;
+  claim_b: string;
+  source_b: string;
+  resolution?: string;
+}
+
+export interface GathererSource {
+  id: string;
+  bundle_id: string;
+  source_kind: ResearchSourceKind;
+  uri: string;
+  title?: string;
+  snapshot_blob_sha?: string;
+  content_hash?: string;
+  tainted: boolean;
+  fetched_at: string;
+}
+
+export interface GathererNote {
+  id: string;
+  bundle_id: string;
+  source_id?: string;
+  sub_question_idx: number;
+  claim: string;
+  excerpt: string;
+  confidence: ResearchNoteConfidence;
+  created_at: string;
+}
+
+export interface ResearchBundle {
+  id: string;
+  bot_id: string;
+  conversation_id?: string;
+  run_id?: string;
+  title: string;
+  query: string;
+  status: ResearchStatus;
+  sub_questions: string[];
+  contradictions: ResearchContradiction[];
+  artifact_blob_sha?: string;
+  artifact_format: ResearchArtifactFormat;
+  storage_tier: StorageTier;
+  source_count?: number;
+  note_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResearchBundleDetail extends ResearchBundle {
+  dispatch_mode?: 'forwarded' | 'queued' | 'local';
+  export_url?: string;
+  export_expires_at?: string;
+  sources: GathererSource[];
+  notes: GathererNote[];
+}
+
+export interface ResearchBundleList {
+  items: ResearchBundle[];
+  next_cursor?: string;
+}
+
+export interface CreateResearchBundleRequest {
+  bot_id: string;
+  title: string;
+  query: string;
+  conversation_id?: string;
+  run_id?: string;
+  device_id?: string;
+  sub_questions?: string[];
+  artifact_format?: ResearchArtifactFormat;
+  storage_tier?: StorageTier;
+}
+
+export interface ResearchBundleUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'research.bundle.updated';
+  data: {
+    bundle_id: string;
+    status: ResearchStatus;
+    sources_count: number;
+    notes_count: number;
+    sub_questions_done: number;
+    sub_questions_total: number;
+    artifact_format: ResearchArtifactFormat;
+    artifact_blob_sha?: string;
+    contradictions_count?: number;
+    error?: string;
+    storage_tier?: 'cloud' | 'host';
+    title?: string;
+  };
+}
+
+interface RawFetchResult<T> {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}
+
+interface ResearchRawClient {
+  GET<T>(
+    path: string,
+    init?: {
+      params?: {
+        path?: Record<string, string>;
+        query?: Record<string, string | number | boolean | undefined>;
+        header?: Record<string, string>;
+      };
+      parseAs?: 'json' | 'text' | 'blob' | 'arrayBuffer' | 'stream';
+      signal?: AbortSignal;
+    },
+  ): Promise<RawFetchResult<T>>;
+  POST<T>(
+    path: string,
+    init?: {
+      params?: {
+        path?: Record<string, string>;
+        header?: Record<string, string>;
+      };
+      body?: unknown;
+    },
+  ): Promise<RawFetchResult<T>>;
+  DELETE<T>(
+    path: string,
+    init?: {
+      params?: {
+        path?: Record<string, string>;
+        header?: Record<string, string>;
+      };
+    },
+  ): Promise<RawFetchResult<T>>;
+}
+
+function asRawClient(client: ApiClient): ResearchRawClient {
+  return client as unknown as ResearchRawClient;
+}
 
 export const researchKeys = {
   all: ['research'] as const,
+  bots: () => [...researchKeys.all, 'bots'] as const,
   lists: () => [...researchKeys.all, 'bundles'] as const,
   list: (filters: ResearchListFilters) => [...researchKeys.lists(), filters] as const,
   details: () => [...researchKeys.all, 'detail'] as const,
@@ -36,12 +169,24 @@ export interface ResearchExportOutcome {
   bundleId: string;
   format: ResearchArtifactFormat;
   filename: string;
+  contentType: string;
   sha256?: string;
-  redirectUrl?: string;
+  blob: Blob;
   previewText?: string;
 }
 
 function readProblemMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'string' && error.trim() !== '') {
+    try {
+      const parsed: unknown = JSON.parse(error);
+      const fromParsed = readProblemMessage(parsed, '');
+      if (fromParsed !== '') {
+        return fromParsed;
+      }
+    } catch {
+      return error.trim();
+    }
+  }
   if (error && typeof error === 'object') {
     const rec = error as Record<string, unknown>;
     if (typeof rec.detail === 'string' && rec.detail.trim() !== '') {
@@ -57,20 +202,85 @@ function readProblemMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function defaultContentTypeForFormat(format: ResearchArtifactFormat): string {
+  switch (format) {
+    case 'md':
+      return 'text/markdown;charset=utf-8';
+    case 'html':
+      return 'text/html;charset=utf-8';
+    case 'pdf':
+      return 'application/pdf';
+    default: {
+      const _exhaustive: never = format;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Triggers a browser file download from an in-memory Blob returned by
+ * `GET /api/v1/research/bundles/{id}/export`.
+ */
+export function triggerResearchDownload(outcome: ResearchExportOutcome): boolean {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  if (
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
+    const objectUrl = URL.createObjectURL(outcome.blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = outcome.filename;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    if (typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+    }
+    return true;
+  }
+  return false;
+}
+
+export async function fetchResearchBots(
+  client: ApiClient,
+  signal?: AbortSignal,
+): Promise<ResearchBot[]> {
+  const { data, error, response } = await client.GET('/api/v1/bots', {
+    params: {
+      query: { limit: 100 },
+    },
+    signal,
+  });
+
+  if (!response.ok || !data) {
+    throw new Error(
+      readProblemMessage(error, `Failed to load workspace bots (HTTP ${response.status}).`),
+    );
+  }
+  return data.items;
+}
+
 export async function fetchResearchBundles(
   client: ApiClient,
   filters: ResearchListFilters,
   signal?: AbortSignal,
 ): Promise<ResearchBundleList> {
-  const { data, error, response } = await client.GET('/api/v1/research/bundles', {
-    params: {
-      query: {
-        ...(filters.botId ? { bot_id: filters.botId } : {}),
-        ...(filters.status ? { status: filters.status } : {}),
+  const { data, error, response } = await asRawClient(client).GET<ResearchBundleList>(
+    '/api/v1/research/bundles',
+    {
+      params: {
+        query: {
+          ...(filters.botId ? { bot_id: filters.botId } : {}),
+          ...(filters.status ? { status: filters.status } : {}),
+        },
       },
+      signal,
     },
-    signal,
-  });
+  );
 
   if (!response.ok || !data) {
     throw new Error(
@@ -85,10 +295,13 @@ export async function fetchResearchBundleDetail(
   id: string,
   signal?: AbortSignal,
 ): Promise<ResearchBundleDetail> {
-  const { data, error, response } = await client.GET('/api/v1/research/bundles/{id}', {
-    params: { path: { id } },
-    signal,
-  });
+  const { data, error, response } = await asRawClient(client).GET<ResearchBundleDetail>(
+    '/api/v1/research/bundles/{id}',
+    {
+      params: { path: { id } },
+      signal,
+    },
+  );
 
   if (!response.ok || !data) {
     throw new Error(
@@ -102,14 +315,17 @@ export async function createResearchBundleRequest(
   client: ApiClient,
   body: CreateResearchBundleRequest,
 ): Promise<ResearchBundleDetail> {
-  const { data, error, response } = await client.POST('/api/v1/research/bundles', {
-    params: {
-      header: {
-        'Idempotency-Key': createIdempotencyKey('research-create'),
+  const { data, error, response } = await asRawClient(client).POST<ResearchBundleDetail>(
+    '/api/v1/research/bundles',
+    {
+      params: {
+        header: {
+          'Idempotency-Key': createIdempotencyKey('research-create'),
+        },
       },
+      body,
     },
-    body,
-  });
+  );
 
   if (!response.ok || !data) {
     throw new Error(
@@ -123,14 +339,17 @@ export async function cancelResearchBundleRequest(
   client: ApiClient,
   id: string,
 ): Promise<ResearchBundle> {
-  const { data, error, response } = await client.DELETE('/api/v1/research/bundles/{id}', {
-    params: {
-      path: { id },
-      header: {
-        'Idempotency-Key': createIdempotencyKey('research-cancel'),
+  const { data, error, response } = await asRawClient(client).DELETE<ResearchBundle>(
+    '/api/v1/research/bundles/{id}',
+    {
+      params: {
+        path: { id },
+        header: {
+          'Idempotency-Key': createIdempotencyKey('research-cancel'),
+        },
       },
     },
-  });
+  );
 
   if (!response.ok || !data) {
     throw new Error(
@@ -159,44 +378,52 @@ export async function exportResearchArtifactRequest(
   bundleId: string,
   format: ResearchArtifactFormat,
 ): Promise<ResearchExportOutcome> {
-  const result = await client.GET('/api/v1/research/bundles/{id}/export', {
-    params: {
-      path: { id: bundleId },
-      query: { format },
+  const { response, data, error } = await asRawClient(client).GET<Blob>(
+    '/api/v1/research/bundles/{id}/export',
+    {
+      params: {
+        path: { id: bundleId },
+        query: { format },
+      },
+      parseAs: 'blob',
     },
-    parseAs: format === 'pdf' ? 'blob' : 'text',
-  });
+  );
 
-  const { response, data, error } = result;
-  if (response.status === 302) {
-    const redirectUrl = response.headers.get('location') ?? undefined;
-    return {
-      bundleId,
-      format,
-      filename: `research-${bundleId}.${format}`,
-      redirectUrl,
-    };
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      readProblemMessage(error, `Failed to export ${format.toUpperCase()} artifact (HTTP ${response.status}).`),
-    );
-  }
-
+  const contentType =
+    response.headers.get('content-type') || defaultContentTypeForFormat(format);
   const filename = parseFilenameFromDisposition(
     response.headers.get('content-disposition'),
     bundleId,
     format,
   );
+
+  if (!response.ok) {
+    throw new Error(
+      readProblemMessage(
+        error,
+        `Failed to export ${format.toUpperCase()} artifact (HTTP ${response.status}).`,
+      ),
+    );
+  }
+
   const sha256 = response.headers.get('x-hugo-artifact-sha256') ?? undefined;
-  const previewText = typeof data === 'string' ? data.slice(0, 600) : undefined;
+  const blob =
+    typeof Blob !== 'undefined' && data instanceof Blob
+      ? data
+      : new Blob([typeof data === 'string' ? data : ''], { type: contentType });
+
+  let previewText: string | undefined;
+  if (format === 'md' || format === 'html') {
+    previewText = await blob.slice(0, 600).text();
+  }
 
   return {
     bundleId,
     format,
     filename,
+    contentType,
     sha256,
+    blob,
     previewText,
   };
 }
@@ -251,6 +478,15 @@ export function applyResearchBundleUpdatedEvent(
       : detail;
 
   return { list: nextList, detail: nextDetail };
+}
+
+export function useResearchBotsQuery(enabled = true) {
+  const client = useApiClient();
+  return useQuery({
+    queryKey: researchKeys.bots(),
+    queryFn: ({ signal }) => fetchResearchBots(client, signal),
+    enabled,
+  });
 }
 
 export function useResearchBundlesQuery(filters: ResearchListFilters, enabled = true) {

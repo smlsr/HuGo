@@ -121,10 +121,12 @@ function renderModelProfiles({
     'model_policy:read',
     'model_policy:admin',
   ],
+  permissionsLoaded = true,
   initialTab = 'profiles',
 }: {
   fetchImpl: (input: Request) => Promise<Response>;
   permissions?: readonly string[];
+  permissionsLoaded?: boolean;
   initialTab?: 'profiles' | 'governance';
 }) {
   const apiClient = createApiClient({
@@ -136,7 +138,7 @@ function renderModelProfiles({
       status: 'authenticated',
       user: { id: 'u1', email: 'owner@acme.test', accountId: 'acme' },
       permissions: new Set(permissions),
-      permissionsLoaded: true,
+      permissionsLoaded,
     },
   });
   const queryClient = new QueryClient({
@@ -462,5 +464,207 @@ describe('S38 Model Profiles & Governance (CAP-MDL-WEB)', () => {
       expect(screen.getByTestId('nav-model-governance')).toBeInTheDocument();
     });
     first.unmount();
+  });
+
+  it('AC6: enforces strict XOR on :test (profile_id only when saved, profile_text only when dirty)', async () => {
+    const user = userEvent.setup();
+    const testPayloads: Array<Record<string, unknown>> = [];
+
+    renderModelProfiles({
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-profiles') {
+          return jsonResponse({ items: SAMPLE_PROFILES });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/models/catalog') {
+          return jsonResponse(SAMPLE_CATALOG);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy') {
+          return jsonResponse(SAMPLE_POLICY_BUNDLE);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy/effective') {
+          return jsonResponse(SAMPLE_EFFECTIVE_POLICY);
+        }
+        if (req.method === 'POST' && url.pathname === '/api/v1/model-profiles:test') {
+          testPayloads.push((await req.json()) as Record<string, unknown>);
+          return jsonResponse({
+            selection_id: 'sel-xor',
+            mode_requested: 'profile',
+            resolved_target: 'cloud:anthropic/claude-opus-4-5',
+            provider_scope: 'cloud',
+            reasoning_effort: 'high',
+            decision_source: 'router_fast',
+            staged: false,
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-test-run')).toBeInTheDocument();
+    });
+
+    // Unmodified saved profile -> profile_id ONLY (no profile_text)
+    await user.click(screen.getByTestId('profile-test-run'));
+    await waitFor(() => expect(testPayloads).toHaveLength(1));
+    expect(testPayloads[0]?.profile_id).toBe('prof-user-1');
+    expect(testPayloads[0]?.profile_text).toBeUndefined();
+
+    // Dirty instructions -> profile_text ONLY (no profile_id)
+    await user.type(screen.getByTestId('profile-instructions-input'), ' Prefer concise output.');
+    await user.click(screen.getByTestId('profile-test-run'));
+    await waitFor(() => expect(testPayloads).toHaveLength(2));
+    expect(testPayloads[1]?.profile_id).toBeUndefined();
+    expect(String(testPayloads[1]?.profile_text)).toContain('Prefer concise output.');
+  });
+
+  it('AC7: waits for permissionsLoaded, reconciles single-permission tab, and renders shell-forbidden for approver', async () => {
+    // Loading while permissionsLoaded is false
+    const pendingPerms = renderModelProfiles({
+      permissions: [],
+      permissionsLoaded: false,
+      fetchImpl: async () => jsonResponse({ items: [] }),
+    });
+    expect(document.querySelector('[data-state="loading"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('shell-forbidden')).not.toBeInTheDocument();
+    pendingPerms.unmount();
+
+    // Approver holding neither model_profile:read nor model_policy:read -> shell-forbidden
+    const approverView = renderModelProfiles({
+      permissions: ['approval:read', 'approval:write'],
+      permissionsLoaded: true,
+      fetchImpl: async () => jsonResponse({ items: [] }),
+    });
+    expect(screen.getByTestId('shell-forbidden')).toBeInTheDocument();
+    approverView.unmount();
+
+    // Caller with only model_policy:read reconciles initialTab="profiles" -> governance tab
+    renderModelProfiles({
+      permissions: ['model_policy:read'],
+      permissionsLoaded: true,
+      initialTab: 'profiles',
+      fetchImpl: async (req) => {
+        const path = new URL(req.url).pathname;
+        if (path === '/api/v1/model-policy') return jsonResponse(SAMPLE_POLICY_BUNDLE);
+        if (path === '/api/v1/model-policy/effective') return jsonResponse(SAMPLE_EFFECTIVE_POLICY);
+        return jsonResponse({ detail: 'forbidden' }, 403);
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-lock-mode-pick')).toBeInTheDocument();
+    });
+  });
+
+  it('AC8: merges full policy row per scope, validates cloud: prefix, and enforces lock-mode rules on PUT', async () => {
+    const user = userEvent.setup();
+    const putBodies: Array<Record<string, unknown>> = [];
+
+    const richBundle: AccountModelPolicyBundle = {
+      default_policy: {
+        id: 'pol-default',
+        lock_mode: 'curated',
+        allowed_modes: ['cloud', 'profile'],
+        default_cloud_model: 'cloud:anthropic/claude-sonnet-4-5',
+        allowed_cloud_models: ['cloud:anthropic/claude-sonnet-4-5'],
+        allowed_local_providers: ['ollama'],
+        allow_local_byok: true,
+        allow_custom_profile_text: true,
+        max_reasoning_effort: 'high',
+        max_cost_tier: 'standard',
+        version: 4,
+        updated_at: '2026-12-10T14:00:00Z',
+      },
+      items: [
+        {
+          id: 'pol-bot-override',
+          bot_id: '01J0SEED0000000000000B0T01',
+          lock_mode: 'curated',
+          allowed_modes: ['cloud', 'profile'],
+          default_cloud_model: 'cloud:openai/gpt-5',
+          allowed_local_providers: ['lmstudio'],
+          allow_local_byok: true,
+          allow_custom_profile_text: true,
+          max_reasoning_effort: 'medium',
+          max_cost_tier: 'standard',
+          version: 7,
+          updated_at: '2026-12-10T14:00:00Z',
+        },
+      ],
+    };
+
+    renderModelProfiles({
+      initialTab: 'governance',
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-profiles') {
+          return jsonResponse({ items: SAMPLE_PROFILES });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/models/catalog') {
+          return jsonResponse(SAMPLE_CATALOG);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy') {
+          return jsonResponse(richBundle);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/model-policy/effective') {
+          return jsonResponse(SAMPLE_EFFECTIVE_POLICY);
+        }
+        if (req.method === 'PUT' && url.pathname === '/api/v1/model-policy') {
+          const body = (await req.json()) as Record<string, unknown>;
+          putBodies.push(body);
+          return jsonResponse({
+            id: 'pol-saved',
+            ...body,
+            version: Number(body.version ?? 0) + 1,
+            updated_at: '2026-12-10T15:10:00Z',
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('policy-default-cloud-model-input')).toHaveValue(
+        'cloud:anthropic/claude-sonnet-4-5',
+      );
+    });
+
+    // Rejects default_cloud_model missing cloud: prefix client-side
+    const cloudModelInput = screen.getByTestId('policy-default-cloud-model-input');
+    await user.clear(cloudModelInput);
+    await user.type(cloudModelInput, 'anthropic/claude-sonnet-4-5');
+    await user.click(screen.getByTestId('policy-save'));
+    expect(screen.getByTestId('model-profiles-notice')).toHaveTextContent("'cloud:' prefix");
+    expect(putBodies).toHaveLength(0);
+
+    // Restore valid cloud: ref and save default policy -> preserves allowed_local_providers, compatible allowed_modes, and default version
+    await user.clear(cloudModelInput);
+    await user.type(cloudModelInput, 'cloud:anthropic/claude-sonnet-4-5');
+    await user.click(screen.getByTestId('policy-save'));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0]).toMatchObject({
+      lock_mode: 'curated',
+      allowed_modes: ['cloud', 'profile'],
+      default_cloud_model: 'cloud:anthropic/claude-sonnet-4-5',
+      allowed_local_providers: ['ollama'],
+      version: 4,
+    });
+
+    // Saving an existing bot override in cloud_auto_only merges override row's version & fields and obeys cloud_auto_only 422 rules
+    await user.type(screen.getByTestId('policy-override-bot-input'), '01J0SEED0000000000000B0T01');
+    await user.selectOptions(screen.getByTestId('policy-lock-mode-pick'), 'cloud_auto_only');
+    await user.click(screen.getByTestId('policy-save'));
+    await waitFor(() => expect(putBodies).toHaveLength(2));
+    expect(putBodies[1]).toMatchObject({
+      bot_id: '01J0SEED0000000000000B0T01',
+      lock_mode: 'cloud_auto_only',
+      allowed_modes: ['cloud'],
+      default_cloud_model: 'cloud:openai/gpt-5',
+      allowed_local_providers: ['lmstudio'],
+      allow_local_byok: false,
+      allow_custom_profile_text: false,
+      version: 7,
+    });
+    expect(putBodies[1]?.locked_profile_id).toBeUndefined();
   });
 });

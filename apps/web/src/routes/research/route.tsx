@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { ResearchBundleUpdatedEvent } from '@hugo/api-client-ts';
 import {
   Button,
   Card,
@@ -21,23 +20,24 @@ import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth'
 import {
   applyResearchBundleUpdatedEvent,
   researchKeys,
+  triggerResearchDownload,
   useCancelResearchBundleMutation,
   useCreateResearchBundleMutation,
   useExportResearchArtifactMutation,
+  useResearchBotsQuery,
   useResearchBundleDetailQuery,
   useResearchBundlesQuery,
   type GathererSource,
   type ResearchArtifactFormat,
   type ResearchBundleDetail,
   type ResearchBundleList,
+  type ResearchBundleUpdatedEvent,
   type ResearchExportOutcome,
   type ResearchNoteConfidence,
   type ResearchSourceKind,
   type ResearchStatus,
   type StorageTier,
 } from './queries';
-
-const DEFAULT_BOT_ID = '01J0ATLS000000000000000001';
 
 const STATUS_FILTER_OPTIONS: readonly { value: '' | ResearchStatus; label: string }[] = [
   { value: '', label: 'All statuses' },
@@ -161,7 +161,7 @@ export interface ResearchScreenProps {
  */
 export function ResearchScreen({
   subscribeToEvents,
-  defaultBotId = DEFAULT_BOT_ID,
+  defaultBotId = '',
 }: ResearchScreenProps = {}) {
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
@@ -169,6 +169,7 @@ export function ResearchScreen({
 
   const canRead = hasPermission('research', 'read');
   const canWrite = hasPermission('research', 'write');
+  const canReadBots = hasPermission('bot', 'read');
 
   const [statusFilter, setStatusFilter] = useState<'' | ResearchStatus>('');
   const [selectedBundleId, setSelectedBundleId] = useState<string | null>(null);
@@ -191,7 +192,15 @@ export function ResearchScreen({
   );
 
   const bundlesQuery = useResearchBundlesQuery(filters, permissionsLoaded && canRead);
+  const botsQuery = useResearchBotsQuery(permissionsLoaded && canRead && canWrite && canReadBots);
   const bundles = bundlesQuery.data?.items ?? [];
+  const bots = botsQuery.data ?? [];
+
+  useEffect(() => {
+    if (!botIdInput && bots.length > 0 && bots[0]?.id) {
+      setBotIdInput(bots[0].id);
+    }
+  }, [botIdInput, bots]);
 
   const effectiveSelectedId = useMemo(() => {
     if (selectedBundleId && bundles.some((b) => b.id === selectedBundleId)) {
@@ -199,6 +208,12 @@ export function ResearchScreen({
     }
     return bundles[0]?.id ?? null;
   }, [bundles, selectedBundleId]);
+
+  useEffect(() => {
+    setInspectedSource((prev) =>
+      prev && prev.bundle_id === effectiveSelectedId ? prev : null,
+    );
+  }, [effectiveSelectedId]);
 
   const detailQuery = useResearchBundleDetailQuery(
     effectiveSelectedId,
@@ -213,7 +228,44 @@ export function ResearchScreen({
     if (!subscribeToEvents) {
       return undefined;
     }
-    return subscribeToEvents((event) => {
+    const THROTTLE_MS = 500;
+    const lastInvalidatedAt = new Map<string, number>();
+    const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const scheduleInvalidation = (bundleId: string) => {
+      const runInvalidate = () => {
+        lastInvalidatedAt.set(bundleId, Date.now());
+        void queryClient.invalidateQueries({
+          queryKey: researchKeys.detail(bundleId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: researchKeys.lists(),
+        });
+      };
+
+      const now = Date.now();
+      const prev = lastInvalidatedAt.get(bundleId) ?? 0;
+      const elapsed = now - prev;
+      if (elapsed >= THROTTLE_MS) {
+        const existing = pendingTimers.get(bundleId);
+        if (existing) {
+          clearTimeout(existing);
+          pendingTimers.delete(bundleId);
+        }
+        runInvalidate();
+        return;
+      }
+
+      if (!pendingTimers.has(bundleId)) {
+        const timer = setTimeout(() => {
+          pendingTimers.delete(bundleId);
+          runInvalidate();
+        }, THROTTLE_MS - elapsed);
+        pendingTimers.set(bundleId, timer);
+      }
+    };
+
+    const unsubscribe = subscribeToEvents((event) => {
       queryClient.setQueryData<ResearchBundleList | undefined>(
         researchKeys.list(filters),
         (prev) => applyResearchBundleUpdatedEvent(prev, undefined, event).list,
@@ -222,7 +274,16 @@ export function ResearchScreen({
         researchKeys.detail(event.data.bundle_id),
         (prev) => applyResearchBundleUpdatedEvent(undefined, prev, event).detail,
       );
+      scheduleInvalidation(event.data.bundle_id);
     });
+
+    return () => {
+      unsubscribe();
+      for (const timer of pendingTimers.values()) {
+        clearTimeout(timer);
+      }
+      pendingTimers.clear();
+    };
   }, [subscribeToEvents, queryClient, filters]);
 
   if (permissionsLoaded && !canRead) {
@@ -239,7 +300,11 @@ export function ResearchScreen({
   }
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || bundlesQuery.isPending) {
+  if (!permissionsLoaded) {
+    lifecycle = 'loading';
+  } else if (!online && !bundlesQuery.data) {
+    lifecycle = 'offline';
+  } else if (bundlesQuery.isPending) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';
@@ -305,6 +370,7 @@ export function ResearchScreen({
     try {
       const outcome = await exportMutation.mutateAsync({ bundleId, format });
       setLastExport(outcome);
+      triggerResearchDownload(outcome);
       setActionNotice(
         `Exported ${formatLabel(format)} artifact (${outcome.filename}).`,
       );
@@ -566,8 +632,18 @@ export function ResearchScreen({
                           backgroundColor: 'var(--hugo-fill-subtle)',
                         }}
                       >
-                        <div className="font-semibold">
-                          Ready: {lastExport.filename} ({formatLabel(lastExport.format)})
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold">
+                            Ready: {lastExport.filename} ({formatLabel(lastExport.format)})
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            data-testid="research-export-download"
+                            onClick={() => triggerResearchDownload(lastExport)}
+                          >
+                            Download {formatLabel(lastExport.format)}
+                          </Button>
                         </div>
                         {lastExport.sha256 && (
                           <div className="mt-1 font-mono">SHA-256: {lastExport.sha256}</div>
@@ -730,7 +806,8 @@ export function ResearchScreen({
                       </ul>
                     )}
 
-                    {inspectedSource && (
+                    {inspectedSource &&
+                      inspectedSource.bundle_id === effectiveSelectedId && (
                       <div
                         data-testid="research-source-inspect"
                         className="mt-3 border p-3 text-xs space-y-1"
@@ -880,15 +957,44 @@ export function ResearchScreen({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <label htmlFor="research-bot-id" className="block text-xs font-medium">
-                  Bot ID
+                  Bot
                 </label>
-                <Input
-                  id="research-bot-id"
-                  data-testid="research-bot-input"
-                  value={botIdInput}
-                  onChange={(e) => setBotIdInput(e.target.value)}
-                  required
-                />
+                {bots.length > 0 ? (
+                  <select
+                    id="research-bot-id"
+                    data-testid="research-bot-input"
+                    value={botIdInput}
+                    onChange={(e) => setBotIdInput(e.target.value)}
+                    required
+                    className="w-full border px-2 py-2 text-sm"
+                    style={{
+                      borderRadius: 'var(--hugo-radius-md)',
+                      backgroundColor: 'var(--hugo-fill-subtle)',
+                      borderColor: 'var(--hugo-fill-border-strong)',
+                      color: 'var(--hugo-ink-primary)',
+                    }}
+                  >
+                    {!bots.some((b) => b.id === botIdInput) && botIdInput && (
+                      <option value={botIdInput}>{botIdInput}</option>
+                    )}
+                    {bots.map((bot) => (
+                      <option key={bot.id} value={bot.id}>
+                        {bot.name} ({bot.id})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input
+                    id="research-bot-id"
+                    data-testid="research-bot-input"
+                    placeholder={
+                      canReadBots && botsQuery.isPending ? 'Loading bots…' : 'Enter bot ULID'
+                    }
+                    value={botIdInput}
+                    onChange={(e) => setBotIdInput(e.target.value)}
+                    required
+                  />
+                )}
               </div>
 
               <div className="space-y-1">
@@ -972,7 +1078,7 @@ export function ResearchScreen({
                 type="submit"
                 variant="primary"
                 data-testid="research-new-run"
-                disabled={createMutation.isPending}
+                disabled={!botIdInput.trim() || createMutation.isPending}
               >
                 {createMutation.isPending ? 'Starting…' : 'Start Research'}
               </Button>

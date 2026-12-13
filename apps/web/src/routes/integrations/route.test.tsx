@@ -197,7 +197,14 @@ describe('S37 Integrations Hub (CAP-INTEGRATIONS-WEB)', () => {
         }
         if (req.method === 'POST' && url.pathname === '/api/v1/mcp/servers/srv-gh-1/oauth/start') {
           oauthStarted = true;
-          return jsonResponse({ authorize_url: 'https://github.com/login/oauth/authorize?state=abc' });
+          return jsonResponse({
+            server_id: 'srv-gh-1',
+            authorization_url: 'https://github.com/login/oauth/authorize?state=abc',
+            state: 'abc',
+            redirect_uri: 'https://hugo.localtest.me/api/v1/mcp/oauth/callback',
+            callback_mode: 'cloud',
+            expires_at: '2026-12-12T16:00:00Z',
+          });
         }
         if (req.method === 'POST' && url.pathname === '/api/v1/integrations/discover') {
           return jsonResponse(SAMPLE_DISCOVERY);
@@ -337,6 +344,141 @@ describe('S37 Integrations Hub (CAP-INTEGRATIONS-WEB)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('screen-integrations')).toBeInTheDocument();
       expect(screen.getByTestId('nav-integrations')).toBeInTheDocument();
+    });
+  });
+
+  it('AC5: defaults vault secret refs without slashes, retries OAuth on existing serverId, and clears approved_connectors on force_browser', async () => {
+    const user = userEvent.setup();
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    let oauthAttempts = 0;
+    const savedPolicyBodies: Array<Record<string, unknown>> = [];
+
+    const templatesWithSecrets: IntegrationTemplate[] = [
+      {
+        ...SAMPLE_TEMPLATES[0]!,
+        required_env_keys: ['GITHUB_TOKEN'],
+        required_header_keys: ['X-API-Key'],
+      },
+    ];
+    const richPolicies: IntegrationDomainPolicy[] = [
+      {
+        id: 'pol-rich',
+        bot_id: '01J0SEED0000000000000B0T01',
+        domain: 'crm.acme.test',
+        routing_mode: 'digital_preferred',
+        approved_connectors: ['conn-1'],
+        denied_connectors: ['bad-conn'],
+        reason: 'Prefer official CRM API',
+      },
+    ];
+
+    renderIntegrations({
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/integrations/top20') {
+          return jsonResponse({ items: templatesWithSecrets });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/integrations/directory') {
+          return jsonResponse({ items: [] });
+        }
+        if (req.method === 'GET' && url.pathname === '/api/v1/integrations/domain-policies') {
+          return jsonResponse({ items: richPolicies });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/v1/mcp/servers') {
+          createdPayloads.push((await req.json()) as Record<string, unknown>);
+          return jsonResponse(
+            {
+              id: 'srv-retry-1',
+              name: 'github',
+              transport: 'http',
+              runs_on: 'cloud',
+              scope: 'account',
+              enabled: true,
+              sampling: false,
+            },
+            201,
+          );
+        }
+        if (req.method === 'POST' && url.pathname === '/api/v1/mcp/servers/srv-retry-1/oauth/start') {
+          oauthAttempts += 1;
+          if (oauthAttempts === 1) {
+            return jsonResponse({ detail: 'OAuth provider temporarily unavailable' }, 503);
+          }
+          return jsonResponse({
+            server_id: 'srv-retry-1',
+            authorization_url: 'https://github.com/login/oauth/authorize?state=retry-ok',
+            state: 'retry-ok',
+            redirect_uri: 'https://hugo.localtest.me/api/v1/mcp/oauth/callback',
+            callback_mode: 'cloud',
+            expires_at: '2026-12-12T16:00:00Z',
+          });
+        }
+        if (req.method === 'PUT' && url.pathname === '/api/v1/integrations/domain-policies') {
+          const body = (await req.json()) as Record<string, unknown>;
+          savedPolicyBodies.push(body);
+          return jsonResponse({ id: body.id ?? 'pol-rich', ...body });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('integration-connect-btn-github')).toBeInTheDocument();
+    });
+
+    // Connect drawer pre-fills slash-free vault refs, surfaces OAuth failure, and retries OAuth on existing serverId
+    await user.click(screen.getByTestId('integration-connect-btn-github'));
+    await user.click(screen.getByTestId('integration-top20-connect'));
+    await waitFor(() => {
+      expect(screen.getByTestId('integration-connect-oauth-error')).toHaveTextContent(
+        'OAuth provider temporarily unavailable',
+      );
+    });
+    expect(createdPayloads).toHaveLength(1);
+    expect(createdPayloads[0]?.env_refs).toEqual({ GITHUB_TOKEN: 'vault:github_github_token' });
+    expect(createdPayloads[0]?.header_refs).toEqual({ 'X-API-Key': 'vault:github_x-api-key' });
+
+    await user.click(screen.getByTestId('integration-connect-oauth-retry'));
+    await waitFor(() => {
+      expect(screen.getByTestId('integration-connect-oauth-link')).toHaveAttribute(
+        'href',
+        'https://github.com/login/oauth/authorize?state=retry-ok',
+      );
+    });
+    expect(createdPayloads).toHaveLength(1);
+    expect(oauthAttempts).toBe(2);
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+
+    // Switching policy to ask_on_discover preserves id, bot_id, approved_connectors, denied_connectors, reason
+    await user.selectOptions(
+      screen.getByTestId('integration-policy-mode-crm.acme.test'),
+      'ask_on_discover',
+    );
+    await waitFor(() => expect(savedPolicyBodies).toHaveLength(1));
+    expect(savedPolicyBodies[0]).toMatchObject({
+      id: 'pol-rich',
+      bot_id: '01J0SEED0000000000000B0T01',
+      domain: 'crm.acme.test',
+      routing_mode: 'ask_on_discover',
+      approved_connectors: ['conn-1'],
+      denied_connectors: ['bad-conn'],
+      reason: 'Prefer official CRM API',
+    });
+
+    // Switching to force_browser clears approved_connectors: [] to satisfy validateConnectorPolicyLists
+    await user.selectOptions(
+      screen.getByTestId('integration-policy-mode-crm.acme.test'),
+      'force_browser',
+    );
+    await waitFor(() => expect(savedPolicyBodies).toHaveLength(2));
+    expect(savedPolicyBodies[1]).toMatchObject({
+      id: 'pol-rich',
+      bot_id: '01J0SEED0000000000000B0T01',
+      domain: 'crm.acme.test',
+      routing_mode: 'force_browser',
+      approved_connectors: [],
+      denied_connectors: ['bad-conn'],
+      reason: 'Prefer official CRM API',
     });
   });
 });

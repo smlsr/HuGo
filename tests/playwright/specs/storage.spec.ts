@@ -19,11 +19,15 @@ test.describe('S36 Storage & Local Cache Manager (/storage)', () => {
     });
 
     await personaPage.goto(`${targetBaseURL}/storage`, { waitUntil: 'domcontentloaded' });
-    await expect(personaPage.getByTestId('screen-storage')).toBeVisible();
-    await expect(personaPage.getByTestId('storage-clear-cache-btn')).toBeVisible();
+    const screenStorage = personaPage.getByTestId('screen-storage');
+    await expect(screenStorage).toBeVisible();
 
     const protectedBanner = personaPage.getByTestId('storage-auth-profiles-protected');
-    if ((await protectedBanner.count()) > 0) {
+    const emptyState = screenStorage.locator('[data-state="empty"]');
+    await expect(protectedBanner.or(emptyState)).toBeVisible();
+    await expect(personaPage.getByTestId('storage-clear-cache-btn')).toBeVisible();
+
+    if (await protectedBanner.isVisible()) {
       await expect(protectedBanner).toContainText('Protected');
       await expect(personaPage.getByTestId('storage-tier-default-select')).toBeEnabled();
       await expect(personaPage.getByTestId('storage-cache-cap-input')).toBeEnabled();
@@ -48,9 +52,19 @@ test.describe('S36 Storage & Local Cache Manager (/storage)', () => {
       });
 
       await personaPage.goto(`${targetBaseURL}/storage`, { waitUntil: 'domcontentloaded' });
-      await expect(personaPage.getByTestId('screen-storage')).toBeVisible();
+      const screenStorage = personaPage.getByTestId('screen-storage');
+      await expect(screenStorage).toBeVisible();
+
+      const protectedBanner = personaPage.getByTestId('storage-auth-profiles-protected');
+      const emptyState = screenStorage.locator('[data-state="empty"]');
+      await expect(protectedBanner.or(emptyState)).toBeVisible();
+
       await expect(personaPage.getByTestId('storage-cache-save-btn')).toHaveCount(0);
       await expect(personaPage.getByTestId('storage-clear-cache-btn')).toHaveCount(0);
+      if (await protectedBanner.isVisible()) {
+        await expect(personaPage.getByTestId('storage-tier-default-select')).toBeDisabled();
+        await expect(personaPage.getByTestId('storage-cache-cap-input')).toBeDisabled();
+      }
     });
   });
 });

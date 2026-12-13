@@ -2,7 +2,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createApiClient, type ResearchBundleUpdatedEvent } from '@hugo/api-client-ts';
+import { createApiClient } from '@hugo/api-client-ts';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { ApiClientProvider } from '../../app/api';
 import { AuthProvider, createAuthController } from '../../app/auth';
@@ -12,11 +12,19 @@ import {
   applyResearchBundleUpdatedEvent,
   type ResearchBundle,
   type ResearchBundleDetail,
+  type ResearchBundleUpdatedEvent,
 } from './queries';
+
+const SEED_ATLAS_BOT = {
+  id: '01J0SEED0000000000000B0T01',
+  name: 'atlas',
+  slug: 'atlas',
+  status: 'online',
+};
 
 const SAMPLE_BUNDLE_DONE: ResearchBundle = {
   id: '01J0RBND000000000000000001',
-  bot_id: '01J0ATLS000000000000000001',
+  bot_id: SEED_ATLAS_BOT.id,
   title: 'Q4 Competitive Landscape',
   query: 'Compare enterprise agent platforms on revenue and compliance.',
   status: 'done',
@@ -41,7 +49,7 @@ const SAMPLE_BUNDLE_DONE: ResearchBundle = {
 
 const SAMPLE_BUNDLE_ACTIVE: ResearchBundle = {
   id: '01J0RBND000000000000000002',
-  bot_id: '01J0ATLS000000000000000001',
+  bot_id: SEED_ATLAS_BOT.id,
   title: 'EU AI Act Readiness',
   query: 'Audit high-risk workflow disclosures under EU AI Act.',
   status: 'gathering',
@@ -101,7 +109,7 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 function renderResearch({
   fetchImpl,
-  permissions = ['research:read', 'research:write'],
+  permissions = ['research:read', 'research:write', 'bot:read'],
   subscribeToEvents,
 }: {
   fetchImpl: (input: Request) => Promise<Response>;
@@ -182,17 +190,22 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
     let createdTriggered = false;
     let cancelTriggered = false;
     const exportedFormats: string[] = [];
+    let createdBotId = '';
     const bundles = [SAMPLE_BUNDLE_DONE, SAMPLE_BUNDLE_ACTIVE];
 
     renderResearch({
       fetchImpl: async (req) => {
         const url = new URL(req.url);
+        if (req.method === 'GET' && url.pathname === '/api/v1/bots') {
+          return jsonResponse({ items: [SEED_ATLAS_BOT] });
+        }
         if (req.method === 'GET' && url.pathname === '/api/v1/research/bundles') {
           return jsonResponse({ items: bundles });
         }
         if (req.method === 'POST' && url.pathname === '/api/v1/research/bundles') {
           createdTriggered = true;
           const payload = (await req.json()) as { title: string; query: string; bot_id: string };
+          createdBotId = payload.bot_id;
           const created: ResearchBundleDetail = {
             ...SAMPLE_DETAIL_ACTIVE,
             id: '01J0RBND000000000000000099',
@@ -257,20 +270,22 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
     await waitFor(() => expect(exportedFormats).toContain('pdf'));
     expect(screen.getByTestId('research-export-result')).toHaveTextContent('deadbeef');
 
-    // Select active row and click Cancel
+    // Select active row and click Cancel — switching rows clears stale inspected source panel
     await user.click(screen.getByTestId(`research-bundle-row-${SAMPLE_BUNDLE_ACTIVE.id}`));
+    expect(screen.queryByTestId('research-source-inspect')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('research-cancel-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('research-cancel-btn'));
     await waitFor(() => expect(cancelTriggered).toBe(true));
 
-    // Create new research bundle
+    // Create new research bundle using the real workspace bot fetched from /api/v1/bots
     await user.click(screen.getByTestId('research-new-btn'));
     await user.type(screen.getByTestId('research-title-input'), 'SOC2 Pricing Study');
     await user.type(screen.getByTestId('research-query-input'), 'Compare SOC2 audit pricing across providers');
     await user.click(screen.getByTestId('research-new-run'));
     await waitFor(() => expect(createdTriggered).toBe(true));
+    expect(createdBotId).toBe(SEED_ATLAS_BOT.id);
     expect(screen.getByTestId('research-action-notice')).toHaveTextContent('SOC2 Pricing Study');
 
     // Restore fixture mutation
@@ -300,10 +315,12 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
     expect(screen.getByTestId('research-export-pdf')).toBeEnabled();
   });
 
-  it('AC4: folds live research.bundle.updated events into progress state', async () => {
+  it('AC4: folds live research.bundle.updated events and invalidates detail query for full sources/notes', async () => {
     const listenerRef: { current: ((ev: ResearchBundleUpdatedEvent) => void) | null } = {
       current: null,
     };
+    let eventArrived = false;
+    let detailFetchCount = 0;
     renderResearch({
       subscribeToEvents: (listener) => {
         listenerRef.current = listener;
@@ -313,10 +330,40 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
       },
       fetchImpl: async (req) => {
         const url = new URL(req.url);
-        if (url.pathname === '/api/v1/research/bundles') {
-          return jsonResponse({ items: [SAMPLE_BUNDLE_ACTIVE] });
+        if (url.pathname === '/api/v1/bots') {
+          return jsonResponse({ items: [SEED_ATLAS_BOT] });
         }
-        return jsonResponse(SAMPLE_DETAIL_ACTIVE);
+        if (url.pathname === '/api/v1/research/bundles') {
+          return jsonResponse({
+            items: [
+              eventArrived
+                ? { ...SAMPLE_BUNDLE_ACTIVE, status: 'synthesizing', source_count: 6, note_count: 5 }
+                : SAMPLE_BUNDLE_ACTIVE,
+            ],
+          });
+        }
+        detailFetchCount += 1;
+        return jsonResponse(
+          eventArrived
+            ? {
+                ...SAMPLE_DETAIL_ACTIVE,
+                status: 'synthesizing',
+                source_count: 6,
+                note_count: 5,
+                sources: [
+                  {
+                    id: '01J0GSRC000000000000000099',
+                    bundle_id: SAMPLE_BUNDLE_ACTIVE.id,
+                    source_kind: 'web',
+                    uri: 'https://eur-lex.europa.eu/ai-act',
+                    title: 'EU AI Act Official Text',
+                    tainted: true,
+                    fetched_at: '2026-12-11T09:11:00Z',
+                  },
+                ],
+              }
+            : SAMPLE_DETAIL_ACTIVE,
+        );
       },
     });
 
@@ -350,10 +397,13 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
     expect(folded.detail?.status).toBe('synthesizing');
     expect(folded.list?.items[0]?.source_count).toBe(6);
 
+    eventArrived = true;
     listenerRef.current?.(liveEvent);
     await waitFor(() => {
       expect(screen.getByTestId('research-detail-status')).toHaveTextContent('Synthesizing');
+      expect(screen.getByText('EU AI Act Official Text')).toBeInTheDocument();
     });
+    expect(detailFetchCount).toBeGreaterThanOrEqual(2);
   });
 
   it('AC5: mounts cleanly at /research inside WebAppShell with nav-research link', async () => {
@@ -386,6 +436,66 @@ describe('S35 Research Gatherer (CAP-RESEARCH-WEB)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('screen-research')).toBeInTheDocument();
       expect(screen.getByTestId('nav-research')).toBeInTheDocument();
+    });
+  });
+
+  it('AC6: disables submit without bot, downloads exports via Blob URL, and surfaces RFC 9457 export errors', async () => {
+    const user = userEvent.setup();
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:http://localhost/research-pdf');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    renderResearch({
+      fetchImpl: async (req) => {
+        const url = new URL(req.url);
+        if (url.pathname === '/api/v1/bots') {
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/research/bundles') {
+          return jsonResponse({ items: [SAMPLE_BUNDLE_DONE] });
+        }
+        if (url.pathname === `/api/v1/research/bundles/${SAMPLE_BUNDLE_DONE.id}`) {
+          return jsonResponse(SAMPLE_DETAIL_DONE);
+        }
+        if (url.pathname.endsWith('/export')) {
+          const fmt = url.searchParams.get('format');
+          if (fmt === 'html') {
+            return jsonResponse({ detail: 'Artifact still synthesizing' }, 409);
+          }
+          return new Response('%PDF-1.7 mock', {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': 'attachment; filename="q4-report.pdf"',
+              'X-Hugo-Artifact-Sha256': 'cafebabe',
+            },
+          });
+        }
+        return jsonResponse({ detail: 'not found' }, 404);
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('research-export-pdf')).toBeInTheDocument();
+    });
+
+    // Submit disabled until a bot is chosen
+    await user.click(screen.getByTestId('research-new-btn'));
+    expect(screen.getByTestId('research-new-run')).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+
+    // PDF export downloads via createObjectURL
+    await user.click(screen.getByTestId('research-export-pdf'));
+    await waitFor(() => expect(createObjectUrlSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('research-export-result')).toHaveTextContent('q4-report.pdf');
+
+    // Non-2xx export error surfaces RFC 9457 detail
+    await user.click(screen.getByTestId('research-export-html'));
+    await waitFor(() => {
+      expect(screen.getByTestId('research-action-notice')).toHaveTextContent(
+        'Artifact still synthesizing',
+      );
     });
   });
 });

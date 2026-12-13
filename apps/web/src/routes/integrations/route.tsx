@@ -23,13 +23,26 @@ import {
   useDomainPoliciesQuery,
   useKnownDirectoryQuery,
   usePutDomainRoutingPolicyMutation,
+  useStartServerOAuthMutation,
   useTop20IntegrationsQuery,
   type ConnectTemplateResult,
   type IntegrationCandidateStatus,
   type IntegrationDiscoverResponse,
+  type IntegrationDomainPolicy,
   type IntegrationRoutingMode,
   type IntegrationTemplate,
 } from './queries';
+
+/**
+ * Formats a tenant-safe default vault secret reference accepted by backend
+ * `validateTenantSecretRef` (`vault:<name>` is automatically scoped to the
+ * authenticated caller's tenant account without colliding with account_id).
+ */
+function defaultVaultSecretRef(templateId: string, key: string): string {
+  const cleanTemplate = templateId.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+  const cleanKey = key.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+  return `vault:${cleanTemplate}_${cleanKey}`;
+}
 
 function routingModeDisplay(mode: IntegrationRoutingMode): { tone: StatusTone; label: string } {
   switch (mode) {
@@ -126,6 +139,7 @@ export function IntegrationsScreen() {
   const decideMutation = useDecideDiscoveredIntegrationMutation();
   const putPolicyMutation = usePutDomainRoutingPolicyMutation();
   const connectMutation = useConnectTemplateMutation();
+  const retryOAuthMutation = useStartServerOAuthMutation();
 
   const templates = top20Query.data ?? [];
   const directoryEntries = directoryQuery.data ?? [];
@@ -174,7 +188,11 @@ export function IntegrationsScreen() {
   }
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || top20Query.isPending) {
+  if (!permissionsLoaded) {
+    lifecycle = 'loading';
+  } else if (!online && !top20Query.data) {
+    lifecycle = 'offline';
+  } else if (top20Query.isPending) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';
@@ -190,11 +208,11 @@ export function IntegrationsScreen() {
     setConnectEndpointUrl(template.default_url ?? '');
     const initialEnv: Record<string, string> = {};
     for (const key of template.required_env_keys ?? []) {
-      initialEnv[key] = `vault:${template.id}/${key.toLowerCase()}`;
+      initialEnv[key] = defaultVaultSecretRef(template.id, key);
     }
     const initialHeaders: Record<string, string> = {};
     for (const key of template.required_header_keys ?? []) {
-      initialHeaders[key] = `vault:${template.id}/${key.toLowerCase()}`;
+      initialHeaders[key] = defaultVaultSecretRef(template.id, key);
     }
     setConnectEnvRefs(initialEnv);
     setConnectHeaderRefs(initialHeaders);
@@ -204,6 +222,10 @@ export function IntegrationsScreen() {
   const handleConnectSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!connectingTemplate) {
+      return;
+    }
+    if (connectResult?.serverId && connectResult.oauthError) {
+      await handleRetryOAuth();
       return;
     }
     setNotice(null);
@@ -217,11 +239,46 @@ export function IntegrationsScreen() {
         startOAuth: connectingTemplate.auth_method.toLowerCase().includes('oauth'),
       });
       setConnectResult(outcome);
-      setNotice(
-        `Connected ${connectingTemplate.vendor_name} (${outcome.serverName}).`,
-      );
+      if (outcome.oauthError) {
+        setNotice(
+          `Registered ${connectingTemplate.vendor_name} (${outcome.serverName}), but OAuth setup failed: ${outcome.oauthError}`,
+        );
+      } else {
+        setNotice(
+          `Connected ${connectingTemplate.vendor_name} (${outcome.serverName}).`,
+        );
+      }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Unable to connect integration.');
+    }
+  };
+
+  const handleRetryOAuth = async () => {
+    if (!connectingTemplate || !connectResult?.serverId) {
+      return;
+    }
+    setNotice(null);
+    try {
+      const oauthOutcome = await retryOAuthMutation.mutateAsync({
+        serverId: connectResult.serverId,
+        scopes: connectingTemplate.oauth_scopes,
+      });
+      setConnectResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              oauthAuthorizeUrl: oauthOutcome.oauthAuthorizeUrl,
+              oauthError: oauthOutcome.oauthError,
+            }
+          : prev,
+      );
+      if (oauthOutcome.oauthError) {
+        setNotice(`OAuth retry failed for ${connectResult.serverName}: ${oauthOutcome.oauthError}`);
+      } else {
+        setNotice(`OAuth PKCE ready for ${connectingTemplate.vendor_name} (${connectResult.serverName}).`);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Unable to restart OAuth authorization.');
     }
   };
 
@@ -277,17 +334,38 @@ export function IntegrationsScreen() {
     domain: string,
     routingMode: IntegrationRoutingMode,
     reason?: string,
+    existingPolicy?: IntegrationDomainPolicy,
   ) => {
     const cleanDomain = domain.trim().toLowerCase();
     if (!cleanDomain) {
       return;
     }
+    const targetExisting =
+      existingPolicy ??
+      domainPolicies.find(
+        (p) => !p.bot_id && p.domain.trim().toLowerCase() === cleanDomain,
+      );
+    const effectiveReason =
+      reason !== undefined && reason.trim() !== ''
+        ? reason.trim()
+        : targetExisting?.reason?.trim();
+
     setNotice(null);
     try {
       const saved = await putPolicyMutation.mutateAsync({
+        ...(targetExisting?.id ? { id: targetExisting.id } : {}),
+        ...(targetExisting?.bot_id ? { bot_id: targetExisting.bot_id } : {}),
         domain: cleanDomain,
         routing_mode: routingMode,
-        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        ...(targetExisting?.denied_connectors && targetExisting.denied_connectors.length > 0
+          ? { denied_connectors: [...targetExisting.denied_connectors] }
+          : {}),
+        ...(routingMode === 'force_browser'
+          ? { approved_connectors: [] }
+          : targetExisting?.approved_connectors && targetExisting.approved_connectors.length > 0
+            ? { approved_connectors: [...targetExisting.approved_connectors] }
+            : {}),
+        ...(effectiveReason ? { reason: effectiveReason } : {}),
       });
       setPolicyDomainInput('');
       setPolicyReasonInput('');
@@ -745,6 +823,7 @@ export function IntegrationsScreen() {
                             policy.domain,
                             e.target.value as IntegrationRoutingMode,
                             policy.reason,
+                            policy,
                           )
                         }
                         className="border px-2 py-1.5 text-sm disabled:opacity-50"
@@ -886,7 +965,7 @@ export function IntegrationsScreen() {
                     onChange={(e) =>
                       setConnectEnvRefs((prev) => ({ ...prev, [key]: e.target.value }))
                     }
-                    placeholder={`vault:${connectingTemplate.id}/${key.toLowerCase()}`}
+                    placeholder={defaultVaultSecretRef(connectingTemplate.id, key)}
                   />
                 </div>
               ))}
@@ -901,7 +980,7 @@ export function IntegrationsScreen() {
                     onChange={(e) =>
                       setConnectHeaderRefs((prev) => ({ ...prev, [key]: e.target.value }))
                     }
-                    placeholder={`vault:${connectingTemplate.id}/${key.toLowerCase()}`}
+                    placeholder={defaultVaultSecretRef(connectingTemplate.id, key)}
                   />
                 </div>
               ))}
@@ -912,8 +991,12 @@ export function IntegrationsScreen() {
                   className="border p-2.5 text-xs space-y-1"
                   style={{
                     borderRadius: 'var(--hugo-radius-md)',
-                    borderColor: 'var(--hugo-status-ok)',
-                    backgroundColor: 'var(--hugo-status-ok-surface)',
+                    borderColor: connectResult.oauthError
+                      ? 'var(--hugo-status-warn)'
+                      : 'var(--hugo-status-ok)',
+                    backgroundColor: connectResult.oauthError
+                      ? 'var(--hugo-status-warn-surface)'
+                      : 'var(--hugo-status-ok-surface)',
                   }}
                 >
                   <div>
@@ -924,6 +1007,7 @@ export function IntegrationsScreen() {
                     <div>
                       OAuth PKCE ready:{' '}
                       <a
+                        data-testid="integration-connect-oauth-link"
                         href={connectResult.oauthAuthorizeUrl}
                         target="_blank"
                         rel="noreferrer"
@@ -931,6 +1015,28 @@ export function IntegrationsScreen() {
                       >
                         Authorize with {connectingTemplate.vendor_name}
                       </a>
+                    </div>
+                  )}
+                  {connectResult.oauthError && (
+                    <div
+                      role="alert"
+                      data-testid="integration-connect-oauth-error"
+                      className="flex flex-wrap items-center justify-between gap-2 pt-1"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusPill tone="warn" label="OAuth failed" />
+                        <span>{connectResult.oauthError}</span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="integration-connect-oauth-retry"
+                        disabled={!online || retryOAuthMutation.isPending}
+                        onClick={() => void handleRetryOAuth()}
+                      >
+                        {retryOAuthMutation.isPending ? 'Retrying…' : 'Authorize'}
+                      </Button>
                     </div>
                   )}
                 </div>

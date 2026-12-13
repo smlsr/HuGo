@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ApiClient, components } from '@hugo/api-client-ts';
+import type { ApiClient, components, operations } from '@hugo/api-client-ts';
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 
 export type IntegrationTemplate = components['schemas']['IntegrationTemplate'];
@@ -184,6 +184,55 @@ export interface ConnectTemplateResult {
   serverId: string;
   serverName: string;
   oauthAuthorizeUrl?: string;
+  oauthError?: string;
+}
+
+export type McpOAuthStartResponse = components['schemas']['McpOAuthStartResponse'];
+type CreateMcpServerBody =
+  operations['createMcpServer']['requestBody']['content']['application/json'];
+
+export interface StartServerOAuthResult {
+  oauthAuthorizeUrl?: string;
+  oauthError?: string;
+}
+
+export async function startServerOAuthRequest(
+  client: ApiClient,
+  serverId: string,
+  scopes?: readonly string[],
+): Promise<StartServerOAuthResult> {
+  const oauthResp = await client.POST('/api/v1/mcp/servers/{serverId}/oauth/start', {
+    params: {
+      path: { serverId },
+      header: {
+        'Idempotency-Key': createIdempotencyKey('int-oauth'),
+      },
+    },
+    body: {
+      ...(scopes && scopes.length > 0 ? { scopes: [...scopes] } : {}),
+    },
+  });
+
+  if (!oauthResp.response.ok) {
+    return {
+      oauthError: readProblemMessage(
+        oauthResp.error,
+        `Connector was registered, but OAuth authorization failed to start (HTTP ${oauthResp.response.status}).`,
+      ),
+    };
+  }
+
+  const authorizationUrl = oauthResp.data?.authorization_url?.trim();
+  if (!authorizationUrl) {
+    return {
+      oauthError:
+        'Connector was registered, but OAuth authorization_url was missing in the server response.',
+    };
+  }
+
+  return {
+    oauthAuthorizeUrl: authorizationUrl,
+  };
 }
 
 export async function connectTemplateRequest(
@@ -191,7 +240,7 @@ export async function connectTemplateRequest(
   input: ConnectTemplateInput,
 ): Promise<ConnectTemplateResult> {
   const transport = input.template.default_transport || 'http';
-  const payload: Record<string, unknown> = {
+  const payload: CreateMcpServerBody = {
     name: input.serverName,
     transport,
     runs_on: input.template.default_runs_on || 'cloud',
@@ -240,35 +289,23 @@ export async function connectTemplateRequest(
   const serverId = created.data.id ?? '';
   const serverName = created.data.name ?? input.serverName;
   let oauthAuthorizeUrl: string | undefined;
+  let oauthError: string | undefined;
 
   if (serverId && input.startOAuth && input.template.auth_method.toLowerCase().includes('oauth')) {
-    const oauthResp = await client.POST('/api/v1/mcp/servers/{serverId}/oauth/start', {
-      params: {
-        path: { serverId },
-        header: {
-          'Idempotency-Key': createIdempotencyKey('int-oauth'),
-        },
-      },
-      body: {
-        ...(input.template.oauth_scopes && input.template.oauth_scopes.length > 0
-          ? { scopes: input.template.oauth_scopes }
-          : {}),
-      },
-    });
-    if (oauthResp.response.ok && oauthResp.data && typeof oauthResp.data === 'object') {
-      const rec = oauthResp.data as Record<string, unknown>;
-      if (typeof rec.authorize_url === 'string' && rec.authorize_url.trim() !== '') {
-        oauthAuthorizeUrl = rec.authorize_url.trim();
-      } else if (typeof rec.authorization_url === 'string' && rec.authorization_url.trim() !== '') {
-        oauthAuthorizeUrl = rec.authorization_url.trim();
-      }
-    }
+    const oauthResult = await startServerOAuthRequest(
+      client,
+      serverId,
+      input.template.oauth_scopes,
+    );
+    oauthAuthorizeUrl = oauthResult.oauthAuthorizeUrl;
+    oauthError = oauthResult.oauthError;
   }
 
   return {
     serverId,
     serverName,
     oauthAuthorizeUrl,
+    oauthError,
   };
 }
 
@@ -338,5 +375,13 @@ export function useConnectTemplateMutation() {
   const client = useApiClient();
   return useMutation({
     mutationFn: (input: ConnectTemplateInput) => connectTemplateRequest(client, input),
+  });
+}
+
+export function useStartServerOAuthMutation() {
+  const client = useApiClient();
+  return useMutation({
+    mutationFn: ({ serverId, scopes }: { serverId: string; scopes?: readonly string[] }) =>
+      startServerOAuthRequest(client, serverId, scopes),
   });
 }

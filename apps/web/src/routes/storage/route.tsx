@@ -95,27 +95,32 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
   const [notice, setNotice] = useState<string | null>(null);
 
   const summaryQuery = useStorageSummaryQuery(deviceId, permissionsLoaded && canRead);
+  const summary = summaryQuery.data;
+  const resolvedDeviceId = deviceId ?? summary?.device_id;
   const objectsFilters = useMemo(
     () => ({
-      deviceId,
+      deviceId: resolvedDeviceId,
       ...(selectedCategory !== 'all' ? { category: selectedCategory } : {}),
     }),
-    [deviceId, selectedCategory],
+    [resolvedDeviceId, selectedCategory],
   );
-  const objectsQuery = useStorageObjectsQuery(objectsFilters, permissionsLoaded && canRead);
+  const objectsQuery = useStorageObjectsQuery(
+    objectsFilters,
+    permissionsLoaded && canRead && Boolean(resolvedDeviceId),
+  );
 
   const savePolicyMutation = usePutStoragePolicyMutation();
   const togglePinMutation = useToggleStoragePinMutation();
   const clearCacheMutation = useClearLocalCacheMutation();
 
   useEffect(() => {
-    const summary = summaryQuery.data;
-    if (!summary) {
+    const nextSummary = summaryQuery.data;
+    if (!nextSummary) {
       return;
     }
-    setDefaultTierDraft(summary.default_tier);
-    const gb = Math.max(0.1, summary.cache_cap_bytes / BYTES_PER_GB);
-    setCapGbDraft(Number.isInteger(gb) ? String(gb) : gb.toFixed(1));
+    setDefaultTierDraft(nextSummary.default_tier);
+    const gb = Math.max(0.01, nextSummary.cache_cap_bytes / BYTES_PER_GB);
+    setCapGbDraft(Number(gb.toFixed(2)).toString());
   }, [summaryQuery.data]);
 
   if (permissionsLoaded && !canRead) {
@@ -131,17 +136,25 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
     );
   }
 
-  const summary = summaryQuery.data;
   const objects = objectsQuery.data?.items ?? [];
+  const summaryHasNoItems =
+    !summary ||
+    (summary.total_bytes === 0 && summary.categories.every((c) => c.object_count === 0));
 
   let lifecycle: ScreenLifecycleState = 'ready';
-  if (!permissionsLoaded || summaryQuery.isPending) {
+  if (!permissionsLoaded) {
+    lifecycle = 'loading';
+  } else if (!online && !summary) {
+    lifecycle = 'offline';
+  } else if (summaryQuery.isPending) {
     lifecycle = 'loading';
   } else if (!online) {
     lifecycle = 'offline';
   } else if (summaryQuery.isError) {
     lifecycle = 'error';
-  } else if (!summary || (summary.total_bytes === 0 && objects.length === 0 && summary.categories.length === 0)) {
+  } else if (summaryHasNoItems && objectsQuery.isLoading) {
+    lifecycle = 'loading';
+  } else if (summaryHasNoItems && !objectsQuery.isError && !objectsQuery.isLoading && objects.length === 0) {
     lifecycle = 'empty';
   }
 
@@ -160,7 +173,8 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
     }
     setNotice(null);
     const parsedGb = Number(capGbDraft);
-    if (!Number.isFinite(parsedGb) || parsedGb <= 0) {
+    const cacheCapBytes = Math.round(parsedGb * BYTES_PER_GB);
+    if (!Number.isFinite(parsedGb) || parsedGb <= 0 || cacheCapBytes <= 0) {
       setNotice('Enter a positive cache quota cap in GB.');
       return;
     }
@@ -168,7 +182,7 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
       const saved = await savePolicyMutation.mutateAsync({
         device_id: summary.device_id,
         default_tier: defaultTierDraft,
-        cache_cap_bytes: Math.round(parsedGb * BYTES_PER_GB),
+        cache_cap_bytes: cacheCapBytes,
         eviction_policy: 'lru_unpinned',
         protect_auth_profiles: true,
       });
@@ -180,13 +194,17 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
     }
   };
 
-  const handleTogglePin = async (sha: string, currentlyPinned: boolean) => {
+  const handleTogglePin = async (
+    sha: string,
+    currentlyPinned: boolean,
+    objectDeviceId?: string,
+  ) => {
     setNotice(null);
     try {
       const updated = await togglePinMutation.mutateAsync({
         sha,
         pin: !currentlyPinned,
-        deviceId: summary?.device_id ?? deviceId,
+        deviceId: objectDeviceId || summary?.device_id || deviceId,
       });
       setNotice(
         updated.pinned
@@ -410,8 +428,8 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                         <Input
                           id="storage-cache-cap"
                           type="number"
-                          step="0.5"
-                          min="0.5"
+                          step="any"
+                          min="0.01"
                           data-testid="storage-cache-cap-input"
                           disabled={!canAdmin || !online}
                           value={capGbDraft}
@@ -530,7 +548,7 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                 <StatusPill tone="info" label={`${objects.length} objects`} />
               </CardHeader>
               <CardContent>
-                {objectsQuery.isPending ? (
+                {objectsQuery.isLoading ? (
                   <ScreenState state="loading" />
                 ) : objectsQuery.isError ? (
                   <ScreenState
@@ -590,7 +608,9 @@ export function StorageScreen({ deviceId }: StorageScreenProps = {}) {
                             size="sm"
                             data-testid={`storage-object-pin-${obj.blob_sha}`}
                             disabled={!online || togglePinMutation.isPending}
-                            onClick={() => void handleTogglePin(obj.blob_sha, obj.pinned)}
+                            onClick={() =>
+                              void handleTogglePin(obj.blob_sha, obj.pinned, obj.device_id)
+                            }
                           >
                             {obj.pinned ? 'Unpin' : 'Pin'}
                           </Button>
