@@ -536,7 +536,35 @@ func (s *Service) SetBotPlacement(ctx context.Context, req SetPlacementRequest) 
 		}
 	}
 
-	if !resumed {
+	if resumed {
+		// Re-load the persisted bot before executing any post-DB side effects
+		// so a delayed retry with an old Idempotency-Key can never clobber a
+		// newer placement mutation (for example, switching back to host).
+		currentBot, getErr := s.bots.Get(ctx, botID)
+		if getErr != nil {
+			outcome := "bot_lookup_failed"
+			if errors.Is(getErr, ports.ErrNotFound) {
+				outcome = "bot_not_found"
+			}
+			span.RecordError(getErr)
+			span.SetStatus(codes.Error, outcome)
+			s.logOutcome(ctx, acct, botID, "", outcome)
+			return SetPlacementResult{}, getErr
+		}
+		if currentBot.Version != entry.result.Bot.Version ||
+			currentBot.Placement != entry.result.Bot.Placement ||
+			derefStr(currentBot.ComputerID) != derefStr(entry.result.Bot.ComputerID) {
+			entry.completed = true
+			entry.pinned = true
+			entry.enqueued = true
+			s.storeIdemEntry(acct, botID, idemKey, entry)
+			res := entry.result
+			res.Replayed = true
+			span.SetStatus(codes.Ok, "replayed_superseded")
+			s.logOutcome(ctx, acct, botID, "", "replayed_superseded")
+			return res, nil
+		}
+	} else {
 		bot, err := s.bots.Get(ctx, botID)
 		if err != nil {
 			outcome := "bot_lookup_failed"
@@ -625,58 +653,43 @@ func (s *Service) SetBotPlacement(ctx context.Context, req SetPlacementRequest) 
 			Outcome: "allow",
 		}
 
-		if s.audit != nil && !s.canAuditInTx() {
-			// Single-connection SQLite + AuditChainRecorder cannot nest appStore.InTx
-			// inside botStore.InTx; re-verify bot version under botMu right before
-			// recording the fail-closed audit row so CAS mismatches never audit allow.
-			fresh, gErr := s.bots.Get(ctx, botID)
-			if gErr != nil {
-				return SetPlacementResult{}, gErr
+		// Re-verify persisted bot version right before writing the immutable
+		// audit row (outside s.runInTx so AuditChainRecorder never opens a
+		// nested transaction while s.runInTx holds a DB connection).
+		fresh, gErr := s.bots.Get(ctx, botID)
+		if gErr != nil {
+			outcome := "bot_lookup_failed"
+			if errors.Is(gErr, ports.ErrNotFound) {
+				outcome = "bot_not_found"
 			}
-			if fresh.Version != prevVersion {
-				span.SetStatus(codes.Error, "version_conflict")
-				s.logOutcome(ctx, acct, botID, "", "version_conflict")
-				return SetPlacementResult{}, fmt.Errorf("%w: expected version %d, current version %d", ports.ErrConflict, prevVersion, fresh.Version)
-			}
+			span.RecordError(gErr)
+			span.SetStatus(codes.Error, outcome)
+			s.logOutcome(ctx, acct, botID, "", outcome)
+			return SetPlacementResult{}, gErr
+		}
+		if fresh.Version != prevVersion {
+			span.SetStatus(codes.Error, "version_conflict")
+			s.logOutcome(ctx, acct, botID, "", "version_conflict")
+			return SetPlacementResult{}, fmt.Errorf("%w: expected version %d, current version %d", ports.ErrConflict, prevVersion, fresh.Version)
+		}
+		if s.audit != nil {
 			if auditErr := s.audit.Record(ctx, auditEntry); auditErr != nil {
 				span.RecordError(auditErr)
 				span.SetStatus(codes.Error, "audit_failed")
 				s.logOutcome(ctx, acct, botID, "", "audit_failed")
 				return SetPlacementResult{}, fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
 			}
-			err = s.runInTx(ctx, func(txCtx context.Context) error {
-				if s.versionedBot != nil {
-					return s.versionedBot.PutIfVersion(txCtx, updated, prevVersion)
-				}
-				return s.bots.Put(txCtx, updated)
-			})
-		} else {
-			// Run CAS PutIfVersion and fail-closed audit atomically inside the same
-			// transaction: CAS conflict skips audit completely, and audit failure rolls
-			// back the bot update.
-			err = s.runInTx(ctx, func(txCtx context.Context) error {
-				if s.versionedBot != nil {
-					if putErr := s.versionedBot.PutIfVersion(txCtx, updated, prevVersion); putErr != nil {
-						return putErr
-					}
-				} else {
-					if putErr := s.bots.Put(txCtx, updated); putErr != nil {
-						return putErr
-					}
-				}
-				if s.audit != nil {
-					if auditErr := s.audit.Record(txCtx, auditEntry); auditErr != nil {
-						return fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
-					}
-				}
-				return nil
-			})
 		}
+
+		err = s.runInTx(ctx, func(txCtx context.Context) error {
+			if s.versionedBot != nil {
+				return s.versionedBot.PutIfVersion(txCtx, updated, prevVersion)
+			}
+			return s.bots.Put(txCtx, updated)
+		})
 		if err != nil {
 			outcome := "persist_failed"
-			if errors.Is(err, ErrAuditUnavailable) {
-				outcome = "audit_failed"
-			} else if errors.Is(err, ports.ErrConflict) {
+			if errors.Is(err, ports.ErrConflict) {
 				outcome = "version_conflict"
 			}
 			span.RecordError(err)
@@ -1466,18 +1479,6 @@ func (s *Service) isLeaseActive(ctx context.Context, l devicesstore.BotLease) bo
 	if s.devices != nil {
 		dev, err := s.devices.Get(ctx, strings.TrimSpace(l.DeviceID))
 		if err != nil || dev.RevokedAt != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *Service) canAuditInTx() bool {
-	if s.tx == nil {
-		return false
-	}
-	if bs, ok := s.tx.(*botsstore.Store); ok && bs.Dialect() == botsstore.DialectSQLite {
-		if _, isChain := s.audit.(*AuditChainRecorder); isChain {
 			return false
 		}
 	}

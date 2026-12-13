@@ -665,13 +665,16 @@ func (s *EscrowService) StoreEscrow(ctx context.Context, req StoreEscrowRequest)
 		Outcome: "allow",
 	}
 
-	if s.audit != nil && !s.canAuditInTx() {
-		if _, preErr := s.listByDevice(ctx, dev.ID); preErr != nil {
-			span.RecordError(preErr)
-			span.SetStatus(codes.Error, "list_failed")
-			s.logOutcome(ctx, acct, "", "", "escrow_list_failed")
-			return EscrowMeta{}, fmt.Errorf("placement: list device escrow rows: %w", preErr)
-		}
+	// Pre-check row listing and write the fail-closed audit row OUTSIDE
+	// s.runInTx so AuditChainRecorder never opens a nested transaction while
+	// s.runInTx holds a DB connection.
+	if _, preErr := s.listByDevice(ctx, dev.ID); preErr != nil {
+		span.RecordError(preErr)
+		span.SetStatus(codes.Error, "list_failed")
+		s.logOutcome(ctx, acct, "", "", "escrow_list_failed")
+		return EscrowMeta{}, fmt.Errorf("placement: list device escrow rows: %w", preErr)
+	}
+	if s.audit != nil {
 		if auditErr := s.audit.Record(ctx, auditEntry); auditErr != nil {
 			span.RecordError(auditErr)
 			span.SetStatus(codes.Error, "audit_failed")
@@ -717,21 +720,12 @@ func (s *EscrowService) StoreEscrow(ctx context.Context, req StoreEscrowRequest)
 				}
 			}
 		}
-		if s.audit != nil && s.canAuditInTx() {
-			if auditErr := s.audit.Record(txCtx, auditEntry); auditErr != nil {
-				return fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
-			}
-		}
 		return nil
 	})
 	if err != nil {
-		outcome := "escrow_persist_failed"
-		if errors.Is(err, ErrAuditUnavailable) {
-			outcome = "escrow_audit_failed"
-		}
 		span.RecordError(err)
-		span.SetStatus(codes.Error, outcome)
-		s.logOutcome(ctx, acct, "", "", outcome)
+		span.SetStatus(codes.Error, "escrow_persist_failed")
+		s.logOutcome(ctx, acct, "", "", "escrow_persist_failed")
 		return EscrowMeta{}, err
 	}
 
@@ -1170,18 +1164,6 @@ func (s *EscrowService) logOutcome(ctx context.Context, acct, botID, runID, outc
 		slog.String("run_id", runID),
 		slog.String("outcome", outcome),
 	)
-}
-
-func (s *EscrowService) canAuditInTx() bool {
-	if s.tx == nil {
-		return false
-	}
-	if cs, ok := s.tx.(*computersstore.Store); ok && cs.Dialect() == computersstore.DialectSQLite {
-		if _, isChain := s.audit.(*AuditChainRecorder); isChain {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *EscrowService) lockForKey(acct, deviceID, provider string) *sync.Mutex {

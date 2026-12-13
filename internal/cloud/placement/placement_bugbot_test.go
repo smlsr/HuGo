@@ -2,9 +2,12 @@ package placement_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +20,11 @@ import (
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
 	computersstore "github.com/hugo-ai/hugo/internal/store/computers"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 // --- Fault-injection wrappers for Bugbot Round 1 regression tests ---
@@ -78,16 +85,59 @@ func (c *flakyCommandsPort) Enqueued() []ports.Command {
 	return append([]ports.Command(nil), c.enqueued...)
 }
 
-type conflictVersionedBotRepo struct {
+type racingVersionBotRepo struct {
 	ports.BotRepo[botsstore.Bot]
-	putIfVersionErr error
+	getCalls  atomic.Int32
+	bumpOnNth int32
+	failGetAt int32
+	getErr    error
 }
 
-func (r *conflictVersionedBotRepo) PutIfVersion(ctx context.Context, bot botsstore.Bot, expectedVersion int64) error {
-	if r.putIfVersionErr != nil {
-		return r.putIfVersionErr
+func (r *racingVersionBotRepo) Get(ctx context.Context, id string) (botsstore.Bot, error) {
+	n := r.getCalls.Add(1)
+	if r.failGetAt > 0 && n == r.failGetAt {
+		return botsstore.Bot{}, r.getErr
 	}
-	return r.BotRepo.Put(ctx, bot)
+	b, err := r.BotRepo.Get(ctx, id)
+	if err != nil {
+		return botsstore.Bot{}, err
+	}
+	if r.bumpOnNth > 0 && n >= r.bumpOnNth {
+		b.Version++
+	}
+	return b, nil
+}
+
+type trackingTx struct {
+	inner ports.Tx
+	depth atomic.Int32
+}
+
+func (t *trackingTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return t.inner.InTx(ctx, func(txCtx context.Context) error {
+		t.depth.Add(1)
+		defer t.depth.Add(-1)
+		return fn(txCtx)
+	})
+}
+
+type trackingAuditRecorder struct {
+	inner         placement.AuditRecorder
+	txs           []*trackingTx
+	auditInsideTx atomic.Int32
+	failErr       error
+}
+
+func (a *trackingAuditRecorder) Record(ctx context.Context, entry placement.AuditEntry) error {
+	for _, tx := range a.txs {
+		if tx != nil && tx.depth.Load() > 0 {
+			a.auditInsideTx.Add(1)
+		}
+	}
+	if a.failErr != nil {
+		return a.failErr
+	}
+	return a.inner.Record(ctx, entry)
 }
 
 type failingGetApprovalRepo struct {
@@ -565,13 +615,28 @@ func TestBugbot5_AtomicCASAuditAndEnqueueRetryIdempotency(t *testing.T) {
 
 		ctx := ports.WithAccount(context.Background(), acctAcme)
 
-		// Inject a racing PutIfVersion ErrConflict after Get returns v1.
-		conflictBots := &conflictVersionedBotRepo{
-			BotRepo:         env.bots,
-			putIfVersionErr: ports.ErrConflict,
+		// 1. Stale BaseVersion fails pre-check with 0 audit rows.
+		staleVer := int64(99)
+		if _, err := env.svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
+			BotID:       botAtlas,
+			Placement:   placement.PlacementHostWithFailover,
+			BaseVersion: &staleVer,
+			Actor:       userOwner,
+		}); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("stale BaseVersion err = %v, want ErrConflict", err)
+		}
+		if env.audit.Count() != 0 {
+			t.Fatalf("expected 0 allow audit rows on stale BaseVersion, got %d", env.audit.Count())
+		}
+
+		// 2. External concurrent version bump between initial Get (v1) and
+		//    pre-audit fresh Get (v2) returns ErrConflict with 0 audit rows.
+		racingBots := &racingVersionBotRepo{
+			BotRepo:   env.bots,
+			bumpOnNth: 2,
 		}
 		svc, err := placement.NewService(placement.ServiceConfig{
-			Bots:         conflictBots,
+			Bots:         racingBots,
 			Computers:    env.computers,
 			Devices:      env.devices,
 			Leases:       env.leases,
@@ -587,17 +652,53 @@ func TestBugbot5_AtomicCASAuditAndEnqueueRetryIdempotency(t *testing.T) {
 		}
 
 		baseVer := int64(1)
-		_, err = svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
+		if _, err := svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
 			BotID:       botAtlas,
 			Placement:   placement.PlacementHostWithFailover,
 			BaseVersion: &baseVer,
 			Actor:       userOwner,
-		})
-		if !errors.Is(err, ports.ErrConflict) {
-			t.Fatalf("expected ports.ErrConflict, got %v", err)
+		}); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("racing version bump err = %v, want ErrConflict", err)
 		}
 		if env.audit.Count() != 0 {
-			t.Fatalf("expected 0 allow audit rows on CAS conflict, got %d", env.audit.Count())
+			t.Fatalf("expected 0 allow audit rows on pre-audit version conflict, got %d", env.audit.Count())
+		}
+
+		// 3. Concurrent callers racing with the same BaseVersion: strictly 1
+		//    wins and writes 1 audit row; all others receive ErrConflict with 0 extra audits.
+		const racers = 6
+		var (
+			wg        sync.WaitGroup
+			wins      atomic.Int32
+			conflicts atomic.Int32
+		)
+		for i := 0; i < racers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				v := int64(1)
+				_, callErr := env.svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
+					BotID:       botAtlas,
+					Placement:   placement.PlacementHostWithFailover,
+					BaseVersion: &v,
+					Actor:       userOwner,
+				})
+				switch {
+				case callErr == nil:
+					wins.Add(1)
+				case errors.Is(callErr, ports.ErrConflict):
+					conflicts.Add(1)
+				default:
+					t.Errorf("unexpected concurrent error: %v", callErr)
+				}
+			}()
+		}
+		wg.Wait()
+		if wins.Load() != 1 || conflicts.Load() != racers-1 {
+			t.Fatalf("concurrent CAS wins=%d conflicts=%d, want 1 and %d", wins.Load(), conflicts.Load(), racers-1)
+		}
+		if env.audit.Count() != 1 {
+			t.Fatalf("expected strictly 1 allow audit row across %d racing callers, got %d", racers, env.audit.Count())
 		}
 	})
 
@@ -940,4 +1041,472 @@ func TestBugbot7_PostRerunCardNeverOverwritesAnsweredAndPropagatesGetError(t *te
 			t.Fatalf("postRerunCard called Put %d times despite non-ErrNotFound Get error, want 0", failingApprovals.putCalls.Load())
 		}
 	})
+}
+
+// Bugbot Round 2 Finding 1 (MEDIUM): Delayed retry with an incomplete Idempotency-Key
+// must check persisted bot version/placement before firing post-DB side effects so
+// it never clobbers a newer placement mutation (e.g. switching back to PlacementHost).
+func TestBugbotR2_1_SupersededIdempotencyRetryDoesNotClobberNewerPlacement(t *testing.T) {
+	t.Run("superseded_after_pin_failure_does_not_clobber_newer_host_placement", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.seedAcmeDevicesAndComputers(t)
+		env.seedBot(t, acctAcme, botAtlas, string(placement.PlacementHost), nil, "")
+
+		ctx := ports.WithAccount(context.Background(), acctAcme)
+		pinErr := errors.New("transient pin error")
+		flakyCmds := &flakyCommandsPort{
+			Commands:     env.commands,
+			failCmdTypes: map[string]int{lease.CommandTypeBotActivate: 1},
+			err:          pinErr,
+		}
+		leaseMgr, err := lease.NewManager(lease.Config{
+			Repo:     env.leases,
+			Tx:       env.tx,
+			Commands: flakyCmds,
+			Devices:  env.devices,
+			Bus:      env.bus,
+			Clock:    env.clock,
+		})
+		if err != nil {
+			t.Fatalf("lease.NewManager: %v", err)
+		}
+		svc, err := placement.NewService(placement.ServiceConfig{
+			Bots:         env.bots,
+			Computers:    env.computers,
+			Devices:      env.devices,
+			Leases:       env.leases,
+			LeaseManager: leaseMgr,
+			Commands:     flakyCmds,
+			Tx:           env.tx,
+			Bus:          env.bus,
+			Audit:        env.audit,
+			Clock:        env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+
+		// Step 1: Attempt 1 switches host -> companion (commits v2), then fails in Pin.
+		v1 := int64(1)
+		oldReq := placement.SetPlacementRequest{
+			BotID:          botAtlas,
+			Placement:      placement.PlacementCompanion,
+			BaseVersion:    &v1,
+			Actor:          userOwner,
+			IdempotencyKey: "idem-superseded-companion",
+		}
+		if _, err := svc.SetBotPlacement(ctx, oldReq); !errors.Is(err, pinErr) {
+			t.Fatalf("attempt 1 err = %v, want %v", err, pinErr)
+		}
+
+		// Step 2: Newer placement mutation advances v2 -> v3 back to PlacementHost.
+		v2 := int64(2)
+		emptyComp := ""
+		newerRes, err := svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
+			BotID:          botAtlas,
+			Placement:      placement.PlacementHost,
+			ComputerID:     &emptyComp,
+			BaseVersion:    &v2,
+			Actor:          userOwner,
+			IdempotencyKey: "idem-newer-host",
+		})
+		if err != nil {
+			t.Fatalf("newer PlacementHost mutation err = %v", err)
+		}
+		if newerRes.Bot.Version != 3 || newerRes.Bot.Placement != string(placement.PlacementHost) {
+			t.Fatalf("unexpected newer bot state: %+v", newerRes.Bot)
+		}
+
+		// Subscribe to config.changed and capture command count BEFORE delayed retry.
+		cfgSub, err := env.bus.Subscribe(ctx, string(gen.EventTypeConfigChanged))
+		if err != nil {
+			t.Fatalf("bus.Subscribe: %v", err)
+		}
+		defer func() { _ = cfgSub.Unsubscribe() }()
+		cmdsBefore := len(flakyCmds.Enqueued())
+
+		// Step 3: Delayed retry of the old Idempotency-Key MUST NOT Pin companion,
+		// MUST NOT enqueue stale bot.placement.set, and MUST NOT publish stale config.changed.
+		retryRes, err := svc.SetBotPlacement(ctx, oldReq)
+		if err != nil {
+			t.Fatalf("delayed superseded retry err = %v, want nil", err)
+		}
+		if !retryRes.Replayed {
+			t.Fatalf("expected Replayed=true on superseded idempotency retry")
+		}
+		if retryRes.Bot.Version != 2 {
+			t.Fatalf("expected idempotent replay of v2 entry, got v%d", retryRes.Bot.Version)
+		}
+
+		// Persisted bot MUST still be v3 (PlacementHost) with nil ComputerID.
+		gotBot, err := env.bots.Get(ctx, botAtlas)
+		if err != nil {
+			t.Fatalf("bots.Get: %v", err)
+		}
+		if gotBot.Version != 3 || gotBot.Placement != string(placement.PlacementHost) || gotBot.ComputerID != nil {
+			t.Fatalf("newer PlacementHost was clobbered: %+v", gotBot)
+		}
+
+		// Companion lease MUST NOT have been forcibly pinned.
+		if l, lErr := env.leases.Get(ctx, botAtlas); !errors.Is(lErr, ports.ErrNotFound) {
+			t.Fatalf("expected no lease pinned by stale retry, got lease=%+v err=%v", l, lErr)
+		}
+
+		// Zero new commands enqueued and zero config.changed events published.
+		if len(flakyCmds.Enqueued()) != cmdsBefore {
+			t.Fatalf("superseded retry enqueued %d stale commands: %+v", len(flakyCmds.Enqueued())-cmdsBefore, flakyCmds.Enqueued()[cmdsBefore:])
+		}
+		select {
+		case msg := <-cfgSub.Messages():
+			t.Fatalf("superseded retry published stale config.changed event: %s", string(msg.Payload))
+		default:
+		}
+
+		// Subsequent retry of the old key stays idempotent with zero side effects.
+		retryRes2, err := svc.SetBotPlacement(ctx, oldReq)
+		if err != nil || !retryRes2.Replayed {
+			t.Fatalf("subsequent retry err=%v replayed=%v, want nil/true", err, retryRes2.Replayed)
+		}
+		if len(flakyCmds.Enqueued()) != cmdsBefore {
+			t.Fatalf("subsequent retry enqueued unexpected commands")
+		}
+	})
+
+	t.Run("superseded_after_enqueue_failure_skips_stale_command", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.seedAcmeDevicesAndComputers(t)
+		env.seedBot(t, acctAcme, botAtlas, string(placement.PlacementHost), nil, "")
+
+		ctx := ports.WithAccount(context.Background(), acctAcme)
+		if _, err := env.leaseMgr.Grant(ctx, botAtlas, devHost); err != nil {
+			t.Fatalf("leaseMgr.Grant: %v", err)
+		}
+
+		enqErr := errors.New("transient enqueue error")
+		flakyCmds := &flakyCommandsPort{
+			Commands:     env.commands,
+			failCmdTypes: map[string]int{placement.CommandTypeSetBotPlacement: 1},
+			err:          enqErr,
+		}
+		svc, err := placement.NewService(placement.ServiceConfig{
+			Bots:         env.bots,
+			Computers:    env.computers,
+			Devices:      env.devices,
+			Leases:       env.leases,
+			LeaseManager: env.leaseMgr,
+			Commands:     flakyCmds,
+			Tx:           env.tx,
+			Bus:          env.bus,
+			Audit:        env.audit,
+			Clock:        env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+
+		v1 := int64(1)
+		oldReq := placement.SetPlacementRequest{
+			BotID:          botAtlas,
+			Placement:      placement.PlacementHostWithFailover,
+			BaseVersion:    &v1,
+			Actor:          userOwner,
+			IdempotencyKey: "idem-superseded-enq",
+		}
+		if _, err := svc.SetBotPlacement(ctx, oldReq); !errors.Is(err, enqErr) {
+			t.Fatalf("attempt 1 err = %v, want %v", err, enqErr)
+		}
+
+		// Superseding mutation switches back to PlacementHost (v3) and enqueues v3 command.
+		v2 := int64(2)
+		if _, err := svc.SetBotPlacement(ctx, placement.SetPlacementRequest{
+			BotID:          botAtlas,
+			Placement:      placement.PlacementHost,
+			BaseVersion:    &v2,
+			Actor:          userOwner,
+			IdempotencyKey: "idem-newer-host-2",
+		}); err != nil {
+			t.Fatalf("newer PlacementHost err = %v", err)
+		}
+
+		cmdsBefore := len(flakyCmds.Enqueued())
+		res, err := svc.SetBotPlacement(ctx, oldReq)
+		if err != nil || !res.Replayed {
+			t.Fatalf("superseded enqueue retry err=%v replayed=%v, want nil/true", err, res.Replayed)
+		}
+		if len(flakyCmds.Enqueued()) != cmdsBefore {
+			t.Fatalf("superseded retry enqueued stale bot.placement.set command: %+v", flakyCmds.Enqueued()[cmdsBefore:])
+		}
+		gotBot, _ := env.bots.Get(ctx, botAtlas)
+		if gotBot.Version != 3 || gotBot.Placement != string(placement.PlacementHost) {
+			t.Fatalf("expected bot to remain v3 host, got %+v", gotBot)
+		}
+	})
+
+	t.Run("resumed_retry_propagates_bot_lookup_error", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.seedAcmeDevicesAndComputers(t)
+		env.seedBot(t, acctAcme, botAtlas, string(placement.PlacementHost), nil, "")
+
+		ctx := ports.WithAccount(context.Background(), acctAcme)
+		pinErr := errors.New("pin failed first")
+		flakyCmds := &flakyCommandsPort{
+			Commands:     env.commands,
+			failCmdTypes: map[string]int{lease.CommandTypeBotActivate: 1},
+			err:          pinErr,
+		}
+		leaseMgr, err := lease.NewManager(lease.Config{
+			Repo:     env.leases,
+			Tx:       env.tx,
+			Commands: flakyCmds,
+			Devices:  env.devices,
+			Bus:      env.bus,
+			Clock:    env.clock,
+		})
+		if err != nil {
+			t.Fatalf("lease.NewManager: %v", err)
+		}
+		getErr := errors.New("transient bot lookup failure")
+		// Attempt 1 calls bots.Get twice (initial load + pre-audit re-check);
+		// Attempt 2 (resumed) makes the 3rd Get call -> fail it!
+		racingBots := &racingVersionBotRepo{
+			BotRepo:   env.bots,
+			failGetAt: 3,
+			getErr:    getErr,
+		}
+		svc, err := placement.NewService(placement.ServiceConfig{
+			Bots:         racingBots,
+			Computers:    env.computers,
+			Devices:      env.devices,
+			Leases:       env.leases,
+			LeaseManager: leaseMgr,
+			Commands:     flakyCmds,
+			Tx:           env.tx,
+			Bus:          env.bus,
+			Audit:        env.audit,
+			Clock:        env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+
+		v1 := int64(1)
+		req := placement.SetPlacementRequest{
+			BotID:          botAtlas,
+			Placement:      placement.PlacementCompanion,
+			BaseVersion:    &v1,
+			Actor:          userOwner,
+			IdempotencyKey: "idem-lookup-err",
+		}
+		if _, err := svc.SetBotPlacement(ctx, req); !errors.Is(err, pinErr) {
+			t.Fatalf("attempt 1 err = %v, want %v", err, pinErr)
+		}
+		if _, err := svc.SetBotPlacement(ctx, req); !errors.Is(err, getErr) {
+			t.Fatalf("attempt 2 resumed lookup err = %v, want %v", err, getErr)
+		}
+		if len(flakyCmds.Enqueued()) != 0 {
+			t.Fatalf("resumed lookup failure must not fire Pin/Enqueue, got %d commands", len(flakyCmds.Enqueued()))
+		}
+	})
+}
+
+// Bugbot Round 2 Finding 2 (MEDIUM): Never invoke AuditRecorder.Record inside an open
+// s.runInTx connection; prove SetBotPlacement, StoreEscrow, and RevokeEscrow with
+// wrapped ports.Tx + real AuditChainRecorder never deadlock a MaxOpenConns(1) SQLite DB.
+func TestBugbotR2_2_NoNestedAuditTxOnBoundedSingleConnSQLite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 30, 0, 0, time.UTC))
+	dbPath := filepath.Join(t.TempDir(), "bounded-single-conn.db")
+
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("runner.Up: %v", err)
+	}
+	_ = runner.Close()
+
+	coreSt, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = coreSt.Close() })
+	if err := coreSt.Migrate(ctx); err != nil {
+		t.Fatalf("coreSt.Migrate: %v", err)
+	}
+	sqlDB, err := coreSt.DB().DB()
+	if err != nil {
+		t.Fatalf("coreSt.DB().DB(): %v", err)
+	}
+	// Strictly bound the SQL pool to 1 open connection so any nested multi-store
+	// transaction (AuditChainRecorder.Record inside botStore.InTx / compStore.InTx)
+	// would immediately deadlock!
+	sqlDB.SetMaxOpenConns(1)
+	if err := devicesstore.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	if _, err := sqlDB.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS key_escrow (
+			id TEXT PRIMARY KEY,
+			account_id TEXT NOT NULL,
+			device_id TEXT NOT NULL REFERENCES devices(id),
+			name TEXT NOT NULL,
+			ciphertext BLOB NOT NULL
+		);
+	`); err != nil {
+		t.Fatalf("create key_escrow table: %v", err)
+	}
+
+	botSt, err := botsstore.New(coreSt.DB(), botsstore.DialectSQLite, botsstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("botsstore.New: %v", err)
+	}
+	compSt, err := computersstore.NewStore(coreSt.DB(), computersstore.DialectSQLite)
+	if err != nil {
+		t.Fatalf("computersstore.NewStore: %v", err)
+	}
+	devSt, err := devicesstore.NewStore(coreSt.DB(), devicesstore.DialectSQLite, devicesstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("devicesstore.NewStore: %v", err)
+	}
+	appSt, err := approvalsstore.OpenGORM(coreSt.DB(), approvalsstore.WithClock(clk))
+	if err != nil {
+		t.Fatalf("approvalsstore.OpenGORM: %v", err)
+	}
+
+	now := clk.Now()
+	if err := coreSt.Accounts().Put(ctx, corestore.Account{
+		ID: acctAcme, Name: "Acme Bounded", Slug: "acme-bounded", PlanID: "pro", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+
+	acmeCtx := ports.WithAccount(ctx, acctAcme)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	if err := devSt.Devices.Put(acmeCtx, devicesstore.Device{
+		ID: devCompanion, AccountID: acctAcme, Kind: devicesstore.DeviceKindCompanion,
+		Name: "bounded-companion", PublicKey: []byte(pub), CreatedAt: now, LastSeenAt: &now,
+	}); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	devCompID := devCompanion
+	if err := compSt.Computers().Put(acmeCtx, computersstore.Computer{
+		ID: compCompanion, AccountID: acctAcme, Name: "bounded-companion",
+		Provider: "fly", Size: "m", Role: "companion", State: "running",
+		AlwaysOn: true, DeviceID: &devCompID, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed computer: %v", err)
+	}
+	if err := botSt.Bots().Put(acmeCtx, botsstore.Bot{
+		ID: botAtlas, AccountID: acctAcme, Name: "Atlas", Instructions: "Be helpful.",
+		Placement:    string(placement.PlacementHost),
+		Models:       botsstore.JSON(`{"main":{"engine":"anthropic","model":"anthropic/claude-sonnet"}}`),
+		ApprovalMode: "ask", MemoryOn: true, Version: 1, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	// Wrap BOTH Tx handles and AuditChainRecorder so no concrete-type / dialect
+	// escape hatch could mask a nested transaction, and verify audit never runs
+	// inside any open s.runInTx.
+	botTx := &trackingTx{inner: botSt}
+	compTx := &trackingTx{inner: compSt}
+	auditRec := &trackingAuditRecorder{
+		inner: placement.NewAuditChainRecorder(appSt.AuditChain()),
+		txs:   []*trackingTx{botTx, compTx},
+	}
+
+	cmdPort := lease.NewCommandAdapter(devSt.Commands)
+	leaseMgr, err := lease.NewManager(lease.Config{
+		Repo: devSt.BotLeases, Tx: devSt.Tx, Commands: cmdPort, Devices: devSt.Devices, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("lease.NewManager: %v", err)
+	}
+	svc, err := placement.NewService(placement.ServiceConfig{
+		Bots: botSt.Bots(), Computers: compSt.Computers(), Devices: devSt.Devices,
+		Leases: devSt.BotLeases, LeaseManager: leaseMgr, Commands: cmdPort,
+		Tx: botTx, Audit: auditRec, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	escrowSvc, err := placement.NewEscrowService(placement.EscrowConfig{
+		Escrows: compSt.KeyEscrows(), Devices: devSt.Devices, Tx: compTx, Audit: auditRec, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewEscrowService: %v", err)
+	}
+
+	// 1. SetBotPlacement across transitions with wrapped Tx + AuditChainRecorder on MaxOpenConns(1).
+	v1 := int64(1)
+	res1, err := svc.SetBotPlacement(acmeCtx, placement.SetPlacementRequest{
+		BotID: botAtlas, Placement: placement.PlacementHostWithFailover, BaseVersion: &v1, Actor: userOwner,
+	})
+	if err != nil || res1.Bot.Version != 2 {
+		t.Fatalf("SetBotPlacement(host_with_failover) res=%+v err=%v", res1, err)
+	}
+	v2 := int64(2)
+	res2, err := svc.SetBotPlacement(acmeCtx, placement.SetPlacementRequest{
+		BotID: botAtlas, Placement: placement.PlacementCompanion, BaseVersion: &v2, Actor: userOwner,
+	})
+	if err != nil || res2.Bot.Version != 3 {
+		t.Fatalf("SetBotPlacement(companion) res=%+v err=%v", res2, err)
+	}
+
+	// 2. StoreEscrow (create + rotate) and RevokeEscrow with wrapped Tx + AuditChainRecorder on MaxOpenConns(1).
+	if _, err := escrowSvc.StoreEscrow(acmeCtx, placement.StoreEscrowRequest{
+		OptIn: true, DeviceID: devCompanion, Provider: "anthropic", Plaintext: "sk-ant-bounded-1", Actor: userOwner,
+	}); err != nil {
+		t.Fatalf("StoreEscrow(create): %v", err)
+	}
+	if _, err := escrowSvc.StoreEscrow(acmeCtx, placement.StoreEscrowRequest{
+		OptIn: true, DeviceID: devCompanion, Provider: "anthropic", Plaintext: "sk-ant-bounded-2", Actor: userOwner,
+	}); err != nil {
+		t.Fatalf("StoreEscrow(rotate): %v", err)
+	}
+	if err := escrowSvc.RevokeEscrow(acmeCtx, devCompanion, "anthropic", userOwner); err != nil {
+		t.Fatalf("RevokeEscrow: %v", err)
+	}
+
+	// 3. Fail-closed audit check: failing AuditRecorder must block both SetBotPlacement and StoreEscrow before mutating state.
+	auditRec.failErr = errors.New("audit store unavailable")
+	v3 := int64(3)
+	if _, err := svc.SetBotPlacement(acmeCtx, placement.SetPlacementRequest{
+		BotID: botAtlas, Placement: placement.PlacementHost, BaseVersion: &v3, Actor: userOwner,
+	}); !errors.Is(err, placement.ErrAuditUnavailable) {
+		t.Fatalf("SetBotPlacement with failing audit err = %v, want ErrAuditUnavailable", err)
+	}
+	botAfterFail, err := botSt.Bots().Get(acmeCtx, botAtlas)
+	if err != nil || botAfterFail.Version != 3 || botAfterFail.Placement != string(placement.PlacementCompanion) {
+		t.Fatalf("failing audit mutated bot: %+v (err=%v)", botAfterFail, err)
+	}
+	if _, err := escrowSvc.StoreEscrow(acmeCtx, placement.StoreEscrowRequest{
+		OptIn: true, DeviceID: devCompanion, Provider: "anthropic", Plaintext: "sk-ant-blocked", Actor: userOwner,
+	}); !errors.Is(err, placement.ErrAuditUnavailable) {
+		t.Fatalf("StoreEscrow with failing audit err = %v, want ErrAuditUnavailable", err)
+	}
+	if _, err := escrowSvc.GetProviderEscrow(acmeCtx, devCompanion, "anthropic"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("failing audit mutated escrow: err=%v, want ErrNotFound", err)
+	}
+	auditRec.failErr = nil
+
+	// 4. Assert audit was NEVER invoked while any outer s.runInTx held a connection,
+	//    and the entire persisted audit hash chain verifies cleanly.
+	if got := auditRec.auditInsideTx.Load(); got != 0 {
+		t.Fatalf("AuditRecorder.Record was invoked inside an open s.runInTx %d times, want 0", got)
+	}
+	if err := appSt.AuditChain().Verify(acmeCtx, acctAcme); err != nil {
+		t.Fatalf("AuditChain.Verify failed: %v", err)
+	}
 }
