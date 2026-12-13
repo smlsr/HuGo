@@ -2403,8 +2403,144 @@ components:
           format: date-time
     Event:
       type: object
-      description: 'Event: fields are completed by the owning ticket before code (rule 18).'
+      description: Canonical domain event envelope streamed over `GET /api/v1/events` (mirroring `api/asyncapi/events.v1.yaml`; secret values, tokens, passwords, and raw page HTML are never emitted).
       additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: Canonical AsyncAPI event type (e.g. `message.created`, `run.delta`, `bot.presence`, `computer.state`).
+        account_id:
+          type: string
+          description: Tenant account ULID owning this event.
+        device_id:
+          type: string
+          description: Originating device or computer ULID (may be empty for cloud-generated presence events).
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic per-device sequence number (`0` for ephemeral cloud presence/state events).
+        fence:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic bot controller lease fencing epoch.
+        at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC timestamp when the event occurred.
+        bot_id:
+          type: string
+          description: Optional bot ULID associated with the event.
+        conversation_id:
+          type: string
+          description: Optional conversation ULID associated with the event.
+        run_id:
+          type: string
+          description: Optional agent run ULID associated with the event.
+        data:
+          type: object
+          additionalProperties: true
+          description: Event-type-specific payload defined in `api/asyncapi/events.v1.yaml`.
+    EventStreamSubscribeFrame:
+      type: object
+      description: Client-to-server WebSocket control frame sent on `GET /api/v1/events` to subscribe to a bot, conversation, or account scope with optional replay cursor.
+      additionalProperties: false
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - subscribe
+        account_id:
+          type: string
+          description: Optional account ULID; must match the authenticated caller's active account (otherwise answered with `not_found` keeping the socket open).
+        bot_id:
+          type: string
+          description: Optional bot ULID to subscribe to (includes `bot.presence` and bound companion `computer.state` events).
+        conversation_id:
+          type: string
+          description: Optional conversation ULID to subscribe to.
+        since:
+          description: Optional non-negative replay cursor (scalar `seq` integer, `<device_id>:<seq>`, or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>`); server replays matching events strictly after `since` before live fan-out.
+    EventStreamUnsubscribeFrame:
+      type: object
+      description: Client-to-server WebSocket control frame sent on `GET /api/v1/events` to cancel an active subscription scope.
+      additionalProperties: false
+      required:
+      - type
+      properties:
+        type:
+          type: string
+          enum:
+          - unsubscribe
+        account_id:
+          type: string
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+    EventStreamSubscribedFrame:
+      type: object
+      description: Server-to-client WebSocket acknowledgement emitted once initial replay for a subscription has caught up to live fan-out.
+      additionalProperties: false
+      required:
+      - type
+      - stream_key
+      - cursor
+      properties:
+        type:
+          type: string
+          enum:
+          - subscribed
+        stream_key:
+          type: string
+          description: Canonical subscription scope key (`bot:<id>`, `conversation:<id>`, `account:<id>`, or `all`).
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+        since:
+          type: integer
+          format: int64
+          minimum: 0
+        cursor:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Highest sequence number delivered at catch-up; usable as `since` on reconnect.
+        replayed:
+          type: integer
+          minimum: 0
+          description: Number of persisted `device_events` replayed before switching to live delivery.
+    EventStreamErrorFrame:
+      type: object
+      description: Structured server-to-client WebSocket error frame delivered over `GET /api/v1/events`. Non-fatal errors (`not_found`, `forbidden`, `invalid_request`) keep the WebSocket open; `slow_consumer` includes the resumable `cursor` immediately before closing with code `4429`.
+      additionalProperties: false
+      required:
+      - type
+      - code
+      - message
+      properties:
+        type:
+          type: string
+          enum:
+          - error
+        code:
+          type: string
+          enum:
+          - not_found
+          - forbidden
+          - invalid_request
+          - slow_consumer
+          - internal_error
+        message:
+          type: string
+        stream_key:
+          type: string
+        cursor:
+          description: Resumable sequence cursor reported on `slow_consumer` eviction (scalar integer for single-device scalar subscriptions or composite `[*:<floor>,]<devA>:<seqA>,<devB>:<seqB>` string for multi-device/composite subscriptions).
     ChannelMember:
       type: object
       description: One member belonging to a channel (`bot` or `user`; tenant columns never returned).

@@ -26700,10 +26700,76 @@
     },
     "/api/v1/events": {
       "get": {
+        "description": "Upgrades an authenticated client connection to a WebSocket stream for\nreal-time and replayed HUGO domain events (`api/asyncapi/events.v1.yaml`).\n\n- Enforced by the shared Casbin enforcer (`x-authz: {obj: event, act: read}`)\n  in domain `acct:\u003caccount_id\u003e`. Roles `owner`, `admin`, `member`, `viewer`,\n  and `approver` are allowed; `operator` receives `403 forbidden`.\n- Plain HTTP requests without RFC 6455 WebSocket upgrade headers receive\n  `400 Bad Request` (`application/problem+json`, `code: invalid_request`,\n  `X-Hugo-Version`, `X-Hugo-Commit`).\n- Addressing another tenant's account (`X-Hugo-Account`, `account_id`) or\n  a cross-tenant `bot_id`/`conversation_id` query parameter returns\n  `404 not_found` and records a hash-chained refusal audit row omitting\n  the target name.\n- Over the upgraded WebSocket, clients send JSON control frames:\n  - `subscribe`: `{\"type\":\"subscribe\",\"bot_id\":\"...\",\"conversation_id\":\"...\",\"since\":0}`\n    (validated per subscription against Casbin and the caller's tenant;\n    subscribing to a bot or conversation owned by another tenant answers\n    an `{\"type\":\"error\",\"code\":\"not_found\",...}` frame, writes a refusal\n    audit row omitting the target name, and keeps the socket open).\n  - `unsubscribe`: `{\"type\":\"unsubscribe\",\"bot_id\":\"...\",\"conversation_id\":\"...\"}`\n  - `ping`: `{\"type\":\"ping\"}` (answered with `{\"type\":\"pong\"}`).\n- Optional RFC 6455 `Sec-WebSocket-Protocol` upgrade headers (single\n  comma-separated header or repeated header lines) negotiate\n  `hugo.events.v1` when offered.\n- Each accepted subscription performs a gapless, deduplicated replay of\n  matching rows from `device_events` strictly after `since` (integer `seq`,\n  `\u003cdevice_id\u003e:\u003cseq\u003e`, or composite `[*:\u003cfloor\u003e,]\u003cdevA\u003e:\u003cseqA\u003e,\u003cdevB\u003e:\u003cseqB\u003e`\n  cursor) followed by live `ports.Bus` fan-out (including `bot.presence`\n  and `computer.state` events), then sends a `subscribed` frame carrying\n  the caught-up cursor.\n- Slow consumers whose outbound send queue saturates are evicted without\n  blocking other subscribers: the server emits a terminal\n  `{\"type\":\"error\",\"code\":\"slow_consumer\",\"cursor\":...}` frame and closes\n  the WebSocket with code `4429` carrying the resumable scalar or\n  composite per-device cursor so reconnecting with `since` resumes without\n  gaps or duplicates.\n",
         "operationId": "openEventStream",
+        "parameters": [
+          {
+            "description": "Optional initial bot ULID scope validated against the caller's active tenant before WebSocket upgrade.",
+            "example": "01J00000000000000000000021",
+            "in": "query",
+            "name": "bot_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional initial conversation ULID scope validated against the caller's active tenant before WebSocket upgrade.",
+            "example": "01J00000000000000000000041",
+            "in": "query",
+            "name": "conversation_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional non-negative replay cursor (`seq` integer, `\u003cdevice_id\u003e:\u003cseq\u003e`, or composite `[*:\u003cfloor\u003e,]\u003cdevA\u003e:\u003cseqA\u003e,\u003cdevB\u003e:\u003cseqB\u003e`) applied when an initial `bot_id` or `conversation_id` scope is supplied at connect time.",
+            "example": "0",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "101": {
-            "description": "Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml"
+            "description": "Switching Protocols (WebSocket); frames follow `Event` (`api/asyncapi/events.v1.yaml`) plus `EventStreamSubscribeFrame`, `EventStreamUnsubscribeFrame`, `EventStreamSubscribedFrame`, and `EventStreamErrorFrame`.",
+            "headers": {
+              "Connection": {
+                "description": "Connection upgrade indicator (`Upgrade`).",
+                "schema": {
+                  "example": "Upgrade",
+                  "type": "string"
+                }
+              },
+              "Sec-WebSocket-Protocol": {
+                "description": "Negotiated WebSocket subprotocol when requested (`hugo.events.v1`).",
+                "schema": {
+                  "example": "hugo.events.v1",
+                  "type": "string"
+                }
+              },
+              "Upgrade": {
+                "description": "Negotiated upgrade protocol (`websocket`).",
+                "schema": {
+                  "example": "websocket",
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Commit": {
+                "description": "9-character lowercase commit short hash (or dev) of the responding API instance.",
+                "schema": {
+                  "example": "dev",
+                  "type": "string"
+                }
+              },
+              "X-Hugo-Version": {
+                "$ref": "#/components/headers/Version"
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -26746,7 +26812,7 @@
           "events"
         ],
         "x-audience": "external",
-        "x-status": "planned"
+        "x-status": "implemented"
       }
     },
     "/api/v1/healthz": {

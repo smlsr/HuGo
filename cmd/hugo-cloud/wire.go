@@ -50,6 +50,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
+	cloudevents "github.com/hugo-ai/hugo/internal/cloud/events"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
@@ -185,4 +186,5 @@ func init() {
 	register(ingress.WireApp)
 	register(modelprofilesapi.WireApp)
 	register(cloudoffline.WireApp)
+	register(cloudevents.WireApp)
 }
