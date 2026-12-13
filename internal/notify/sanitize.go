@@ -3,10 +3,20 @@ package notify
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/hugo-ai/hugo/internal/httpx"
 )
+
+// idShapeRe validates canonical 26-character uppercase alphanumeric IDs
+// (including seed identifiers such as 01J00000000000000000GLOB01 that lie
+// outside strict Crockford base32).
+var idShapeRe = regexp.MustCompile(`^[0-9A-Z]{26}$`)
+
+func isValidIDShape(s string) bool {
+	return idShapeRe.MatchString(s)
+}
 
 const (
 	MaxTitleLength    = 200

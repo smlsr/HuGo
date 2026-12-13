@@ -17,6 +17,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	notifstore "github.com/hugo-ai/hugo/internal/store/notifications"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 // LocalOperationKeys returns the five OpenAPI operations served on hugod.
@@ -31,34 +32,30 @@ func LocalOperationKeys() map[gen.OperationKey]string {
 }
 
 // WireHugod wires the five universal notification HTTP endpoints onto hugod's
-// App composition root (`cmd/hugod/wire.go`) using hugod's SQLite database (or
-// an in-memory store when SkipSQLite is configured) and local/tunnel authorization.
+// App composition root (`cmd/hugod/wire.go`) by reusing hugod's existing
+// SQLite database handle (`a.Store.DB()`, falling back to an in-memory store
+// when SkipSQLite is configured), local/tunnel authorization, and in-memory
+// idempotency tracking.
 func WireHugod(a *botapp.App) error {
 	if a == nil {
 		return nil
 	}
 
 	var store notifstore.Store
-	if !a.Config.SkipSQLite && strings.TrimSpace(a.Config.SQLiteDSN) != "" && a.Config.SQLiteDSN != ":memory:" {
-		cs, err := corestore.Open(context.Background(), corestore.Config{
-			Dialect: corestore.DialectSQLite,
-			DSN:     a.Config.SQLiteDSN,
-			Clock:   a.Clock,
-			Logger:  a.Logger,
-		})
-		if err != nil {
+	if a.Store != nil && a.Store.DB() != nil {
+		db := a.Store.DB()
+		if err := notifstore.MigrateSQLite(context.Background(), db); err != nil {
 			return err
 		}
-		if err := notifstore.MigrateSQLite(context.Background(), cs.SQLDB()); err != nil {
-			_ = cs.Close()
+		cs, err := corestore.NewFromSQLDB(db, corestore.DialectSQLite, a.Logger, a.Clock)
+		if err != nil {
 			return err
 		}
 		s, err := notifstore.OpenGORM(cs.DB(), notifstore.WithClock(a.Clock), notifstore.WithLogger(a.Logger))
 		if err != nil {
-			_ = cs.Close()
 			return err
 		}
-		a.AddCloseHook(func(context.Context) error { return cs.Close() })
+		// App owns *sql.DB; do NOT register a close hook on the borrowed handle.
 		store = s
 	} else {
 		store = notifstore.NewMemoryStore(a.Clock)
@@ -79,11 +76,14 @@ func WireHugod(a *botapp.App) error {
 		xTenant = x
 	}
 
+	idempRepo := fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
 	handler := NewHandler(Config{
 		Service:           svc,
 		CrossTenantLookup: xTenant,
+		IdempotencyRepo:   idempRepo,
 		Clock:             a.Clock,
 		Logger:            a.Logger,
+		LocalMode:         true,
 	})
 
 	implemented := LocalOperationKeys()

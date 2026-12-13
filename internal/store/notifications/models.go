@@ -295,9 +295,17 @@ func (n Notification) ToPortReceipt(deliveries []NotificationDelivery) ports.Not
 	return out
 }
 
+// Viewer identifies the caller reading or mutating notifications so private
+// user-targeted notifications (`target_user_id IS NOT NULL`) are visible only
+// to their owning user. An empty UserID (e.g. API-key or local hugod callers)
+// is restricted strictly to account-wide notifications (`target_user_id IS NULL`).
+type Viewer struct {
+	UserID string
+}
+
 // ListNotificationsOpts filters and paginates tenant-scoped notification queries.
 type ListNotificationsOpts struct {
-	UserID     string
+	Viewer     Viewer
 	UnreadOnly bool
 	Cursor     string
 	Limit      int
@@ -358,7 +366,8 @@ func classifyEndpointKind(deviceKind string, deviceEndpointKind *string, tokenEn
 	}
 	if tokenEndpointKind != nil {
 		k := ports.NotificationEndpointKind(strings.ToLower(strings.TrimSpace(*tokenEndpointKind)))
-		if k.IsHumanAttended() {
+		normPlatform := strings.ToLower(strings.TrimSpace(pushPlatform))
+		if k.IsHumanAttended() && (normPlatform == "" || k.PushPlatform() == ports.PushPlatform(normPlatform)) {
 			return k
 		}
 	}

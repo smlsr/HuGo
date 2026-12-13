@@ -19,11 +19,12 @@ import (
 type Store interface {
 	CreateNotificationWithDeliveries(ctx context.Context, notif Notification, deliveries []NotificationDelivery) (Notification, []NotificationDelivery, error)
 	FindByIdempotencyKey(ctx context.Context, key string) (Notification, []NotificationDelivery, bool, error)
-	GetNotification(ctx context.Context, id string) (Notification, []NotificationDelivery, error)
+	GetNotification(ctx context.Context, id string, viewer Viewer) (Notification, []NotificationDelivery, error)
 	ListNotifications(ctx context.Context, opts ListNotificationsOpts) (ports.Page[Notification], error)
-	MarkRead(ctx context.Context, id string, readAt time.Time) (Notification, []NotificationDelivery, error)
+	MarkRead(ctx context.Context, id string, viewer Viewer, readAt time.Time) (Notification, []NotificationDelivery, error)
 	ListEndpoints(ctx context.Context, userID string) ([]ports.NotificationEndpoint, error)
 	ResolveDeviceEndpoint(ctx context.Context, deviceID string) (ports.NotificationEndpoint, error)
+	UserInAccount(ctx context.Context, userID string) (bool, error)
 }
 
 // CrossTenantLookup inspects whether a notification or device ID exists under
@@ -124,7 +125,7 @@ func MigrateSQLite(ctx context.Context, sqlDB *sql.DB) error {
   user_id TEXT NOT NULL,
   device_id TEXT,
   platform TEXT NOT NULL,
-  endpoint_kind TEXT NOT NULL DEFAULT 'web',
+  endpoint_kind TEXT CHECK (endpoint_kind IS NULL OR endpoint_kind IN ('ios', 'macos', 'windows', 'android', 'web')),
   token TEXT NOT NULL,
   notifications_enabled INTEGER NOT NULL DEFAULT 1,
   device_label TEXT,
@@ -137,7 +138,7 @@ func MigrateSQLite(ctx context.Context, sqlDB *sql.DB) error {
 	if err := ensureSQLiteColumn(ctx, tx, "push_tokens", "device_id", "TEXT"); err != nil {
 		return err
 	}
-	if err := ensureSQLiteColumn(ctx, tx, "push_tokens", "endpoint_kind", "TEXT NOT NULL DEFAULT 'web'"); err != nil {
+	if err := ensureSQLiteColumn(ctx, tx, "push_tokens", "endpoint_kind", "TEXT"); err != nil {
 		return err
 	}
 	if err := ensureSQLiteColumn(ctx, tx, "push_tokens", "notifications_enabled", "INTEGER NOT NULL DEFAULT 1"); err != nil {
@@ -336,17 +337,25 @@ func (s *SQLStore) FindByIdempotencyKey(ctx context.Context, key string) (Notifi
 	return notif, delivs, true, nil
 }
 
+func applyViewerScope(q *gorm.DB, viewer Viewer) *gorm.DB {
+	if uid := strings.TrimSpace(viewer.UserID); uid != "" {
+		return q.Where("(target_user_id IS NULL OR target_user_id = ?)", uid)
+	}
+	return q.Where("target_user_id IS NULL")
+}
+
 // GetNotification retrieves one notification and its deliveries scoped strictly
-// to the caller's tenant account. Other tenant IDs return ports.ErrNotFound.
-func (s *SQLStore) GetNotification(ctx context.Context, id string) (Notification, []NotificationDelivery, error) {
+// to the caller's tenant account and viewer visibility. Other tenant or
+// out-of-scope private IDs return ports.ErrNotFound.
+func (s *SQLStore) GetNotification(ctx context.Context, id string, viewer Viewer) (Notification, []NotificationDelivery, error) {
 	acctID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Notification{}, nil, err
 	}
 	var notif Notification
-	err = s.db.WithContext(ctx).
-		Where("account_id = ? AND id = ?", acctID, id).
-		Take(&notif).Error
+	q := s.db.WithContext(ctx).
+		Where("account_id = ? AND id = ?", acctID, id)
+	err = applyViewerScope(q, viewer).Take(&notif).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return Notification{}, nil, ports.ErrNotFound
@@ -372,8 +381,8 @@ func (s *SQLStore) listDeliveries(ctx context.Context, acctID, notifID string) (
 	return delivs, nil
 }
 
-// ListNotifications returns cursor-paginated notifications for the active
-// tenant account, newest first.
+// ListNotifications returns cursor-paginated notifications visible to
+// opts.Viewer inside the active tenant account, newest first.
 func (s *SQLStore) ListNotifications(ctx context.Context, opts ListNotificationsOpts) (ports.Page[Notification], error) {
 	acctID, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -390,10 +399,8 @@ func (s *SQLStore) ListNotifications(ctx context.Context, opts ListNotifications
 	q := s.db.WithContext(ctx).
 		Model(&Notification{}).
 		Where("account_id = ?", acctID)
+	q = applyViewerScope(q, opts.Viewer)
 
-	if uid := strings.TrimSpace(opts.UserID); uid != "" {
-		q = q.Where("(target_user_id IS NULL OR target_user_id = ?)", uid)
-	}
 	if opts.UnreadOnly {
 		q = q.Where("read_at IS NULL")
 	}
@@ -417,9 +424,10 @@ func (s *SQLStore) ListNotifications(ctx context.Context, opts ListNotifications
 	}, nil
 }
 
-// MarkRead idempotently marks a tenant-scoped notification as read. Addressing
-// a notification from another tenant returns ports.ErrNotFound.
-func (s *SQLStore) MarkRead(ctx context.Context, id string, readAt time.Time) (Notification, []NotificationDelivery, error) {
+// MarkRead idempotently marks a tenant- and viewer-scoped notification as read.
+// Addressing a notification from another tenant or another user's private
+// notification returns ports.ErrNotFound.
+func (s *SQLStore) MarkRead(ctx context.Context, id string, viewer Viewer, readAt time.Time) (Notification, []NotificationDelivery, error) {
 	acctID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Notification{}, nil, err
@@ -436,16 +444,17 @@ func (s *SQLStore) MarkRead(ctx context.Context, id string, readAt time.Time) (N
 				return err
 			}
 		}
-		if err := tx.Where("account_id = ? AND id = ?", acctID, id).Take(&notif).Error; err != nil {
+		if err := applyViewerScope(tx.Where("account_id = ? AND id = ?", acctID, id), viewer).Take(&notif).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ports.ErrNotFound
 			}
 			return err
 		}
 		if notif.ReadAt == nil {
-			if err := tx.Model(&Notification{}).
-				Where("account_id = ? AND id = ? AND read_at IS NULL", acctID, id).
-				Update("read_at", readAt).Error; err != nil {
+			if err := applyViewerScope(
+				tx.Model(&Notification{}).Where("account_id = ? AND id = ? AND read_at IS NULL", acctID, id),
+				viewer,
+			).Update("read_at", readAt).Error; err != nil {
 				return err
 			}
 			t := readAt
@@ -711,12 +720,13 @@ func (s *SQLStore) ResolveDeviceEndpoint(ctx context.Context, deviceID string) (
 		return ep, nil
 	}
 
-	// Look up the most recent active push token linked to this device, if any.
+	// Look up the winning active push token linked to this device, preferring
+	// enabled tokens over newer disabled ones (`notifications_enabled DESC`).
 	var tr pushTokenQueryRow
 	tokErr := s.db.WithContext(ctx).
 		Table("push_tokens").
 		Where("account_id = ? AND device_id = ? AND disabled_at IS NULL", acctID, dr.ID).
-		Order("created_at DESC, id DESC").
+		Order("notifications_enabled DESC, created_at DESC, id DESC").
 		Take(&tr).Error
 	if tokErr == nil {
 		tr.ID = trimBPChar(tr.ID)
@@ -768,6 +778,48 @@ func (s *SQLStore) ResolveDeviceEndpoint(ctx context.Context, deviceID string) (
 		ep.AppVersion = *dr.Version
 	}
 	return ep, nil
+}
+
+// UserInAccount reports whether userID holds an active membership in the
+// caller's tenant account. On SQLite databases without a `memberships` table
+// (local single-account hugod), returns true because no cross-tenant user FK
+// oracle exists.
+func (s *SQLStore) UserInAccount(ctx context.Context, userID string) (bool, error) {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false, nil
+	}
+
+	if s.dialect == DialectSQLite {
+		var tableCount int64
+		if err := s.db.WithContext(ctx).
+			Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", "memberships").
+			Scan(&tableCount).Error; err != nil {
+			return false, err
+		}
+		if tableCount == 0 {
+			return true, nil
+		}
+	}
+
+	var found int
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if s.dialect == DialectPostgres {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acctID).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Raw("SELECT 1 FROM memberships WHERE account_id = ? AND user_id = ? LIMIT 1", acctID, uid).
+			Scan(&found).Error
+	})
+	if err != nil {
+		return false, err
+	}
+	return found == 1, nil
 }
 
 // LookupNotificationAccount checks whether notification id exists in any

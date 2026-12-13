@@ -133,6 +133,16 @@ func (s *Service) SendToAccount(ctx context.Context, req ports.NotificationReque
 
 	tenantCtx := ports.WithAccount(ctx, acctID)
 
+	if cleanReq.UserID != "" {
+		inAcct, err := s.store.UserInAccount(tenantCtx, cleanReq.UserID)
+		if err != nil {
+			return ports.NotificationReceipt{}, err
+		}
+		if !inAcct {
+			return ports.NotificationReceipt{}, ports.ErrNotFound
+		}
+	}
+
 	if cleanReq.IdempotencyKey != "" {
 		existing, delivs, found, err := s.store.FindByIdempotencyKey(tenantCtx, cleanReq.IdempotencyKey)
 		if err != nil {
@@ -190,13 +200,13 @@ func (s *Service) SendToAccount(ctx context.Context, req ports.NotificationReque
 			continue
 		}
 
-		if !ep.EligibleForNotifications && !ep.NotificationsEnabled {
+		if !ep.EligibleForNotifications {
 			continue
 		}
 		// Human endpoint deliveries require an owning user_id (enforced by
-		// notification_deliveries CHECK constraint). Skip unregistered human
-		// device rows that have no bound user when sending org-wide.
-		if strings.TrimSpace(ep.UserID) == "" && strings.TrimSpace(cleanReq.UserID) == "" {
+		// notification_deliveries CHECK constraint). Skip unowned pushless
+		// device rows instead of falsely attributing them to cleanReq.UserID.
+		if strings.TrimSpace(ep.UserID) == "" {
 			continue
 		}
 
@@ -277,6 +287,51 @@ func (s *Service) SendToDevice(ctx context.Context, deviceID string, req ports.N
 
 	now := s.clock.Now().UTC()
 	notifID := s.newID()
+
+	// 1. Disabled human device or token: persist 0/0/0 notification with zero
+	//    delivery rows, zero push calls, and zero realtime bus events.
+	if !ep.EligibleForNotifications || !ep.NotificationsEnabled {
+		cleanReq.UserID = strings.TrimSpace(ep.UserID)
+		row := buildNotificationRow(notifID, acctID, cleanReq, 0, 0, 0, now)
+		persisted, persistedDelivs, err := s.store.CreateNotificationWithDeliveries(tenantCtx, row, nil)
+		if err != nil {
+			if errors.Is(err, ports.ErrConflict) && cleanReq.IdempotencyKey != "" {
+				if existing, existingDelivs, found, lookupErr := s.store.FindByIdempotencyKey(tenantCtx, cleanReq.IdempotencyKey); lookupErr == nil && found {
+					return existing.ToPortReceipt(existingDelivs), nil
+				}
+			}
+			return ports.NotificationReceipt{}, err
+		}
+		receipt := persisted.ToPortReceipt(persistedDelivs)
+		s.logEvent(tenantCtx, acctID, "sent_device_disabled", 0, 0, 0)
+		return receipt, nil
+	}
+
+	// 2. Pushless / unbound human device (no owning user_id): persist 0/0/0
+	//    notification with target_user_id=NULL and zero delivery rows (so the
+	//    human-row user_id CHECK constraint is never violated), then publish
+	//    the realtime bus event for active SSE clients.
+	if strings.TrimSpace(ep.UserID) == "" {
+		cleanReq.UserID = ""
+		row := buildNotificationRow(notifID, acctID, cleanReq, 0, 0, 0, now)
+		persisted, persistedDelivs, err := s.store.CreateNotificationWithDeliveries(tenantCtx, row, nil)
+		if err != nil {
+			if errors.Is(err, ports.ErrConflict) && cleanReq.IdempotencyKey != "" {
+				if existing, existingDelivs, found, lookupErr := s.store.FindByIdempotencyKey(tenantCtx, cleanReq.IdempotencyKey); lookupErr == nil && found {
+					return existing.ToPortReceipt(existingDelivs), nil
+				}
+			}
+			return ports.NotificationReceipt{}, err
+		}
+		receipt := persisted.ToPortReceipt(persistedDelivs)
+		s.publishCreatedEvent(tenantCtx, receipt)
+		s.logEvent(tenantCtx, acctID, "sent_device_unbound", 0, 0, 0)
+		return receipt, nil
+	}
+
+	// 3. Bound, enabled human device: attribute target_user_id to the device
+	//    token owner so private viewer scoping restricts reads to that owner.
+	cleanReq.UserID = strings.TrimSpace(ep.UserID)
 	pushData := buildPushData(
 		notifID,
 		cleanReq.Title,
@@ -314,16 +369,17 @@ func (s *Service) SendToDevice(ctx context.Context, deviceID string, req ports.N
 }
 
 // Get retrieves one notification and its per-endpoint delivery receipts inside
-// the active tenant account.
-func (s *Service) Get(ctx context.Context, id string) (ports.NotificationReceipt, error) {
-	notif, delivs, err := s.store.GetNotification(ctx, id)
+// the active tenant account, enforcing viewer visibility for private rows.
+func (s *Service) Get(ctx context.Context, id string, viewer notifstore.Viewer) (ports.NotificationReceipt, error) {
+	notif, delivs, err := s.store.GetNotification(ctx, id, viewer)
 	if err != nil {
 		return ports.NotificationReceipt{}, err
 	}
 	return notif.ToPortReceipt(delivs), nil
 }
 
-// List returns paginated notifications for the active tenant account.
+// List returns paginated notifications visible to opts.Viewer inside the active
+// tenant account.
 func (s *Service) List(ctx context.Context, opts notifstore.ListNotificationsOpts) (ports.Page[ports.NotificationReceipt], error) {
 	page, err := s.store.ListNotifications(ctx, opts)
 	if err != nil {
@@ -339,9 +395,10 @@ func (s *Service) List(ctx context.Context, opts notifstore.ListNotificationsOpt
 	}, nil
 }
 
-// MarkRead idempotently marks a notification as read inside the active tenant account.
-func (s *Service) MarkRead(ctx context.Context, id string) (ports.NotificationReceipt, error) {
-	notif, delivs, err := s.store.MarkRead(ctx, id, s.clock.Now().UTC())
+// MarkRead idempotently marks a viewer-visible notification as read inside the
+// active tenant account.
+func (s *Service) MarkRead(ctx context.Context, id string, viewer notifstore.Viewer) (ports.NotificationReceipt, error) {
+	notif, delivs, err := s.store.MarkRead(ctx, id, viewer, s.clock.Now().UTC())
 	if err != nil {
 		return ports.NotificationReceipt{}, err
 	}
@@ -378,10 +435,7 @@ func (s *Service) dispatchHumanEndpoint(
 	if platform == "" {
 		platform = ep.EndpointKind.PushPlatform()
 	}
-	userID := ep.UserID
-	if userID == "" {
-		userID = req.UserID
-	}
+	userID := strings.TrimSpace(ep.UserID)
 
 	deliv := notifstore.NotificationDelivery{
 		ID:             s.newID(),
@@ -535,6 +589,26 @@ func validateAndSanitizeRequest(req ports.NotificationRequest) (ports.Notificati
 
 	out.UserID = strings.TrimSpace(req.UserID)
 	out.DeviceID = strings.TrimSpace(req.DeviceID)
+	switch out.Scope {
+	case ports.NotificationScopeAccount:
+		// Account scope never persists a device target (avoids device FK existence oracle).
+		out.DeviceID = ""
+		if out.UserID != "" && !isValidIDShape(out.UserID) {
+			return ports.NotificationRequest{}, &httpx.FieldError{
+				Field:   "/user_id",
+				Message: "user_id must be a 26-character uppercase alphanumeric identifier",
+			}
+		}
+	case ports.NotificationScopeDevice:
+		// Device scope derives target_user_id from the resolved device token owner.
+		out.UserID = ""
+		if out.DeviceID == "" || !isValidIDShape(out.DeviceID) {
+			return ports.NotificationRequest{}, &httpx.FieldError{
+				Field:   "/device_id",
+				Message: "device_id must be a 26-character uppercase alphanumeric identifier",
+			}
+		}
+	}
 	out.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
 	out.Metadata = ScrubMetadata(req.Metadata)
 	return out, nil

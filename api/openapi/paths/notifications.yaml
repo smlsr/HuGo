@@ -100,6 +100,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -378,6 +380,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':

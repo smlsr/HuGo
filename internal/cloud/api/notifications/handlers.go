@@ -64,6 +64,10 @@ type Config struct {
 	IdempotencyRepo   ports.Repo[httpx.IdempotencyRecord]
 	Clock             ports.Clock
 	Logger            *slog.Logger
+	// LocalMode permits requests when Enforcer is nil ONLY for hugod's local
+	// router where localapi.Authorize already enforced access. Cloud WireApp
+	// MUST NEVER set LocalMode=true so a missing Enforcer fails closed (503).
+	LocalMode bool
 }
 
 // Handler implements the five universal notification HTTP operations.
@@ -75,6 +79,7 @@ type Handler struct {
 	idempotencyMW *httpx.IdempotencyMiddleware
 	clock         ports.Clock
 	logger        *slog.Logger
+	localMode     bool
 }
 
 // NewHandler constructs a notifications Handler from cfg.
@@ -102,6 +107,7 @@ func NewHandler(cfg Config) *Handler {
 		idempotencyMW: idempMW,
 		clock:         clk,
 		logger:        logger,
+		localMode:     cfg.LocalMode,
 	}
 }
 
@@ -152,7 +158,11 @@ func (h *Handler) ServeSendNotification(w http.ResponseWriter, r *http.Request, 
 
 		receipt, err := h.svc.Send(r.Context(), req)
 		if err != nil {
-			h.writeSendError(w, r.Context(), principal, req.DeviceID, err)
+			auditDeviceID := ""
+			if req.Scope == ports.NotificationScopeDevice {
+				auditDeviceID = req.DeviceID
+			}
+			h.writeSendError(w, r.Context(), principal, auditDeviceID, err)
 			return
 		}
 
@@ -189,7 +199,9 @@ func (h *Handler) ServeListNotifications(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	opts := notifstore.ListNotificationsOpts{}
+	opts := notifstore.ListNotificationsOpts{
+		Viewer: notifstore.Viewer{UserID: strings.TrimSpace(principal.UserID)},
+	}
 	if params.Cursor != nil {
 		opts.Cursor = strings.TrimSpace(*params.Cursor)
 	}
@@ -293,7 +305,8 @@ func (h *Handler) ServeGetNotification(w http.ResponseWriter, r *http.Request, n
 	}
 
 	tenantCtx := ports.WithAccount(r.Context(), principal.AccountID)
-	receipt, err := h.svc.Get(tenantCtx, id)
+	viewer := notifstore.Viewer{UserID: strings.TrimSpace(principal.UserID)}
+	receipt, err := h.svc.Get(tenantCtx, id, viewer)
 	if err != nil {
 		h.writeReadError(w, r.Context(), principal, id, "getNotification", err)
 		return
@@ -333,7 +346,8 @@ func (h *Handler) ServeMarkNotificationRead(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		receipt, err := h.svc.MarkRead(r.Context(), id)
+		viewer := notifstore.Viewer{UserID: strings.TrimSpace(principal.UserID)}
+		receipt, err := h.svc.MarkRead(r.Context(), id, viewer)
 		if err != nil {
 			h.writeReadError(w, r.Context(), principal, id, "markNotificationRead", err)
 			return
@@ -370,7 +384,12 @@ func (h *Handler) requirePrincipal(w http.ResponseWriter, r *http.Request, op st
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, principal enforcer.Principal, act, op string) bool {
 	if h.enforcer == nil {
-		return true
+		if h.localMode {
+			return true
+		}
+		h.logOutcome(r.Context(), principal.AccountID, op, "authz_unavailable")
+		writeProblem(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable", "")
+		return false
 	}
 	allowed, err := h.enforcer.Enforce(r.Context(), principal.Subject, principal.Domain(), AuthzObj, act)
 	if err != nil {

@@ -2,6 +2,7 @@ package seed_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -90,6 +93,36 @@ func (s *inMemoryMultiEntityStore) Reset(_ context.Context, entity string, _ boo
 	return n, nil
 }
 
+func loadManifestFromDisk(t *testing.T, path string) (seed.Manifest, bool) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return seed.Manifest{}, false
+		}
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var m seed.Manifest
+	if err := yaml.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal %s: %v", path, err)
+	}
+	return m, true
+}
+
+func findSectionRecord(m seed.Manifest, entity, field, value string) (seed.Record, bool) {
+	for _, sec := range m.Sections {
+		if sec.Entity != entity {
+			continue
+		}
+		for _, rec := range sec.Records {
+			if fmt.Sprint(rec[field]) == value {
+				return rec, true
+			}
+		}
+	}
+	return nil, false
+}
+
 func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	manifestsDir := filepath.Join(notifyRepoRoot(t), "seed", "manifests")
@@ -124,9 +157,10 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 		t.Fatalf("Run #2 RowsChanged = %d, want 0 (idempotent)", r2.RowsChanged)
 	}
 
-	// 4) Verify seeded human endpoints and companion exclusion invariant.
+	// 4) Verify seeded human endpoints, canonical companion exclusion, and Ed25519 keys.
 	devices := store.tables["devices"]
 	pushTokens := store.tables["push_tokens"]
+	notifs := store.tables["notifications"]
 
 	wantHumanKinds := map[ports.NotificationEndpointKind]bool{
 		ports.NotificationEndpointKindMacOS:   false,
@@ -137,18 +171,40 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 	}
 	var companionDeviceID string
 	for _, d := range devices {
-		kind := ports.NotificationEndpointKind(fmt.Sprint(d["endpoint_kind"]))
-		if kind == ports.NotificationEndpointKindCompanion {
+		rawKind := strings.ToLower(strings.TrimSpace(fmt.Sprint(d["kind"])))
+		rawEpKind := strings.ToLower(strings.TrimSpace(fmt.Sprint(d["endpoint_kind"])))
+		if d["endpoint_kind"] == nil {
+			rawEpKind = ""
+		}
+
+		// Verify valid 32-byte Ed25519 public_key encoding on every seeded device.
+		pk := fmt.Sprint(d["public_key"])
+		if !strings.HasPrefix(pk, "base64:") {
+			t.Errorf("device %v public_key %q missing base64: prefix", d["id"], pk)
+		} else if decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(pk, "base64:")); decErr != nil || len(decoded) != 32 {
+			t.Errorf("device %v public_key decoded len = %d (err=%v), want 32-byte Ed25519 key", d["id"], len(decoded), decErr)
+		}
+
+		if rawKind == string(ports.NotificationEndpointKindCompanion) || rawEpKind == string(ports.NotificationEndpointKindCompanion) {
 			companionDeviceID = fmt.Sprint(d["id"])
-			if enabled, ok := d["notifications_enabled"].(bool); ok && enabled {
-				t.Errorf("companion device %s has notifications_enabled=true, want false", companionDeviceID)
+			if rawVal, present := d["notifications_enabled"]; present {
+				if enabled, ok := rawVal.(bool); ok && enabled {
+					t.Errorf("companion device %s has notifications_enabled=true, want false", companionDeviceID)
+				}
 			}
-		} else if _, ok := wantHumanKinds[kind]; ok {
-			wantHumanKinds[kind] = true
+			continue
+		}
+
+		if rawKind != "desktop" && rawKind != "server" {
+			t.Errorf("human device %v has invalid Device.kind=%q, want desktop", d["id"], rawKind)
+		}
+		epKind := ports.NotificationEndpointKind(rawEpKind)
+		if _, ok := wantHumanKinds[epKind]; ok {
+			wantHumanKinds[epKind] = true
 		}
 	}
-	if companionDeviceID == "" {
-		t.Fatal("expected seeded headless companion device (Atlas box)")
+	if companionDeviceID != "01J0SEED000000000000DEV002" {
+		t.Fatalf("companionDeviceID = %q, want canonical 01J0SEED000000000000DEV002", companionDeviceID)
 	}
 	for kind, found := range wantHumanKinds {
 		if !found {
@@ -166,9 +222,70 @@ func TestAC4_SeedNotificationEndpointsIdempotent(t *testing.T) {
 		if fmt.Sprint(pt["endpoint_kind"]) == string(ports.NotificationEndpointKindCompanion) {
 			t.Fatalf("push_token has endpoint_kind=companion: %+v", pt)
 		}
+		if fmt.Sprint(pt["account_id"]) != "01J0000000000000000000ACME" {
+			t.Errorf("push_token %v account_id = %v, want 01J0000000000000000000ACME", pt["id"], pt["account_id"])
+		}
+		if fmt.Sprint(pt["user_id"]) != "01J00000000000000000ACME01" {
+			t.Errorf("push_token %v user_id = %v, want 01J00000000000000000ACME01", pt["id"], pt["user_id"])
+		}
 	}
 
-	// 5) Reset + re-seed restores the exact same dataset.
+	// Verify seeded notifications 501 (account-wide) and 502 (private) exist without read_at/metadata.
+	for _, id := range []string{"01J00000000000000000000501", "01J00000000000000000000502"} {
+		rec, ok := notifs[id]
+		if !ok {
+			t.Fatalf("missing seeded notification %s", id)
+		}
+		if _, hasReadAt := rec["read_at"]; hasReadAt {
+			t.Errorf("seeded notification %s must omit read_at so make seed stays idempotent after mark-read tests", id)
+		}
+		if _, hasMeta := rec["metadata"]; hasMeta {
+			t.Errorf("seeded notification %s must omit metadata (column default applies)", id)
+		}
+	}
+	if _, hasTargetUser := notifs["01J00000000000000000000501"]["target_user_id"]; hasTargetUser {
+		t.Errorf("seeded notification 501 must omit target_user_id (account-wide)")
+	}
+	if got := fmt.Sprint(notifs["01J00000000000000000000502"]["target_user_id"]); got != "01J00000000000000000ACME01" {
+		t.Errorf("seeded notification 502 target_user_id = %q, want 01J00000000000000000ACME01", got)
+	}
+
+	// 5) Mirror guard: when parent manifests exist in seed/manifests, 283's verbatim
+	//    copies of acme, owner@acme.test, and acme-companion-01 must match byte-for-byte.
+	m283, ok := loadManifestFromDisk(t, filepath.Join(manifestsDir, "283-notification-endpoints.yaml"))
+	if !ok {
+		t.Fatal("283-notification-endpoints.yaml not found")
+	}
+	mirrors := []struct {
+		parentFile string
+		entity     string
+		field      string
+		value      string
+	}{
+		{"020-accounts.yaml", "accounts", "slug", "acme"},
+		{"030-users.yaml", "users", "email", "owner@acme.test"},
+		{"210-devices.yaml", "devices", "name", "acme-companion-01"},
+	}
+	for _, mc := range mirrors {
+		parent, exists := loadManifestFromDisk(t, filepath.Join(manifestsDir, mc.parentFile))
+		if !exists {
+			continue
+		}
+		wantRec, ok := findSectionRecord(parent, mc.entity, mc.field, mc.value)
+		if !ok {
+			t.Fatalf("%s missing %s[%s=%s]", mc.parentFile, mc.entity, mc.field, mc.value)
+		}
+		gotRec, ok := findSectionRecord(m283, mc.entity, mc.field, mc.value)
+		if !ok {
+			t.Fatalf("283-notification-endpoints.yaml missing mirrored %s[%s=%s]", mc.entity, mc.field, mc.value)
+		}
+		if !reflect.DeepEqual(gotRec, wantRec) {
+			t.Errorf("283-notification-endpoints.yaml copy of %s[%s=%s] drifted from %s:\ngot:  %#v\nwant: %#v",
+				mc.entity, mc.field, mc.value, mc.parentFile, gotRec, wantRec)
+		}
+	}
+
+	// 6) Reset + re-seed restores the exact same dataset.
 	r3, err := runner.Run(ctx, seed.RunOptions{Reset: true})
 	if err != nil {
 		t.Fatalf("Run #3 (--reset): %v", err)

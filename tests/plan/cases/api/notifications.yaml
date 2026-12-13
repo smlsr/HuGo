@@ -1,7 +1,8 @@
 # CAP-NOTIFY-UNIVERSAL contract cases for universal notifications (CR-017, F33)
 # Covers sendNotification, listNotifications, listNotificationEndpoints,
-# getNotification, and markNotificationRead including Casbin roles, cross-tenant
-# 404 isolation, and headless companion exclusion (422 companion_target_unsupported).
+# getNotification, and markNotificationRead including Casbin roles, viewer
+# scoping for private notifications, cross-tenant 404 isolation, and headless
+# companion exclusion (422 companion_target_unsupported).
 cases:
   - id: notifications-send-account-allow-owner
     name: Account-wide rich notification delivers to human endpoints and skips companion (CAP-NOTIFY-UNIVERSAL AC-1)
@@ -16,7 +17,7 @@ cases:
       Idempotency-Key: cap-notify-send-account-owner-1
     body:
       scope: account
-      user_id: 01J00000000000000000000001
+      user_id: 01J00000000000000000ACME01
       title: Companion re-authorization required
       body: Atlas Companion Box token expired. Tap to approve re-auth.
       icon_url: https://hugo.localtest.me/assets/icons/reauth.png
@@ -31,6 +32,45 @@ cases:
       scope: account
       priority: urgent
       skipped_companion_count: 1
+    validate_schema: true
+
+  - id: notifications-send-account-cross-tenant-user-404
+    name: Account-wide send targeting user outside caller account returns 404 not_found (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, tenancy]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    body:
+      scope: account
+      user_id: 01J00000000000000000GLOB01
+      title: Cross-tenant user probe
+      body: Must return 404 without leaking user existence.
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: notifications-send-account-malformed-user-id-422
+    name: Account-wide send with malformed user_id returns 422 validation_failed on /user_id (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, validation]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    body:
+      scope: account
+      user_id: not-a-ulid
+      title: Malformed user id
+      body: Must reject malformed identifier shape.
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /user_id
     validate_schema: true
 
   - id: notifications-send-device-human-allow-owner
@@ -70,7 +110,7 @@ cases:
     account: acme
     body:
       scope: device
-      device_id: 01J00000000000000000000105
+      device_id: 01J0SEED000000000000DEV002
       title: Illegal companion target
       body: Headless companion devices never receive notifications.
     expected_status: 422
@@ -143,6 +183,18 @@ cases:
     expected_status: 200
     validate_schema: true
 
+  - id: notifications-list-allow-member
+    name: Member lists notifications scoped to account-wide and own private rows (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: listNotifications
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, authz]
+    method: GET
+    path: /api/v1/notifications
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
   - id: notifications-endpoints-allow-viewer
     name: List notification endpoints shows human endpoints eligible and companion ineligible (CAP-NOTIFY-UNIVERSAL AC-3)
     operationId: listNotificationEndpoints
@@ -153,6 +205,44 @@ cases:
     persona: viewer@acme.test
     account: acme
     expected_status: 200
+    validate_schema: true
+
+  - id: notifications-get-account-wide-allow-owner
+    name: Owner gets seeded account-wide notification 501 (CAP-NOTIFY-UNIVERSAL AC-1)
+    operationId: getNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL]
+    method: GET
+    path: /api/v1/notifications/01J00000000000000000000501
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: notifications-get-private-allow-owner
+    name: Owner gets own seeded private notification 502 (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: getNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, privacy]
+    method: GET
+    path: /api/v1/notifications/01J00000000000000000000502
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: notifications-get-private-deny-member-404
+    name: Another member in same account gets 404 on owner private notification 502 (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: getNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, privacy]
+    method: GET
+    path: /api/v1/notifications/01J00000000000000000000502
+    persona: member@acme.test
+    account: acme
+    expected_status: 404
+    expected_json:
+      code: not_found
     validate_schema: true
 
   - id: notifications-get-cross-tenant-404

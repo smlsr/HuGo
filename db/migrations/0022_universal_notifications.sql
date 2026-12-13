@@ -8,13 +8,15 @@ ALTER TABLE devices
 ALTER TABLE devices
   ADD COLUMN IF NOT EXISTS notifications_enabled boolean NOT NULL DEFAULT true;
 
--- 2. Extend push_tokens with device link, human-only endpoint_kind (CHECK excludes companion),
---    notifications_enabled, device_label, last_seen_at, and disabled_at.
+-- 2. Extend push_tokens with device link (SET NULL on device delete), nullable human-only
+--    endpoint_kind (no default so platform-based fallback classifies legacy/untyped tokens
+--    accurately; CHECK excludes companion), notifications_enabled, device_label,
+--    last_seen_at, and disabled_at.
 ALTER TABLE push_tokens
-  ADD COLUMN IF NOT EXISTS device_id char(26) REFERENCES devices;
+  ADD COLUMN IF NOT EXISTS device_id char(26) REFERENCES devices ON DELETE SET NULL;
 ALTER TABLE push_tokens
-  ADD COLUMN IF NOT EXISTS endpoint_kind text NOT NULL DEFAULT 'web'
-  CHECK (endpoint_kind IN ('ios', 'macos', 'windows', 'android', 'web'));
+  ADD COLUMN IF NOT EXISTS endpoint_kind text
+  CHECK (endpoint_kind IS NULL OR endpoint_kind IN ('ios', 'macos', 'windows', 'android', 'web'));
 ALTER TABLE push_tokens
   ADD COLUMN IF NOT EXISTS notifications_enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE push_tokens
@@ -33,7 +35,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   account_id char(26) NOT NULL REFERENCES accounts,
   scope text NOT NULL CHECK (scope IN ('account', 'device')),
   target_user_id char(26) REFERENCES users,
-  target_device_id char(26) REFERENCES devices,
+  target_device_id char(26) REFERENCES devices ON DELETE SET NULL,
   sender_actor text NOT NULL DEFAULT '',
   title text NOT NULL,
   body text NOT NULL,
@@ -65,12 +67,15 @@ ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 --    user_id, platform, and push_token_id are nullable for skipped_companion audit rows because
 --    account-wide notifications (scope = 'account', target_user_id IS NULL) fan out across
 --    account-scoped companion devices that have no user_id.
+--    push_token_id and device_id use ON DELETE SET NULL so token rotation/device removal never
+--    blocks on delivery history; user_id stays NO ACTION because nulling user_id on a human
+--    row would violate the CHECK constraint below.
 CREATE TABLE IF NOT EXISTS notification_deliveries (
   id char(26),
   account_id char(26) NOT NULL REFERENCES accounts,
   notification_id char(26) NOT NULL REFERENCES notifications ON DELETE CASCADE,
-  push_token_id char(26) REFERENCES push_tokens,
-  device_id char(26) REFERENCES devices,
+  push_token_id char(26) REFERENCES push_tokens ON DELETE SET NULL,
+  device_id char(26) REFERENCES devices ON DELETE SET NULL,
   user_id char(26) REFERENCES users,
   endpoint_kind text NOT NULL CHECK (endpoint_kind IN ('ios', 'macos', 'windows', 'android', 'web', 'companion')),
   platform text CHECK (platform IS NULL OR platform IN ('apns', 'fcm', 'web', 'desktop')),

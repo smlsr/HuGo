@@ -26,6 +26,7 @@ type MemoryStore struct {
 	deliveries    map[string][]NotificationDelivery // keyed by notification_id
 	idempotency   map[string]string                 // keyed by account_id + ":" + key -> notif id
 	endpoints     map[string][]ports.NotificationEndpoint
+	members       map[string]map[string]struct{} // keyed by account_id -> user_id set
 }
 
 // NewMemoryStore constructs an empty MemoryStore.
@@ -39,7 +40,23 @@ func NewMemoryStore(clock ports.Clock) *MemoryStore {
 		deliveries:    make(map[string][]NotificationDelivery),
 		idempotency:   make(map[string]string),
 		endpoints:     make(map[string][]ports.NotificationEndpoint),
+		members:       make(map[string]map[string]struct{}),
 	}
+}
+
+// AddMember records userID as a member of accountID for UserInAccount checks.
+func (m *MemoryStore) AddMember(accountID, userID string) {
+	acctID := strings.TrimSpace(accountID)
+	uid := strings.TrimSpace(userID)
+	if acctID == "" || uid == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.members[acctID] == nil {
+		m.members[acctID] = make(map[string]struct{})
+	}
+	m.members[acctID][uid] = struct{}{}
 }
 
 // RegisterEndpoint adds or replaces an endpoint for accountID in memory.
@@ -128,7 +145,15 @@ func (m *MemoryStore) FindByIdempotencyKey(ctx context.Context, key string) (Not
 	return cloneNotification(n), slices.Clone(m.deliveries[id]), true, nil
 }
 
-func (m *MemoryStore) GetNotification(ctx context.Context, id string) (Notification, []NotificationDelivery, error) {
+func visibleToViewer(n Notification, viewer Viewer) bool {
+	if n.TargetUserID == nil || strings.TrimSpace(*n.TargetUserID) == "" {
+		return true
+	}
+	uid := strings.TrimSpace(viewer.UserID)
+	return uid != "" && *n.TargetUserID == uid
+}
+
+func (m *MemoryStore) GetNotification(ctx context.Context, id string, viewer Viewer) (Notification, []NotificationDelivery, error) {
 	acctID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Notification{}, nil, err
@@ -137,7 +162,7 @@ func (m *MemoryStore) GetNotification(ctx context.Context, id string) (Notificat
 	defer m.mu.RUnlock()
 
 	n, ok := m.notifications[id]
-	if !ok || n.AccountID != acctID {
+	if !ok || n.AccountID != acctID || !visibleToViewer(n, viewer) {
 		return Notification{}, nil, ports.ErrNotFound
 	}
 	return cloneNotification(n), slices.Clone(m.deliveries[id]), nil
@@ -159,7 +184,6 @@ func (m *MemoryStore) ListNotifications(ctx context.Context, opts ListNotificati
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	uid := strings.TrimSpace(opts.UserID)
 	cur := strings.TrimSpace(opts.Cursor)
 
 	var matching []Notification
@@ -167,7 +191,7 @@ func (m *MemoryStore) ListNotifications(ctx context.Context, opts ListNotificati
 		if n.AccountID != acctID {
 			continue
 		}
-		if uid != "" && n.TargetUserID != nil && *n.TargetUserID != "" && *n.TargetUserID != uid {
+		if !visibleToViewer(n, opts.Viewer) {
 			continue
 		}
 		if opts.UnreadOnly && n.ReadAt != nil {
@@ -193,7 +217,7 @@ func (m *MemoryStore) ListNotifications(ctx context.Context, opts ListNotificati
 	}, nil
 }
 
-func (m *MemoryStore) MarkRead(ctx context.Context, id string, readAt time.Time) (Notification, []NotificationDelivery, error) {
+func (m *MemoryStore) MarkRead(ctx context.Context, id string, viewer Viewer, readAt time.Time) (Notification, []NotificationDelivery, error) {
 	acctID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return Notification{}, nil, err
@@ -207,7 +231,7 @@ func (m *MemoryStore) MarkRead(ctx context.Context, id string, readAt time.Time)
 	defer m.mu.Unlock()
 
 	n, ok := m.notifications[id]
-	if !ok || n.AccountID != acctID {
+	if !ok || n.AccountID != acctID || !visibleToViewer(n, viewer) {
 		return Notification{}, nil, ports.ErrNotFound
 	}
 	if n.ReadAt == nil {
@@ -249,12 +273,60 @@ func (m *MemoryStore) ResolveDeviceEndpoint(ctx context.Context, deviceID string
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	var (
+		best  ports.NotificationEndpoint
+		found bool
+	)
 	for _, ep := range m.endpoints[acctID] {
-		if ep.DeviceID == deviceID {
+		if ep.DeviceID != deviceID {
+			continue
+		}
+		if ep.EndpointKind == ports.NotificationEndpointKindCompanion {
 			return ep, nil
 		}
+		if !found {
+			best = ep
+			found = true
+			continue
+		}
+		// Match SQL ordering `notifications_enabled DESC, created_at DESC, id DESC`:
+		// an enabled token beats a newer disabled token; equal states prefer the
+		// most recently registered entry.
+		if ep.NotificationsEnabled && !best.NotificationsEnabled {
+			best = ep
+		} else if ep.NotificationsEnabled == best.NotificationsEnabled {
+			best = ep
+		}
 	}
-	return ports.NotificationEndpoint{}, ports.ErrNotFound
+	if !found {
+		return ports.NotificationEndpoint{}, ports.ErrNotFound
+	}
+	return best, nil
+}
+
+func (m *MemoryStore) UserInAccount(ctx context.Context, userID string) (bool, error) {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return false, nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if set, ok := m.members[acctID]; ok {
+		if _, exists := set[uid]; exists {
+			return true, nil
+		}
+	}
+	for _, ep := range m.endpoints[acctID] {
+		if ep.UserID == uid {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (m *MemoryStore) LookupNotificationAccount(_ context.Context, id string) (string, bool, error) {
