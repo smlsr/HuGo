@@ -52,3 +52,21 @@ manifests:
   - file: 160-memory.yaml
     owner: SEED-BOTS
     description: Atlas MEMORY.md, two topic files, three journal entries, and account shared/MEMORY.md.
+  - file: 210-devices.yaml
+    owner: SEED-OPS
+    description: One host device (acme-host-01) and one companion device (acme-companion-01) for acme.
+  - file: 220-computers.yaml
+    owner: SEED-OPS
+    description: Companions Atlas box (docker, primary) and Research box (fake fly) at pro plan limit minus one.
+  - file: 230-approvals.yaml
+    owner: SEED-OPS
+    description: Two open approval cards (send, pay) and five answered cards across action kinds for acme.
+  - file: 240-audit.yaml
+    owner: SEED-OPS
+    description: Fifty hash-chained audit events across all ten policy kinds for acme.
+  - file: 250-billing.yaml
+    owner: SEED-OPS
+    description: Versioned price_list across all SKU kinds, funded acme balance + $500 monthly budget, zero globex balance, and 30 days of tagged usage_ledger rows.
+  - file: 260-registry.yaml
+    owner: SEED-OPS
+    description: Publisher acme, active Ed25519 publisher key, and plugin acme/acme-crm (1.3.0 revoked, 1.4.0 active).
