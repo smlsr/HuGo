@@ -23,6 +23,7 @@ import (
 	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 const (
@@ -329,14 +330,37 @@ func (h *Handler) resolveSignupSecret(ctx context.Context) (string, bool) {
 
 	// 3. Fallback to `HUGO_SIGNUP_SECRET` env var (populated from GSM into the
 	// optional K8s secret or local dev/test env). Empty/whitespace/placeholder
-	// values never enable sign-up.
+	// values and unresolved secret references (`gsm:`, `env:`, `keychain:`)
+	// never enable sign-up.
 	if h.lookupEnv != nil {
 		if val, ok := h.lookupEnv(EnvSignupSecret); ok {
-			return usableSignupSecret(val)
+			trimmed := strings.TrimSpace(val)
+			if hasSecretRefPrefix(strings.ToLower(trimmed)) {
+				if h.secrets == nil {
+					return "", false
+				}
+				scheme, key, _ := strings.Cut(trimmed, ":")
+				parsed, err := ports.ParseSecretRef(strings.ToLower(scheme) + ":" + key)
+				if err != nil || (parsed.Scheme == ports.SecretSchemeEnv && parsed.Key == EnvSignupSecret) {
+					return "", false
+				}
+				resolved, err := h.secrets.Get(ctx, parsed.String())
+				if err != nil {
+					return "", false
+				}
+				return usableSignupSecret(resolved)
+			}
+			return usableSignupSecret(trimmed)
 		}
 	}
 
 	return "", false
+}
+
+func hasSecretRefPrefix(lower string) bool {
+	return strings.HasPrefix(lower, "gsm:") ||
+		strings.HasPrefix(lower, "env:") ||
+		strings.HasPrefix(lower, "keychain:")
 }
 
 func usableSignupSecret(raw string) (string, bool) {
@@ -345,7 +369,7 @@ func usableSignupSecret(raw string) (string, bool) {
 		return "", false
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "__generate") {
+	if strings.HasPrefix(lower, "__generate") || hasSecretRefPrefix(lower) {
 		return "", false
 	}
 	switch lower {

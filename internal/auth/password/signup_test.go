@@ -474,3 +474,33 @@ func TestAC5_SignUpExplicitGSMRefFailsClosedWithoutFallback(t *testing.T) {
 		t.Fatalf("status after GSM secret populated = %d, want 201; body=%s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestAC5_SignUpRejectsUnresolvedSecretRefInEnvVar(t *testing.T) {
+	for _, rawRef := range []string{
+		"gsm:hugo-signup-secret",
+		"GSM:hugo-signup-secret",
+		"env:HUGO_SIGNUP_SECRET",
+		"env:UNSET_OTHER_SECRET",
+		"keychain:hugo/signup-secret",
+	} {
+		t.Run(rawRef, func(t *testing.T) {
+			sec := corefakes.NewMemorySecrets()
+			env := newSignupTestEnv(t, "dev", "hugo-517401", map[string]string{
+				passwordauth.EnvSignupSecret: rawRef,
+			}, sec)
+
+			// Attempting signup with the literal reference string must fail closed (403 signup_disabled).
+			rec := doSignupRequest(t, env.router, map[string]any{
+				"email":        "refcheck@example.com",
+				"password":     "ValidLongPassword!2026",
+				"signupSecret": rawRef,
+			}, nil)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status for literal ref %q = %d, want 403; body=%s", rawRef, rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "signup_disabled") {
+				t.Fatalf("expected signup_disabled for unresolved ref %q, got %s", rawRef, rec.Body.String())
+			}
+		})
+	}
+}

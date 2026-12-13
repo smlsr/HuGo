@@ -163,20 +163,25 @@ if [ "$NO_IMPERSONATE_VAL" != "1" ]; then
 fi
 
 # Match internal/seed/cloud_hygiene.go isUsableBootstrapPassword exactly:
-# skip empty, whitespace-only, or placeholder (__GENERATE*, changeme, etc.) payloads.
+# skip empty, whitespace-only, placeholder (__GENERATE*, changeme, etc.), or
+# unresolved secret reference (gsm:/env:/keychain:) payloads.
 is_usable_password() {
   local trimmed="$1" lower
   [ -n "$trimmed" ] || return 1
   lower="$(printf '%s' "$trimmed" | tr '[:upper:]' '[:lower:]')"
   case "$lower" in
-    __generate*|placeholder|changeme|replace-me|todo) return 1 ;;
+    __generate*|gsm:*|env:*|keychain:*|placeholder|changeme|replace-me|todo) return 1 ;;
   esac
   return 0
 }
 
+# Auth/permission failures fail fast so primary access errors are never hidden
+# behind a fallback NOT_FOUND. FAILED_PRECONDITION is intentionally excluded
+# because GSM returns it when a secret's latest version is DISABLED/DESTROYED,
+# which must fall through to the legacy secret just like seed.ResolveBootstrapAdminPassword.
 is_auth_or_perm_error() {
   grep -qiE \
-    '(^|[^[:alnum:]_])(PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION)([^[:alnum:]_]|$)|does not have permission|Reauthentication (required|failed)|not logged in|invalid_grant|(HTTP([[:space:]]+(status|code))?|status|code)[[:space:]:=]+(401|403)([^[:alnum:]_]|$)' \
+    '(^|[^[:alnum:]_])(PERMISSION_DENIED|UNAUTHENTICATED)([^[:alnum:]_]|$)|does not have permission|Reauthentication (required|failed)|not logged in|invalid_grant|(HTTP([[:space:]]+(status|code))?|status|code)[[:space:]:=]+(401|403)([^[:alnum:]_]|$)' \
     <<< "$1"
 }
 
@@ -191,8 +196,10 @@ fi
 found_secret_id=""
 found_password=""
 : > "${TMP_DIR}/access.err"
+sid_idx=0
 for sid in "${candidates[@]}"; do
-  sid_err="${TMP_DIR}/access-${sid}.err"
+  sid_idx=$((sid_idx + 1))
+  sid_err="${TMP_DIR}/access-${sid_idx}.err"
   : > "$sid_err"
   rc=0
   raw_val="$("$GCLOUD_BIN_VAL" secrets versions access latest \

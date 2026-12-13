@@ -181,4 +181,33 @@ func TestAC3_BootstrapSecretPrecedenceMatchesCredsScript(t *testing.T) {
 			t.Fatalf("ResolveBootstrapAdminPassword(%q) = %q, want legacy password", placeholder, gotFallback)
 		}
 	}
+
+	// Unresolved secret references (`gsm:`, `env:`, `keychain:`) must never be
+	// accepted as literal passwords; valid refs resolve via Secrets when available
+	// and otherwise fall through cleanly.
+	for _, ref := range []string{"gsm:missing-secret", "env:HUGO_BOOTSTRAP_ADMIN_PASSWORD", "keychain:admin/pw"} {
+		gotRefFallback := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{
+			LookupEnv: func(k string) (string, bool) {
+				if k == "HUGO_BOOTSTRAP_ADMIN_PASSWORD" {
+					return ref, true
+				}
+				return "", false
+			},
+			Secrets: sec,
+		})
+		if gotRefFallback != "LegacyAdminPass!2026" {
+			t.Fatalf("ResolveBootstrapAdminPassword(env=%q) = %q, want legacy fallback (not literal ref)", ref, gotRefFallback)
+		}
+		gotRefNil := seed.ResolveBootstrapAdminPassword(ctx, seed.RunOptions{
+			LookupEnv: func(k string) (string, bool) {
+				if k == "HUGO_BOOTSTRAP_ADMIN_PASSWORD" {
+					return ref, true
+				}
+				return "", false
+			},
+		})
+		if gotRefNil != "" {
+			t.Fatalf("ResolveBootstrapAdminPassword(env=%q, nil secrets) = %q, want empty", ref, gotRefNil)
+		}
+	}
 }

@@ -85,9 +85,17 @@ if [[ "$cmd" == *"secrets versions access latest"* ]]; then
       echo "ERROR: (gcloud.secrets.versions.access) PERMISSION_DENIED: caller lacks secretmanager.versions.access" >&2
       exit 1
     fi
+    if [ "${MOCK_MODE:-primary}" = "destroyed_primary" ]; then
+      echo "ERROR: (gcloud.secrets.versions.access) FAILED_PRECONDITION: Secret Version [projects/123/secrets/hugo-bootstrap-admin-password/versions/1] is in DESTROYED state." >&2
+      exit 1
+    fi
+  fi
+  if [[ "$cmd" == *"--secret=projects/demo-proj/secrets/custom-admin"* ]]; then
+    printf 'FullResourcePass!4455\n'
+    exit 0
   fi
   if [[ "$cmd" == *"--secret=hugo-admin-password"* ]]; then
-    if [ "${MOCK_MODE:-primary}" = "fallback" ] || [ "${MOCK_MODE:-primary}" = "placeholder_primary" ]; then
+    if [ "${MOCK_MODE:-primary}" = "fallback" ] || [ "${MOCK_MODE:-primary}" = "placeholder_primary" ] || [ "${MOCK_MODE:-primary}" = "destroyed_primary" ]; then
       printf 'LegacyAdminPass!7766\n'
       exit 0
     fi
@@ -136,6 +144,25 @@ else
   fail "AC2: expected exit 1 on PERMISSION_DENIED, got $rc"
 fi
 assert_contains "$(cat "$TMP/perm.err")" "PERMISSION_DENIED" "AC2: primary PERMISSION_DENIED error is preserved and not hidden by fallback NOT_FOUND"
+
+# FAILED_PRECONDITION (e.g. latest version DISABLED/DESTROYED) falls back cleanly to hugo-admin-password.
+out_destroyed="$(MOCK_MODE=destroyed_primary bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --gcloud-bin "$TMP/bin/gcloud-mock")"
+assert_contains "$out_destroyed" "LegacyAdminPass!7766" "AC2: FAILED_PRECONDITION on destroyed primary secret falls back to hugo-admin-password"
+assert_contains "$out_destroyed" "GSM Secret : hugo-admin-password" "AC2: destroyed primary secret fallback reports hugo-admin-password"
+
+# Full Secret Manager resource path with slashes in --secret-id works safely without path errors or traversal.
+out_slash_sid="$(MOCK_MODE=primary bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --secret-id projects/demo-proj/secrets/custom-admin --gcloud-bin "$TMP/bin/gcloud-mock")"
+assert_contains "$out_slash_sid" "FullResourcePass!4455" "AC2: --secret-id with slashes resolves cleanly without temp-path errors"
+
+sentinel_file="$TMP/sentinel-untouched.txt"
+printf 'keep-me' > "$sentinel_file"
+rc=0
+MOCK_MODE=missing bash scripts/cloud/creds.sh --env dev --tf-dir "$TMP/tf-envs/dev" --site-domain hugoai.smldev.net --secret-id "../../sentinel-untouched" --gcloud-bin "$TMP/bin/gcloud-mock" >/dev/null 2>&1 || rc=$?
+if [ "$(cat "$sentinel_file")" = "keep-me" ]; then
+  pass "AC2: --secret-id traversal cannot touch files outside TMP_DIR"
+else
+  fail "AC2: sentinel file was modified by --secret-id"
+fi
 
 # Ambient CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT must be scrubbed under --no-impersonate.
 : > "$TMP/no-imp.log"

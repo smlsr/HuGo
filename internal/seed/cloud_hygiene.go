@@ -176,13 +176,19 @@ func PurgeFakeOIDCProvidersTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return n, nil
 }
 
+func hasSecretRefPrefix(lower string) bool {
+	return strings.HasPrefix(lower, "gsm:") ||
+		strings.HasPrefix(lower, "env:") ||
+		strings.HasPrefix(lower, "keychain:")
+}
+
 func isUsableBootstrapPassword(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", false
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "__generate") {
+	if strings.HasPrefix(lower, "__generate") || hasSecretRefPrefix(lower) {
 		return "", false
 	}
 	switch lower {
@@ -199,7 +205,21 @@ func isUsableBootstrapPassword(raw string) (string, bool) {
 func ResolveBootstrapAdminPassword(ctx context.Context, opts RunOptions) string {
 	if opts.LookupEnv != nil {
 		if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_PASSWORD"); ok {
-			if pw, usable := isUsableBootstrapPassword(v); usable {
+			trimmed := strings.TrimSpace(v)
+			if hasSecretRefPrefix(strings.ToLower(trimmed)) {
+				if opts.Secrets != nil {
+					scheme, key, _ := strings.Cut(trimmed, ":")
+					if parsed, err := ports.ParseSecretRef(strings.ToLower(scheme) + ":" + key); err == nil {
+						if !(parsed.Scheme == ports.SecretSchemeEnv && parsed.Key == "HUGO_BOOTSTRAP_ADMIN_PASSWORD") {
+							if resolved, getErr := opts.Secrets.Get(ctx, parsed.String()); getErr == nil {
+								if pw, usable := isUsableBootstrapPassword(resolved); usable {
+									return pw
+								}
+							}
+						}
+					}
+				}
+			} else if pw, usable := isUsableBootstrapPassword(trimmed); usable {
 				return pw
 			}
 		}
@@ -280,6 +300,17 @@ func EnsureBootstrapAdminOnStartup(ctx context.Context, db *sql.DB, isPostgres b
 		return false, err
 	}
 	if hasCasbin {
+		// Serialize Casbin `g` row writes against concurrent `syncCasbinGrantsTx`,
+		// `grants.Backfill`, and `grants.Apply` using the same lock order as
+		// `PostgresStore.AfterSeed` (`hugo:bootstrap_admin` -> `hugo:casbin_g_backfill`).
+		if isPostgres {
+			if _, err := tx.ExecContext(ctx,
+				"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+				casbinGrantsBackfillLockKey,
+			); err != nil {
+				return false, fmt.Errorf("seed: lock casbin g backfill for bootstrap startup: %w", err)
+			}
+		}
 		email := DefaultBootstrapAdminEmail
 		if opts.LookupEnv != nil {
 			if v, ok := opts.LookupEnv("HUGO_BOOTSTRAP_ADMIN_EMAIL"); ok && strings.TrimSpace(v) != "" {
