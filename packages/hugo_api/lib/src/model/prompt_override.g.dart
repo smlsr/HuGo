@@ -23,7 +23,7 @@ abstract class _$PromptOverrideCWProxy {
 
   PromptOverride template(String? template);
 
-  PromptOverride varsDefault(Object? varsDefault);
+  PromptOverride varsDefault(Map<String, Object?>? varsDefault);
 
   PromptOverride version(int version);
 
@@ -52,7 +52,7 @@ abstract class _$PromptOverrideCWProxy {
     PromptMergeMode mode,
     PromptOverrideStatus status,
     String? template,
-    Object? varsDefault,
+    Map<String, Object?>? varsDefault,
     int version,
     String? checksum,
     String? note,
@@ -94,7 +94,7 @@ class _$PromptOverrideCWProxyImpl implements _$PromptOverrideCWProxy {
   PromptOverride template(String? template) => this(template: template);
 
   @override
-  PromptOverride varsDefault(Object? varsDefault) =>
+  PromptOverride varsDefault(Map<String, Object?>? varsDefault) =>
       this(varsDefault: varsDefault);
 
   @override
@@ -175,7 +175,7 @@ class _$PromptOverrideCWProxyImpl implements _$PromptOverrideCWProxy {
       varsDefault: varsDefault == const $CopyWithPlaceholder()
           ? _value.varsDefault
           // ignore: cast_nullable_to_non_nullable
-          : varsDefault as Object?,
+          : varsDefault as Map<String, Object?>?,
       version: version == const $CopyWithPlaceholder()
           ? _value.version
           // ignore: cast_nullable_to_non_nullable
@@ -249,7 +249,10 @@ PromptOverride _$PromptOverrideFromJson(Map<String, dynamic> json) =>
             (v) => $enumDecode(_$PromptOverrideStatusEnumMap, v),
           ),
           template: $checkedConvert('template', (v) => v as String?),
-          varsDefault: $checkedConvert('vars_default', (v) => v),
+          varsDefault: $checkedConvert(
+            'vars_default',
+            (v) => v as Map<String, dynamic>?,
+          ),
           version: $checkedConvert('version', (v) => (v as num).toInt()),
           checksum: $checkedConvert('checksum', (v) => v as String?),
           note: $checkedConvert('note', (v) => v as String?),

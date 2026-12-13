@@ -13,7 +13,7 @@ abstract class _$DirectMessageSendRequestCWProxy {
 
   DirectMessageSendRequest text(String text);
 
-  DirectMessageSendRequest data(Object? data);
+  DirectMessageSendRequest data(Map<String, Object?>? data);
 
   DirectMessageSendRequest artifactRefs(List<ArtifactRef>? artifactRefs);
 
@@ -29,7 +29,7 @@ abstract class _$DirectMessageSendRequestCWProxy {
     String? fromAddress,
     DirectMessageIntent? intent,
     String text,
-    Object? data,
+    Map<String, Object?>? data,
     List<ArtifactRef>? artifactRefs,
     DirectMessageReply? reply,
   });
@@ -54,7 +54,7 @@ class _$DirectMessageSendRequestCWProxyImpl
   DirectMessageSendRequest text(String text) => this(text: text);
 
   @override
-  DirectMessageSendRequest data(Object? data) => this(data: data);
+  DirectMessageSendRequest data(Map<String, Object?>? data) => this(data: data);
 
   @override
   DirectMessageSendRequest artifactRefs(List<ArtifactRef>? artifactRefs) =>
@@ -95,7 +95,7 @@ class _$DirectMessageSendRequestCWProxyImpl
       data: data == const $CopyWithPlaceholder()
           ? _value.data
           // ignore: cast_nullable_to_non_nullable
-          : data as Object?,
+          : data as Map<String, Object?>?,
       artifactRefs: artifactRefs == const $CopyWithPlaceholder()
           ? _value.artifactRefs
           // ignore: cast_nullable_to_non_nullable
@@ -133,7 +133,7 @@ DirectMessageSendRequest _$DirectMessageSendRequestFromJson(
         (v) => $enumDecodeNullable(_$DirectMessageIntentEnumMap, v),
       ),
       text: $checkedConvert('text', (v) => v as String),
-      data: $checkedConvert('data', (v) => v),
+      data: $checkedConvert('data', (v) => v as Map<String, dynamic>?),
       artifactRefs: $checkedConvert(
         'artifact_refs',
         (v) => (v as List<dynamic>?)

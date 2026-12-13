@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS peer_requests (
   expires_at DATETIME NOT NULL,
   PRIMARY KEY (id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_peer_requests_pending
+  ON peer_requests (to_bot_id, from_bot_id, COALESCE(from_task_slug, '')) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_peer_requests_target ON peer_requests (to_bot_id, status);
 
 CREATE TABLE IF NOT EXISTS peer_grants (
@@ -77,9 +79,13 @@ CREATE TABLE IF NOT EXISTS peer_grants (
   created_at DATETIME NOT NULL,
   PRIMARY KEY (id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_peer_grants_live
+  ON peer_grants (target_bot_id, peer_kind, peer_id, COALESCE(dm_id, '')) WHERE status <> 'revoked';
 CREATE INDEX IF NOT EXISTS idx_peer_grants_target ON peer_grants (target_bot_id, peer_kind, peer_id, status);
 -- +goose Down
+DROP INDEX IF EXISTS uq_peer_grants_live;
 DROP TABLE IF EXISTS peer_grants;
+DROP INDEX IF EXISTS uq_peer_requests_pending;
 DROP TABLE IF EXISTS peer_requests;
 DROP TABLE IF EXISTS conversation_participants;
 ALTER TABLE assignments DROP COLUMN task_title;

@@ -11,6 +11,7 @@ import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/board.dart';
 import 'package:hugo_api/src/model/board_create_request.dart';
+import 'package:hugo_api/src/model/board_join_pending.dart';
 import 'package:hugo_api/src/model/board_join_request.dart';
 import 'package:hugo_api/src/model/board_list.dart';
 import 'package:hugo_api/src/model/board_member.dart';

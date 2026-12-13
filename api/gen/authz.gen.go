@@ -773,7 +773,7 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		OperationID: "getRoutineRunOutput",
 		Method:      "GET",
 		Path:        "/api/v1/routines/{routineId}/runs/{fireId}/output",
-		Obj:         "attachment",
+		Obj:         "routine",
 		Act:         "read",
 	},
 	"getRoutineWebhook": {

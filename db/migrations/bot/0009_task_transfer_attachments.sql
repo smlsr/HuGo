@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS run_transfers (
   completed_at DATETIME,
   PRIMARY KEY (id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_run_transfers_in_flight
+  ON run_transfers (run_id) WHERE status IN ('requested', 'parked', 'granted');
 CREATE INDEX IF NOT EXISTS idx_run_transfers_run ON run_transfers (run_id, status);
 
 CREATE TABLE IF NOT EXISTS task_attachments (
@@ -76,4 +78,5 @@ ALTER TABLE routine_runs DROP COLUMN output_summary;
 ALTER TABLE routine_runs DROP COLUMN output_message_id;
 ALTER TABLE routine_runs DROP COLUMN reply_sentinel;
 DROP TABLE IF EXISTS task_attachments;
+DROP INDEX IF EXISTS uq_run_transfers_in_flight;
 DROP TABLE IF EXISTS run_transfers;

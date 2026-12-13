@@ -89,7 +89,7 @@ class BoardPostCreateRequest {
   )
 
 
-  final Object? data;
+  final Map<String, Object?>? data;
 
 
 

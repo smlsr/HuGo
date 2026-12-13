@@ -1223,6 +1223,8 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
   /// Parameters:
   /// * [slotId] - Filter by slot id.
   /// * [status] - Filter by override status.
+  /// * [cursor] 
+  /// * [limit] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -1235,6 +1237,8 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
   Future<Response<PromptOverrideList>> listPlatformPromptOverrides({ 
     String? slotId,
     PromptOverrideStatus? status,
+    String? cursor,
+    int? limit = 50,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -1268,6 +1272,8 @@ _responseData = rawData == null ? null : deserialize<ListPlatformBifrostProvider
     final _queryParameters = <String, dynamic>{
       if (slotId != null) r'slot_id': slotId,
       if (status != null) r'status': status,
+      if (cursor != null) r'cursor': cursor,
+      if (limit != null) r'limit': limit,
     };
 
     final _response = await _dio.request<Object>(

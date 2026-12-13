@@ -4,12 +4,13 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +18,9 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports/collab"
 )
 
-// PromptResolver renders slot templates with a plain {{name}} substitution.
+var placeholderRe = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
+
+// PromptResolver renders slot templates with a single-pass {{name}} substitution.
 // Slots are registered per account with SetSlot.
 type PromptResolver struct {
 	mu    sync.Mutex
@@ -44,7 +47,8 @@ func (r *PromptResolver) SetSlot(accountID, slotID string, placement collab.Prom
 	r.slots[accountID][slotID] = fakeSlot{placement: placement, template: template}
 }
 
-// Render implements collab.PromptResolver.
+// Render implements collab.PromptResolver using single-pass placeholder
+// substitution so variable values containing {{other}} are never re-expanded.
 func (r *PromptResolver) Render(ctx context.Context, _ collab.PromptScope, slotID string, vars map[string]any) (collab.RenderedSlot, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -56,10 +60,13 @@ func (r *PromptResolver) Render(ctx context.Context, _ collab.PromptScope, slotI
 	if !ok {
 		return collab.RenderedSlot{}, collab.ErrUnknownSlot
 	}
-	text := s.template
-	for k, v := range vars {
-		text = strings.ReplaceAll(text, "{{"+k+"}}", fmt.Sprint(v))
-	}
+	text := placeholderRe.ReplaceAllStringFunc(s.template, func(match string) string {
+		key := match[2 : len(match)-2]
+		if v, exists := vars[key]; exists {
+			return fmt.Sprint(v)
+		}
+		return match
+	})
 	sum := sha256.Sum256([]byte(text))
 	return collab.RenderedSlot{
 		SlotID:    slotID,
@@ -82,16 +89,35 @@ type kvRow struct {
 	entry    collab.KVEntry
 }
 
+func cloneKVEntry(e collab.KVEntry) collab.KVEntry {
+	e.Value = bytes.Clone(e.Value)
+	return e
+}
+
 // NewKVSnapshot returns an empty snapshot source.
 func NewKVSnapshot() *KVSnapshot {
 	return &KVSnapshot{entries: map[string][]kvRow{}}
 }
 
-// Pin adds a pinned entry. botID and taskSlug are empty for account-namespace entries.
+// Pin adds or updates a pinned entry. botID and taskSlug are empty for
+// account-namespace entries. Re-pinning the same (botID, taskSlug, Namespace,
+// Key) replaces the stored entry when e.Version is higher and ignores stale
+// versions.
 func (k *KVSnapshot) Pin(accountID, botID, taskSlug string, e collab.KVEntry) {
+	cloned := cloneKVEntry(e)
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.entries[accountID] = append(k.entries[accountID], kvRow{botID: botID, taskSlug: taskSlug, entry: e})
+	rows := k.entries[accountID]
+	for i := range rows {
+		if rows[i].botID == botID && rows[i].taskSlug == taskSlug &&
+			rows[i].entry.Namespace == cloned.Namespace && rows[i].entry.Key == cloned.Key {
+			if cloned.Version > rows[i].entry.Version {
+				rows[i].entry = cloned
+			}
+			return
+		}
+	}
+	k.entries[accountID] = append(rows, kvRow{botID: botID, taskSlug: taskSlug, entry: cloned})
 }
 
 // Pinned implements collab.KVSnapshot.
@@ -101,7 +127,10 @@ func (k *KVSnapshot) Pinned(ctx context.Context, botID, taskSlug string, maxByte
 		return collab.KVPinned{}, err
 	}
 	k.mu.Lock()
-	rows := append([]kvRow(nil), k.entries[acct]...)
+	rows := make([]kvRow, len(k.entries[acct]))
+	for i, r := range k.entries[acct] {
+		rows[i] = kvRow{botID: r.botID, taskSlug: r.taskSlug, entry: cloneKVEntry(r.entry)}
+	}
 	k.mu.Unlock()
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].entry.Namespace != rows[j].entry.Namespace {
@@ -130,11 +159,16 @@ func (k *KVSnapshot) Pinned(ctx context.Context, botID, taskSlug string, maxByte
 	return out, nil
 }
 
+type botZoneKey struct {
+	accountID string
+	botID     string
+}
+
 // CalendarWindow resolves the timezone chain from fixed per-bot and
 // per-account zones and serves registered items.
 type CalendarWindow struct {
 	mu        sync.Mutex
-	botZones  map[string]string
+	botZones  map[botZoneKey]string
 	acctZones map[string]string
 	items     map[string][]calRow
 }
@@ -146,14 +180,18 @@ type calRow struct {
 
 // NewCalendarWindow returns an empty calendar.
 func NewCalendarWindow() *CalendarWindow {
-	return &CalendarWindow{botZones: map[string]string{}, acctZones: map[string]string{}, items: map[string][]calRow{}}
+	return &CalendarWindow{
+		botZones:  map[botZoneKey]string{},
+		acctZones: map[string]string{},
+		items:     map[string][]calRow{},
+	}
 }
 
-// SetBotZone sets bots.timezone for botID.
-func (c *CalendarWindow) SetBotZone(botID, tz string) {
+// SetBotZone sets bots.timezone for (accountID, botID).
+func (c *CalendarWindow) SetBotZone(accountID, botID, tz string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.botZones[botID] = tz
+	c.botZones[botZoneKey{accountID: accountID, botID: botID}] = tz
 }
 
 // SetAccountZone sets the account default timezone.
@@ -170,21 +208,21 @@ func (c *CalendarWindow) Add(accountID, botID string, item collab.CalendarItem) 
 	c.items[accountID] = append(c.items[accountID], calRow{botID: botID, item: item})
 }
 
-// Clock implements collab.CalendarWindow. The fake skips the task and user
-// links of the chain.
+// Clock implements collab.CalendarWindow. The fake skips the override, task
+// and user_profile links of the chain.
 func (c *CalendarWindow) Clock(ctx context.Context, botID, _, _ string, at time.Time) (collab.LocalClock, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return collab.LocalClock{}, err
 	}
 	c.mu.Lock()
-	tz, source := c.botZones[botID], "bot"
+	tz, source := c.botZones[botZoneKey{accountID: acct, botID: botID}], collab.TimezoneSourceBot
 	if tz == "" {
-		tz, source = c.acctZones[acct], "account"
+		tz, source = c.acctZones[acct], collab.TimezoneSourceAccount
 	}
 	c.mu.Unlock()
 	if tz == "" {
-		tz, source = "UTC", "utc"
+		tz, source = "UTC", collab.TimezoneSourceDefault
 	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
@@ -345,50 +383,84 @@ func (r *AddressResolver) Directory(ctx context.Context, fromBotID string, maxBy
 	return out, nil
 }
 
-// PeerGate applies the target's InboundMode and the hop guard. Grants are
-// registered with Grant and turn a held delivery into a delivered one.
+type peerGrantKey struct {
+	accountID   string
+	fromAddress string
+	toBotID     string
+}
+
+// PeerGate applies the target's InboundMode, cross-account first-contact hold,
+// tenant-scoped grants and the hop guard. Grants are registered with Grant and
+// turn a held delivery into a delivered one.
 type PeerGate struct {
 	mu     sync.Mutex
 	seq    int
-	grants map[string]bool
+	grants map[peerGrantKey]bool
 	now    func() time.Time
 	MaxHop int
 }
 
-// NewPeerGate returns a gate using clock for card expiry.
+// NewPeerGate returns a gate using clock for card expiry (or time.Now if nil).
 func NewPeerGate(clock ports.Clock) *PeerGate {
-	return &PeerGate{grants: map[string]bool{}, now: clock.Now, MaxHop: 20}
+	nowFn := time.Now
+	if clock != nil {
+		nowFn = clock.Now
+	}
+	return &PeerGate{grants: map[peerGrantKey]bool{}, now: nowFn, MaxHop: 20}
 }
 
-// Grant records an always_allow grant from sender to target.
-func (g *PeerGate) Grant(fromAddress, toBotID string) {
+// SetMaxHop configures the maximum allowed hop count safely under the gate lock.
+func (g *PeerGate) SetMaxHop(maxHop int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.grants[fromAddress+"->"+toBotID] = true
+	g.MaxHop = maxHop
+}
+
+// Grant records an always_allow grant from sender to target within accountID.
+func (g *PeerGate) Grant(accountID, fromAddress, toBotID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.grants[peerGrantKey{accountID: accountID, fromAddress: fromAddress, toBotID: toBotID}] = true
 }
 
 // Admit implements collab.PeerGate.
 func (g *PeerGate) Admit(ctx context.Context, d collab.PeerDelivery) (collab.GateDecision, error) {
-	if _, err := ports.RequireAccount(ctx); err != nil {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
 		return collab.GateDecision{}, err
 	}
-	if d.Hop > g.MaxHop {
-		return collab.GateDecision{}, collab.ErrPeerRefused
+	if d.To.AccountID != acct {
+		return collab.GateDecision{}, ports.ErrNotFound
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if d.Hop > g.MaxHop {
+		return collab.GateDecision{}, collab.ErrPeerRefused
+	}
+	crossAccount := d.From.AccountID != "" && d.From.AccountID != acct
+	hasGrant := g.grants[peerGrantKey{accountID: acct, fromAddress: d.From.Address, toBotID: d.To.BotID}]
+	hold := func() collab.GateDecision {
+		g.seq++
+		ttl := 24 * time.Hour
+		if d.SenderUnattended {
+			ttl = 30 * time.Minute
+		}
+		exp := g.now().Add(ttl)
+		return collab.GateDecision{Outcome: collab.GateHeld, RequestID: fmt.Sprintf("pr-%04d", g.seq), ExpiresAt: &exp}
+	}
 	switch d.To.InboundMode {
-	case "allow_all":
-		return collab.GateDecision{Outcome: collab.GateDelivered}, nil
 	case "deny_all":
 		return collab.GateDecision{}, collab.ErrPeerRefused
-	default:
-		if g.grants[d.From.Address+"->"+d.To.BotID] {
+	case "allow_all":
+		if !crossAccount || hasGrant {
 			return collab.GateDecision{Outcome: collab.GateDelivered}, nil
 		}
-		g.seq++
-		exp := g.now().Add(24 * time.Hour)
-		return collab.GateDecision{Outcome: collab.GateHeld, RequestID: fmt.Sprintf("pr-%04d", g.seq), ExpiresAt: &exp}, nil
+		return hold(), nil
+	default:
+		if hasGrant {
+			return collab.GateDecision{Outcome: collab.GateDelivered}, nil
+		}
+		return hold(), nil
 	}
 }
 

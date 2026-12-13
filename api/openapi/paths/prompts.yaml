@@ -321,6 +321,8 @@
         $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
       '403':
         $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
       '429':
         $ref: ../hugo.v1.yaml#/components/responses/RateLimited
       '500':
@@ -570,7 +572,7 @@
     - prompts
     summary: Archive a prompt override
     description: |
-      Archives the override; the slot falls back to the layers above it.
+      Archives the override; the slot falls back to the layers above it. Archiving an `account`-level override or an override on a locked slot additionally requires `prompt:admin` (second enforcer check).
     x-audience: external
     x-status: planned
     x-ticket: CAP-AGENT-PIPELINE-02
@@ -1058,6 +1060,8 @@
       schema:
         $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideStatus
       example: active
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
     responses:
       '200':
         description: List platform prompt overrides.
@@ -1088,6 +1092,7 @@
                     created_by: 01J00000000000000000000001
                     created_at: '2026-12-12T14:00:00Z'
                     updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
       '400':
         $ref: ../hugo.v1.yaml#/components/responses/BadRequest
       '401':

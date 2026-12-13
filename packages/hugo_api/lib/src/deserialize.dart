@@ -36,6 +36,7 @@ import 'package:hugo_api/src/model/board_bot_access.dart';
 import 'package:hugo_api/src/model/board_bot_wake.dart';
 import 'package:hugo_api/src/model/board_create_request.dart';
 import 'package:hugo_api/src/model/board_guards.dart';
+import 'package:hugo_api/src/model/board_join_pending.dart';
 import 'package:hugo_api/src/model/board_join_request.dart';
 import 'package:hugo_api/src/model/board_list.dart';
 import 'package:hugo_api/src/model/board_member.dart';
@@ -82,6 +83,7 @@ import 'package:hugo_api/src/model/calendar_event_list.dart';
 import 'package:hugo_api/src/model/calendar_event_source.dart';
 import 'package:hugo_api/src/model/calendar_event_status.dart';
 import 'package:hugo_api/src/model/calendar_event_update_request.dart';
+import 'package:hugo_api/src/model/calendar_event_writable_kind.dart';
 import 'package:hugo_api/src/model/calendar_now.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
@@ -590,6 +592,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return BoardCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BoardGuards':
           return BoardGuards.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardJoinPending':
+          return BoardJoinPending.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BoardJoinRequest':
           return BoardJoinRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BoardList':
@@ -794,6 +798,15 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           ) as ReturnType;
         case 'CalendarEventUpdateRequest':
           return CalendarEventUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarEventWritableKind':
+          if (value is CalendarEventWritableKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CalendarEventWritableKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CalendarEventWritableKind value: $value'),
+          ) as ReturnType;
         case 'CalendarNow':
           return CalendarNow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CancelAssignmentRequest':
