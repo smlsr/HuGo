@@ -1851,3 +1851,231 @@ func TestCR023_CanonicalGoogleCustomSecretIDsJSONHonorsKMSOverrideFirst(t *testi
 		t.Fatalf("platformSecretResolver invoked %d time(s) for custom-issuer provider, want 0", resolverCalls)
 	}
 }
+
+func TestCR023_ClientIDRevokePreservesCustomProviderSecretRefAcrossRecovery(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, _ := openTestCoreStore(t)
+
+	const (
+		customSecretRef   = "gsm:custom-google-secret"
+		customSecretValue = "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t"
+	)
+
+	memSecrets := fakes.NewMemorySecrets()
+	if err := memSecrets.Put(ctx, customSecretRef, customSecretValue); err != nil {
+		t.Fatalf("memSecrets.Put custom ref: %v", err)
+	}
+
+	provStore, err := NewStoreFromCore(cs, memSecrets)
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	// Only CLIENT_ID is managed in platform_secrets; CLIENT_SECRET comes from
+	// the provider row's own custom `gsm:custom-google-secret` ref (no KMS
+	// secret and no HUGO_SECRET_IDS_JSON fallback).
+	vaultValues := map[string]string{
+		GoogleOIDCClientIDSecretName: "kms-client-id-initial",
+	}
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	acctCtx := ports.WithAccount(ctx, acmeID)
+	googleProv, err := provStore.Put(acctCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       CanonicalGoogleIssuer,
+		ClientID:     "kms-client-id-initial",
+		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		SecretRef:    customSecretRef,
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("Put canonical google: %v", err)
+	}
+
+	// 1. Revoke HUGO_GOOGLE_OIDC_CLIENT_ID without external fallback -> pauses
+	// the canonical row while preserving `gsm:custom-google-secret` inside the
+	// wrapped sentinel (unwrapped on Get).
+	delete(vaultValues, GoogleOIDCClientIDSecretName)
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientIDSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke client_id): %v", err)
+	}
+
+	paused, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get paused: %v", err)
+	}
+	if paused.Enabled {
+		t.Fatal("expected canonical Google provider to be paused after client_id revoke")
+	}
+	if paused.SecretRef != customSecretRef {
+		t.Fatalf("Get while paused returned SecretRef = %q, want unwrapped %q", paused.SecretRef, customSecretRef)
+	}
+	if _, err := provStore.EnabledByIDP(context.Background(), "google"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("EnabledByIDP while paused = %v, want ErrNotFound", err)
+	}
+
+	// Verify raw DB column stores wrapped sentinel without double-wrapping.
+	var rawRow corestore.OIDCProvider
+	if err := cs.DB().WithContext(ctx).Table(oidcProvidersTable).Where("id = ?", googleProv.ID).First(&rawRow).Error; err != nil {
+		t.Fatalf("read raw paused row: %v", err)
+	}
+	wantRaw := wrapRevokedSecretRef(customSecretRef, true)
+	if rawRow.SecretRef == nil || *rawRow.SecretRef != wantRaw {
+		t.Fatalf("raw DB secret_ref = %v, want %q", rawRow.SecretRef, wantRaw)
+	}
+	if doubleWrapped := wrapRevokedSecretRef(wantRaw, true); doubleWrapped != wantRaw {
+		t.Fatalf("wrapRevokedSecretRef double-wrapped sentinel: got %q, want %q", doubleWrapped, wantRaw)
+	}
+
+	// 2. Re-creating HUGO_GOOGLE_OIDC_CLIENT_ID without KMS CLIENT_SECRET or
+	// HUGO_SECRET_IDS_JSON MUST re-enable the row using its preserved custom
+	// secret_ref and resolve the custom GSM secret.
+	vaultValues[GoogleOIDCClientIDSecretName] = "kms-client-id-recreated"
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientIDSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(recreate client_id): %v", err)
+	}
+
+	recovered, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get recovered: %v", err)
+	}
+	if !recovered.Enabled || recovered.ClientID != "kms-client-id-recreated" || recovered.SecretRef != customSecretRef {
+		t.Fatalf("recovered = %+v, want enabled=true client_id=kms-client-id-recreated secret_ref=%q", recovered, customSecretRef)
+	}
+	enabled, err := provStore.EnabledByIDP(context.Background(), "google")
+	if err != nil {
+		t.Fatalf("EnabledByIDP after recovery: %v", err)
+	}
+	if enabled.ClientID != "kms-client-id-recreated" || enabled.SecretRef != customSecretRef {
+		t.Fatalf("EnabledByIDP = %+v, want client_id=kms-client-id-recreated secret_ref=%q", enabled, customSecretRef)
+	}
+	gotSecret, err := provStore.ResolveProviderSecret(ctx, recovered)
+	if err != nil || gotSecret != customSecretValue {
+		t.Fatalf("ResolveProviderSecret(recovered) = (%q, %v), want (%q, nil)", gotSecret, err, customSecretValue)
+	}
+}
+
+func TestCR023_PartialPutPreservesRevocationPauseWhileExplicitDisableClearsIt(t *testing.T) {
+	ctx := context.Background()
+	cs, acmeID, _ := openTestCoreStore(t)
+
+	memSecrets := fakes.NewMemorySecrets()
+	provStore, err := NewStoreFromCore(cs, memSecrets)
+	if err != nil {
+		t.Fatalf("NewStoreFromCore: %v", err)
+	}
+
+	vaultValues := map[string]string{
+		GoogleOIDCClientIDSecretName: "kms-client-id-patch",
+		GoogleOIDCClientSecretName:   "kms-secret-patch-v1",
+	}
+	provStore.SetPlatformSecretResolver(func(_ context.Context, name string) (string, error) {
+		if v, ok := vaultValues[name]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	})
+
+	acctCtx := ports.WithAccount(ctx, acmeID)
+	googleProv, err := provStore.Put(acctCtx, provider.Provider{
+		IDP:          "google",
+		Issuer:       CanonicalGoogleIssuer,
+		ClientID:     "kms-client-id-patch",
+		RedirectURIs: []string{"https://hugoai.smldev.net/api/v1/auth/sso/callback"},
+		SecretRef:    "",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("Put canonical google: %v", err)
+	}
+
+	// 1. Revoke CLIENT_SECRET without fallback -> paused with sentinel.
+	delete(vaultValues, GoogleOIDCClientSecretName)
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke #1): %v", err)
+	}
+
+	// 2. Partial update (Get -> modify RedirectURIs -> Put without
+	// WithExplicitDisable) MUST preserve the revocation sentinel so recreating
+	// the secret re-enables the row with the updated RedirectURIs.
+	paused, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get paused: %v", err)
+	}
+	if paused.Enabled {
+		t.Fatal("expected row to be paused after revoke #1")
+	}
+	updatedRedirect := "https://hugoai.smldev.net/api/v1/auth/sso/callback-v2"
+	paused.RedirectURIs = []string{updatedRedirect}
+	savedPartial, err := provStore.Put(acctCtx, paused)
+	if err != nil {
+		t.Fatalf("Put(partial update while paused): %v", err)
+	}
+	if savedPartial.Enabled || savedPartial.SecretRef != "" {
+		t.Fatalf("savedPartial = %+v, want enabled=false secret_ref=\"\"", savedPartial)
+	}
+
+	vaultValues[GoogleOIDCClientSecretName] = "kms-secret-patch-v2"
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(recreate after partial update): %v", err)
+	}
+	reEnabled, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get reEnabled: %v", err)
+	}
+	if !reEnabled.Enabled {
+		t.Fatal("expected canonical Google provider to re-enable after partial update + secret recreation")
+	}
+	if len(reEnabled.RedirectURIs) != 1 || reEnabled.RedirectURIs[0] != updatedRedirect {
+		t.Fatalf("reEnabled RedirectURIs = %v, want [%q]", reEnabled.RedirectURIs, updatedRedirect)
+	}
+
+	// 3. Revoke again, then explicitly disable via WithExplicitDisable(acctCtx):
+	// sentinel MUST be cleared so recreating the secret leaves the row disabled.
+	delete(vaultValues, GoogleOIDCClientSecretName)
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+		Revoked:    true,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(revoke #2): %v", err)
+	}
+	pausedAgain, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get pausedAgain: %v", err)
+	}
+	if pausedAgain.Enabled {
+		t.Fatal("expected row to be paused after revoke #2")
+	}
+	if _, err := provStore.Put(WithExplicitDisable(acctCtx), pausedAgain); err != nil {
+		t.Fatalf("Put(WithExplicitDisable): %v", err)
+	}
+
+	vaultValues[GoogleOIDCClientSecretName] = "kms-secret-patch-v3"
+	if err := provStore.ReconcileGoogleOIDC(ctx, GoogleOIDCReconcileOptions{
+		SecretName: GoogleOIDCClientSecretName,
+	}); err != nil {
+		t.Fatalf("ReconcileGoogleOIDC(recreate after explicit disable): %v", err)
+	}
+	stillDisabled, err := provStore.Get(acctCtx, googleProv.ID)
+	if err != nil {
+		t.Fatalf("Get stillDisabled: %v", err)
+	}
+	if stillDisabled.Enabled {
+		t.Fatal("expected explicitly admin-disabled provider to remain disabled after secret recreation")
+	}
+}
