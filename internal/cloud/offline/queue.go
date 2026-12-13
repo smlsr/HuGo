@@ -15,6 +15,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,14 +30,17 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/sync/commands"
 	"github.com/hugo-ai/hugo/internal/tunnel/forward"
@@ -544,15 +549,51 @@ type QueueConfig struct {
 	Routines       ports.RoutineRepo[routines.Routine]
 	RoutinesLookup func() ports.RoutineRepo[routines.Routine]
 
+	// Bots optionally verifies botId ownership and existence strictly within
+	// the caller's tenant.
+	Bots       ports.BotRepo[bots.Bot]
+	BotsLookup func() ports.BotRepo[bots.Bot]
+
 	// Computers optionally resolves computerId -> device_id within the caller's
 	// tenant (for live operations such as openComputerTerminal).
 	Computers       ports.ComputerRepo[computers.Computer]
 	ComputersLookup func() ports.ComputerRepo[computers.Computer]
 
+	// SignInRequests optionally verifies requestId ownership and resolves its
+	// target computer/bot within the caller's tenant (takeOverSignIn).
+	SignInRequests       ports.SignInRequestRepo[computers.SignInRequest]
+	SignInRequestsLookup func() ports.SignInRequestRepo[computers.SignInRequest]
+
+	// MCPServers optionally verifies serverId ownership and resolves its target
+	// bot/device within the caller's tenant (update/delete/policy/test MCP).
+	MCPServers       ports.MCPServerRepo[mcpskills.MCPServer]
+	MCPServersLookup func() ports.MCPServerRepo[mcpskills.MCPServer]
+
+	// TeachRecordings optionally verifies sessionId ownership and resolves its
+	// target bot within the caller's tenant (stopTeachSession).
+	TeachRecordings       ports.TeachRecordingRepo[mcpskills.TeachRecording]
+	TeachRecordingsLookup func() ports.TeachRecordingRepo[mcpskills.TeachRecording]
+
+	// Skills optionally verifies skillId ownership and resolves its target bot
+	// within the caller's tenant.
+	Skills       ports.SkillRepo[mcpskills.Skill]
+	SkillsLookup func() ports.SkillRepo[mcpskills.Skill]
+
 	// Devices optionally validates explicit device_id tenant ownership and
 	// resolves the sole active host device for path-unscoped config writes.
 	Devices       ports.DeviceRepo[devices.Device]
 	DevicesLookup func() ports.DeviceRepo[devices.Device]
+
+	// PlannedOperations / PlannedOperationsLookup identify OpenAPI operations
+	// still marked x-status: planned so Queue.Middleware passes them straight
+	// through to gen.PlannedMiddleware (501 not_implemented + X-Ticket).
+	PlannedOperations       map[gen.OperationKey]gen.PlannedOperation
+	PlannedOperationsLookup func() map[gen.OperationKey]gen.PlannedOperation
+
+	// CloudHandlerImplemented reports whether a concrete cloud handler on
+	// App.Server / App.StrictServer owns op so Queue.Middleware passes through
+	// instead of shadowing cloud-implemented routes.
+	CloudHandlerImplemented func(op Operation) bool
 
 	// IdempotencyRepo stores tenant-scoped Idempotency-Key responses so client
 	// retries on 202 queued mutations do not enqueue duplicate commands.
@@ -587,37 +628,50 @@ type QueueConfig struct {
 // commands when a bot is offline, answers HTTP 202 with queued: true, and
 // returns HTTP 503 bot_offline for non-queueable live operations.
 type Queue struct {
-	forwarder             *forward.Forwarder
-	forwarderLookup       func() *forward.Forwarder
-	commands              ports.Commands
-	commandsLookup        func() ports.Commands
-	targetResolver        *forward.TargetResolver
-	targetResolverLookup  func() *forward.TargetResolver
-	conversations         ports.ConversationRepo[bots.Conversation]
-	conversationsLookup   func() ports.ConversationRepo[bots.Conversation]
-	channels              ports.ChannelRepo[bots.Channel]
-	channelsLookup        func() ports.ChannelRepo[bots.Channel]
-	channelMembers        ports.Repo[bots.ChannelMember]
-	channelMembersLookup  func() ports.Repo[bots.ChannelMember]
-	approvals             ports.ApprovalRepo[approvalsstore.Approval]
-	approvalsLookup       func() ports.ApprovalRepo[approvalsstore.Approval]
-	runs                  ports.RunRepo[bots.Run]
-	runsLookup            func() ports.RunRepo[bots.Run]
-	routines              ports.RoutineRepo[routines.Routine]
-	routinesLookup        func() ports.RoutineRepo[routines.Routine]
-	computers             ports.ComputerRepo[computers.Computer]
-	computersLookup       func() ports.ComputerRepo[computers.Computer]
-	devices               ports.DeviceRepo[devices.Device]
-	devicesLookup         func() ports.DeviceRepo[devices.Device]
-	idempotencyRepo       ports.Repo[httpx.IdempotencyRecord]
-	idempotencyRepoLookup func() ports.Repo[httpx.IdempotencyRecord]
-	idempotencyTTL        time.Duration
-	maxBodyBytes          int64
-	notifier              *Notifier
-	targetLookup          TargetLookup
-	clock                 ports.Clock
-	logger                *slog.Logger
-	tracer                trace.Tracer
+	forwarder               *forward.Forwarder
+	forwarderLookup         func() *forward.Forwarder
+	commands                ports.Commands
+	commandsLookup          func() ports.Commands
+	targetResolver          *forward.TargetResolver
+	targetResolverLookup    func() *forward.TargetResolver
+	conversations           ports.ConversationRepo[bots.Conversation]
+	conversationsLookup     func() ports.ConversationRepo[bots.Conversation]
+	channels                ports.ChannelRepo[bots.Channel]
+	channelsLookup          func() ports.ChannelRepo[bots.Channel]
+	channelMembers          ports.Repo[bots.ChannelMember]
+	channelMembersLookup    func() ports.Repo[bots.ChannelMember]
+	approvals               ports.ApprovalRepo[approvalsstore.Approval]
+	approvalsLookup         func() ports.ApprovalRepo[approvalsstore.Approval]
+	runs                    ports.RunRepo[bots.Run]
+	runsLookup              func() ports.RunRepo[bots.Run]
+	routines                ports.RoutineRepo[routines.Routine]
+	routinesLookup          func() ports.RoutineRepo[routines.Routine]
+	bots                    ports.BotRepo[bots.Bot]
+	botsLookup              func() ports.BotRepo[bots.Bot]
+	computers               ports.ComputerRepo[computers.Computer]
+	computersLookup         func() ports.ComputerRepo[computers.Computer]
+	signInRequests          ports.SignInRequestRepo[computers.SignInRequest]
+	signInRequestsLookup    func() ports.SignInRequestRepo[computers.SignInRequest]
+	mcpServers              ports.MCPServerRepo[mcpskills.MCPServer]
+	mcpServersLookup        func() ports.MCPServerRepo[mcpskills.MCPServer]
+	teachRecordings         ports.TeachRecordingRepo[mcpskills.TeachRecording]
+	teachRecordingsLookup   func() ports.TeachRecordingRepo[mcpskills.TeachRecording]
+	skills                  ports.SkillRepo[mcpskills.Skill]
+	skillsLookup            func() ports.SkillRepo[mcpskills.Skill]
+	devices                 ports.DeviceRepo[devices.Device]
+	devicesLookup           func() ports.DeviceRepo[devices.Device]
+	plannedOps              map[gen.OperationKey]gen.PlannedOperation
+	plannedOpsLookup        func() map[gen.OperationKey]gen.PlannedOperation
+	cloudHandlerImplemented func(op Operation) bool
+	idempotencyRepo         ports.Repo[httpx.IdempotencyRecord]
+	idempotencyRepoLookup   func() ports.Repo[httpx.IdempotencyRecord]
+	idempotencyTTL          time.Duration
+	maxBodyBytes            int64
+	notifier                *Notifier
+	targetLookup            TargetLookup
+	clock                   ports.Clock
+	logger                  *slog.Logger
+	tracer                  trace.Tracer
 
 	idemMu       sync.Mutex
 	idemCache    map[string]httpx.IdempotencyRecord
@@ -655,39 +709,52 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 	}
 
 	return &Queue{
-		forwarder:             cfg.Forwarder,
-		forwarderLookup:       cfg.ForwarderLookup,
-		commands:              cfg.Commands,
-		commandsLookup:        cfg.CommandsLookup,
-		targetResolver:        resolver,
-		targetResolverLookup:  cfg.TargetResolverLookup,
-		conversations:         cfg.Conversations,
-		conversationsLookup:   cfg.ConversationsLookup,
-		channels:              cfg.Channels,
-		channelsLookup:        cfg.ChannelsLookup,
-		channelMembers:        cfg.ChannelMembers,
-		channelMembersLookup:  cfg.ChannelMembersLookup,
-		approvals:             cfg.Approvals,
-		approvalsLookup:       cfg.ApprovalsLookup,
-		runs:                  cfg.Runs,
-		runsLookup:            cfg.RunsLookup,
-		routines:              cfg.Routines,
-		routinesLookup:        cfg.RoutinesLookup,
-		computers:             cfg.Computers,
-		computersLookup:       cfg.ComputersLookup,
-		devices:               cfg.Devices,
-		devicesLookup:         cfg.DevicesLookup,
-		idempotencyRepo:       cfg.IdempotencyRepo,
-		idempotencyRepoLookup: cfg.IdempotencyRepoLookup,
-		idempotencyTTL:        idemTTL,
-		maxBodyBytes:          maxBody,
-		notifier:              cfg.Notifier,
-		targetLookup:          cfg.TargetLookup,
-		clock:                 clk,
-		logger:                logger,
-		tracer:                tp.Tracer("hugo/internal/cloud/offline/queue"),
-		idemCache:             make(map[string]httpx.IdempotencyRecord),
-		idemInFlight:          make(map[string]chan struct{}),
+		forwarder:               cfg.Forwarder,
+		forwarderLookup:         cfg.ForwarderLookup,
+		commands:                cfg.Commands,
+		commandsLookup:          cfg.CommandsLookup,
+		targetResolver:          resolver,
+		targetResolverLookup:    cfg.TargetResolverLookup,
+		conversations:           cfg.Conversations,
+		conversationsLookup:     cfg.ConversationsLookup,
+		channels:                cfg.Channels,
+		channelsLookup:          cfg.ChannelsLookup,
+		channelMembers:          cfg.ChannelMembers,
+		channelMembersLookup:    cfg.ChannelMembersLookup,
+		approvals:               cfg.Approvals,
+		approvalsLookup:         cfg.ApprovalsLookup,
+		runs:                    cfg.Runs,
+		runsLookup:              cfg.RunsLookup,
+		routines:                cfg.Routines,
+		routinesLookup:          cfg.RoutinesLookup,
+		bots:                    cfg.Bots,
+		botsLookup:              cfg.BotsLookup,
+		computers:               cfg.Computers,
+		computersLookup:         cfg.ComputersLookup,
+		signInRequests:          cfg.SignInRequests,
+		signInRequestsLookup:    cfg.SignInRequestsLookup,
+		mcpServers:              cfg.MCPServers,
+		mcpServersLookup:        cfg.MCPServersLookup,
+		teachRecordings:         cfg.TeachRecordings,
+		teachRecordingsLookup:   cfg.TeachRecordingsLookup,
+		skills:                  cfg.Skills,
+		skillsLookup:            cfg.SkillsLookup,
+		devices:                 cfg.Devices,
+		devicesLookup:           cfg.DevicesLookup,
+		plannedOps:              cfg.PlannedOperations,
+		plannedOpsLookup:        cfg.PlannedOperationsLookup,
+		cloudHandlerImplemented: cfg.CloudHandlerImplemented,
+		idempotencyRepo:         cfg.IdempotencyRepo,
+		idempotencyRepoLookup:   cfg.IdempotencyRepoLookup,
+		idempotencyTTL:          idemTTL,
+		maxBodyBytes:            maxBody,
+		notifier:                cfg.Notifier,
+		targetLookup:            cfg.TargetLookup,
+		clock:                   clk,
+		logger:                  logger,
+		tracer:                  tp.Tracer("hugo/internal/cloud/offline/queue"),
+		idemCache:               make(map[string]httpx.IdempotencyRecord),
+		idemInFlight:            make(map[string]chan struct{}),
 	}, nil
 }
 
@@ -787,6 +854,15 @@ func (q *Queue) activeRoutines() ports.RoutineRepo[routines.Routine] {
 	return q.routines
 }
 
+func (q *Queue) activeBots() ports.BotRepo[bots.Bot] {
+	if q.botsLookup != nil {
+		if r := q.botsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.bots
+}
+
 func (q *Queue) activeComputers() ports.ComputerRepo[computers.Computer] {
 	if q.computersLookup != nil {
 		if r := q.computersLookup(); r != nil {
@@ -796,6 +872,42 @@ func (q *Queue) activeComputers() ports.ComputerRepo[computers.Computer] {
 	return q.computers
 }
 
+func (q *Queue) activeSignInRequests() ports.SignInRequestRepo[computers.SignInRequest] {
+	if q.signInRequestsLookup != nil {
+		if r := q.signInRequestsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.signInRequests
+}
+
+func (q *Queue) activeMCPServers() ports.MCPServerRepo[mcpskills.MCPServer] {
+	if q.mcpServersLookup != nil {
+		if r := q.mcpServersLookup(); r != nil {
+			return r
+		}
+	}
+	return q.mcpServers
+}
+
+func (q *Queue) activeTeachRecordings() ports.TeachRecordingRepo[mcpskills.TeachRecording] {
+	if q.teachRecordingsLookup != nil {
+		if r := q.teachRecordingsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.teachRecordings
+}
+
+func (q *Queue) activeSkills() ports.SkillRepo[mcpskills.Skill] {
+	if q.skillsLookup != nil {
+		if r := q.skillsLookup(); r != nil {
+			return r
+		}
+	}
+	return q.skills
+}
+
 func (q *Queue) activeDevices() ports.DeviceRepo[devices.Device] {
 	if q.devicesLookup != nil {
 		if r := q.devicesLookup(); r != nil {
@@ -803,6 +915,55 @@ func (q *Queue) activeDevices() ports.DeviceRepo[devices.Device] {
 		}
 	}
 	return q.devices
+}
+
+func (q *Queue) activePlannedOperations() map[gen.OperationKey]gen.PlannedOperation {
+	if q.plannedOpsLookup != nil {
+		if ops := q.plannedOpsLookup(); ops != nil {
+			return ops
+		}
+	}
+	return q.plannedOps
+}
+
+func (q *Queue) isPlannedRequest(r *http.Request, op Operation, matched bool) bool {
+	planned := q.activePlannedOperations()
+	if len(planned) == 0 || r == nil {
+		return false
+	}
+	method := strings.ToUpper(r.Method)
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pat := strings.TrimSpace(rctx.RoutePattern()); pat != "" {
+			if _, ok := planned[gen.OperationKey{Method: method, Path: pat}]; ok {
+				return true
+			}
+		}
+		for i := len(rctx.RoutePatterns) - 1; i >= 0; i-- {
+			pat := strings.TrimSpace(rctx.RoutePatterns[i])
+			if pat == "" {
+				continue
+			}
+			if _, ok := planned[gen.OperationKey{Method: method, Path: pat}]; ok {
+				return true
+			}
+		}
+	}
+	if _, ok := planned[gen.OperationKey{Method: method, Path: r.URL.Path}]; ok {
+		return true
+	}
+	if matched && strings.TrimSpace(op.PathPattern) != "" {
+		if _, ok := planned[gen.OperationKey{Method: method, Path: op.PathPattern}]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *Queue) isCloudHandlerImplemented(op Operation) bool {
+	if q == nil || q.cloudHandlerImplemented == nil {
+		return false
+	}
+	return q.cloudHandlerImplemented(op)
 }
 
 func (q *Queue) activeIdempotencyRepo() ports.Repo[httpx.IdempotencyRecord] {
@@ -858,10 +1019,13 @@ func (q *Queue) QueueHook(op Operation) forward.QueueHook {
 
 // Middleware returns a Chi-compatible HTTP middleware that classifies each
 // incoming request:
+//   - Operations still marked x-status: planned pass straight through to next
+//     so gen.PlannedMiddleware answers 501 not_implemented + X-Ticket.
 //   - Unclassified / cloud-served routes (such as GET /api/v1/bots, /api/v1/me,
 //     /api/v1/platform/status) pass straight through to next.
-//   - Operations owned by cloud-native hugo-cloud handlers (CloudHandled: true)
-//     pass through to next unless explicitly marked with WithOperation/MarkOperation.
+//   - Operations owned by cloud-native hugo-cloud handlers (CloudHandled: true
+//     or concretely implemented on App.Server / App.StrictServer) pass through
+//     to next unless explicitly marked with WithOperation/MarkOperation.
 //   - Classified bot/computer operations forward live through Forwarder when the
 //     bot is online, enqueue 202 queued when offline & queueable, or return 503
 //     bot_offline when offline & non-queueable.
@@ -881,6 +1045,12 @@ func (q *Queue) Middleware() func(http.Handler) http.Handler {
 				return
 			}
 			op, ok := ClassifyRequest(r)
+			// Always check x-status: planned FIRST so planned routes reach
+			// gen.PlannedMiddleware and return 501 not_implemented + X-Ticket.
+			if next != nil && q.isPlannedRequest(r, op, ok) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if !ok {
 				if next != nil {
 					next.ServeHTTP(w, r)
@@ -894,7 +1064,7 @@ func (q *Queue) Middleware() func(http.Handler) http.Handler {
 				})
 				return
 			}
-			if op.CloudHandled && next != nil {
+			if next != nil && (op.CloudHandled || q.isCloudHandlerImplemented(op)) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -1039,6 +1209,13 @@ func (q *Queue) handleClassified(w http.ResponseWriter, r *http.Request, op Oper
 	httpx.ErrorContext(w, acctCtx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
 }
 
+func hasPathResourceParam(op Operation, params map[string]string) bool {
+	if len(params) > 0 {
+		return true
+	}
+	return strings.Contains(op.PathPattern, "{")
+}
+
 func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation) (botID, deviceID string, err error) {
 	if q.targetLookup != nil {
 		botID, deviceID, err = q.targetLookup(ctx, r, op)
@@ -1063,75 +1240,90 @@ func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation
 		if err := q.verifyTenantDevice(acctCtx, accountID, dev); err != nil {
 			return "", "", err
 		}
-		return firstNonEmpty(params["botId"], params["bot_id"]), dev, nil
+		bot := firstNonEmpty(params["botId"], params["bot_id"])
+		if bot != "" {
+			if err := q.verifyTenantBot(acctCtx, accountID, bot); err != nil {
+				return "", "", err
+			}
+		}
+		return bot, dev, nil
 	}
 	if bot := firstNonEmpty(params["botId"], params["bot_id"]); bot != "" {
+		if err := q.verifyTenantBot(acctCtx, accountID, bot); err != nil {
+			return "", "", err
+		}
+		if skillID := firstNonEmpty(params["skillId"], params["skill_id"]); skillID != "" {
+			if _, err := q.verifyTenantSkill(acctCtx, accountID, skillID); err != nil {
+				return "", "", err
+			}
+		}
 		return bot, "", nil
 	}
 
 	if convID := firstNonEmpty(params["conversationId"], params["conversation_id"]); convID != "" {
-		if convs := q.activeConversations(); convs != nil {
-			conv, getErr := convs.Get(acctCtx, convID)
-			if getErr != nil {
-				return "", "", getErr
-			}
-			if conv.AccountID != "" && conv.AccountID != accountID {
-				return "", "", ports.ErrNotFound
-			}
-			if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
-				return strings.TrimSpace(*conv.BotID), "", nil
-			}
-			if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
-				chBot, chDev, chErr := q.resolveChannelTarget(acctCtx, accountID, strings.TrimSpace(*conv.ChannelID))
-				if chErr != nil {
-					return "", "", chErr
-				}
-				if chBot != "" || chDev != "" {
-					return chBot, chDev, nil
-				}
-			}
+		convs := q.activeConversations()
+		if convs == nil {
+			return "", "", ports.ErrNotFound
 		}
+		conv, getErr := convs.Get(acctCtx, convID)
+		if getErr != nil {
+			return "", "", getErr
+		}
+		if conv.AccountID != "" && conv.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
+			bID := strings.TrimSpace(*conv.BotID)
+			if err := q.verifyTenantBot(acctCtx, accountID, bID); err != nil {
+				return "", "", err
+			}
+			return bID, "", nil
+		}
+		if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
+			return q.resolveChannelTarget(acctCtx, accountID, strings.TrimSpace(*conv.ChannelID))
+		}
+		return "", "", &httpx.FieldError{Field: "/conversationId", Message: "conversation has no assigned bot or channel"}
 	}
 
 	if chanID := firstNonEmpty(params["channelId"], params["channel_id"]); chanID != "" {
-		chBot, chDev, chErr := q.resolveChannelTarget(acctCtx, accountID, chanID)
-		if chErr != nil {
-			return "", "", chErr
-		}
-		if chBot != "" || chDev != "" {
-			return chBot, chDev, nil
-		}
+		return q.resolveChannelTarget(acctCtx, accountID, chanID)
 	}
 
 	if approvalID := firstNonEmpty(params["approvalId"], params["approval_id"]); approvalID != "" {
-		if approvalsRepo := q.activeApprovals(); approvalsRepo != nil {
-			appr, getErr := approvalsRepo.Get(acctCtx, approvalID)
-			if getErr != nil {
-				return "", "", getErr
+		approvalsRepo := q.activeApprovals()
+		if approvalsRepo == nil {
+			return "", "", ports.ErrNotFound
+		}
+		appr, getErr := approvalsRepo.Get(acctCtx, approvalID)
+		if getErr != nil {
+			return "", "", getErr
+		}
+		if appr.AccountID != "" && appr.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		detailBot, detailDev := extractApprovalDetailTarget(appr.Detail)
+		if detailDev != "" {
+			if err := q.verifyTenantDevice(acctCtx, accountID, detailDev); err != nil {
+				return "", "", err
 			}
-			if appr.AccountID != "" && appr.AccountID != accountID {
-				return "", "", ports.ErrNotFound
+			return detailBot, detailDev, nil
+		}
+		if detailBot != "" {
+			if err := q.verifyTenantBot(acctCtx, accountID, detailBot); err != nil {
+				return "", "", err
 			}
-			detailBot, detailDev := extractApprovalDetailTarget(appr.Detail)
-			if detailDev != "" {
-				if err := q.verifyTenantDevice(acctCtx, accountID, detailDev); err != nil {
-					return "", "", err
-				}
-				return detailBot, detailDev, nil
+			return detailBot, "", nil
+		}
+		if runID := strings.TrimSpace(appr.RunID); runID != "" {
+			runBot, runDev, runErr := q.resolveRunTarget(acctCtx, accountID, runID)
+			if runErr != nil {
+				return "", "", runErr
 			}
-			if detailBot != "" {
-				return detailBot, "", nil
-			}
-			if runID := strings.TrimSpace(appr.RunID); runID != "" {
-				runBot, runDev, runErr := q.resolveRunTarget(acctCtx, accountID, runID)
-				if runErr != nil {
-					return "", "", runErr
-				}
-				if runBot != "" || runDev != "" {
-					return runBot, runDev, nil
-				}
+			if runBot != "" || runDev != "" {
+				return runBot, runDev, nil
 			}
 		}
+		return "", "", ports.ErrBotOffline
 	}
 
 	if runID := firstNonEmpty(params["runId"], params["run_id"]); runID != "" {
@@ -1142,42 +1334,76 @@ func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation
 		if runBot != "" || runDev != "" {
 			return runBot, runDev, nil
 		}
+		return "", "", ports.ErrBotOffline
 	}
 
 	if routineID := firstNonEmpty(params["routineId"], params["routine_id"]); routineID != "" {
-		if routinesRepo := q.activeRoutines(); routinesRepo != nil {
-			rtn, getErr := routinesRepo.Get(acctCtx, routineID)
-			if getErr != nil {
-				return "", "", getErr
-			}
-			if rtn.AccountID != "" && rtn.AccountID != accountID {
-				return "", "", ports.ErrNotFound
-			}
-			if strings.TrimSpace(rtn.BotID) != "" {
-				return strings.TrimSpace(rtn.BotID), "", nil
-			}
+		routinesRepo := q.activeRoutines()
+		if routinesRepo == nil {
+			return "", "", ports.ErrNotFound
 		}
-	}
-
-	if compID := firstNonEmpty(params["computerId"], params["computer_id"]); compID != "" {
-		if comps := q.activeComputers(); comps != nil {
-			comp, getErr := comps.Get(acctCtx, compID)
-			if getErr != nil {
-				return "", "", getErr
+		rtn, getErr := routinesRepo.Get(acctCtx, routineID)
+		if getErr != nil {
+			return "", "", getErr
+		}
+		if rtn.AccountID != "" && rtn.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		if bID := strings.TrimSpace(rtn.BotID); bID != "" {
+			if err := q.verifyTenantBot(acctCtx, accountID, bID); err != nil {
+				return "", "", err
 			}
-			if comp.AccountID != "" && comp.AccountID != accountID {
-				return "", "", ports.ErrNotFound
-			}
-			if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
-				return "", "", ports.ErrBotOffline
-			}
-			return "", strings.TrimSpace(*comp.DeviceID), nil
+			return bID, "", nil
 		}
 		return "", "", ports.ErrBotOffline
 	}
 
-	// Check body-scoped bot_id / device_id / lead_bot_id hints (restoring r.Body
-	// intact for live forwarding or command enqueue).
+	if compID := firstNonEmpty(params["computerId"], params["computer_id"]); compID != "" {
+		comps := q.activeComputers()
+		if comps == nil {
+			return "", "", ports.ErrNotFound
+		}
+		comp, getErr := comps.Get(acctCtx, compID)
+		if getErr != nil {
+			return "", "", getErr
+		}
+		if comp.AccountID != "" && comp.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
+			return "", "", ports.ErrBotOffline
+		}
+		return "", strings.TrimSpace(*comp.DeviceID), nil
+	}
+
+	if serverID := firstNonEmpty(params["serverId"], params["server_id"]); serverID != "" {
+		return q.resolveMCPServerTarget(acctCtx, accountID, serverID)
+	}
+
+	if sessionID := firstNonEmpty(params["sessionId"], params["session_id"]); sessionID != "" {
+		return q.resolveTeachSessionTarget(acctCtx, accountID, sessionID)
+	}
+
+	if requestID := firstNonEmpty(params["requestId"], params["request_id"]); requestID != "" {
+		return q.resolveSignInRequestTarget(acctCtx, accountID, requestID)
+	}
+
+	if skillID := firstNonEmpty(params["skillId"], params["skill_id"]); skillID != "" {
+		return q.resolveSkillTarget(acctCtx, accountID, skillID)
+	}
+
+	// Strict fail-closed guard: ANY path-scoped route whose resource parameter
+	// was not resolved above MUST NEVER fall through to untrusted body hints or
+	// the tenant's fallback device.
+	if hasPathResourceParam(op, params) {
+		return "", "", ports.ErrNotFound
+	}
+
+	// Path-unscoped collection writes (such as POST /api/v1/bots,
+	// POST /api/v1/channels, POST /api/v1/mcp/servers, PUT /api/v1/memory/shared):
+	// check body-scoped bot_id / device_id / lead_bot_id hints (strictly verified
+	// against accountID, restoring r.Body intact), then fall back to the tenant's
+	// sole active host device.
 	bodyBot, bodyDev, bodyErr := q.peekBodyTargetHints(r)
 	if bodyErr != nil {
 		return "", "", bodyErr
@@ -1186,16 +1412,20 @@ func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation
 		if err := q.verifyTenantDevice(acctCtx, accountID, bodyDev); err != nil {
 			return "", "", err
 		}
+		if bodyBot != "" {
+			if err := q.verifyTenantBot(acctCtx, accountID, bodyBot); err != nil {
+				return "", "", err
+			}
+		}
 		return bodyBot, bodyDev, nil
 	}
 	if bodyBot != "" {
+		if err := q.verifyTenantBot(acctCtx, accountID, bodyBot); err != nil {
+			return "", "", err
+		}
 		return bodyBot, "", nil
 	}
 
-	// Account-scoped fallback for path-unscoped operations (such as
-	// POST /api/v1/bots, PUT /api/v1/memory/shared, POST /api/v1/mcp/servers,
-	// POST /api/v1/mcp/servers/{id}/test, or a channel without an assigned lead
-	// bot): resolve the tenant's sole active host device.
 	if fallbackDev, ok, devErr := q.resolveAccountFallbackDevice(acctCtx, accountID); devErr != nil {
 		return "", "", devErr
 	} else if ok {
@@ -1208,7 +1438,7 @@ func (q *Queue) resolveTarget(ctx context.Context, r *http.Request, op Operation
 func (q *Queue) verifyTenantDevice(ctx context.Context, accountID, deviceID string) error {
 	devRepo := q.activeDevices()
 	if devRepo == nil {
-		return nil
+		return ports.ErrNotFound
 	}
 	dev, err := devRepo.Get(ctx, deviceID)
 	if err != nil {
@@ -1223,19 +1453,63 @@ func (q *Queue) verifyTenantDevice(ctx context.Context, accountID, deviceID stri
 	return nil
 }
 
+func (q *Queue) verifyTenantBot(ctx context.Context, accountID, botID string) error {
+	botsRepo := q.activeBots()
+	if botsRepo == nil {
+		// When TargetResolver is configured (it owns a tenant-scoped Bots repo),
+		// TargetResolver.Resolve validates bot existence and tenant ownership
+		// before forwarding or queueing. Fail closed if neither is available.
+		if q.activeTargetResolver() != nil {
+			return nil
+		}
+		return ports.ErrNotFound
+	}
+	bot, err := botsRepo.Get(ctx, botID)
+	if err != nil {
+		return err
+	}
+	if bot.AccountID != "" && bot.AccountID != accountID {
+		return ports.ErrNotFound
+	}
+	if bot.DeletedAt != nil {
+		return ports.ErrNotFound
+	}
+	return nil
+}
+
+func (q *Queue) verifyTenantSkill(ctx context.Context, accountID, skillID string) (mcpskills.Skill, error) {
+	skillsRepo := q.activeSkills()
+	if skillsRepo == nil {
+		return mcpskills.Skill{}, ports.ErrNotFound
+	}
+	sk, err := skillsRepo.Get(ctx, skillID)
+	if err != nil {
+		return mcpskills.Skill{}, err
+	}
+	if sk.AccountID != "" && sk.AccountID != accountID {
+		return mcpskills.Skill{}, ports.ErrNotFound
+	}
+	return sk, nil
+}
+
 func (q *Queue) resolveChannelTarget(ctx context.Context, accountID, channelID string) (string, string, error) {
 	channelsRepo := q.activeChannels()
-	if channelsRepo != nil {
-		ch, err := channelsRepo.Get(ctx, channelID)
-		if err != nil {
+	if channelsRepo == nil {
+		return "", "", ports.ErrNotFound
+	}
+	ch, err := channelsRepo.Get(ctx, channelID)
+	if err != nil {
+		return "", "", err
+	}
+	if ch.AccountID != "" && ch.AccountID != accountID {
+		return "", "", ports.ErrNotFound
+	}
+	if ch.LeadBotID != nil && strings.TrimSpace(*ch.LeadBotID) != "" {
+		bID := strings.TrimSpace(*ch.LeadBotID)
+		if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
 			return "", "", err
 		}
-		if ch.AccountID != "" && ch.AccountID != accountID {
-			return "", "", ports.ErrNotFound
-		}
-		if ch.LeadBotID != nil && strings.TrimSpace(*ch.LeadBotID) != "" {
-			return strings.TrimSpace(*ch.LeadBotID), "", nil
-		}
+		return bID, "", nil
 	}
 
 	if membersRepo := q.activeChannelMembers(); membersRepo != nil {
@@ -1269,17 +1543,20 @@ func (q *Queue) resolveChannelTarget(ctx context.Context, accountID, channelID s
 		}
 		if len(botIDs) > 0 {
 			sort.Strings(botIDs)
+			if err := q.verifyTenantBot(ctx, accountID, botIDs[0]); err != nil {
+				return "", "", err
+			}
 			return botIDs[0], "", nil
 		}
 	}
 
-	return "", "", nil
+	return "", "", &httpx.FieldError{Field: "/channelId", Message: "channel has no assigned bot"}
 }
 
 func (q *Queue) resolveRunTarget(ctx context.Context, accountID, runID string) (string, string, error) {
 	runsRepo := q.activeRuns()
 	if runsRepo == nil {
-		return "", "", nil
+		return "", "", ports.ErrNotFound
 	}
 	run, err := runsRepo.Get(ctx, runID)
 	if err != nil {
@@ -1288,27 +1565,153 @@ func (q *Queue) resolveRunTarget(ctx context.Context, accountID, runID string) (
 	if run.AccountID != "" && run.AccountID != accountID {
 		return "", "", ports.ErrNotFound
 	}
-	if strings.TrimSpace(run.BotID) != "" {
-		return strings.TrimSpace(run.BotID), "", nil
+	if bID := strings.TrimSpace(run.BotID); bID != "" {
+		if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+			return "", "", err
+		}
+		return bID, "", nil
 	}
 	if convID := strings.TrimSpace(run.ConversationID); convID != "" {
-		if convs := q.activeConversations(); convs != nil {
-			conv, cErr := convs.Get(ctx, convID)
-			if cErr != nil {
-				return "", "", cErr
+		convs := q.activeConversations()
+		if convs == nil {
+			return "", "", ports.ErrNotFound
+		}
+		conv, cErr := convs.Get(ctx, convID)
+		if cErr != nil {
+			return "", "", cErr
+		}
+		if conv.AccountID != "" && conv.AccountID != accountID {
+			return "", "", ports.ErrNotFound
+		}
+		if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
+			bID := strings.TrimSpace(*conv.BotID)
+			if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+				return "", "", err
 			}
-			if conv.AccountID != "" && conv.AccountID != accountID {
-				return "", "", ports.ErrNotFound
-			}
-			if conv.BotID != nil && strings.TrimSpace(*conv.BotID) != "" {
-				return strings.TrimSpace(*conv.BotID), "", nil
-			}
-			if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
-				return q.resolveChannelTarget(ctx, accountID, strings.TrimSpace(*conv.ChannelID))
-			}
+			return bID, "", nil
+		}
+		if conv.ChannelID != nil && strings.TrimSpace(*conv.ChannelID) != "" {
+			return q.resolveChannelTarget(ctx, accountID, strings.TrimSpace(*conv.ChannelID))
 		}
 	}
 	return "", "", nil
+}
+
+func (q *Queue) resolveMCPServerTarget(ctx context.Context, accountID, serverID string) (string, string, error) {
+	mcpRepo := q.activeMCPServers()
+	if mcpRepo == nil {
+		return "", "", ports.ErrNotFound
+	}
+	srv, err := mcpRepo.Get(ctx, serverID)
+	if err != nil {
+		return "", "", err
+	}
+	if srv.AccountID != "" && srv.AccountID != accountID {
+		return "", "", ports.ErrNotFound
+	}
+	scope := strings.TrimSpace(srv.Scope)
+	if strings.HasPrefix(scope, "bot:") {
+		if bID := strings.TrimSpace(strings.TrimPrefix(scope, "bot:")); bID != "" {
+			if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+				return "", "", err
+			}
+			return bID, "", nil
+		}
+	}
+	runsOn := strings.TrimSpace(srv.RunsOn)
+	if strings.HasPrefix(runsOn, "device:") {
+		if devID := strings.TrimSpace(strings.TrimPrefix(runsOn, "device:")); devID != "" {
+			if err := q.verifyTenantDevice(ctx, accountID, devID); err != nil {
+				return "", "", err
+			}
+			return "", devID, nil
+		}
+	}
+	// Owned account-scoped MCP server: target the tenant's sole active host
+	// device (never consulting untrusted request body hints).
+	if fallbackDev, ok, devErr := q.resolveAccountFallbackDevice(ctx, accountID); devErr != nil {
+		return "", "", devErr
+	} else if ok {
+		return "", fallbackDev, nil
+	}
+	return "", "", ports.ErrBotOffline
+}
+
+func (q *Queue) resolveTeachSessionTarget(ctx context.Context, accountID, sessionID string) (string, string, error) {
+	teachRepo := q.activeTeachRecordings()
+	if teachRepo == nil {
+		return "", "", ports.ErrNotFound
+	}
+	rec, err := teachRepo.Get(ctx, sessionID)
+	if err != nil {
+		return "", "", err
+	}
+	if rec.AccountID != "" && rec.AccountID != accountID {
+		return "", "", ports.ErrNotFound
+	}
+	if bID := strings.TrimSpace(rec.BotID); bID != "" {
+		if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+			return "", "", err
+		}
+		return bID, "", nil
+	}
+	return "", "", ports.ErrBotOffline
+}
+
+func (q *Queue) resolveSignInRequestTarget(ctx context.Context, accountID, requestID string) (string, string, error) {
+	reqRepo := q.activeSignInRequests()
+	if reqRepo == nil {
+		return "", "", ports.ErrNotFound
+	}
+	sr, err := reqRepo.Get(ctx, requestID)
+	if err != nil {
+		return "", "", err
+	}
+	if sr.AccountID != "" && sr.AccountID != accountID {
+		return "", "", ports.ErrNotFound
+	}
+	bID := strings.TrimSpace(sr.BotID)
+	if compID := strings.TrimSpace(sr.ComputerID); compID != "" {
+		if comps := q.activeComputers(); comps != nil {
+			comp, cErr := comps.Get(ctx, compID)
+			if cErr != nil {
+				return "", "", cErr
+			}
+			if comp.AccountID != "" && comp.AccountID != accountID {
+				return "", "", ports.ErrNotFound
+			}
+			if comp.DeviceID != nil && strings.TrimSpace(*comp.DeviceID) != "" {
+				return bID, strings.TrimSpace(*comp.DeviceID), nil
+			}
+		}
+	}
+	if bID != "" {
+		if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+			return "", "", err
+		}
+		return bID, "", nil
+	}
+	return "", "", ports.ErrBotOffline
+}
+
+func (q *Queue) resolveSkillTarget(ctx context.Context, accountID, skillID string) (string, string, error) {
+	sk, err := q.verifyTenantSkill(ctx, accountID, skillID)
+	if err != nil {
+		return "", "", err
+	}
+	if sk.BotID != nil && strings.TrimSpace(*sk.BotID) != "" {
+		bID := strings.TrimSpace(*sk.BotID)
+		if err := q.verifyTenantBot(ctx, accountID, bID); err != nil {
+			return "", "", err
+		}
+		return bID, "", nil
+	}
+	if fallbackDev, ok, devErr := q.resolveAccountFallbackDevice(ctx, accountID); devErr != nil {
+		return "", "", devErr
+	} else if ok {
+		return "", fallbackDev, nil
+	}
+	return "", "", ports.ErrBotOffline
 }
 
 func (q *Queue) resolveAccountFallbackDevice(ctx context.Context, accountID string) (string, bool, error) {
@@ -2007,15 +2410,19 @@ func NotifierFromApp(a *app.App) *Notifier {
 type lazyCloudStores struct {
 	a *app.App
 
-	mu          sync.Mutex
-	derivedCore *corestore.Store
-	botsStore   *bots.Store
-	approvalsSt *approvalsstore.Store
-	computersSt *computers.Store
-	devicesSt   *devices.Store
-	routinesSt  *routines.Store
-	resolver    *forward.TargetResolver
-	hookedCmdQ  *commands.Queue
+	mu            sync.Mutex
+	derivedCore   *corestore.Store
+	botsStore     *bots.Store
+	approvalsSt   *approvalsstore.Store
+	computersSt   *computers.Store
+	devicesSt     *devices.Store
+	routinesSt    *routines.Store
+	mcpSkillsSt   *mcpskills.Store
+	resolver      *forward.TargetResolver
+	hookedCmdQ    *commands.Queue
+	redisClaimer  WorkClaimer
+	redisReleaser WorkReleaser
+	redisInitDone bool
 }
 
 func (l *lazyCloudStores) coreStore() *corestore.Store {
@@ -2041,6 +2448,7 @@ func (l *lazyCloudStores) ensureDerivedLocked(cs *corestore.Store) {
 		l.computersSt = nil
 		l.devicesSt = nil
 		l.routinesSt = nil
+		l.mcpSkillsSt = nil
 		l.resolver = nil
 	}
 }
@@ -2174,6 +2582,77 @@ func (l *lazyCloudStores) routines() *routines.Store {
 		}
 	}
 	return l.routinesSt
+}
+
+func (l *lazyCloudStores) mcpSkills() *mcpskills.Store {
+	if l.a != nil && l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup("mcp_skills.store"); ok {
+			if st, ok := raw.(*mcpskills.Store); ok && st != nil {
+				return st
+			}
+		}
+	}
+	cs := l.coreStore()
+	if cs == nil || cs.DB() == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureDerivedLocked(cs)
+	if l.mcpSkillsSt == nil {
+		d := mcpskills.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			d = mcpskills.DialectSQLite
+		}
+		if st, err := mcpskills.NewFromGORM(d, cs.DB(), mcpskills.WithClock(l.a.Clock), mcpskills.WithLogger(l.a.Logger)); err == nil {
+			l.mcpSkillsSt = st
+		}
+	}
+	return l.mcpSkillsSt
+}
+
+func (l *lazyCloudStores) workClaimer() (WorkClaimer, WorkReleaser) {
+	if l == nil || l.a == nil {
+		return nil, nil
+	}
+	if l.a.Repos != nil {
+		if raw, ok := l.a.Repos.Lookup(RepoNameWorkClaimer); ok {
+			if wc, ok := raw.(WorkClaimer); ok && wc != nil {
+				return wc, nil
+			}
+			if fn, ok := raw.(func(context.Context, string) (bool, error)); ok && fn != nil {
+				return WorkClaimer(fn), nil
+			}
+		}
+		if raw, ok := l.a.Repos.Lookup(RepoNameRedisBackend); ok {
+			if backend, ok := raw.(stage.RedisBackend); ok && backend != nil {
+				return NewRedisWorkClaimer(backend, defaultDedupTTL)
+			}
+		}
+	}
+	if redisURL := strings.TrimSpace(l.a.Config.RedisURL); redisURL != "" {
+		l.mu.Lock()
+		if !l.redisInitDone {
+			l.redisInitDone = true
+			if client, err := stage.NewRESPClient(stage.RESPClientConfig{
+				URL:       redisURL,
+				TLSCAFile: l.a.Config.RedisTLSCAFile,
+				TLSCAPEM:  l.a.Config.RedisTLSCAPEM,
+			}); err == nil {
+				l.a.AddCloser(func(context.Context) error { return client.Close() })
+				l.redisClaimer, l.redisReleaser = NewRedisWorkClaimer(client, defaultDedupTTL)
+			}
+		}
+		claim, rel := l.redisClaimer, l.redisReleaser
+		l.mu.Unlock()
+		if claim != nil {
+			return claim, rel
+		}
+	}
+	if l.a.Repos != nil && l.a.Repos.Idempotency != nil {
+		return NewIdempotencyWorkClaimer(l.a.Repos.Idempotency, l.a.Clock, defaultDedupTTL)
+	}
+	return nil, nil
 }
 
 func (l *lazyCloudStores) targetResolver() *forward.TargetResolver {
@@ -2355,6 +2834,14 @@ func WireApp(a *app.App) {
 			}
 			return nil
 		},
+		ClaimWorkLookup: func() WorkClaimer {
+			claim, _ := stores.workClaimer()
+			return claim
+		},
+		ReleaseWorkLookup: func() WorkReleaser {
+			_, rel := stores.workClaimer()
+			return rel
+		},
 		CommandLookup:  cmdLookup,
 		Clock:          a.Clock,
 		Logger:         a.Logger,
@@ -2372,6 +2859,22 @@ func WireApp(a *app.App) {
 	// hugo-cloud without requiring an external bus relay.
 	stores.hookCommandQueue(notifier)
 
+	var (
+		plannedOnce sync.Once
+		plannedOps  map[gen.OperationKey]gen.PlannedOperation
+	)
+	plannedLookup := func() map[gen.OperationKey]gen.PlannedOperation {
+		if a.PlannedSpec != nil {
+			return gen.PlannedOperationsFromSpec(a.PlannedSpec)
+		}
+		plannedOnce.Do(func() {
+			if ops, pErr := gen.PlannedOperations(); pErr == nil {
+				plannedOps = ops
+			}
+		})
+		return plannedOps
+	}
+
 	queue, err := NewQueue(QueueConfig{
 		ForwarderLookup: func() *forward.Forwarder {
 			if a.Repos != nil {
@@ -2388,6 +2891,19 @@ func WireApp(a *app.App) {
 		},
 		CommandsLookup:       func() ports.Commands { return a.Commands },
 		TargetResolverLookup: stores.targetResolver,
+		BotsLookup: func() ports.BotRepo[bots.Bot] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bots.bots"); ok {
+					if r, ok := raw.(ports.BotRepo[bots.Bot]); ok {
+						return r
+					}
+				}
+			}
+			if bs := stores.bots(); bs != nil {
+				return bs.Bots()
+			}
+			return nil
+		},
 		ConversationsLookup: func() ports.ConversationRepo[bots.Conversation] {
 			if a.Repos != nil {
 				if raw, ok := a.Repos.Lookup("bots.conversations"); ok {
@@ -2479,6 +2995,58 @@ func WireApp(a *app.App) {
 			}
 			return nil
 		},
+		SignInRequestsLookup: func() ports.SignInRequestRepo[computers.SignInRequest] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("computers.sign_in_requests"); ok {
+					if r, ok := raw.(ports.SignInRequestRepo[computers.SignInRequest]); ok {
+						return r
+					}
+				}
+			}
+			if cs := stores.computers(); cs != nil {
+				return cs.SignInRequests()
+			}
+			return nil
+		},
+		MCPServersLookup: func() ports.MCPServerRepo[mcpskills.MCPServer] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup(mcpskills.RepoNameMCPServers); ok {
+					if r, ok := raw.(ports.MCPServerRepo[mcpskills.MCPServer]); ok {
+						return r
+					}
+				}
+			}
+			if ms := stores.mcpSkills(); ms != nil {
+				return ms.MCPServers()
+			}
+			return nil
+		},
+		TeachRecordingsLookup: func() ports.TeachRecordingRepo[mcpskills.TeachRecording] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup(mcpskills.RepoNameTeachRecordings); ok {
+					if r, ok := raw.(ports.TeachRecordingRepo[mcpskills.TeachRecording]); ok {
+						return r
+					}
+				}
+			}
+			if ms := stores.mcpSkills(); ms != nil {
+				return ms.TeachRecordings()
+			}
+			return nil
+		},
+		SkillsLookup: func() ports.SkillRepo[mcpskills.Skill] {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup(mcpskills.RepoNameSkills); ok {
+					if r, ok := raw.(ports.SkillRepo[mcpskills.Skill]); ok {
+						return r
+					}
+				}
+			}
+			if ms := stores.mcpSkills(); ms != nil {
+				return ms.Skills()
+			}
+			return nil
+		},
 		DevicesLookup: func() ports.DeviceRepo[devices.Device] {
 			if a.Repos != nil {
 				if raw, ok := a.Repos.Lookup("devices.devices"); ok {
@@ -2497,6 +3065,10 @@ func WireApp(a *app.App) {
 				return a.Repos.Idempotency
 			}
 			return nil
+		},
+		PlannedOperationsLookup: plannedLookup,
+		CloudHandlerImplemented: func(op Operation) bool {
+			return appServerImplementsOperation(a, op)
 		},
 		Notifier:       notifier,
 		Clock:          a.Clock,
@@ -2527,4 +3099,127 @@ func WireApp(a *app.App) {
 			return notifier.Run(ctx)
 		})
 	}
+}
+
+var (
+	genServerInterfaceType       = reflect.TypeOf((*gen.ServerInterface)(nil)).Elem()
+	genStrictServerInterfaceType = reflect.TypeOf((*gen.StrictServerInterface)(nil)).Elem()
+	genUnimplementedType         = reflect.TypeOf(gen.Unimplemented{})
+	genPackagePath               = genUnimplementedType.PkgPath()
+)
+
+func operationMethodName(operationID string) string {
+	id := strings.TrimSpace(operationID)
+	if id == "" {
+		return ""
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
+}
+
+func appServerImplementsOperation(a *app.App, op Operation) bool {
+	if a == nil {
+		return false
+	}
+	methodName := operationMethodName(op.ID)
+	if methodName == "" {
+		return false
+	}
+	visited := make(map[uintptr]bool)
+	if a.Server != nil && serverImplementsMethod(reflect.ValueOf(a.Server), methodName, visited) {
+		return true
+	}
+	if a.StrictServer != nil && serverImplementsMethod(reflect.ValueOf(a.StrictServer), methodName, visited) {
+		return true
+	}
+	return false
+}
+
+func typeDirectlyDeclaresMethod(t reflect.Type, methodName string) bool {
+	if t == nil {
+		return false
+	}
+	m, ok := t.MethodByName(methodName)
+	if !ok {
+		return false
+	}
+	fn := runtime.FuncForPC(m.Func.Pointer())
+	if fn == nil {
+		return false
+	}
+	file, _ := fn.FileLine(fn.Entry())
+	if file == "<autogenerated>" {
+		return false
+	}
+	if strings.Contains(fn.Name(), ".Unimplemented.") || strings.Contains(fn.Name(), "(*Unimplemented).") {
+		return false
+	}
+	return true
+}
+
+func serverImplementsMethod(rv reflect.Value, methodName string, visited map[uintptr]bool) bool {
+	for rv.IsValid() && rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return false
+	}
+
+	rt := rv.Type()
+	elemVal := rv
+	elemType := rt
+	if rt.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return false
+		}
+		ptr := rv.Pointer()
+		if visited[ptr] {
+			return false
+		}
+		visited[ptr] = true
+		elemVal = rv.Elem()
+		elemType = rt.Elem()
+	}
+
+	if elemType == genUnimplementedType {
+		return false
+	}
+
+	// oapi-codegen's *gen.strictHandler implements every ServerInterface method
+	// by delegating to its inner StrictServerInterface (ssi). Inspect only ssi
+	// so partial strict adapters do not falsely claim unrelated routes.
+	if elemType.Kind() == reflect.Struct && elemType.PkgPath() == genPackagePath && elemType.Name() == "strictHandler" {
+		if ssi := elemVal.FieldByName("ssi"); ssi.IsValid() {
+			return serverImplementsMethod(ssi, methodName, visited)
+		}
+		return false
+	}
+
+	if typeDirectlyDeclaresMethod(rt, methodName) {
+		return true
+	}
+	if elemType != rt && typeDirectlyDeclaresMethod(elemType, methodName) {
+		return true
+	}
+
+	if elemType.Kind() != reflect.Struct {
+		return false
+	}
+
+	for i := 0; i < elemType.NumField(); i++ {
+		sf := elemType.Field(i)
+		ft := sf.Type
+		follow := sf.Anonymous ||
+			ft == genServerInterfaceType ||
+			ft == genStrictServerInterfaceType
+		if !follow {
+			continue
+		}
+		if serverImplementsMethod(elemVal.Field(i), methodName, visited) {
+			return true
+		}
+	}
+	return false
 }

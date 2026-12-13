@@ -23,17 +23,20 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hashicorp/yamux"
 
+	"github.com/hugo-ai/hugo/api/gen"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/offline"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
+	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/sync/commands"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -126,6 +129,7 @@ func newOfflineFixture(t *testing.T) *offlineFixture {
 
 	botsRepo := corefakes.NewMemoryRepo(func(b bots.Bot) string { return b.ID })
 	convsRepo := corefakes.NewMemoryRepo(func(c bots.Conversation) string { return c.ID })
+	runsRepo := corefakes.NewMemoryRepo(func(r bots.Run) string { return r.ID })
 	leasesRepo := corefakes.NewMemoryRepo(func(l devices.BotLease) string { return l.BotID })
 	devicesRepo := corefakes.NewMemoryRepo(func(d devices.Device) string { return d.ID })
 	computersRepo := corefakes.NewMemoryRepo(func(c computers.Computer) string { return c.ID })
@@ -184,6 +188,15 @@ func newOfflineFixture(t *testing.T) *offlineFixture {
 		Kind:      "dm",
 	}); err != nil {
 		t.Fatalf("seed conversation: %v", err)
+	}
+	if err := runsRepo.Put(acmeCtx, bots.Run{
+		ID:             runAcme,
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convAcme,
+		Status:         "running",
+	}); err != nil {
+		t.Fatalf("seed run: %v", err)
 	}
 
 	devIDCopy := devAcmeHost
@@ -282,8 +295,11 @@ func newOfflineFixture(t *testing.T) *offlineFixture {
 		Forwarder:       fwd,
 		Commands:        cmdQueue,
 		TargetResolver:  resolver,
+		Bots:            botsRepo,
 		Conversations:   convsRepo,
+		Runs:            runsRepo,
 		Computers:       computersRepo,
+		Devices:         devicesRepo,
 		IdempotencyRepo: idemRepo,
 		Notifier:        notifier,
 		Clock:           clk,
@@ -1512,8 +1528,17 @@ func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
 	apiRouter.Post("/api/v1/conversations/{conversationId}/messages", func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("fallback conversation handler should not run; Queue.Middleware should forward or enqueue")
 	})
+	// GET /api/v1/computers/{computerId}/terminal is currently x-status: planned
+	// in api/openapi/, so Queue.Middleware must pass it straight through to
+	// gen.PlannedMiddleware (501 + X-Ticket) unless explicitly marked via MarkOperation.
 	apiRouter.Get("/api/v1/computers/{computerId}/terminal", func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("fallback terminal handler should not run; Queue.Middleware should forward or return 503")
+		w.Header().Set("X-Ticket", "API-COMPUTERS")
+		w.WriteHeader(http.StatusNotImplemented)
+	})
+	qWired := offline.QueueFromApp(cloudApp)
+	markedRouter := chi.NewRouter()
+	markedRouter.With(offline.MarkOperation("openComputerTerminal"), qWired.Middleware()).Get("/api/v1/computers/{computerId}/terminal", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("explicitly marked live route should return 503 bot_offline")
 	})
 
 	// 1. Cloud-native unclassified routes and CloudHandled routes MUST pass straight through (200 OK).
@@ -1568,11 +1593,20 @@ func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
 		t.Fatalf("expire lease: %v", err)
 	}
 
+	// Planned route must pass through Queue.Middleware to PlannedMiddleware (501 + X-Ticket).
+	plannedTermReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers/"+compAcme+"/terminal", nil).WithContext(acmeOwnerCtx())
+	plannedTermRec := httptest.NewRecorder()
+	apiRouter.ServeHTTP(plannedTermRec, plannedTermReq)
+	if plannedTermRec.Code != http.StatusNotImplemented || plannedTermRec.Header().Get("X-Ticket") == "" {
+		t.Fatalf("planned terminal status = %d X-Ticket=%q, want 501 with X-Ticket", plannedTermRec.Code, plannedTermRec.Header().Get("X-Ticket"))
+	}
+
+	// Explicitly marked live route returns 503 bot_offline when target is disconnected.
 	termReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers/"+compAcme+"/terminal", nil).WithContext(acmeOwnerCtx())
 	termRec := httptest.NewRecorder()
-	apiRouter.ServeHTTP(termRec, termReq)
+	markedRouter.ServeHTTP(termRec, termReq)
 	if termRec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("offline terminal status = %d, want 503 (body=%s)", termRec.Code, termRec.Body.String())
+		t.Fatalf("offline marked terminal status = %d, want 503 (body=%s)", termRec.Code, termRec.Body.String())
 	}
 
 	deliveredSub, err := bus.Subscribe(context.Background(), offline.EventTypeMessageDelivered)
@@ -1722,6 +1756,13 @@ func TestBugbot_EndToEndCloudWireAppRouterAndCommandAckDrain(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("timed out waiting for cross-replica message.delivered")
+		}
+		pushDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(pushDeadline) {
+			if len(crossPush.Sent()) > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 		if got := crossPush.Sent(); len(got) != 1 || got[0].Token != "owner-tok-1" {
 			t.Fatalf("expected 1 cross-replica push to owner-tok-1, got %+v", got)
@@ -2312,5 +2353,780 @@ func TestBugbot_IdempotencySurvivesCanceledContextAndCrashDedup(t *testing.T) {
 		if err != nil || len(unacked) != 1 {
 			t.Fatalf("expected strictly 1 durable command after crash retries, got %d (err=%v)", len(unacked), err)
 		}
+	})
+}
+
+// customBotsServer wraps a base gen.ServerInterface (like hugo-cloud's domain
+// server wrappers) and concretely implements CreateBot while leaving all other
+// operations delegated to base.
+type customBotsServer struct {
+	gen.ServerInterface
+	hits atomic.Int32
+}
+
+func (s *customBotsServer) CreateBot(w http.ResponseWriter, _ *http.Request, _ gen.CreateBotParams) {
+	s.hits.Add(1)
+	_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"handled_by": "cloud_create_bot_server"})
+}
+
+// customStrictMessagesServer embeds gen.StrictServerInterface (nil for other
+// methods) and concretely implements SendMessage.
+type customStrictMessagesServer struct {
+	gen.StrictServerInterface
+	hits atomic.Int32
+}
+
+func (s *customStrictMessagesServer) SendMessage(_ context.Context, _ gen.SendMessageRequestObject) (gen.SendMessageResponseObject, error) {
+	s.hits.Add(1)
+	id := convAcme
+	kind := "dm"
+	return gen.SendMessage200JSONResponse{
+		Body: gen.Conversation{
+			Id:   &id,
+			Kind: &kind,
+		},
+	}, nil
+}
+
+// fakeRedisClaimBackend implements stage.RedisBackend with atomic SET NX PX
+// semantics for offline.ClaimWorkLuaScript across multiple simulated replicas.
+type fakeRedisClaimBackend struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+	clock   ports.Clock
+}
+
+func newFakeRedisClaimBackend(clk ports.Clock) *fakeRedisClaimBackend {
+	return &fakeRedisClaimBackend{
+		entries: make(map[string]time.Time),
+		clock:   clk,
+	}
+}
+
+func (f *fakeRedisClaimBackend) Eval(_ context.Context, _ string, keys []string, args ...string) (any, error) {
+	if len(keys) == 0 {
+		return int64(0), nil
+	}
+	ttl := 24 * time.Hour
+	if len(args) >= 2 {
+		if ms, err := time.ParseDuration(args[1] + "ms"); err == nil && ms > 0 {
+			ttl = ms
+		}
+	}
+	now := f.clock.Now().UTC()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if exp, ok := f.entries[keys[0]]; ok && exp.After(now) {
+		return int64(0), nil
+	}
+	f.entries[keys[0]] = now.Add(ttl)
+	return int64(1), nil
+}
+
+func (f *fakeRedisClaimBackend) Del(_ context.Context, keys ...string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for _, k := range keys {
+		if _, ok := f.entries[k]; ok {
+			delete(f.entries, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeRedisClaimBackend) Ping(_ context.Context) error { return nil }
+func (f *fakeRedisClaimBackend) Close() error                 { return nil }
+
+var _ stage.RedisBackend = (*fakeRedisClaimBackend)(nil)
+
+// TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked verifies
+// Bugbot Round 2 Issue 1:
+//  1. Planned routes (x-status: planned) pass through Queue.Middleware to
+//     gen.PlannedMiddleware and return 501 not_implemented + X-Ticket.
+//  2. Concrete cloud handlers on App.Server and App.StrictServer are NEVER
+//     shadowed by Queue.Middleware, even for operations with CloudHandled:false.
+//  3. Unimplemented bot-served x-status: implemented operations (sendMessage)
+//     forward live (200) when online and enqueue (202 queued) when offline.
+func TestRound2_Issue1_PlannedRoutesAndCloudServerHandlersNeverHijacked(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(now)
+	bus := corefakes.NewMemoryBus(clk)
+
+	botsRepo := corefakes.NewMemoryRepo(func(b bots.Bot) string { return b.ID })
+	convsRepo := corefakes.NewMemoryRepo(func(c bots.Conversation) string { return c.ID })
+	leasesRepo := corefakes.NewMemoryRepo(func(l devices.BotLease) string { return l.BotID })
+	devicesRepo := corefakes.NewMemoryRepo(func(d devices.Device) string { return d.ID })
+	computersRepo := corefakes.NewMemoryRepo(func(c computers.Computer) string { return c.ID })
+	channelsRepo := corefakes.NewMemoryRepo(func(c bots.Channel) string { return c.ID })
+	routinesRepo := corefakes.NewMemoryRepo(func(r routines.Routine) string { return r.ID })
+	mcpRepo := corefakes.NewMemoryRepo(func(m mcpskills.MCPServer) string { return m.ID })
+	teachRepo := corefakes.NewMemoryRepo(func(tr mcpskills.TeachRecording) string { return tr.ID })
+	signInRepo := corefakes.NewMemoryRepo(func(sr computers.SignInRequest) string { return sr.ID })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+	_ = devicesRepo.Put(acmeCtx, devices.Device{ID: devAcmeHost, AccountID: acctAcme, Name: "acme-host", Kind: devices.DeviceKindDesktop, PublicKey: pub})
+	_ = botsRepo.Put(acmeCtx, bots.Bot{ID: botAtlas, AccountID: acctAcme, Name: "atlas", Placement: forward.PlacementHost})
+	_ = leasesRepo.Put(acmeCtx, devices.BotLease{BotID: botAtlas, AccountID: acctAcme, DeviceID: devAcmeHost, Fence: 1, ExpiresAt: now.Add(-1 * time.Minute)})
+	botIDCopy := botAtlas
+	devIDCopy := devAcmeHost
+	_ = convsRepo.Put(acmeCtx, bots.Conversation{ID: convAcme, AccountID: acctAcme, BotID: &botIDCopy, Kind: "dm"})
+	_ = computersRepo.Put(acmeCtx, computers.Computer{ID: compAcme, AccountID: acctAcme, Name: "box", State: "running", DeviceID: &devIDCopy})
+	_ = channelsRepo.Put(acmeCtx, bots.Channel{ID: "01J000000000000000CHN0ACME", AccountID: acctAcme, Name: "ops", LeadBotID: &botIDCopy})
+	_ = routinesRepo.Put(acmeCtx, routines.Routine{ID: "01J000000000000000RTN0ACME", AccountID: acctAcme, BotID: botAtlas, Name: "nightly"})
+	_ = mcpRepo.Put(acmeCtx, mcpskills.MCPServer{ID: "01J000000000000000MCP0ACME", AccountID: acctAcme, Name: "gh", Scope: "bot:" + botAtlas})
+	_ = teachRepo.Put(acmeCtx, mcpskills.TeachRecording{ID: "01J000000000000000TCH0ACME", AccountID: acctAcme, BotID: botAtlas, Goal: "demo", Status: "recording"})
+	_ = signInRepo.Put(acmeCtx, computers.SignInRequest{ID: "01J000000000000000SGN0ACME", AccountID: acctAcme, BotID: botAtlas, ComputerID: compAcme, Site: "https://example.test", Status: "waiting"})
+
+	lookup := &testDeviceLookup{
+		devs: map[string]devices.Device{
+			devAcmeHost: {
+				ID:        devAcmeHost,
+				AccountID: acctAcme,
+				Name:      "acme-host",
+				Kind:      devices.DeviceKindDesktop,
+				PublicKey: pub,
+				CreatedAt: now,
+			},
+		},
+	}
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier:   authdevices.NewVerifier(lookup, nil),
+		ServerName: "hugo.localtest.me",
+		ReplicaID:  "replica-round2-test",
+	})
+	t.Cleanup(func() { _ = hub.Close() })
+
+	providers, err := telemetry.Setup(
+		context.Background(),
+		app.RoleAPI.ServiceName(),
+		telemetry.WithEnvironment("test"),
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(io.Discard),
+		telemetry.WithWarningWriter(io.Discard),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+	if err != nil {
+		t.Fatalf("telemetry.Setup: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = providers.Shutdown(ctx)
+	})
+
+	botServer := &customBotsServer{ServerInterface: gen.Unimplemented{}}
+
+	cloudApp, err := app.New(
+		context.Background(),
+		app.Config{Role: app.RoleAPI, ListenAddr: "127.0.0.1:0"},
+		app.WithTelemetry(providers),
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Bus = bus
+				a.Server = botServer
+				a.Repos.Register(tunnelhub.RepoNameHub, hub)
+				a.Repos.Register(tunnelhub.RepoNameSessions, hub.Sessions())
+				a.Repos.Register("bots.bots", botsRepo)
+				a.Repos.Register("bots.conversations", convsRepo)
+				a.Repos.Register("bots.channels", channelsRepo)
+				a.Repos.Register("routines.routines", routinesRepo)
+				a.Repos.Register("devices.bot_leases", leasesRepo)
+				a.Repos.Register("devices.devices", devicesRepo)
+				a.Repos.Register("computers.computers", computersRepo)
+				a.Repos.Register("computers.sign_in_requests", signInRepo)
+				a.Repos.Register(mcpskills.RepoNameMCPServers, mcpRepo)
+				a.Repos.Register(mcpskills.RepoNameTeachRecordings, teachRepo)
+				a.APIMiddlewares = append(a.APIMiddlewares, func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						ctx := enforcer.WithPrincipal(r.Context(), enforcer.Principal{
+							AccountID: acctAcme,
+							UserID:    userOwnerAcme,
+							Subject:   "user:" + userOwnerAcme,
+						})
+						next.ServeHTTP(w, r.WithContext(ports.WithAccount(ctx, acctAcme)))
+					})
+				})
+			},
+			commands.WireCloud,
+			forward.WireApp,
+			offline.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	router := cloudApp.Router
+
+	// 1. Every x-status: planned route in operationRegistry MUST reach
+	//    gen.PlannedMiddleware and return 501 not_implemented + X-Ticket.
+	plannedCases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"sendChannelMessage", http.MethodPost, "/api/v1/channels/01J000000000000000CHN0ACME/messages", `{"text":"hi"}`},
+		{"openComputerTerminal", http.MethodGet, "/api/v1/computers/" + compAcme + "/terminal", ""},
+		{"updateRoutine", http.MethodPatch, "/api/v1/routines/01J000000000000000RTN0ACME", `{"enabled":false}`},
+		{"updateMcpServer", http.MethodPatch, "/api/v1/mcp/servers/01J000000000000000MCP0ACME", `{"enabled":false}`},
+		{"testMcpServer", http.MethodPost, "/api/v1/mcp/servers/01J000000000000000MCP0ACME/test", `{}`},
+		{"stopTeachSession", http.MethodPost, "/api/v1/teach/sessions/01J000000000000000TCH0ACME/stop", `{}`},
+		{"takeOverSignIn", http.MethodPost, "/api/v1/sign-in-requests/01J000000000000000SGN0ACME/take-over", `{}`},
+	}
+	for _, tc := range plannedCases {
+		t.Run("planned_"+tc.name, func(t *testing.T) {
+			var bodyReader io.Reader
+			if tc.body != "" {
+				bodyReader = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyReader)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("planned %s %s status = %d, want 501 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+			if ticket := rec.Header().Get("X-Ticket"); ticket == "" {
+				t.Fatalf("planned %s %s missing X-Ticket header (body=%s)", tc.method, tc.path, rec.Body.String())
+			}
+		})
+	}
+
+	// 2. Concrete App.Server handler (CreateBot) MUST NOT be shadowed by Queue.Middleware.
+	t.Run("app_server_create_bot_not_shadowed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"nova"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || botServer.hits.Load() != 1 {
+			t.Fatalf("POST /api/v1/bots = (status=%d, hits=%d), want (200, 1) body=%s", rec.Code, botServer.hits.Load(), rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "cloud_create_bot_server") {
+			t.Fatalf("POST /api/v1/bots body = %s, want cloud_create_bot_server", rec.Body.String())
+		}
+	})
+
+	// 3. Unimplemented bot-served x-status: implemented sendMessage queues 202 when
+	//    offline and forwards 200 live when the bot reconnects.
+	t.Run("bot_served_send_message_offline_202_then_online_200", func(t *testing.T) {
+		offReq := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"offline"}`))
+		offReq.Header.Set("Content-Type", "application/json")
+		offRec := httptest.NewRecorder()
+		router.ServeHTTP(offRec, offReq)
+		if offRec.Code != http.StatusAccepted {
+			t.Fatalf("offline sendMessage status = %d, want 202 (body=%s)", offRec.Code, offRec.Body.String())
+		}
+
+		// Bring bot online with fresh lease -> live 200 via tunnel.
+		_ = leasesRepo.Put(acmeCtx, devices.BotLease{BotID: botAtlas, AccountID: acctAcme, DeviceID: devAcmeHost, Fence: 2, ExpiresAt: now.Add(5 * time.Minute)})
+		var liveHits atomic.Int32
+		stopBot := startTunnelBot(t, hub, priv, devAcmeHost, []string{botAtlas}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			liveHits.Add(1)
+			_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{"live_bot": true})
+		}))
+		defer stopBot()
+
+		onReq := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"online"}`))
+		onReq.Header.Set("Content-Type", "application/json")
+		onRec := httptest.NewRecorder()
+		router.ServeHTTP(onRec, onReq)
+		if onRec.Code != http.StatusOK || liveHits.Load() != 1 {
+			t.Fatalf("online sendMessage = (status=%d, liveHits=%d), want (200, 1) body=%s", onRec.Code, liveHits.Load(), onRec.Body.String())
+		}
+	})
+
+	// 4. Concrete App.StrictServer handler (SendMessage) MUST NOT be shadowed either.
+	t.Run("app_strict_server_send_message_not_shadowed", func(t *testing.T) {
+		strictSrv := &customStrictMessagesServer{}
+		strictApp, err := app.New(
+			context.Background(),
+			app.Config{Role: app.RoleAPI, ListenAddr: "127.0.0.1:0"},
+			app.WithTelemetry(providers),
+			app.WithClock(clk),
+			app.WithStrictServer(strictSrv),
+			app.WithRegistrations(
+				func(a *app.App) {
+					a.Bus = bus
+					a.Repos.Register("bots.bots", botsRepo)
+					a.Repos.Register("bots.conversations", convsRepo)
+					a.Repos.Register("devices.devices", devicesRepo)
+					a.APIMiddlewares = append(a.APIMiddlewares, func(next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							ctx := enforcer.WithPrincipal(r.Context(), enforcer.Principal{
+								AccountID: acctAcme,
+								UserID:    userOwnerAcme,
+								Subject:   "user:" + userOwnerAcme,
+							})
+							next.ServeHTTP(w, r.WithContext(ports.WithAccount(ctx, acctAcme)))
+						})
+					})
+				},
+				commands.WireCloud,
+				forward.WireApp,
+				offline.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New(strict): %v", err)
+		}
+		t.Cleanup(func() { _ = strictApp.Close(context.Background()) })
+		strictRouter := strictApp.Router
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convAcme+"/messages", strings.NewReader(`{"text":"strict"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		strictRouter.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strictSrv.hits.Load() != 1 {
+			t.Fatalf("strict sendMessage = (status=%d, hits=%d), want (200, 1) body=%s", rec.Code, strictSrv.hits.Load(), rec.Body.String())
+		}
+	})
+}
+
+// TestRound2_Issue2_StrictPathScopedTenantIsolationNoFallback verifies Bugbot
+// Round 2 Issue 2: path-scoped routes (serverId, sessionId, requestId, skillId,
+// channelId, conversationId, routineId, computerId, botId) MUST verify tenant
+// ownership in repositories and NEVER fall through to untrusted body hints or
+// resolveAccountFallbackDevice (returning 404 for nonexistent/cross-tenant IDs
+// and 422 for a channel with no assigned bot).
+func TestRound2_Issue2_StrictPathScopedTenantIsolationNoFallback(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 12, 20, 30, 0, 0, time.UTC)
+	clk := corefakes.NewFakeClock(now)
+	bus := corefakes.NewMemoryBus(clk)
+	sessions := tunnelhub.NewRegistry()
+
+	botsRepo := corefakes.NewMemoryRepo(func(b bots.Bot) string { return b.ID })
+	convsRepo := corefakes.NewMemoryRepo(func(c bots.Conversation) string { return c.ID })
+	channelsRepo := corefakes.NewMemoryRepo(func(c bots.Channel) string { return c.ID })
+	membersRepo := corefakes.NewMemoryRepo(func(m bots.ChannelMember) string { return m.ChannelID + ":" + m.MemberID })
+	routinesRepo := corefakes.NewMemoryRepo(func(r routines.Routine) string { return r.ID })
+	computersRepo := corefakes.NewMemoryRepo(func(c computers.Computer) string { return c.ID })
+	signInRepo := corefakes.NewMemoryRepo(func(sr computers.SignInRequest) string { return sr.ID })
+	mcpRepo := corefakes.NewMemoryRepo(func(m mcpskills.MCPServer) string { return m.ID })
+	teachRepo := corefakes.NewMemoryRepo(func(tr mcpskills.TeachRecording) string { return tr.ID })
+	skillsRepo := corefakes.NewMemoryRepo(func(sk mcpskills.Skill) string { return sk.ID })
+	leasesRepo := corefakes.NewMemoryRepo(func(l devices.BotLease) string { return l.BotID })
+	devicesRepo := corefakes.NewMemoryRepo(func(d devices.Device) string { return d.ID })
+
+	acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+	globexCtx := ports.WithAccount(context.Background(), acctGlobex)
+
+	// Active sole host device for acme (would have been hijacked by fallback before Fix 2).
+	_ = devicesRepo.Put(acmeCtx, devices.Device{ID: devAcmeHost, AccountID: acctAcme, Name: "acme-host", Kind: devices.DeviceKindDesktop})
+	_ = devicesRepo.Put(globexCtx, devices.Device{ID: devGlobexHost, AccountID: acctGlobex, Name: "globex-host", Kind: devices.DeviceKindDesktop})
+	_ = botsRepo.Put(acmeCtx, bots.Bot{ID: botAtlas, AccountID: acctAcme, Name: "atlas", Placement: forward.PlacementHost})
+	botGlobex := "01J000000000000000BOTGLOBX"
+	_ = botsRepo.Put(globexCtx, bots.Bot{ID: botGlobex, AccountID: acctGlobex, Name: "globex-bot", Placement: forward.PlacementHost})
+	_ = leasesRepo.Put(acmeCtx, devices.BotLease{BotID: botAtlas, AccountID: acctAcme, DeviceID: devAcmeHost, Fence: 1, ExpiresAt: now.Add(-1 * time.Minute)})
+	_ = leasesRepo.Put(globexCtx, devices.BotLease{BotID: botGlobex, AccountID: acctGlobex, DeviceID: devGlobexHost, Fence: 1, ExpiresAt: now.Add(-1 * time.Minute)})
+
+	devAcmeCopy := devAcmeHost
+	devGlobexCopy := devGlobexHost
+	compGlobex := "01J000000000000000CMP0GLOB"
+	_ = computersRepo.Put(acmeCtx, computers.Computer{ID: compAcme, AccountID: acctAcme, Name: "acme-box", State: "running", DeviceID: &devAcmeCopy})
+	_ = computersRepo.Put(globexCtx, computers.Computer{ID: compGlobex, AccountID: acctGlobex, Name: "globex-box", State: "running", DeviceID: &devGlobexCopy})
+
+	// Owned acme resources:
+	mcpAcmeBot := "01J000000000000000MCP0ACMB"
+	mcpAcmeAcct := "01J000000000000000MCP0ACMA"
+	mcpGlobex := "01J000000000000000MCP0GLOB"
+	_ = mcpRepo.Put(acmeCtx, mcpskills.MCPServer{ID: mcpAcmeBot, AccountID: acctAcme, Name: "bot-mcp", Scope: "bot:" + botAtlas, RunsOn: "bot"})
+	_ = mcpRepo.Put(acmeCtx, mcpskills.MCPServer{ID: mcpAcmeAcct, AccountID: acctAcme, Name: "acct-mcp", Scope: "account", RunsOn: "host"})
+	_ = mcpRepo.Put(globexCtx, mcpskills.MCPServer{ID: mcpGlobex, AccountID: acctGlobex, Name: "globex-mcp", Scope: "bot:" + botGlobex, RunsOn: "bot"})
+
+	teachAcme := "01J000000000000000TCH0ACME"
+	teachGlobex := "01J000000000000000TCH0GLOB"
+	_ = teachRepo.Put(acmeCtx, mcpskills.TeachRecording{ID: teachAcme, AccountID: acctAcme, BotID: botAtlas, Goal: "acme", Status: "recording"})
+	_ = teachRepo.Put(globexCtx, mcpskills.TeachRecording{ID: teachGlobex, AccountID: acctGlobex, BotID: botGlobex, Goal: "globex", Status: "recording"})
+
+	signInAcme := "01J000000000000000SGN0ACME"
+	signInGlobex := "01J000000000000000SGN0GLOB"
+	_ = signInRepo.Put(acmeCtx, computers.SignInRequest{ID: signInAcme, AccountID: acctAcme, BotID: botAtlas, ComputerID: compAcme, Site: "https://acme.test", Status: "waiting"})
+	_ = signInRepo.Put(globexCtx, computers.SignInRequest{ID: signInGlobex, AccountID: acctGlobex, BotID: botGlobex, ComputerID: compGlobex, Site: "https://globex.test", Status: "waiting"})
+
+	skillGlobex := "01J000000000000000SKL0GLOB"
+	_ = skillsRepo.Put(globexCtx, mcpskills.Skill{ID: skillGlobex, AccountID: acctGlobex, Name: "globex-skill"})
+
+	chanNoBotAcme := "01J000000000000000CHN0NONE"
+	chanGlobex := "01J000000000000000CHN0GLOB"
+	_ = channelsRepo.Put(acmeCtx, bots.Channel{ID: chanNoBotAcme, AccountID: acctAcme, Name: "empty-channel", LeadBotID: nil})
+	_ = channelsRepo.Put(globexCtx, bots.Channel{ID: chanGlobex, AccountID: acctGlobex, Name: "globex-channel", LeadBotID: &botGlobex})
+
+	convNoBotAcme := "01J000000000000000CNV0NONE"
+	_ = convsRepo.Put(acmeCtx, bots.Conversation{ID: convNoBotAcme, AccountID: acctAcme, Kind: "dm"})
+
+	routineGlobex := "01J000000000000000RTN0GLOB"
+	_ = routinesRepo.Put(globexCtx, routines.Routine{ID: routineGlobex, AccountID: acctGlobex, BotID: botGlobex, Name: "globex-rtn"})
+
+	resolver, err := forward.NewTargetResolver(forward.TargetResolverConfig{
+		Bots:      botsRepo,
+		Leases:    leasesRepo,
+		Computers: computersRepo,
+		Devices:   devicesRepo,
+		Clock:     clk,
+	})
+	if err != nil {
+		t.Fatalf("NewTargetResolver: %v", err)
+	}
+	fwd, err := forward.New(forward.Config{Sessions: sessions, TargetResolver: resolver, Clock: clk})
+	if err != nil {
+		t.Fatalf("forward.New: %v", err)
+	}
+	cmdStore := commands.NewMemoryStore(clk)
+	cmdQueue, err := commands.NewQueue(commands.QueueConfig{Store: cmdStore, Bus: bus, Clock: clk})
+	if err != nil {
+		t.Fatalf("commands.NewQueue: %v", err)
+	}
+	q, err := offline.NewQueue(offline.QueueConfig{
+		Forwarder:       fwd,
+		Commands:        cmdQueue,
+		TargetResolver:  resolver,
+		Bots:            botsRepo,
+		Conversations:   convsRepo,
+		Channels:        channelsRepo,
+		ChannelMembers:  membersRepo,
+		Routines:        routinesRepo,
+		Computers:       computersRepo,
+		SignInRequests:  signInRepo,
+		MCPServers:      mcpRepo,
+		TeachRecordings: teachRepo,
+		Skills:          skillsRepo,
+		Devices:         devicesRepo,
+		Clock:           clk,
+	})
+	if err != nil {
+		t.Fatalf("offline.NewQueue: %v", err)
+	}
+
+	router := chi.NewRouter()
+	router.With(q.Middleware()).Patch("/api/v1/mcp/servers/{serverId}", nil)
+	router.With(q.Middleware()).Delete("/api/v1/mcp/servers/{serverId}", nil)
+	router.With(q.Middleware()).Put("/api/v1/mcp/servers/{serverId}/tools/{tool}/policy", nil)
+	router.With(q.Middleware()).Post("/api/v1/mcp/servers/{serverId}/test", nil)
+	router.With(q.Middleware()).Post("/api/v1/teach/sessions/{sessionId}/stop", nil)
+	router.With(q.Middleware()).Post("/api/v1/sign-in-requests/{requestId}/take-over", nil)
+	router.With(q.Middleware()).Post("/api/v1/channels/{channelId}/messages", nil)
+	router.With(q.Middleware()).Post("/api/v1/conversations/{conversationId}/messages", nil)
+	router.With(q.Middleware()).Patch("/api/v1/routines/{routineId}", nil)
+	router.With(q.Middleware()).Patch("/api/v1/bots/{botId}", nil)
+	router.Put("/api/v1/skills/{skillId}", q.Handler().ServeHTTP)
+
+	// Poisoned body tries to lure fallback onto acme's valid device/bot.
+	poisonBody := `{"device_id":"` + devAcmeHost + `","bot_id":"` + botAtlas + `","text":"spoof"}`
+
+	notFoundCases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"missing_mcp_update", http.MethodPatch, "/api/v1/mcp/servers/01J000000000000000MCP0MISS"},
+		{"missing_mcp_delete", http.MethodDelete, "/api/v1/mcp/servers/01J000000000000000MCP0MISS"},
+		{"missing_mcp_policy", http.MethodPut, "/api/v1/mcp/servers/01J000000000000000MCP0MISS/tools/read/policy"},
+		{"missing_mcp_test", http.MethodPost, "/api/v1/mcp/servers/01J000000000000000MCP0MISS/test"},
+		{"cross_tenant_mcp_update", http.MethodPatch, "/api/v1/mcp/servers/" + mcpGlobex},
+		{"cross_tenant_mcp_delete", http.MethodDelete, "/api/v1/mcp/servers/" + mcpGlobex},
+		{"cross_tenant_mcp_policy", http.MethodPut, "/api/v1/mcp/servers/" + mcpGlobex + "/tools/read/policy"},
+		{"cross_tenant_mcp_test", http.MethodPost, "/api/v1/mcp/servers/" + mcpGlobex + "/test"},
+		{"missing_teach_stop", http.MethodPost, "/api/v1/teach/sessions/01J000000000000000TCH0MISS/stop"},
+		{"cross_tenant_teach_stop", http.MethodPost, "/api/v1/teach/sessions/" + teachGlobex + "/stop"},
+		{"missing_signin_takeover", http.MethodPost, "/api/v1/sign-in-requests/01J000000000000000SGN0MISS/take-over"},
+		{"cross_tenant_signin_takeover", http.MethodPost, "/api/v1/sign-in-requests/" + signInGlobex + "/take-over"},
+		{"missing_skill", http.MethodPut, "/api/v1/skills/01J000000000000000SKL0MISS"},
+		{"cross_tenant_skill", http.MethodPut, "/api/v1/skills/" + skillGlobex},
+		{"cross_tenant_channel", http.MethodPost, "/api/v1/channels/" + chanGlobex + "/messages"},
+		{"missing_channel", http.MethodPost, "/api/v1/channels/01J000000000000000CHN0MISS/messages"},
+		{"cross_tenant_routine", http.MethodPatch, "/api/v1/routines/" + routineGlobex},
+		{"cross_tenant_bot", http.MethodPatch, "/api/v1/bots/" + botGlobex},
+		{"missing_bot", http.MethodPatch, "/api/v1/bots/01J000000000000000BOT0MISS"},
+	}
+
+	for _, tc := range notFoundCases {
+		t.Run("404_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(poisonBody)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s (%s %s) status = %d, want 404 (body=%s)", tc.name, tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Channel with NO assigned bot and conversation with NO bot/channel must return 422 without misrouting.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"channel_without_bot", "/api/v1/channels/" + chanNoBotAcme + "/messages"},
+		{"conversation_without_bot", "/api/v1/conversations/" + convNoBotAcme + "/messages"},
+	} {
+		t.Run("422_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(poisonBody)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("%s status = %d, want 422 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Verify ZERO commands were enqueued by any of the rejected 404/422 requests.
+	if unacked, err := cmdQueue.ListUnacked(acmeCtx, devAcmeHost, 50); err != nil || len(unacked) != 0 {
+		t.Fatalf("rejected path-scoped routes leaked %d commands (err=%v)", len(unacked), err)
+	}
+
+	// Valid tenant-owned MCPServer (bot-scoped & account-scoped), TeachRecording,
+	// and SignInRequest still resolve properly (202 for queueable, 503 for live).
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+	}{
+		{"owned_mcp_bot_update", http.MethodPatch, "/api/v1/mcp/servers/" + mcpAcmeBot, http.StatusAccepted},
+		{"owned_mcp_acct_policy", http.MethodPut, "/api/v1/mcp/servers/" + mcpAcmeAcct + "/tools/read/policy", http.StatusAccepted},
+		{"owned_mcp_test_live", http.MethodPost, "/api/v1/mcp/servers/" + mcpAcmeBot + "/test", http.StatusServiceUnavailable},
+		{"owned_teach_stop_live", http.MethodPost, "/api/v1/teach/sessions/" + teachAcme + "/stop", http.StatusServiceUnavailable},
+		{"owned_signin_takeover_live", http.MethodPost, "/api/v1/sign-in-requests/" + signInAcme + "/take-over", http.StatusServiceUnavailable},
+	} {
+		t.Run("owned_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)).WithContext(acmeOwnerCtx())
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s status = %d, want %d (body=%s)", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestRound2_Issue3_MultiReplicaRoleHubAtMostOnceDrainNotifications verifies
+// Bugbot Round 2 Issue 3: multiple RoleHub replicas wired via WireApp (with
+// both local AddOnAck and cross-replica BusTopicCommandResult consumers) emit
+// strictly ONE message.delivered event and ONE push notification per token when
+// backed by Redis SET NX PX or by shared App.Repos.Idempotency.
+func TestRound2_Issue3_MultiReplicaRoleHubAtMostOnceDrainNotifications(t *testing.T) {
+	t.Parallel()
+
+	runMultiReplicaScenario := func(t *testing.T, useRedis bool) {
+		t.Helper()
+
+		now := time.Date(2026, 12, 12, 21, 0, 0, 0, time.UTC)
+		clk := corefakes.NewFakeClock(now)
+		sharedBus := corefakes.NewMemoryBus(clk)
+		sharedPush := miscfakes.NewPush()
+		sharedTokens := corefakes.NewMemoryRepo(func(p corestore.PushToken) string { return p.ID })
+		sharedCmdStore := commands.NewMemoryStore(clk)
+		sharedIdem := corefakes.NewMemoryRepo(
+			httpx.IdempotencyRecordID,
+			corefakes.WithClone(httpx.CloneIdempotencyRecord),
+		)
+		var sharedRedis stage.RedisBackend
+		if useRedis {
+			sharedRedis = newFakeRedisClaimBackend(clk)
+		}
+
+		acmeCtx := ports.WithAccount(context.Background(), acctAcme)
+		if err := sharedTokens.Put(acmeCtx, corestore.PushToken{
+			ID:        "01J000000000000000PT0HUB01",
+			AccountID: acctAcme,
+			UserID:    userOwnerAcme,
+			Platform:  string(ports.PushPlatformAPNs),
+			Token:     "apns-multi-replica-token",
+			CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed push token: %v", err)
+		}
+
+		deliveredSub, err := sharedBus.Subscribe(context.Background(), offline.EventTypeMessageDelivered)
+		if err != nil {
+			t.Fatalf("Subscribe(%s): %v", offline.EventTypeMessageDelivered, err)
+		}
+		t.Cleanup(func() { _ = deliveredSub.Unsubscribe() })
+
+		providers, err := telemetry.Setup(
+			context.Background(),
+			app.RoleHub.ServiceName(),
+			telemetry.WithEnvironment("test"),
+			telemetry.WithEndpoint("http://127.0.0.1:1"),
+			telemetry.WithExportTimeout(50*time.Millisecond),
+			telemetry.WithMetricInterval(time.Hour),
+			telemetry.WithLogWriter(io.Discard),
+			telemetry.WithWarningWriter(io.Discard),
+			telemetry.WithSetGlobal(false),
+			telemetry.WithDisableRetry(),
+		)
+		if err != nil {
+			t.Fatalf("telemetry.Setup: %v", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = providers.Shutdown(ctx)
+		})
+
+		// Wire 3 RoleHub replicas via WireApp (identical to production multi-replica RoleHub).
+		const replicaCount = 3
+		hubApps := make([]*app.App, replicaCount)
+		for i := range replicaCount {
+			a, err := app.New(
+				context.Background(),
+				app.Config{Role: app.RoleHub, ListenAddr: "127.0.0.1:0"},
+				app.WithTelemetry(providers),
+				app.WithClock(clk),
+				app.WithRegistrations(
+					func(a *app.App) {
+						a.Bus = sharedBus
+						a.Repos.Register(offline.RepoNamePushSender, sharedPush)
+						a.Repos.Register("core.push_tokens", sharedTokens)
+						if sharedRedis != nil {
+							a.Repos.Register(offline.RepoNameRedisBackend, sharedRedis)
+						} else {
+							a.Repos.Idempotency = sharedIdem
+						}
+					},
+					func(a *app.App) {
+						// Register a shared commands.Queue per replica over the shared
+						// durable command store with PublishResults=true (mirroring WireCloud).
+						q, qErr := commands.NewQueue(commands.QueueConfig{
+							Store:          sharedCmdStore,
+							Bus:            sharedBus,
+							Clock:          clk,
+							PublishResults: true,
+						})
+						if qErr != nil {
+							t.Fatalf("commands.NewQueue(replica %d): %v", i, qErr)
+						}
+						a.Commands = q
+						a.Repos.Register(commands.RepoNameQueue, q)
+					},
+					offline.WireApp,
+				),
+			)
+			if err != nil {
+				t.Fatalf("app.New(hub replica %d): %v", i, err)
+			}
+			t.Cleanup(func() { _ = a.Close(context.Background()) })
+			hubApps[i] = a
+		}
+
+		// Enqueue one offline message command into the shared command store.
+		payloadBytes, err := json.Marshal(offline.QueuedCommandPayload{
+			OperationID:    "sendMessage",
+			Method:         http.MethodPost,
+			Path:           "/api/v1/conversations/" + convAcme + "/messages",
+			BotID:          botAtlas,
+			ConversationID: convAcme,
+			UserID:         userOwnerAcme,
+			Actor:          "user:" + userOwnerAcme,
+			QueuedAt:       now,
+		})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		enqueued, err := commands.QueueFromApp(hubApps[0]).Enqueue(acmeCtx, devAcmeHost, offline.CommandSendMessage, payloadBytes)
+		if err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+
+		// Start all 3 RoleHub replicas' Notifier.Run loops concurrently so all 3
+		// subscribe to BusTopicCommandResult simultaneously.
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		var runWG sync.WaitGroup
+		for i := range replicaCount {
+			n := offline.NotifierFromApp(hubApps[i])
+			if n == nil {
+				t.Fatalf("replica %d missing Notifier", i)
+			}
+			runWG.Add(1)
+			go func(notifier *offline.Notifier) {
+				defer runWG.Done()
+				_ = notifier.Run(runCtx)
+			}(n)
+		}
+		// Give subscriptions a moment to attach to sharedBus.
+		time.Sleep(40 * time.Millisecond)
+
+		// Replica 0 records terminal ack -> invokes local AddOnAck on Replica 0
+		// AND broadcasts BusTopicCommandResult to all 3 replicas' Notifier.Run loops.
+		if _, err := commands.QueueFromApp(hubApps[0]).HandleAck(context.Background(), acctAcme, devAcmeHost, commands.CommandAck{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      enqueued.CSeq,
+			Status:    ports.CommandStatusApplied,
+			Data:      json.RawMessage(`{"run_id":"` + runAcme + `"}`),
+			AppliedAt: now.Add(5 * time.Second),
+		}); err != nil {
+			t.Fatalf("HandleAck: %v", err)
+		}
+
+		// Also explicitly replay HandleResultEvent across all 3 replicas concurrently
+		// to stress-test simultaneous cross-replica races under -race.
+		resEv := commands.CommandResultEvent{
+			AccountID: acctAcme,
+			DeviceID:  devAcmeHost,
+			CSeq:      enqueued.CSeq,
+			Type:      offline.CommandSendMessage,
+			Status:    ports.CommandStatusApplied,
+			Data:      json.RawMessage(`{"run_id":"` + runAcme + `"}`),
+			AppliedAt: now.Add(5 * time.Second),
+		}
+		var raceWG sync.WaitGroup
+		for i := range replicaCount {
+			raceWG.Add(1)
+			go func(idx int) {
+				defer raceWG.Done()
+				_ = offline.NotifierFromApp(hubApps[idx]).HandleResultEvent(context.Background(), resEv)
+			}(i)
+		}
+		raceWG.Wait()
+
+		// Collect delivered events with a generous settle window.
+		var deliveredCount int
+		collectTimer := time.NewTimer(250 * time.Millisecond)
+		defer collectTimer.Stop()
+	collectLoop:
+		for {
+			select {
+			case <-deliveredSub.Messages():
+				deliveredCount++
+			case <-collectTimer.C:
+				break collectLoop
+			}
+		}
+
+		cancelRun()
+		runWG.Wait()
+
+		if deliveredCount != 1 {
+			t.Fatalf("delivered message.delivered count across %d RoleHub replicas = %d, want strictly 1", replicaCount, deliveredCount)
+		}
+		if gotPush := len(sharedPush.Sent()); gotPush != 1 {
+			t.Fatalf("push notifications sent across %d RoleHub replicas = %d, want strictly 1", replicaCount, gotPush)
+		}
+	}
+
+	t.Run("redis_set_nx_px_claim", func(t *testing.T) {
+		t.Parallel()
+		runMultiReplicaScenario(t, true)
+	})
+	t.Run("idempotency_repo_claim_fallback", func(t *testing.T) {
+		t.Parallel()
+		runMultiReplicaScenario(t, false)
 	})
 }

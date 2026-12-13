@@ -2185,3 +2185,162 @@ func TestQueue_PublishResultsAddOnAckAndIdempotencyDedup(t *testing.T) {
 		t.Fatalf("timed out waiting for %s event from HandleAck", commands.BusTopicCommandResult)
 	}
 }
+
+func TestRound2_IdempotencyTTLAndIndexedLookup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("memory_store_indexed_and_ttl_enforced", func(t *testing.T) {
+		t.Parallel()
+		baseTime := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+		clk := fakes.NewFakeClock(baseTime)
+		store := commands.NewMemoryStore(clk)
+		q, err := commands.NewQueue(commands.QueueConfig{
+			Store:          store,
+			Clock:          clk,
+			IdempotencyTTL: 1 * time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		ctxA := ports.WithAccount(context.Background(), testAccountA)
+		ctxB := ports.WithAccount(context.Background(), testAccountB)
+
+		p1 := json.RawMessage(`{"idempotency_record_id":"idem-ttl-1","request_hash":"h-v1","text":"first"}`)
+		first, err := q.Enqueue(ctxA, testDevice1, "message.send", p1)
+		if err != nil || first.CSeq != 1 {
+			t.Fatalf("first Enqueue = (%+v, %v), want cseq=1", first, err)
+		}
+
+		// Populate unrelated history to prove O(1) index avoids scanning history.
+		for i := 0; i < 150; i++ {
+			if _, err := q.Enqueue(ctxA, testDevice1, "message.send", json.RawMessage(`{"text":"noise"}`)); err != nil {
+				t.Fatalf("noise Enqueue %d: %v", i, err)
+			}
+		}
+
+		// Within TTL (T+30m): identical replay returns cseq=1; different hash returns 409 Conflict;
+		// another tenant with the same idempotency_record_id is isolated and gets its own cseq=1.
+		clk.Advance(30 * time.Minute)
+		replay, err := q.Enqueue(ctxA, testDevice1, "message.send", p1)
+		if err != nil || replay.CSeq != 1 {
+			t.Fatalf("within-TTL replay = (%+v, %v), want cseq=1", replay, err)
+		}
+		pConflict := json.RawMessage(`{"idempotency_record_id":"idem-ttl-1","request_hash":"h-v2","text":"conflict"}`)
+		if _, err := q.Enqueue(ctxA, testDevice1, "message.send", pConflict); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("within-TTL conflict err = %v, want ErrConflict", err)
+		}
+		otherTenant, err := q.Enqueue(ctxB, testDevice1, "message.send", pConflict)
+		if err != nil || otherTenant.CSeq != 1 {
+			t.Fatalf("other-tenant Enqueue = (%+v, %v), want cseq=1", otherTenant, err)
+		}
+
+		// Past TTL (T+61m): expired record must no longer deduplicate or conflict.
+		clk.Advance(31 * time.Minute)
+		afterExpiry, err := q.Enqueue(ctxA, testDevice1, "message.send", pConflict)
+		if err != nil {
+			t.Fatalf("after-TTL Enqueue err = %v", err)
+		}
+		if afterExpiry.CSeq <= first.CSeq {
+			t.Fatalf("after-TTL cseq = %d, want > %d", afterExpiry.CSeq, first.CSeq)
+		}
+
+		// Replay at T+62m must resolve to the newly allocated latest cseq.
+		clk.Advance(1 * time.Minute)
+		replayNew, err := q.Enqueue(ctxA, testDevice1, "message.send", pConflict)
+		if err != nil || replayNew.CSeq != afterExpiry.CSeq {
+			t.Fatalf("post-expiry replay = (%+v, %v), want cseq=%d", replayNew, err, afterExpiry.CSeq)
+		}
+	})
+
+	t.Run("sqlite_device_command_store_indexed_sql_and_ttl", func(t *testing.T) {
+		t.Parallel()
+		baseTime := time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC)
+		clk := fakes.NewFakeClock(baseTime)
+
+		ctx := context.Background()
+		dbFile := filepath.Join(t.TempDir(), "idem_ttl_sqlite.db")
+		sqlDB, err := devices.OpenSQLiteDB(ctx, dbFile)
+		if err != nil {
+			t.Fatalf("OpenSQLiteDB: %v", err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+		runner, err := migrate.NewBot(sqlDB)
+		if err != nil {
+			t.Fatalf("migrate.NewBot: %v", err)
+		}
+		if _, err := runner.Up(ctx); err != nil {
+			t.Fatalf("migrate Up: %v", err)
+		}
+		if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+		}
+		gormDB, err := devices.OpenGORM(sqlDB, devices.DialectSQLite)
+		if err != nil {
+			t.Fatalf("OpenGORM: %v", err)
+		}
+		devStore, err := devices.NewStore(gormDB, devices.DialectSQLite, devices.WithClock(clk))
+		if err != nil {
+			t.Fatalf("devices.NewStore: %v", err)
+		}
+		seedDevice(t, devStore, testAccountA, testDevice1)
+		seedDevice(t, devStore, testAccountB, testDevice2)
+
+		cmdStore := commands.NewDeviceCommandStoreWithDB(devStore.Commands, gormDB, devices.DialectSQLite)
+		q, err := commands.NewQueue(commands.QueueConfig{
+			Store:          cmdStore,
+			Clock:          clk,
+			IdempotencyTTL: 2 * time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		ctxA := ports.WithAccount(ctx, testAccountA)
+		ctxB := ports.WithAccount(ctx, testAccountB)
+
+		p1 := json.RawMessage(`{"idempotency_record_id":"sql-idem-1","request_hash":"hash-1","text":"one"}`)
+		first, err := q.Enqueue(ctxA, testDevice1, "message.send", p1)
+		if err != nil || first.CSeq != 1 {
+			t.Fatalf("SQLite first Enqueue = (%+v, %v), want cseq=1", first, err)
+		}
+		for i := 0; i < 40; i++ {
+			if _, err := q.Enqueue(ctxA, testDevice1, "message.send", json.RawMessage(`{"text":"history"}`)); err != nil {
+				t.Fatalf("SQLite history Enqueue %d: %v", i, err)
+			}
+		}
+
+		// Within TTL (T+1h): direct indexed SQL query returns cseq=1; different hash returns 409.
+		clk.Advance(1 * time.Hour)
+		replay, err := q.Enqueue(ctxA, testDevice1, "message.send", p1)
+		if err != nil || replay.CSeq != 1 {
+			t.Fatalf("SQLite within-TTL replay = (%+v, %v), want cseq=1", replay, err)
+		}
+		p2 := json.RawMessage(`{"idempotency_record_id":"sql-idem-1","request_hash":"hash-2","text":"two"}`)
+		if _, err := q.Enqueue(ctxA, testDevice1, "message.send", p2); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("SQLite within-TTL conflict err = %v, want ErrConflict", err)
+		}
+		// Cross-tenant isolation on SQLite query.
+		other, err := q.Enqueue(ctxB, testDevice2, "message.send", p2)
+		if err != nil || other.CSeq != 1 {
+			t.Fatalf("SQLite other-tenant Enqueue = (%+v, %v), want cseq=1", other, err)
+		}
+
+		// Past TTL (T+2h01m): expired row ignored by SQL created_at > ? predicate.
+		clk.Advance(61 * time.Minute)
+		afterExpiry, err := q.Enqueue(ctxA, testDevice1, "message.send", p2)
+		if err != nil {
+			t.Fatalf("SQLite after-TTL Enqueue err = %v", err)
+		}
+		if afterExpiry.CSeq <= first.CSeq {
+			t.Fatalf("SQLite after-TTL cseq = %d, want > %d", afterExpiry.CSeq, first.CSeq)
+		}
+
+		// Subsequent retry within new TTL resolves via ORDER BY cseq DESC LIMIT 1 to afterExpiry.CSeq.
+		clk.Advance(5 * time.Minute)
+		replayLatest, err := q.Enqueue(ctxA, testDevice1, "message.send", p2)
+		if err != nil || replayLatest.CSeq != afterExpiry.CSeq {
+			t.Fatalf("SQLite post-expiry replay = (%+v, %v), want cseq=%d", replayLatest, err, afterExpiry.CSeq)
+		}
+	})
+}

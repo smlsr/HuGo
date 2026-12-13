@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"gorm.io/gorm"
 
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -31,6 +32,11 @@ const (
 	// RepoNameQueue is the repository registry key used by WireCloud on
 	// hugo-cloud's App.Repos.
 	RepoNameQueue = "sync.commands.queue"
+
+	// DefaultIdempotencyTTL is the default retention window for command-level
+	// idempotency deduplication during Queue.Enqueue (aligned with
+	// httpx.DefaultIdempotencyTTL = 24h).
+	DefaultIdempotencyTTL = 24 * time.Hour
 )
 
 // CommandStore is the cloud-side durable storage contract used by Queue.
@@ -43,15 +49,30 @@ type CommandStore interface {
 	ListUnacked(ctx context.Context, deviceID string, limit int) ([]ports.Command, error)
 }
 
-// DeviceCommandStore adapts *devices.CommandRepo to CommandStore without
-// leaking GORM into internal/sync/commands.
+// DeviceCommandStore adapts *devices.CommandRepo to CommandStore. When
+// constructed with a *gorm.DB via NewDeviceCommandStoreWithDB, idempotency
+// deduplication executes a direct indexed SQL query instead of scanning
+// historical commands from cseq=0.
 type DeviceCommandStore struct {
-	repo *devices.CommandRepo
+	repo    *devices.CommandRepo
+	db      *gorm.DB
+	dialect devices.Dialect
 }
 
 // NewDeviceCommandStore wraps a DB-DEVICES CommandRepo.
 func NewDeviceCommandStore(repo *devices.CommandRepo) *DeviceCommandStore {
 	return &DeviceCommandStore{repo: repo}
+}
+
+// NewDeviceCommandStoreWithDB wraps a DB-DEVICES CommandRepo along with its
+// underlying *gorm.DB and dialect so idempotency lookup uses a direct SQL query
+// bounded by created_at > createdAfter and ORDER BY cseq DESC LIMIT 1.
+func NewDeviceCommandStoreWithDB(repo *devices.CommandRepo, db *gorm.DB, dialect devices.Dialect) *DeviceCommandStore {
+	return &DeviceCommandStore{
+		repo:    repo,
+		db:      db,
+		dialect: dialect,
+	}
 }
 
 func (s *DeviceCommandStore) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
@@ -111,7 +132,7 @@ func (s *DeviceCommandStore) ListUnacked(ctx context.Context, deviceID string, l
 }
 
 type idempotentCommandStore interface {
-	FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error)
+	FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string, createdAfter time.Time) (ports.Command, bool, error)
 }
 
 type payloadIdempotencyMeta struct {
@@ -130,17 +151,54 @@ func extractPayloadIdempotency(payload json.RawMessage) (string, string) {
 	return strings.TrimSpace(meta.IdempotencyRecordID), strings.TrimSpace(meta.RequestHash)
 }
 
-func (s *DeviceCommandStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error) {
+func (s *DeviceCommandStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string, createdAfter time.Time) (ports.Command, bool, error) {
 	if s == nil || s.repo == nil {
 		return ports.Command{}, false, fmt.Errorf("%w: device command repo is nil", ports.ErrInvalidInput)
 	}
+	accountID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Command{}, false, err
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	cmdType = strings.TrimSpace(cmdType)
 	idemRecordID = strings.TrimSpace(idemRecordID)
-	if idemRecordID == "" {
+	if deviceID == "" || cmdType == "" || idemRecordID == "" {
 		return ports.Command{}, false, nil
 	}
-	cursor := ""
+
+	if s.db != nil {
+		q := s.db.WithContext(ctx).Model(&devices.Command{}).
+			Where("account_id = ? AND device_id = ? AND type = ?", accountID, deviceID, cmdType)
+		if !createdAfter.IsZero() {
+			q = q.Where("created_at > ?", createdAfter.UTC())
+		}
+		if s.dialect == devices.DialectSQLite {
+			q = q.Where("json_extract(payload, '$.idempotency_record_id') = ?", idemRecordID)
+		} else {
+			q = q.Where("payload->>'idempotency_record_id' = ?", idemRecordID)
+		}
+		var row devices.Command
+		err := q.Order("cseq DESC").Limit(1).Take(&row).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.Command{}, false, nil
+			}
+			return ports.Command{}, false, err
+		}
+		cmd := row.ToPortCommand()
+		if !createdAfter.IsZero() && !cmd.CreatedAt.After(createdAfter.UTC()) {
+			return ports.Command{}, false, nil
+		}
+		return cmd, true, nil
+	}
+
+	var (
+		latest ports.Command
+		found  bool
+		cursor string
+	)
 	for {
-		page, err := s.repo.List(ctx, ports.ListOpts{
+		page, listErr := s.repo.List(ctx, ports.ListOpts{
 			Limit:  ports.MaxPageLimit,
 			Cursor: cursor,
 			Filter: map[string]string{
@@ -148,13 +206,19 @@ func (s *DeviceCommandStore) FindByIdempotencyKey(ctx context.Context, deviceID,
 				"type":      cmdType,
 			},
 		})
-		if err != nil {
-			return ports.Command{}, false, err
+		if listErr != nil {
+			return ports.Command{}, false, listErr
 		}
 		for _, r := range page.Items {
 			cmd := r.ToPortCommand()
+			if !createdAfter.IsZero() && !cmd.CreatedAt.After(createdAfter.UTC()) {
+				continue
+			}
 			if recID, _ := extractPayloadIdempotency(cmd.Payload); recID == idemRecordID {
-				return cmd, true, nil
+				if !found || cmd.CSeq > latest.CSeq {
+					latest = cmd
+					found = true
+				}
 			}
 		}
 		if page.NextCursor == "" || len(page.Items) == 0 {
@@ -162,7 +226,7 @@ func (s *DeviceCommandStore) FindByIdempotencyKey(ctx context.Context, deviceID,
 		}
 		cursor = page.NextCursor
 	}
-	return ports.Command{}, false, nil
+	return latest, found, nil
 }
 
 type deviceKey struct {
@@ -170,14 +234,22 @@ type deviceKey struct {
 	deviceID  string
 }
 
+type idemIndexKey struct {
+	accountID    string
+	deviceID     string
+	cmdType      string
+	idemRecordID string
+}
+
 // MemoryStore is a thread-safe, tenant-isolated in-memory CommandStore that
 // enforces the same monotonic cseq allocation and terminal-status invariants as
 // DeviceCommandStore.
 type MemoryStore struct {
-	mu    sync.RWMutex
-	clock ports.Clock
-	seqs  map[deviceKey]int64
-	cmds  map[deviceKey][]ports.Command
+	mu        sync.RWMutex
+	clock     ports.Clock
+	seqs      map[deviceKey]int64
+	cmds      map[deviceKey][]ports.Command
+	idemIndex map[idemIndexKey]int64
 }
 
 // NewMemoryStore constructs an in-memory CommandStore.
@@ -186,9 +258,10 @@ func NewMemoryStore(clock ports.Clock) *MemoryStore {
 		clock = ports.RealClock{}
 	}
 	return &MemoryStore{
-		clock: clock,
-		seqs:  make(map[deviceKey]int64),
-		cmds:  make(map[deviceKey][]ports.Command),
+		clock:     clock,
+		seqs:      make(map[deviceKey]int64),
+		cmds:      make(map[deviceKey][]ports.Command),
+		idemIndex: make(map[idemIndexKey]int64),
 	}
 }
 
@@ -221,6 +294,14 @@ func (m *MemoryStore) Enqueue(ctx context.Context, deviceID, cmdType string, pay
 		CreatedAt: m.clock.Now().UTC(),
 	}
 	m.cmds[key] = append(m.cmds[key], clonePortCommand(cmd))
+	if recID, _ := extractPayloadIdempotency(normPayload); recID != "" {
+		m.idemIndex[idemIndexKey{
+			accountID:    accountID,
+			deviceID:     deviceID,
+			cmdType:      cmdType,
+			idemRecordID: recID,
+		}] = cmd.CSeq
+	}
 	return clonePortCommand(cmd), nil
 }
 
@@ -314,7 +395,7 @@ func (m *MemoryStore) ListUnacked(ctx context.Context, deviceID string, limit in
 	return out, nil
 }
 
-func (m *MemoryStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string) (ports.Command, bool, error) {
+func (m *MemoryStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdType, idemRecordID string, createdAfter time.Time) (ports.Command, bool, error) {
 	accountID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		return ports.Command{}, false, err
@@ -327,14 +408,32 @@ func (m *MemoryStore) FindByIdempotencyKey(ctx context.Context, deviceID, cmdTyp
 	}
 
 	key := deviceKey{accountID: accountID, deviceID: deviceID}
+	idxKey := idemIndexKey{
+		accountID:    accountID,
+		deviceID:     deviceID,
+		cmdType:      cmdType,
+		idemRecordID: idemRecordID,
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for _, cmd := range m.cmds[key] {
-		if cmd.Type != cmdType {
-			continue
+	cseq, ok := m.idemIndex[idxKey]
+	if !ok || cseq <= 0 {
+		return ports.Command{}, false, nil
+	}
+	list := m.cmds[key]
+	if int(cseq) <= len(list) && list[cseq-1].CSeq == cseq {
+		cmd := list[cseq-1]
+		if !createdAfter.IsZero() && !cmd.CreatedAt.After(createdAfter.UTC()) {
+			return ports.Command{}, false, nil
 		}
-		if recID, _ := extractPayloadIdempotency(cmd.Payload); recID == idemRecordID {
-			return clonePortCommand(cmd), true, nil
+		return clonePortCommand(cmd), true, nil
+	}
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].CSeq == cseq {
+			if !createdAfter.IsZero() && !list[i].CreatedAt.After(createdAfter.UTC()) {
+				return ports.Command{}, false, nil
+			}
+			return clonePortCommand(list[i]), true, nil
 		}
 	}
 	return ports.Command{}, false, nil
@@ -373,6 +472,10 @@ type QueueConfig struct {
 	// cloud subscribers on any replica (such as API-OFFLINE's Notifier) receive
 	// drained command results.
 	PublishResults bool
+	// IdempotencyTTL bounds how long command payloads carrying
+	// idempotency_record_id remain eligible for Enqueue deduplication
+	// (created_at > now - IdempotencyTTL). Defaults to DefaultIdempotencyTTL (24h).
+	IdempotencyTTL time.Duration
 }
 
 type activeDeviceStream struct {
@@ -398,6 +501,7 @@ type Queue struct {
 	drainPollInterval   time.Duration
 	busReconnectBackoff time.Duration
 	publishResults      bool
+	idempotencyTTL      time.Duration
 
 	mu           sync.Mutex
 	onAcks       []func(ctx context.Context, cmd ports.Command, ack CommandAck)
@@ -444,6 +548,10 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 	if busBackoff <= 0 {
 		busBackoff = DefaultBusReconnectBackoff
 	}
+	idemTTL := cfg.IdempotencyTTL
+	if idemTTL <= 0 {
+		idemTTL = DefaultIdempotencyTTL
+	}
 
 	var onAcks []func(ctx context.Context, cmd ports.Command, ack CommandAck)
 	if cfg.OnAck != nil {
@@ -464,6 +572,7 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 		drainPollInterval:   drainPoll,
 		busReconnectBackoff: busBackoff,
 		publishResults:      cfg.PublishResults,
+		idempotencyTTL:      idemTTL,
 		onAcks:              onAcks,
 		streams:             make(map[deviceKey]*activeDeviceStream),
 		idemInFlight:        make(map[string]chan struct{}),
@@ -584,7 +693,8 @@ func (q *Queue) Enqueue(ctx context.Context, deviceID string, cmdType string, pa
 		defer release()
 
 		if idemStore, ok := st.(idempotentCommandStore); ok {
-			existing, found, findErr := idemStore.FindByIdempotencyKey(ctx, deviceID, cmdType, idemRecID)
+			createdAfter := q.clock.Now().UTC().Add(-q.idempotencyTTL)
+			existing, found, findErr := idemStore.FindByIdempotencyKey(ctx, deviceID, cmdType, idemRecID, createdAfter)
 			if findErr != nil {
 				span.RecordError(findErr)
 				span.SetStatus(codes.Error, "enqueue idempotency lookup failed")
@@ -1321,17 +1431,25 @@ func WireCloud(a *app.App) {
 		derivedMu       sync.Mutex
 		derivedDevStore *devices.Store
 		derivedCore     *corestore.Store
+		derivedDB       *gorm.DB
 		derivedCmdStore CommandStore
 		fallbackMem     = NewMemoryStore(a.Clock)
 	)
 	resolveStore := func() CommandStore {
 		if a.Repos != nil {
+			var coreDB *gorm.DB
+			if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+				if cs, ok := rawCore.(*corestore.Store); ok && cs != nil {
+					coreDB = cs.DB()
+				}
+			}
 			if rawDev, ok := a.Repos.Lookup("devices.store"); ok {
 				if ds, ok := rawDev.(*devices.Store); ok && ds != nil && ds.Commands != nil {
 					derivedMu.Lock()
-					if derivedDevStore != ds || derivedCmdStore == nil {
+					if derivedDevStore != ds || derivedCmdStore == nil || (derivedDB == nil && coreDB != nil) {
 						derivedDevStore = ds
-						derivedCmdStore = NewDeviceCommandStore(ds.Commands)
+						derivedDB = coreDB
+						derivedCmdStore = NewDeviceCommandStoreWithDB(ds.Commands, coreDB, ds.Dialect())
 					}
 					st := derivedCmdStore
 					derivedMu.Unlock()
@@ -1353,7 +1471,8 @@ func WireCloud(a *app.App) {
 					if ds, err := devices.NewStore(cs.DB(), dialect, devices.WithClock(a.Clock), devices.WithLogger(a.Logger)); err == nil && ds.Commands != nil {
 						derivedCore = cs
 						derivedDevStore = ds
-						derivedCmdStore = NewDeviceCommandStore(ds.Commands)
+						derivedDB = cs.DB()
+						derivedCmdStore = NewDeviceCommandStoreWithDB(ds.Commands, cs.DB(), dialect)
 						st := derivedCmdStore
 						derivedMu.Unlock()
 						return st

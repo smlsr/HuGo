@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/sync/commands"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -31,6 +33,24 @@ const (
 
 	// DefaultPushBody is the non-secret body sent on late-delivery pushes.
 	DefaultPushBody = "Your bot reconnected and ran your queued message."
+
+	// RepoNameWorkClaimer is an optional App.Repos registry key holding a
+	// WorkClaimer for cross-replica exactly-once drain notification claims.
+	RepoNameWorkClaimer = "offline.work_claimer"
+
+	// RepoNameRedisBackend is an optional App.Repos registry key holding a
+	// stage.RedisBackend for atomic Redis SET NX PX drain notification claims.
+	RepoNameRedisBackend = "offline.redis"
+
+	// ClaimWorkLuaScript atomically claims a cross-replica drain notification
+	// key via Redis SET NX PX. Returns 1 when claimed by this replica and 0
+	// when another replica already holds the claim.
+	ClaimWorkLuaScript = `
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
+	return 1
+end
+return 0
+`
 
 	defaultBusReconnectBackoff = 250 * time.Millisecond
 	defaultDedupTTL            = 24 * time.Hour
@@ -75,6 +95,209 @@ type CommandLookup func(ctx context.Context, deviceID string, cseq int64) (ports
 // each drained command notifies at most once.
 type WorkClaimer func(ctx context.Context, key string) (bool, error)
 
+// WorkReleaser releases a previously claimed notification key when downstream
+// publish fails before delivery completes so another attempt can retry.
+type WorkReleaser func(ctx context.Context, key string)
+
+// NewRedisWorkClaimer constructs an atomic cross-replica WorkClaimer and
+// matching WorkReleaser backed by Redis SET NX PX (via ClaimWorkLuaScript).
+func NewRedisWorkClaimer(backend stage.RedisBackend, ttl time.Duration) (WorkClaimer, WorkReleaser) {
+	if backend == nil {
+		return nil, nil
+	}
+	if ttl <= 0 {
+		ttl = defaultDedupTTL
+	}
+	ttlMS := strconv.FormatInt(ttl.Milliseconds(), 10)
+	claim := func(ctx context.Context, key string) (bool, error) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return false, fmt.Errorf("%w: claim key is required", ports.ErrInvalidInput)
+		}
+		res, err := backend.Eval(ctx, ClaimWorkLuaScript, []string{key}, "1", ttlMS)
+		if err != nil {
+			return false, err
+		}
+		return parseRedisClaimResult(res)
+	}
+	release := func(ctx context.Context, key string) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return
+		}
+		_, _ = backend.Del(ctx, key)
+	}
+	return claim, release
+}
+
+func parseRedisClaimResult(res any) (bool, error) {
+	switch v := res.(type) {
+	case int64:
+		return v == 1, nil
+	case int:
+		return v == 1, nil
+	case bool:
+		return v, nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		return trimmed == "1" || strings.EqualFold(trimmed, "OK"), nil
+	case []byte:
+		trimmed := strings.TrimSpace(string(v))
+		return trimmed == "1" || strings.EqualFold(trimmed, "OK"), nil
+	case nil:
+		return false, nil
+	default:
+		return false, fmt.Errorf("offline: unexpected redis claim result type %T", res)
+	}
+}
+
+type idempotencyPutIfAbsent interface {
+	PutIfAbsent(ctx context.Context, item httpx.IdempotencyRecord) (bool, error)
+}
+
+var (
+	idemClaimMuRegistry sync.Map
+	idemClaimFallbackMu sync.Mutex
+)
+
+func lockIdemRepo(repo any) func() {
+	if repo == nil {
+		return func() {}
+	}
+	var mu *sync.Mutex
+	func() {
+		defer func() {
+			if recover() != nil {
+				mu = &idemClaimFallbackMu
+			}
+		}()
+		if existing, ok := idemClaimMuRegistry.Load(repo); ok {
+			mu = existing.(*sync.Mutex)
+			return
+		}
+		created := &sync.Mutex{}
+		actual, _ := idemClaimMuRegistry.LoadOrStore(repo, created)
+		mu = actual.(*sync.Mutex)
+	}()
+	if mu == nil {
+		mu = &idemClaimFallbackMu
+	}
+	mu.Lock()
+	return mu.Unlock
+}
+
+// NewIdempotencyWorkClaimer constructs a durable tenant-scoped WorkClaimer and
+// WorkReleaser backed by a ports.Repo[httpx.IdempotencyRecord] (e.g.
+// App.Repos.Idempotency). It prefers atomic PutIfAbsent / VersionedRepo
+// PutIfVersion(..., 0) when available and synchronizes Get+Put on shared
+// repositories with TTL expiry enforcement.
+func NewIdempotencyWorkClaimer(
+	repo ports.Repo[httpx.IdempotencyRecord],
+	clock ports.Clock,
+	ttl time.Duration,
+) (WorkClaimer, WorkReleaser) {
+	if repo == nil {
+		return nil, nil
+	}
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	if ttl <= 0 {
+		ttl = defaultDedupTTL
+	}
+	claim := func(ctx context.Context, key string) (bool, error) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return false, fmt.Errorf("%w: claim key is required", ports.ErrInvalidInput)
+		}
+		accountID, err := ports.RequireAccount(ctx)
+		if err != nil {
+			return false, err
+		}
+		now := clock.Now().UTC()
+		rec := httpx.IdempotencyRecord{
+			ID:         key,
+			AccountID:  accountID,
+			Key:        key,
+			Method:     "ACK",
+			Path:       "offline:ack",
+			StatusCode: 200,
+			CreatedAt:  now,
+			ExpiresAt:  now.Add(ttl),
+		}
+
+		if pia, ok := repo.(idempotencyPutIfAbsent); ok {
+			created, err := pia.PutIfAbsent(ctx, rec)
+			if err != nil {
+				return false, err
+			}
+			if created {
+				return true, nil
+			}
+			existing, getErr := repo.Get(ctx, key)
+			if getErr == nil && !existing.ExpiresAt.IsZero() && !existing.ExpiresAt.After(now) {
+				_ = repo.Delete(ctx, key)
+				return pia.PutIfAbsent(ctx, rec)
+			}
+			return false, nil
+		}
+
+		if vrepo, ok := repo.(ports.VersionedRepo[httpx.IdempotencyRecord]); ok {
+			err := vrepo.PutIfVersion(ctx, rec, 0)
+			if err == nil {
+				return true, nil
+			}
+			if errors.Is(err, ports.ErrConflict) {
+				existing, getErr := repo.Get(ctx, key)
+				if getErr == nil && !existing.ExpiresAt.IsZero() && !existing.ExpiresAt.After(now) {
+					_ = repo.Delete(ctx, key)
+					retryErr := vrepo.PutIfVersion(ctx, rec, 0)
+					if retryErr == nil {
+						return true, nil
+					}
+					if errors.Is(retryErr, ports.ErrConflict) {
+						return false, nil
+					}
+					return false, retryErr
+				}
+				return false, nil
+			}
+			if !errors.Is(err, ports.ErrInvalidInput) {
+				return false, err
+			}
+			// Unversioned repo (e.g. MemoryRepo without WithVersion) returns
+			// ErrInvalidInput from PutIfVersion: fall through to synchronized
+			// Get+Put deduplication below.
+		}
+
+		unlock := lockIdemRepo(repo)
+		defer unlock()
+		existing, getErr := repo.Get(ctx, key)
+		if getErr == nil {
+			if existing.ExpiresAt.IsZero() || existing.ExpiresAt.After(now) {
+				return false, nil
+			}
+		} else if !errors.Is(getErr, ports.ErrNotFound) {
+			return false, getErr
+		}
+		if putErr := repo.Put(ctx, rec); putErr != nil {
+			if errors.Is(putErr, ports.ErrConflict) {
+				return false, nil
+			}
+			return false, putErr
+		}
+		return true, nil
+	}
+	release := func(ctx context.Context, key string) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return
+		}
+		_ = repo.Delete(ctx, key)
+	}
+	return claim, release
+}
+
 // NotifierConfig configures a late-delivery Notifier.
 type NotifierConfig struct {
 	// Bus publishes EventTypeMessageDelivered ("message.delivered") events and
@@ -113,6 +336,17 @@ type NotifierConfig struct {
 
 	// ClaimWork optionally enforces cross-replica exactly-once delivery claims.
 	ClaimWork WorkClaimer
+
+	// ClaimWorkLookup optionally resolves a cross-replica WorkClaimer at call
+	// time so WireApp is resilient to repository registration order.
+	ClaimWorkLookup func() WorkClaimer
+
+	// ReleaseWork optionally releases a remote ClaimWork key if bus publish
+	// fails before delivery completes.
+	ReleaseWork WorkReleaser
+
+	// ReleaseWorkLookup optionally resolves ReleaseWork dynamically at call time.
+	ReleaseWorkLookup func() WorkReleaser
 
 	// OnDelivered is an optional in-process observer called after
 	// EventTypeMessageDelivered is published.
@@ -164,6 +398,9 @@ type Notifier struct {
 	commandLookup       CommandLookup
 	notifyTypes         map[string]struct{}
 	claimWork           WorkClaimer
+	claimWorkLookup     func() WorkClaimer
+	releaseWork         WorkReleaser
+	releaseWorkLookup   func() WorkReleaser
 	onDelivered         func(ctx context.Context, ev MessageDeliveredEvent)
 	busReconnectBackoff time.Duration
 	clock               ports.Clock
@@ -217,6 +454,9 @@ func NewNotifier(cfg NotifierConfig) (*Notifier, error) {
 		commandLookup:       cfg.CommandLookup,
 		notifyTypes:         types,
 		claimWork:           cfg.ClaimWork,
+		claimWorkLookup:     cfg.ClaimWorkLookup,
+		releaseWork:         cfg.ReleaseWork,
+		releaseWorkLookup:   cfg.ReleaseWorkLookup,
 		onDelivered:         cfg.OnDelivered,
 		busReconnectBackoff: backoff,
 		clock:               clk,
@@ -387,7 +627,7 @@ func (n *Notifier) HandleCommandAck(ctx context.Context, cmd ports.Command, ack 
 	defer span.End()
 
 	if err := n.publishDelivered(spanCtx, ev); err != nil {
-		n.releaseClaim(key)
+		n.releaseClaim(acctCtx, key)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "bus_publish_failed")
 		n.logNotify(spanCtx, slog.LevelWarn, accountID, ev.BotID, ev.RunID, "bus_error", deviceID, cseq)
@@ -800,16 +1040,51 @@ func (n *Notifier) resolvePushTargets(ctx context.Context, ev MessageDeliveredEv
 	return out, nil
 }
 
+func (n *Notifier) activeClaimWork() WorkClaimer {
+	if n == nil {
+		return nil
+	}
+	if n.claimWorkLookup != nil {
+		if fn := n.claimWorkLookup(); fn != nil {
+			return fn
+		}
+	}
+	return n.claimWork
+}
+
+func (n *Notifier) activeReleaseWork() WorkReleaser {
+	if n == nil {
+		return nil
+	}
+	if n.releaseWorkLookup != nil {
+		if fn := n.releaseWorkLookup(); fn != nil {
+			return fn
+		}
+	}
+	return n.releaseWork
+}
+
+func ackClaimKey(key commandKey) string {
+	return fmt.Sprintf("offline:ack:%s:%s:%d", key.accountID, key.deviceID, key.cseq)
+}
+
 func (n *Notifier) claimNotification(ctx context.Context, key commandKey) (bool, error) {
-	if n.claimWork != nil {
-		claimKey := fmt.Sprintf("offline:delivered:%s:%s:%d", key.accountID, key.deviceID, key.cseq)
-		ok, err := n.claimWork(ctx, claimKey)
+	now := n.clock.Now().UTC()
+	if claimWork := n.activeClaimWork(); claimWork != nil {
+		n.mu.Lock()
+		if ts, exists := n.notified[key]; exists && now.Sub(ts) < defaultDedupTTL {
+			n.mu.Unlock()
+			return false, nil
+		}
+		n.mu.Unlock()
+
+		claimKey := ackClaimKey(key)
+		ok, err := claimWork(ctx, claimKey)
 		if err != nil || !ok {
 			return ok, err
 		}
 	}
 
-	now := n.clock.Now().UTC()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if ts, exists := n.notified[key]; exists && now.Sub(ts) < defaultDedupTTL {
@@ -839,10 +1114,20 @@ func (n *Notifier) claimNotification(ctx context.Context, key commandKey) (bool,
 	return true, nil
 }
 
-func (n *Notifier) releaseClaim(key commandKey) {
+func (n *Notifier) releaseClaim(ctx context.Context, key commandKey) {
 	n.mu.Lock()
 	delete(n.notified, key)
 	n.mu.Unlock()
+
+	if releaseWork := n.activeReleaseWork(); releaseWork != nil {
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = ports.WithAccount(context.Background(), key.accountID)
+		}
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 2*time.Second)
+		defer cancel()
+		releaseWork(relCtx, ackClaimKey(key))
+	}
 }
 
 func (n *Notifier) popTracked(key commandKey) trackedQueueMeta {
