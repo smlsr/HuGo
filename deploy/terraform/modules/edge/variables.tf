@@ -136,6 +136,12 @@ variable "enable_cloud_armor" {
   default     = true
 }
 
+variable "enable_adaptive_protection" {
+  description = "Whether to enable Cloud Armor Adaptive Protection L7 DDoS defense on the edge policy (requires Cloud Armor Managed Protection Plus enrollment; default false so standard GCP projects do not fail apply with HTTP 403)."
+  type        = bool
+  default     = false
+}
+
 variable "armor_rate_limit_per_minute" {
   description = "Requests per minute allowed per client IP before Cloud Armor answers 429."
   type        = number

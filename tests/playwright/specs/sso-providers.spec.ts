@@ -3,6 +3,7 @@ import {
   ensurePersonaStorageState,
   expect,
   getPersona,
+  newPersonaContext,
   test,
 } from '../fixtures/personas.js';
 import { resolveBaseURL, shouldIgnoreHTTPSErrors } from '../playwright.config.js';
@@ -27,10 +28,9 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       area: 'web',
     });
 
-    const context = await browser.newContext({
+    const context = await newPersonaContext(browser, signIn.storageStatePath, {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: signIn.storageStatePath,
     });
     const page = await context.newPage();
 
@@ -79,10 +79,9 @@ test.describe('WEB-SSO-PROVIDERS (S26 /portal/sso)', () => {
       area: 'web',
     });
 
-    const context = await browser.newContext({
+    const context = await newPersonaContext(browser, signIn.storageStatePath, {
       baseURL: targetBaseURL,
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
-      storageState: signIn.storageStatePath,
     });
     const page = await context.newPage();
 

@@ -1,0 +1,294 @@
+# Turnkey GCP `dev` deployment and live public Playwright verification (CR-021).
+#
+# Runs end-to-end against project hugo-517401 / https://hugoai.smldev.net using
+# secrets.GCP_SA directly (NO_IMPERSONATE=1), keeping external Cloud DNS untouched
+# (TF_VAR_edge_manage_dns_zone=false) and Cloud Armor Adaptive Protection disabled
+# (TF_VAR_edge_enable_adaptive_protection=false).
+#
+# Triggers:
+#   - workflow_dispatch (manual on-demand with phase-skip toggles for fast resumes)
+#   - push to refs/heads/deploy/dev (on-demand branch push without running on main or PRs)
+#   - non-draft same-repo pull_request touching .deploy/dev-trigger
+#
+# All inputs are passed through job env: blocks (never interpolated inside run:).
+name: dev-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_id:
+        description: "Target GCP project ID"
+        required: false
+        default: "hugo-517401"
+        type: string
+      region:
+        description: "GCP region"
+        required: false
+        default: "us-central1"
+        type: string
+      site_domain:
+        description: "Public HTTPS site hostname"
+        required: false
+        default: "hugoai.smldev.net"
+        type: string
+      platforms:
+        description: "OCI build platforms"
+        required: false
+        default: "linux/amd64"
+        type: string
+      skip_tf:
+        description: "Skip Terraform state bucket + tf-apply phase"
+        required: false
+        default: false
+        type: boolean
+      skip_images:
+        description: "Skip image build/push/index phase"
+        required: false
+        default: false
+        type: boolean
+      skip_deploy:
+        description: "Skip Helm deploy phase"
+        required: false
+        default: false
+        type: boolean
+      skip_seed:
+        description: "Skip in-cluster cloud-seed phase"
+        required: false
+        default: false
+        type: boolean
+      skip_playwright:
+        description: "Skip live public Playwright verification phase"
+        required: false
+        default: false
+        type: boolean
+      seal_bootstrap_only:
+        description: "Bootstrap RSA-4096 seal keypair in Secret Manager and upload seal-pubkey.pem only"
+        required: false
+        default: false
+        type: boolean
+      unseal_only:
+        description: "Unseal staged .deploy/sealed-google-oidc-secret.b64 into Secret Manager + bootstrap hugo-admin-password only"
+        required: false
+        default: false
+        type: boolean
+      playwright_specs:
+        description: "Space-separated Playwright spec paths under tests/playwright"
+        required: false
+        default: "specs/public-deploy.spec.ts"
+        type: string
+  push:
+    branches:
+      - deploy/dev
+  pull_request:
+    paths:
+      - .deploy/dev-trigger
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  dev-deploy:
+    name: Turnkey GCP dev deploy + public Playwright
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: dev-deploy-hugo-517401
+      cancel-in-progress: false
+    env:
+      ENV: "dev"
+      PROJECT: ${{ inputs.project_id || vars.GCP_PROJECT_ID || 'hugo-517401' }}
+      REGION: ${{ inputs.region || vars.GCP_REGION || 'us-central1' }}
+      SITE_DOMAIN: ${{ inputs.site_domain || vars.DEV_SITE_DOMAIN || 'hugoai.smldev.net' }}
+      PLATFORMS: ${{ inputs.platforms || 'linux/amd64' }}
+      NO_IMPERSONATE: "1"
+      CLOUD_SEED: "1"
+      TF_VAR_edge_manage_dns_zone: "false"
+      TF_VAR_edge_enable_adaptive_protection: "false"
+      USE_GKE_GCLOUD_AUTH_PLUGIN: "True"
+      SKIP_TF: ${{ inputs.skip_tf == true && '1' || '0' }}
+      SKIP_IMAGES: ${{ inputs.skip_images == true && '1' || '0' }}
+      SKIP_DEPLOY: ${{ inputs.skip_deploy == true && '1' || '0' }}
+      SKIP_SEED: ${{ inputs.skip_seed == true && '1' || '0' }}
+      SKIP_PLAYWRIGHT: ${{ inputs.skip_playwright == true && '1' || '0' }}
+      SEAL_BOOTSTRAP_ONLY: ${{ inputs.seal_bootstrap_only == true && '1' || '0' }}
+      UNSEAL_ONLY: ${{ inputs.unseal_only == true && '1' || '0' }}
+      PLAYWRIGHT_SPECS: ${{ inputs.playwright_specs || 'specs/public-deploy.spec.ts' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve execution mode
+        id: mode
+        run: |
+          set -euo pipefail
+          seal_only="${SEAL_BOOTSTRAP_ONLY}"
+          unseal_only="${UNSEAL_ONLY}"
+          if [ -f ".deploy/seal-bootstrap-only" ]; then
+            seal_only="1"
+          fi
+          if [ -f ".deploy/unseal-only" ]; then
+            unseal_only="1"
+          fi
+          fast_mode="0"
+          if [ "${seal_only}" = "1" ] || [ "${unseal_only}" = "1" ]; then
+            fast_mode="1"
+          fi
+          printf 'seal_bootstrap_only=%s\n' "${seal_only}" >>"${GITHUB_OUTPUT}"
+          printf 'unseal_only=%s\n' "${unseal_only}" >>"${GITHUB_OUTPUT}"
+          printf 'fast_mode=%s\n' "${fast_mode}" >>"${GITHUB_OUTPUT}"
+
+      - name: Validate GCP_SA secret and inputs
+        env:
+          HAS_GCP_SA: ${{ secrets.GCP_SA != '' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_GCP_SA}" != "1" ]; then
+            echo "error: repository secret GCP_SA is required for dev-deploy" >&2
+            exit 1
+          fi
+          if [[ ! "${PROJECT}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+            echo "error: invalid PROJECT '${PROJECT}'" >&2
+            exit 2
+          fi
+          if [[ ! "${REGION}" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]; then
+            echo "error: invalid REGION '${REGION}'" >&2
+            exit 2
+          fi
+          if [[ ! "${SITE_DOMAIN}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+            echo "error: invalid SITE_DOMAIN '${SITE_DOMAIN}'" >&2
+            exit 2
+          fi
+
+      - name: Authenticate directly to GCP with GCP_SA (NO_IMPERSONATE=1)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA }}
+          export_environment_variables: true
+
+      - name: Set up Google Cloud CLI (full)
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT }}
+          install_components: "gke-gcloud-auth-plugin,kubectl"
+
+      - name: Set up Google Cloud CLI (fast secret mode)
+        if: steps.mode.outputs.fast_mode == '1'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT }}
+
+      - name: Free runner disk space for container image builds
+        if: steps.mode.outputs.fast_mode != '1'
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Set up Docker Buildx
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Install Cosign
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Set up Helm
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: azure/setup-helm@v4
+
+      - name: Set up kubeconform
+        if: steps.mode.outputs.fast_mode != '1'
+        env:
+          KUBECONFORM_VERSION: "v0.8.0"
+        run: |
+          set -euo pipefail
+          if command -v kubeconform >/dev/null 2>&1; then
+            exit 0
+          fi
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            -o "${tmp_dir}/kubeconform.tar.gz"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/CHECKSUMS" \
+            -o "${tmp_dir}/CHECKSUMS"
+          (
+            cd "${tmp_dir}"
+            grep "kubeconform-linux-amd64.tar.gz" CHECKSUMS | sed 's/kubeconform-linux-amd64.tar.gz/kubeconform.tar.gz/' | sha256sum -c -
+          )
+          tar -xzf "${tmp_dir}/kubeconform.tar.gz" -C "${tmp_dir}" kubeconform
+          sudo install -m 0755 "${tmp_dir}/kubeconform" /usr/local/bin/kubeconform
+          kubeconform -v
+
+      - name: Set up Terraform
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Set up Go
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up pnpm
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        if: steps.mode.outputs.fast_mode != '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies and Playwright Chromium
+        if: steps.mode.outputs.fast_mode != '1' && env.SKIP_PLAYWRIGHT != '1'
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter playwright exec playwright install --with-deps chromium
+
+      - name: Run turnkey dev deploy and live public Playwright verification
+        env:
+          SEAL_BOOTSTRAP_ONLY: ${{ steps.mode.outputs.seal_bootstrap_only }}
+          UNSEAL_ONLY: ${{ steps.mode.outputs.unseal_only }}
+          SEAL_PUBKEY_OUT: ${{ runner.temp }}/seal-pubkey.pem
+        run: |
+          set -euo pipefail
+          bash scripts/cloud/dev-deploy.sh
+
+      - name: Upload RSA seal public key artifact
+        if: steps.mode.outputs.seal_bootstrap_only == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: seal-pubkey-${{ github.run_id }}
+          path: ${{ runner.temp }}/seal-pubkey.pem
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload deploy summary, release manifest, and Playwright artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/release.json
+            dist/releases/
+            verification/
+            tests/playwright/playwright-report/
+            tests/playwright/test-results/
+          if-no-files-found: ignore
+          retention-days: 14

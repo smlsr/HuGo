@@ -18,8 +18,24 @@ export interface ShardSpec {
 }
 
 export function resolveBaseURL(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.HUGO_BASE_URL?.trim() || 'https://hugo.localtest.me';
+  const raw =
+    env.PLAYWRIGHT_BASE_URL?.trim() ||
+    env.HUGO_BASE_URL?.trim() ||
+    'https://hugo.localtest.me';
   return raw.replace(/\/+$/, '');
+}
+
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.localtest.me') ||
+    host === 'localtest.me' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local')
+  );
 }
 
 export function shouldIgnoreHTTPSErrors(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -29,6 +45,14 @@ export function shouldIgnoreHTTPSErrors(env: NodeJS.ProcessEnv = process.env): b
   }
   if (override === '0' || override === 'false') {
     return false;
+  }
+  try {
+    const parsed = new URL(resolveBaseURL(env));
+    if (!isLocalHostname(parsed.hostname)) {
+      return false;
+    }
+  } catch {
+    // Fall back to HUGO_ENV check when baseURL is unparseable.
   }
   const hugoEnv = (env.HUGO_ENV ?? 'local').trim().toLowerCase();
   return hugoEnv === '' || hugoEnv === 'local' || hugoEnv === 'ci' || hugoEnv === 'dev';

@@ -260,6 +260,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `deploy` | `make/cloud/deploy.mk` | Deploys release `REL=<build\|hash\|version\|latest>` to `ENV=<env>` via `scripts/deploy/deploy.sh` with `tier-parity`, smoke suite, and automatic rollback on failure. |
 | `rollback` | `make/cloud/deploy.mk` | Rolls back the Helm release in `ENV=<env>` to the previous healthy revision (or explicit `REV=<n>`). |
 | `cloud-down` | `make/cloud/deploy.mk` | Tears down the Helm release and Terraform infrastructure for `ENV=<env>`. |
+| `dev-deploy` | `make/cloud/deploy.mk` | Turnkey resumable GCP `dev` bring-up (`scripts/cloud/dev-deploy.sh`): tfstate bucket, `tf-apply`, 7-image digest build/index, `deploy` (`SKIP_PUBLIC_SMOKE=1`), `cloud-seed`, TLS `ACTIVE` poll, `ready`, and live public Playwright (`HUGO_AUTH_MODE=dev-token`). |
 
 ### Release & Image Packaging
 

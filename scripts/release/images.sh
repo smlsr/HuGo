@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${BUILDINFO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 BUILDINFO_SCRIPT="$REPO_ROOT/scripts/buildinfo.sh"
 
-ALL_IMAGES=(hugo-cloud hugod hugo-boxd hugo-fakes hugo-healthshim web)
+ALL_IMAGES=(hugo-cloud hugod hugo-boxd hugo-fakes hugo-healthshim hugo-otel-collector web)
 
 push_mode="${PUSH:-0}"
 out_file="${RELEASE_JSON:-$REPO_ROOT/dist/release.json}"
@@ -321,6 +321,8 @@ dockerfile_for_image() {
   local name="$1"
   if [ "$name" = "web" ]; then
     printf '%s\n' "$REPO_ROOT/deploy/docker/web.Dockerfile"
+  elif [ "$name" = "hugo-otel-collector" ]; then
+    printf '%s\n' "$REPO_ROOT/deploy/docker/otel.Dockerfile"
   else
     printf '%s\n' "$REPO_ROOT/deploy/docker/go.Dockerfile"
   fi
@@ -340,7 +342,7 @@ build_one_image() {
   local record_file="$2"
   local dockerfile extra_build_args=() tag_ref digest digest_ref
   dockerfile="$(dockerfile_for_image "$name")"
-  if [ "$name" != "web" ]; then
+  if [ "$name" != "web" ] && [ "$name" != "hugo-otel-collector" ]; then
     extra_build_args+=(--build-arg "BIN=${name}")
   fi
 

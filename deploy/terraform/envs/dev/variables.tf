@@ -79,9 +79,11 @@ variable "gke_node_service_account" {
   default     = null
 
   validation {
-    condition = var.gke_node_service_account == null || trimspace(var.gke_node_service_account) == "" || (
-      lower(trimspace(var.gke_node_service_account)) != "default" &&
-      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.gke_node_service_account)))
+    condition = var.gke_node_service_account == null ? true : (
+      trimspace(var.gke_node_service_account) == "" || (
+        lower(trimspace(var.gke_node_service_account)) != "default" &&
+        !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.gke_node_service_account)))
+      )
     )
     error_message = "gke_node_service_account must never use the default Compute Engine service account."
   }
@@ -219,6 +221,12 @@ variable "edge_enable_cloud_armor" {
   description = "Whether dev attaches the Cloud Armor edge policy hugo-dev-edge-armor to Gateway backends."
   type        = bool
   default     = true
+}
+
+variable "edge_enable_adaptive_protection" {
+  description = "Whether dev enables Cloud Armor Adaptive Protection L7 DDoS defense (requires Managed Protection Plus; defaults to false in dev)."
+  type        = bool
+  default     = false
 }
 
 variable "edge_armor_rate_limit_per_minute" {
