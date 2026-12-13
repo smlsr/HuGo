@@ -332,7 +332,7 @@ export function ChatRoute({
     return () => {
       cancelPendingTaskLookup();
     };
-  }, [botId, cancelPendingTaskLookup]);
+  }, [botId, conversationId, cancelPendingTaskLookup]);
 
   // CR-009 Research Mode state
   const [researchMode, setResearchMode] = useState(false);
@@ -1290,6 +1290,7 @@ export function ChatRoute({
       (messagesQuery.data?.length ?? 0) > 0 ||
       optimisticMessages.length > 0 ||
       activeRunId !== null ||
+      openingTaskSlug !== null ||
       queuedNotice ||
       sendMessageMutation.isPending ||
       liveState.streamingText !== '' ||
@@ -1327,6 +1328,7 @@ export function ChatRoute({
     messagesQuery.data,
     optimisticMessages.length,
     activeRunId,
+    openingTaskSlug,
     queuedNotice,
     sendMessageMutation.isPending,
     liveState.streamingText,
