@@ -94,9 +94,8 @@ async function openModelPopover(page: Page): Promise<void> {
 
 async function clickPanelTabIfPresent(page: Page, labelRegex: RegExp): Promise<void> {
   const tab = page.getByTestId('panel-tab').filter({ hasText: labelRegex }).first();
-  if ((await tab.count()) > 0 && (await tab.isVisible())) {
-    await tab.click();
-  }
+  await expect(tab).toBeVisible();
+  await tab.click();
 }
 
 export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
@@ -241,20 +240,20 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S03:conv-new': async ({ page }) => {
     await clickVisible(page, 'conv-new');
+    await expect(page).toHaveURL(/\/c\/01J0SEED000000000000C0NV99/);
     await expect(page.getByTestId('screen-chat')).toBeVisible();
   },
   'S03:attach-file': async ({ page }) => {
-    const fileInput = page.locator('input[type="file"]').first();
-    if ((await fileInput.count()) > 0) {
-      await fileInput.setInputFiles({
-        name: 'suite-note.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('suite attachment'),
-      });
-    } else {
-      await clickVisible(page, 'attach-file');
-    }
-    await expect(page.getByTestId('screen-chat')).toBeVisible();
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      clickVisible(page, 'attach-file'),
+    ]);
+    await chooser.setFiles({
+      name: 'suite-note.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('suite attachment'),
+    });
+    await expect(page.getByTestId('screen-chat')).toContainText('suite-note.txt');
   },
   'S03:model-selector-pill': async ({ page }) => {
     await openModelPopover(page);
@@ -416,7 +415,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S06:newbot-describe-send': async ({ page }) => {
     await fillAndVerify(page, 'newbot-describe-input', 'Draft weekly customer briefing');
     await clickVisible(page, 'newbot-describe-send');
-    await expect(page.getByTestId('newbot-proposal-questions').or(page.getByTestId('newbot-accept')).first()).toBeVisible();
+    await expect(page.getByTestId('newbot-proposal-questions')).toBeVisible();
   },
   'S06:newbot-accept': async ({ page }) => {
     await fillAndVerify(page, 'newbot-describe-input', 'Draft weekly customer briefing');
@@ -621,11 +620,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await clickVisible(page, 'skill-new');
     await fillAndVerify(page, 'skill-md-input', '---\nname: suite-skill\n---\nRun checks.');
     await clickVisible(page, 'skill-save');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-revisions-list')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
   'S12:skill-rollback': async ({ page }) => {
     await clickVisible(page, 'skill-rollback');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-revisions-list')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
   'S12:skill-import': async ({ page }) => {
     await clickVisible(page, 'skill-import');
@@ -635,22 +634,22 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'skill-file-path-input', 'references/notes.md');
     await fillAndVerify(page, 'skill-file-body-input', '# Notes');
     await clickVisible(page, 'skill-file-add');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-file-tree')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
   'S12:skill-file-delete': async ({ page }) => {
     const row = page.getByTestId('skill-file-row').filter({ hasText: 'references/guide.md' }).first();
     await expect(row).toBeVisible();
     await row.click();
     await clickVisible(page, 'skill-file-delete');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-file-tree')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
   'S12:skill-script-approve': async ({ page }) => {
     await clickVisible(page, 'skill-script-approve');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-file-tree')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
   'S12:skill-bot-attach': async ({ page }) => {
     await clickVisible(page, 'skill-bot-attach');
-    await expect(page.getByTestId('skills-action-notice').or(page.getByTestId('skill-bot-attachment-panel')).first()).toBeVisible();
+    await expect(page.getByTestId('skills-action-notice')).toBeVisible();
   },
 
   // === S13 Plugins ===
@@ -661,12 +660,12 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S13:plugin-install': async ({ page }) => {
     await clickVisible(page, 'plugin-install');
-    await expect(page.getByTestId('install-card').or(page.getByTestId('plugin-install-consent-drawer')).first()).toBeVisible();
+    await expect(page.getByTestId('install-card')).toBeVisible();
   },
   'S13:install-consent': async ({ page }) => {
     await clickVisible(page, 'plugin-install');
     await clickVisible(page, 'install-consent');
-    await expect(page.getByTestId('plugins-action-notice').or(page.getByTestId('plugins-installed-list')).first()).toBeVisible();
+    await expect(page.getByTestId('plugins-action-notice')).toBeVisible();
   },
   'S13:plugin-update': async ({ page }) => {
     await clickVisible(page, 'plugin-update');
@@ -674,7 +673,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S13:plugin-remove': async ({ page }) => {
     await clickVisible(page, 'plugin-remove');
-    await expect(page.getByTestId('plugins-action-notice').or(page.getByTestId('screen-plugins')).first()).toBeVisible();
+    await expect(page.getByTestId('plugins-action-notice')).toBeVisible();
   },
 
   // === S14 MCP servers ===
@@ -693,19 +692,16 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S14:mcp-tool-policy': async ({ page }) => {
     await selectNonCurrentOption(page, 'mcp-tool-policy');
-    await expect(page.getByTestId('screen-mcp')).toBeVisible();
+    await expect(page.getByTestId('mcp-action-notice')).toBeVisible();
   },
   'S14:mcp-toggle': async ({ page }) => {
     await clickVisible(page, 'mcp-toggle');
-    await expect(page.getByTestId('screen-mcp')).toBeVisible();
+    await expect(page.getByTestId('mcp-action-notice')).toBeVisible();
   },
   'S14:mcp-deny-force-browser': async ({ page }) => {
-    const domInput = page.getByTestId('mcp-domain-input');
-    if ((await domInput.count()) > 0 && (await domInput.isVisible())) {
-      await domInput.fill('linear.app');
-    }
+    await fillAndVerify(page, 'mcp-domain-input', 'linear.app');
     await clickVisible(page, 'mcp-deny-force-browser');
-    await expect(page.getByTestId('mcp-action-notice').or(page.getByTestId('screen-mcp')).first()).toBeVisible();
+    await expect(page.getByTestId('mcp-action-notice')).toBeVisible();
   },
   'S14:mcp-open-integrations-hub': async ({ page }) => {
     await clickVisible(page, 'mcp-open-integrations-hub');
@@ -795,14 +791,14 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S18:memory-toggle': async ({ page }) => {
     await toggleSwitch(page, 'memory-toggle');
-    await expect(page.getByTestId('memory-toggle-notice').or(page.getByTestId('screen-memory')).first()).toBeVisible();
+    await expect(page.getByTestId('memory-toggle-notice')).toBeVisible();
   },
   'S18:memory-layer-tab': async ({ page }) => {
     const tabs = page.getByTestId('memory-layer-tab');
     const target = (await tabs.count()) > 1 ? tabs.nth(1) : tabs.first();
     await expect(target).toBeVisible();
     await target.click();
-    await expect(page.getByTestId('screen-memory')).toBeVisible();
+    await expect(target).toHaveAttribute('aria-selected', 'true');
   },
   'S18:memory-journal-open': async ({ page }) => {
     await clickVisible(page, 'memory-journal-open');
@@ -817,22 +813,27 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S19:channel-members-save': async ({ page }) => {
     await clickVisible(page, 'channel-members-save');
-    await expect(page.getByTestId('channel-action-notice').or(page.getByTestId('screen-channel')).first()).toBeVisible();
+    await expect(page.getByTestId('channel-action-notice')).toBeVisible();
   },
   'S19:channel-routing-pick': async ({ page }) => {
     await selectNonCurrentOption(page, 'channel-routing-pick', 'auto');
-    await expect(page.getByTestId('channel-action-notice').or(page.getByTestId('screen-channel')).first()).toBeVisible();
+    await expect(page.getByTestId('channel-action-notice')).toBeVisible();
   },
 
   // === S20 Audit ===
   'S20:audit-filter': async ({ page }) => {
     await fillAndVerify(page, 'audit-filter-actor', 'owner@acme.test');
-    await clickVisible(page, 'audit-filter');
-    await expect(page.getByTestId('audit-events-table').or(page.getByTestId('screen-audit')).first()).toBeVisible();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/api/v1/audit') && r.url().includes('owner%40acme.test') && r.ok(),
+      ),
+      clickVisible(page, 'audit-filter'),
+    ]);
+    await expect(page.getByTestId('audit-events-table')).toContainText('owner@acme.test');
   },
   'S20:audit-export': async ({ page }) => {
     await clickVisible(page, 'audit-export');
-    await expect(page.getByTestId('screen-audit')).toBeVisible();
+    await expect(page.getByTestId('audit-export-notice')).toBeVisible();
   },
 
   // === S21 Health ===
@@ -875,8 +876,12 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('screen-login')).toBeVisible();
   },
   'S22:settings-push-toggle': async ({ page }) => {
+    const pushStatus = page.getByTestId('settings-push-status');
+    await expect(pushStatus).toBeVisible();
+    const beforePush = (await pushStatus.innerText()).trim();
     await clickVisible(page, 'settings-push-toggle');
-    await expect(page.getByTestId('settings-push-status').or(page.getByTestId('screen-settings')).first()).toBeVisible();
+    await expect(pushStatus).not.toHaveText(beforePush);
+    await expect(pushStatus).toContainText(/push (enabled|off)/i);
   },
   'S22:about-dialog-open': async ({ page }) => {
     await clickVisible(page, 'about-dialog-open');
@@ -919,7 +924,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S23 Billing ===
   'S23:billing-buy': async ({ page }) => {
     await clickVisible(page, 'billing-buy');
-    await expect(page.getByTestId('screen-portal-billing')).toContainText(/checkout|session/i);
+    await expect(page.getByTestId('billing-checkout-banner')).toBeVisible();
   },
   'S23:usage-range': async ({ page }) => {
     await selectNonCurrentOption(page, 'usage-range');
@@ -932,11 +937,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S23:usage-export': async ({ page }) => {
     await clickVisible(page, 'usage-export');
-    await expect(page.getByTestId('screen-portal-billing')).toBeVisible();
+    await expect(page.getByTestId('billing-notice')).toBeVisible();
   },
   'S23:budget-save': async ({ page }) => {
     await clickVisible(page, 'budget-save');
-    await expect(page.getByTestId('screen-portal-billing')).toBeVisible();
+    await expect(page.getByTestId('billing-budget-status')).toBeVisible();
   },
   'S23:invoice-open': async ({ page }) => {
     await clickVisible(page, 'invoice-open');
@@ -946,25 +951,25 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S24 Plan & limits ===
   'S24:plan-upgrade': async ({ page }) => {
     await clickVisible(page, 'plan-upgrade');
-    await expect(page.getByTestId('plan-checkout-banner').or(page.getByTestId('plan-checkout-link')).first()).toBeVisible();
+    await expect(page.getByTestId('plan-checkout-banner')).toBeVisible();
   },
 
   // === S25 Members ===
   'S25:member-invite': async ({ page }) => {
     await fillAndVerify(page, 'member-invite-email', 'invitee@acme.test');
     await clickVisible(page, 'member-invite');
-    await expect(page.getByTestId('screen-portal-members')).toContainText(/invite|sent|pending/i);
+    await expect(page.getByTestId('member-status-banner')).toBeVisible();
   },
   'S25:member-role-save': async ({ page }) => {
     await clickVisible(page, 'member-role-save');
-    await expect(page.getByTestId('member-status-banner').or(page.getByTestId('screen-portal-members')).first()).toBeVisible();
+    await expect(page.getByTestId('member-status-banner')).toBeVisible();
   },
   'S25:member-remove': async ({ page }) => {
     await clickVisible(page, 'member-remove');
     const confirm = page.getByTestId('member-remove-confirm');
     await expect(confirm).toBeVisible();
     await confirm.click();
-    await expect(page.getByTestId('screen-portal-members')).toBeVisible();
+    await expect(page.getByTestId('member-status-banner')).toBeVisible();
   },
 
   // === S26 SSO providers ===
@@ -979,7 +984,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'oidc-client-id', 'suite-client');
     await fillAndVerify(page, 'oidc-secret-ref', 'env:OKTA_SECRET');
     await clickVisible(page, 'oidc-save');
-    await expect(page.getByTestId('screen-portal-sso')).toBeVisible();
+    await expect(page.getByTestId('oidc-status-banner')).toBeVisible();
   },
   'S26:oidc-test': async ({ page }) => {
     await clickVisible(page, 'oidc-test');
@@ -992,18 +997,9 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
 
   // === S27 Policies ===
   'S27:policy-save': async ({ page }) => {
-    const idInput = page.getByTestId('policy-rule-id');
-    if ((await idInput.count()) > 0 && (await idInput.isVisible())) {
-      await idInput.fill('rule-suite-1');
-    }
-    const celInput = page.getByTestId('policy-when-cel');
-    if ((await celInput.count()) > 0 && (await celInput.isVisible())) {
-      await celInput.fill('action.kind == "send"');
-    }
-    const reasonInput = page.getByTestId('policy-reason');
-    if ((await reasonInput.count()) > 0 && (await reasonInput.isVisible())) {
-      await reasonInput.fill('Require approval for sends');
-    }
+    await fillAndVerify(page, 'policy-rule-id', 'rule-suite-1');
+    await fillAndVerify(page, 'policy-when-cel', 'action.kind == "send"');
+    await fillAndVerify(page, 'policy-reason', 'Require approval for sends');
     await clickVisible(page, 'policy-save');
     await expect(page.getByTestId('policy-save-banner')).toBeVisible();
   },
@@ -1017,23 +1013,23 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'publisher-namespace-input', 'acme-suite');
     await fillAndVerify(page, 'publisher-domain-input', 'acme.test');
     await clickVisible(page, 'publisher-claim');
-    await expect(page.getByTestId('publisher-status-banner').or(page.getByTestId('publisher-profile-card')).first()).toBeVisible();
+    await expect(page.getByTestId('publisher-status-banner')).toBeVisible();
   },
   'S28:publisher-key-add': async ({ page }) => {
     await fillAndVerify(page, 'publisher-key-input', 'a'.repeat(64));
     await clickVisible(page, 'publisher-key-add');
-    await expect(page.getByTestId('publisher-status-banner').or(page.getByTestId('publisher-keys-list')).first()).toBeVisible();
+    await expect(page.getByTestId('publisher-status-banner')).toBeVisible();
   },
   'S28:publish-upload': async ({ page }) => {
     await fillAndVerify(page, 'publish-bundle-input', 'acme/suite-plugin@1.1.0');
     await fillAndVerify(page, 'publish-blob-sha-input', 'sha256:0000111122223333');
     await fillAndVerify(page, 'publish-signature-input', 'sig_suite_110');
     await clickVisible(page, 'publish-upload');
-    await expect(page.getByTestId('publisher-status-banner').or(page.getByTestId('screen-portal-publisher')).first()).toBeVisible();
+    await expect(page.getByTestId('publisher-status-banner')).toBeVisible();
   },
   'S28:version-revoke': async ({ page }) => {
     await clickVisible(page, 'version-revoke');
-    await expect(page.getByTestId('publisher-status-banner').or(page.getByTestId('screen-portal-publisher')).first()).toBeVisible();
+    await expect(page.getByTestId('publisher-status-banner')).toBeVisible();
   },
 
   // === S29 Operator console ===
@@ -1041,7 +1037,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'operator-plan-id', 'pro');
     await fillAndVerify(page, 'operator-plan-name', 'Pro');
     await clickVisible(page, 'plan-save');
-    await expect(page.getByTestId('operator-status-banner').or(page.getByTestId('screen-operator')).first()).toBeVisible();
+    await expect(page.getByTestId('operator-status-banner')).toBeVisible();
   },
   'S29:override-save': async ({ page }) => {
     await fillAndVerify(page, 'operator-override-account-id', '01J0000000000000000000ACME');
@@ -1049,22 +1045,19 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'operator-override-value', '50');
     await fillAndVerify(page, 'operator-override-reason', 'Suite verification');
     await clickVisible(page, 'override-save');
-    await expect(page.getByTestId('operator-status-banner').or(page.getByTestId('screen-operator')).first()).toBeVisible();
+    await expect(page.getByTestId('operator-status-banner')).toBeVisible();
   },
   'S29:sku-price-save': async ({ page }) => {
     await fillAndVerify(page, 'sku-model-input', 'anthropic/claude-sonnet-4-5');
     await fillAndVerify(page, 'sku-provider-input', 'anthropic');
     await clickVisible(page, 'sku-price-save');
-    await expect(page.getByTestId('sku-price-result').or(page.getByTestId('operator-status-banner')).first()).toBeVisible();
+    await expect(page.getByTestId('sku-price-result')).toBeVisible();
   },
   'S29:operator-min-version-save': async ({ page }) => {
     await fillAndVerify(page, 'operator-min-version-input', '0.2.0');
-    const recInput = page.getByTestId('operator-recommended-version-input');
-    if ((await recInput.count()) > 0 && (await recInput.isVisible())) {
-      await recInput.fill('0.2.1');
-    }
+    await fillAndVerify(page, 'operator-recommended-version-input', '0.2.1');
     await clickVisible(page, 'operator-min-version-save');
-    await expect(page.getByTestId('operator-version-policy-status').or(page.getByTestId('operator-status-banner')).first()).toBeVisible();
+    await expect(page.getByTestId('operator-version-policy-status')).toBeVisible();
   },
   'S29:operator-force-update-toggle': async ({ page }) => {
     await toggleSwitch(page, 'operator-force-update-toggle');
@@ -1074,7 +1067,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'operator-directory-vendor', 'Linear');
     await fillAndVerify(page, 'operator-directory-endpoint', 'https://mcp.linear.app/sse');
     await clickVisible(page, 'operator-directory-save');
-    await expect(page.getByTestId('operator-directory-status').or(page.getByTestId('operator-status-banner')).first()).toBeVisible();
+    await expect(page.getByTestId('operator-directory-status')).toBeVisible();
   },
 
   // === S30 Link a device ===
@@ -1095,11 +1088,8 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S31:assignment-cancel': async ({ page }) => {
     await clickVisible(page, 'assignment-row');
     await clickVisible(page, 'assignment-cancel');
-    const confirm = page.getByTestId('assignment-cancel-confirm');
-    if ((await confirm.count()) > 0 && (await confirm.isVisible())) {
-      await confirm.click();
-    }
-    await expect(page.getByTestId('assignment-action-banner').or(page.getByTestId('screen-assignments')).first()).toBeVisible();
+    await clickVisible(page, 'assignment-cancel-confirm');
+    await expect(page.getByTestId('assignment-action-banner')).toBeVisible();
   },
 
   // === S32 Credentials Vault ===
@@ -1124,22 +1114,15 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S32:credential-grants-save': async ({ page }) => {
     const openBtn = page.locator('[data-testid^="credential-grants-open-"]').first();
-    if ((await openBtn.count()) > 0 && (await openBtn.isVisible())) {
-      await openBtn.click();
-    }
-    const grantsInput = page.getByTestId('credential-grants-input');
-    if ((await grantsInput.count()) > 0 && (await grantsInput.isVisible())) {
-      await grantsInput.fill('01J0SEED0000000000000B0T01');
-    }
+    await expect(openBtn).toBeVisible();
+    await openBtn.click();
+    await fillAndVerify(page, 'credential-grants-input', '01J0SEED0000000000000B0T01');
     await clickVisible(page, 'credential-grants-save');
-    await expect(page.getByTestId('credential-action-banner').or(page.getByTestId('screen-credentials')).first()).toBeVisible();
+    await expect(page.getByTestId('credential-action-banner')).toBeVisible();
   },
   'S32:credential-revoke': async ({ page }) => {
     await clickVisible(page, 'credential-revoke');
-    const confirm = page.getByTestId('credential-revoke-confirm');
-    if ((await confirm.count()) > 0 && (await confirm.isVisible())) {
-      await confirm.click();
-    }
+    await clickVisible(page, 'credential-revoke-confirm');
     await expect(page.getByTestId('credential-action-banner')).toBeVisible();
   },
 
@@ -1157,10 +1140,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await expect(page.getByTestId('knowledge-action-banner')).toBeVisible();
   },
   'S33:knowledge-proposal-reject': async ({ page }) => {
-    const reason = page.getByTestId('knowledge-reject-reason-input');
-    if ((await reason.count()) > 0 && (await reason.isVisible())) {
-      await reason.fill('Needs finance review');
-    }
+    await fillAndVerify(page, 'knowledge-reject-reason-input', 'Needs finance review');
     await clickVisible(page, 'knowledge-proposal-reject');
     await expect(page.getByTestId('knowledge-action-banner')).toBeVisible();
   },
@@ -1195,14 +1175,14 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S34:devtools-optin-toggle': async ({ page }) => {
     await toggleSwitch(page, 'devtools-optin-toggle');
-    await expect(page.getByTestId('devtools-loopback-warning').or(page.getByTestId('devtools-optin-panel')).first()).toBeVisible();
+    await expect(page.getByTestId('devtools-loopback-warning')).toBeVisible();
   },
   'S34:devtools-revoke-tabs': async ({ page }) => {
     const btn = page.getByTestId('devtools-revoke-tabs');
     await expect(btn).toBeVisible();
     if (await btn.isEnabled()) {
       await btn.click();
-      await expect(page.getByTestId('browser-action-banner').or(page.getByTestId('devtools-optin-panel')).first()).toBeVisible();
+      await expect(page.getByTestId('browser-action-banner')).toBeVisible();
     } else {
       await expect(btn).toBeDisabled();
       await expect(btn).toContainText(/requires local hugod/i);
@@ -1239,7 +1219,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
     await fillAndVerify(page, 'research-title-input', 'Suite Market Analysis');
     await fillAndVerify(page, 'research-query-input', 'Compare agent platforms');
     await clickVisible(page, 'research-new-run');
-    await expect(page.getByTestId('research-action-notice').or(page.getByTestId('research-bundle-list')).first()).toBeVisible();
+    await expect(page.getByTestId('research-action-notice')).toBeVisible();
   },
   'S35:research-bundle-row-<id>': async ({ page }) => {
     await clickVisible(page, 'research-bundle-row-<id>');
@@ -1255,22 +1235,22 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S35:research-export-md': async ({ page }) => {
     await clickVisible(page, 'research-bundle-row-<id>');
     await clickVisible(page, 'research-export-md');
-    await expect(page.getByTestId('research-export-result').or(page.getByTestId('research-action-notice')).first()).toBeVisible();
+    await expect(page.getByTestId('research-export-result')).toBeVisible();
   },
   'S35:research-export-html': async ({ page }) => {
     await clickVisible(page, 'research-bundle-row-<id>');
     await clickVisible(page, 'research-export-html');
-    await expect(page.getByTestId('research-export-result').or(page.getByTestId('research-action-notice')).first()).toBeVisible();
+    await expect(page.getByTestId('research-export-result')).toBeVisible();
   },
   'S35:research-export-pdf': async ({ page }) => {
     await clickVisible(page, 'research-bundle-row-<id>');
     await clickVisible(page, 'research-export-pdf');
-    await expect(page.getByTestId('research-export-result').or(page.getByTestId('research-action-notice')).first()).toBeVisible();
+    await expect(page.getByTestId('research-export-result')).toBeVisible();
   },
   'S35:research-cancel-btn': async ({ page }) => {
     await clickVisible(page, 'research-bundle-row-<id>');
     await clickVisible(page, 'research-cancel-btn');
-    await expect(page.getByTestId('research-action-notice').or(page.getByTestId('research-detail-status')).first()).toBeVisible();
+    await expect(page.getByTestId('research-action-notice')).toBeVisible();
   },
 
   // === S36 Storage & Local Cache ===
@@ -1296,13 +1276,13 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S36:storage-object-pin-<sha>': async ({ page }) => {
     await clickVisible(page, 'storage-object-pin-<sha>');
-    await expect(page.getByTestId('storage-notice').or(page.getByTestId('storage-objects-card')).first()).toBeVisible();
+    await expect(page.getByTestId('storage-notice')).toBeVisible();
   },
   'S36:storage-clear-cache-btn': async ({ page }) => {
     await clickVisible(page, 'storage-clear-cache-btn');
     await expect(page.getByTestId('storage-clear-dialog')).toBeVisible();
     await clickVisible(page, 'storage-clear-confirm');
-    await expect(page.getByTestId('storage-clear-result').or(page.getByTestId('storage-notice')).first()).toBeVisible();
+    await expect(page.getByTestId('storage-clear-result')).toBeVisible();
   },
 
   // === S37 Integrations Hub ===
@@ -1316,7 +1296,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   'S37:integration-top20-connect': async ({ page }) => {
     await clickVisible(page, 'integration-connect-btn-<id>');
     await clickVisible(page, 'integration-top20-connect');
-    await expect(page.getByTestId('integration-connect-result').or(page.getByTestId('integrations-notice')).first()).toBeVisible();
+    await expect(page.getByTestId('integration-connect-result')).toBeVisible();
   },
   'S37:integration-discover-input': async ({ page }) => {
     await fillAndVerify(page, 'integration-discover-input', 'notion.so');
@@ -1376,7 +1356,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S38:profile-delete': async ({ page }) => {
     await clickVisible(page, 'profile-delete');
-    await expect(page.getByTestId('model-profiles-notice').or(page.getByTestId('screen-model-profiles')).first()).toBeVisible();
+    await expect(page.getByTestId('model-profiles-notice')).toBeVisible();
   },
   'S38:profile-test-run': async ({ page }) => {
     await fillAndVerify(page, 'profile-test-prompt', 'Summarize quarterly metrics');
@@ -1404,14 +1384,16 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   // === S39 Platform maintenance ===
   'S39:maintenance-mode-toggle': async ({ page }) => {
     await toggleSwitch(page, 'maintenance-mode-toggle');
-    await expect(page.getByTestId('maintenance-mode-status')).toBeVisible();
+    await expect(page.getByTestId('maintenance-action-banner')).toBeVisible();
   },
   'S39:maintenance-drain-run': async ({ page }) => {
     await clickVisible(page, 'maintenance-drain-run');
+    await expect(page.getByTestId('maintenance-action-banner')).toBeVisible();
     await expect(page.getByTestId('maintenance-drain-status')).toContainText(/draining/i);
   },
   'S39:maintenance-cache-reconcile': async ({ page }) => {
     await clickVisible(page, 'maintenance-cache-reconcile');
+    await expect(page.getByTestId('maintenance-action-banner')).toBeVisible();
     await expect(page.getByTestId('maintenance-cache-status')).toContainText(/reconciling/i);
   },
   'S39:maintenance-fleet-refresh': async ({ page }) => {
@@ -1552,7 +1534,7 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S44:profile-token-revoke-<id>': async ({ page }) => {
     await clickVisible(page, 'profile-token-revoke-<id>');
-    await expect(page.getByTestId('profile-feedback').or(page.getByTestId('profile-tokens-list')).first()).toBeVisible();
+    await expect(page.getByTestId('profile-feedback')).toBeVisible();
   },
   'S44:profile-device-revoke': async ({ page, baseURL, testInfo }) => {
     const onProfile = page.getByTestId('profile-device-revoke');
@@ -1574,11 +1556,11 @@ export const CLICK_HANDLERS: Readonly<Record<string, ClickHandler>> = {
   },
   'S44:profile-reauth-approve-<id>': async ({ page }) => {
     await clickVisible(page, 'profile-reauth-approve-<id>');
-    await expect(page.getByTestId('profile-feedback').or(page.getByTestId('profile-reauth-list')).first()).toBeVisible();
+    await expect(page.getByTestId('profile-feedback')).toBeVisible();
   },
   'S44:profile-reauth-deny-<id>': async ({ page }) => {
     await clickVisible(page, 'profile-reauth-deny-<id>');
-    await expect(page.getByTestId('profile-feedback').or(page.getByTestId('profile-reauth-list')).first()).toBeVisible();
+    await expect(page.getByTestId('profile-feedback')).toBeVisible();
   },
 
   // === S45 Token Lifetime Policies ===

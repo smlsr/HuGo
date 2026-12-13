@@ -2111,17 +2111,42 @@ async function installS28Fixture(page: Page): Promise<void> {
     const url = route.request().url();
     const method = route.request().method();
     if (url.includes('/keys') && method === 'POST') {
-      return json(route, { id: 'pkey_2', public_key: 'a'.repeat(64), fingerprint: 'sha256:k2', created_at: NOW_ISO }, 201);
+      const nextKey = {
+        id: 'pkey_2',
+        publisher_id: 'pub_acme',
+        public_key: 'a'.repeat(64),
+        fingerprint: 'sha256:k2',
+        revoked: false,
+        created_at: NOW_ISO,
+      };
+      return json(route, { publisher_id: 'pub_acme', key: nextKey }, 201);
     }
     if (method === 'POST') {
-      return json(route, { id: 'pub_acme', namespace: 'acme', domain: 'acme.test', verified: true }, 201);
+      return json(
+        route,
+        {
+          publisher_id: 'pub_acme',
+          namespace: 'acme',
+          verified_domain: 'acme.test',
+          verified: true,
+        },
+        201,
+      );
     }
     return json(route, {
-      id: 'pub_acme',
+      publisher_id: 'pub_acme',
       namespace: 'acme',
-      domain: 'acme.test',
+      verified_domain: 'acme.test',
       verified: true,
-      keys: [{ id: 'pkey_1', fingerprint: 'sha256:k1', created_at: NOW_ISO }],
+      keys: [
+        {
+          id: 'pkey_1',
+          publisher_id: 'pub_acme',
+          fingerprint: 'sha256:k1',
+          revoked: false,
+          created_at: NOW_ISO,
+        },
+      ],
       plugins: [
         {
           name: 'acme/suite-plugin',
