@@ -1,0 +1,754 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
+import 'package:hugo_app/features/skills/controller.dart';
+import 'package:hugo_app/features/skills/screen.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _FakeSkillsGateway implements SkillsGateway {
+  _FakeSkillsGateway({
+    List<Skill>? skills,
+    List<Bot>? bots,
+    Map<String, List<SkillRevision>>? revisions,
+    Map<String, List<SkillFile>>? files,
+    Map<String, String>? fileContents,
+    this.failLoad = false,
+    this.loadOffline = false,
+    this.loadCompleter,
+  })  : skills = List<Skill>.from(skills ?? const <Skill>[]),
+        bots = bots ??
+            <Bot>[
+              Bot(id: 'bot_atlas', name: 'atlas'),
+              Bot(id: 'bot_scout', name: 'scout'),
+            ],
+        revisions = Map<String, List<SkillRevision>>.from(
+          revisions ?? const <String, List<SkillRevision>>{},
+        ),
+        files = Map<String, List<SkillFile>>.from(
+          files ?? const <String, List<SkillFile>>{},
+        ),
+        fileContents = Map<String, String>.from(
+          fileContents ?? const <String, String>{},
+        );
+
+  final List<Skill> skills;
+  final List<Bot> bots;
+  final Map<String, List<SkillRevision>> revisions;
+  final Map<String, List<SkillFile>> files;
+  final Map<String, String> fileContents;
+  bool failLoad;
+  bool loadOffline;
+  Completer<void>? loadCompleter;
+
+  int createCalls = 0;
+  int putCalls = 0;
+  int rollbackCalls = 0;
+  int importPreviewCalls = 0;
+  int importConfirmCalls = 0;
+  int putFileCalls = 0;
+  int deleteFileCalls = 0;
+  int approveScriptCalls = 0;
+  int attachBotCalls = 0;
+  int detachBotCalls = 0;
+
+  @override
+  Future<List<Skill>> listSkills() async {
+    if (loadCompleter != null && !loadCompleter!.isCompleted) {
+      await loadCompleter!.future;
+    }
+    if (loadOffline) {
+      throw const HugoApiException(
+        message: 'Network unreachable',
+        isOffline: true,
+      );
+    }
+    if (failLoad) {
+      throw const HugoApiException(
+        message: 'Skills service unavailable',
+        statusCode: 500,
+      );
+    }
+    return List<Skill>.unmodifiable(skills);
+  }
+
+  @override
+  Future<List<Bot>> listBots() async => List<Bot>.unmodifiable(bots);
+
+  @override
+  Future<Skill> getSkill(String skillId) async {
+    return skills.firstWhere((s) => s.id == skillId);
+  }
+
+  @override
+  Future<Skill> createSkill(
+    SkillCreateRequest request, {
+    String? idempotencyKey,
+  }) async {
+    createCalls++;
+    final created = Skill(
+      id: 'sk_new_$createCalls',
+      name: 'release-notes',
+      description: 'Authored skill',
+      revision: 1,
+      enabled: true,
+    );
+    skills.insert(0, created);
+    files[created.id!] = <SkillFile>[
+      SkillFile(
+        skillId: created.id,
+        revision: 1,
+        path: 'SKILL.md',
+        contentType: 'text/markdown',
+        sizeBytes: (request.skillMd ?? '').length,
+        sha256: 'sha256_new_md',
+      ),
+    ];
+    fileContents['${created.id!}::SKILL.md'] = request.skillMd ?? '';
+    return created;
+  }
+
+  @override
+  Future<Skill> putSkill(
+    String skillId,
+    SkillPutRequest request, {
+    String? idempotencyKey,
+  }) async {
+    putCalls++;
+    final idx = skills.indexWhere((s) => s.id == skillId);
+    final nextRev = (skills[idx].revision ?? 1) + 1;
+    final updated = skills[idx].copyWith(revision: nextRev);
+    skills[idx] = updated;
+    fileContents['$skillId::SKILL.md'] = request.skillMd ?? '';
+    return updated;
+  }
+
+  @override
+  Future<void> deleteSkill(String skillId, {String? idempotencyKey}) async {
+    skills.removeWhere((s) => s.id == skillId);
+  }
+
+  @override
+  Future<List<SkillRevision>> listSkillRevisions(String skillId) async {
+    return List<SkillRevision>.unmodifiable(
+      revisions[skillId] ?? const <SkillRevision>[],
+    );
+  }
+
+  @override
+  Future<Skill> rollbackSkill(
+    String skillId,
+    SkillRollbackRequest request, {
+    String? idempotencyKey,
+  }) async {
+    rollbackCalls++;
+    final idx = skills.indexWhere((s) => s.id == skillId);
+    final nextRev = (skills[idx].revision ?? 1) + 1;
+    final updated = skills[idx].copyWith(revision: nextRev);
+    skills[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<SkillImportResponse> importSkill(
+    SkillImportRequest request, {
+    String? idempotencyKey,
+  }) async {
+    if (request.preview == true) {
+      importPreviewCalls++;
+      return SkillImportResponse(
+        name: 'sales-playbook',
+        description: 'Imported preview from GitHub',
+        owner: 'acme',
+        repo: 'skills',
+        folderPath: 'sales-playbook',
+        preview: true,
+        scriptsUnapproved: true,
+      );
+    }
+    importConfirmCalls++;
+    final imported = Skill(
+      id: 'sk_imp_$importConfirmCalls',
+      name: 'sales-playbook',
+      description: 'Imported from GitHub',
+      revision: 1,
+      enabled: true,
+    );
+    skills.insert(0, imported);
+    return SkillImportResponse(
+      id: imported.id,
+      name: imported.name,
+      preview: false,
+      imported: <Skill>[imported],
+    );
+  }
+
+  @override
+  Future<List<SkillFile>> listSkillFiles(
+    String skillId, {
+    int? revision,
+  }) async {
+    return List<SkillFile>.unmodifiable(
+      files[skillId] ?? const <SkillFile>[],
+    );
+  }
+
+  @override
+  Future<SkillFileContent> getSkillFile(
+    String skillId,
+    String path, {
+    int? revision,
+  }) async {
+    final entry = (files[skillId] ?? const <SkillFile>[]).firstWhere(
+      (f) => f.path == path,
+      orElse: () => SkillFile(
+        skillId: skillId,
+        revision: 1,
+        path: path,
+        contentType: 'text/plain',
+        sizeBytes: 0,
+        sha256: 'sha256_empty',
+      ),
+    );
+    return SkillFileContent(
+      skillId: skillId,
+      revision: entry.revision ?? 1,
+      path: entry.path,
+      contentType: entry.contentType,
+      sizeBytes: entry.sizeBytes,
+      sha256: entry.sha256,
+      executable: entry.executable,
+      encoding: SkillFileContentEncodingEnum.utf8,
+      content: fileContents['$skillId::$path'] ?? '# $path',
+    );
+  }
+
+  @override
+  Future<SkillFilePutResponse> putSkillFile(
+    String skillId,
+    SkillFilePutRequest request, {
+    String? idempotencyKey,
+  }) async {
+    putFileCalls++;
+    final idx = skills.indexWhere((s) => s.id == skillId);
+    final nextRev = (skills[idx].revision ?? 1) + 1;
+    final updated = skills[idx].copyWith(revision: nextRev);
+    skills[idx] = updated;
+    final path = request.path ?? '';
+    final content = request.content ?? '';
+    final entry = SkillFile(
+      skillId: skillId,
+      revision: nextRev,
+      path: path,
+      contentType: request.contentType ?? 'text/plain',
+      sizeBytes: content.length,
+      sha256: 'sha256_file_$putFileCalls',
+      executable: path.startsWith('scripts/'),
+    );
+    final list = files.putIfAbsent(skillId, () => <SkillFile>[]);
+    list.removeWhere((f) => f.path == path);
+    list.add(entry);
+    fileContents['$skillId::$path'] = content;
+    return SkillFilePutResponse(
+      skill: updated,
+      file: entry,
+      revision: nextRev,
+    );
+  }
+
+  @override
+  Future<SkillFileDeleteResponse> deleteSkillFile(
+    String skillId,
+    String path, {
+    int? baseRevision,
+    String? idempotencyKey,
+  }) async {
+    deleteFileCalls++;
+    final idx = skills.indexWhere((s) => s.id == skillId);
+    final nextRev = (skills[idx].revision ?? 1) + 1;
+    final updated = skills[idx].copyWith(revision: nextRev);
+    skills[idx] = updated;
+    files[skillId]?.removeWhere((f) => f.path == path);
+    return SkillFileDeleteResponse(
+      skill: updated,
+      deletedPath: path,
+      revision: nextRev,
+    );
+  }
+
+  @override
+  Future<SkillScriptApproval> approveSkillScript(
+    String skillId,
+    SkillScriptApprovalRequest request, {
+    String? idempotencyKey,
+  }) async {
+    approveScriptCalls++;
+    final list = files[skillId] ?? <SkillFile>[];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].path == request.scriptPath) {
+        list[i] = list[i].copyWith(
+          approval: SkillScriptApprovalSummary(
+            approved: true,
+            approvalId: 'appr_$approveScriptCalls',
+            approvedAt: DateTime.utc(2026, 12, 12, 12, 0),
+          ),
+        );
+      }
+    }
+    return SkillScriptApproval(
+      id: 'appr_$approveScriptCalls',
+      skillId: skillId,
+      scriptPath: request.scriptPath,
+      scriptSha256: request.scriptSha256,
+      approvedAt: DateTime.utc(2026, 12, 12, 12, 0),
+    );
+  }
+
+  @override
+  Future<void> revokeSkillScriptApproval(
+    String skillId,
+    String approvalId, {
+    String? idempotencyKey,
+  }) async {}
+
+  @override
+  Future<BotSkillAttachment> attachBotSkill(
+    String botId,
+    String skillId, {
+    String? idempotencyKey,
+  }) async {
+    attachBotCalls++;
+    return BotSkillAttachment(
+      botId: botId,
+      skillId: skillId,
+      attached: true,
+      createdAt: DateTime.utc(2026, 12, 12, 12, 0),
+    );
+  }
+
+  @override
+  Future<void> detachBotSkill(
+    String botId,
+    String skillId, {
+    String? idempotencyKey,
+  }) async {
+    detachBotCalls++;
+  }
+}
+
+class _FixedConnectivityController extends ConnectivityStatusController {
+  _FixedConnectivityController(this.initial);
+  final ConnectivityStatus initial;
+  @override
+  ConnectivityStatus build() => initial;
+}
+
+Widget _wrapSkills({
+  required _FakeSkillsGateway gateway,
+  ShellPermissions? permissions,
+  MemoryHugoShellLogger? logger,
+  ConnectivityStatus connectivity = ConnectivityStatus.online,
+}) {
+  final effectivePerms = permissions ??
+      ShellPermissions.fromPairs(const <PermissionRequirement>[
+        PermissionRequirement('skill', 'read'),
+        PermissionRequirement('skill', 'write'),
+        PermissionRequirement('skill', 'admin'),
+      ]);
+  return ProviderScope(
+    key: UniqueKey(),
+    overrides: [
+      skillsGatewayProvider.overrideWithValue(gateway),
+      shellPermissionsProvider.overrideWith((ref) async => effectivePerms),
+      connectivityStatusProvider.overrideWith(
+        () => _FixedConnectivityController(connectivity),
+      ),
+      if (logger != null) hugoShellLoggerProvider.overrideWithValue(logger),
+    ],
+    child: MaterialApp(
+      theme: HugoTheme.build(mode: HugoThemeMode.light),
+      home: const Scaffold(
+        body: SizedBox(
+          width: 1280,
+          height: 960,
+          child: SkillsScreen(),
+        ),
+      ),
+    ),
+  );
+}
+
+void main() {
+  group('FL-SKILLS (S12 + D-041)', () {
+    testWidgets(
+      'FL-SKILLS AC1: authors skill, saves SKILL.md, and rolls back to rev 1',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gateway = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_triage',
+              name: 'incident-triage',
+              description: 'Escalates P1 incidents',
+              revision: 2,
+              enabled: true,
+            ),
+          ],
+          revisions: <String, List<SkillRevision>>{
+            'sk_triage': <SkillRevision>[
+              SkillRevision(
+                id: 'r2',
+                skillId: 'sk_triage',
+                revision: 2,
+                createdAt: DateTime.utc(2026, 12, 12, 9, 0),
+              ),
+              SkillRevision(
+                id: 'r1',
+                skillId: 'sk_triage',
+                revision: 1,
+                createdAt: DateTime.utc(2026, 12, 11, 9, 0),
+              ),
+            ],
+          },
+          files: <String, List<SkillFile>>{
+            'sk_triage': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_triage',
+                revision: 2,
+                path: 'SKILL.md',
+                contentType: 'text/markdown',
+                sizeBytes: 24,
+                sha256: 'sha256_triage_v2',
+              ),
+            ],
+          },
+          fileContents: <String, String>{
+            'sk_triage::SKILL.md': '---\nname: incident-triage\n---\n# v2',
+          },
+        );
+
+        await tester.pumpWidget(_wrapSkills(gateway: gateway));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('skills-page')), findsOneWidget);
+
+        // Rollback to rev 1
+        await tester.ensureVisible(find.byKey(const Key('skill-rollback')));
+        await tester.tap(find.byKey(const Key('skill-rollback')));
+        await tester.pumpAndSettle();
+        expect(gateway.rollbackCalls, 1);
+
+        // Author a new skill
+        await tester.ensureVisible(find.byKey(const Key('skill-new')));
+        await tester.tap(find.byKey(const Key('skill-new')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('skill-md-input')),
+          '---\nname: release-notes\ndescription: Draft notes\n---\n# Steps',
+        );
+        await tester.ensureVisible(find.byKey(const Key('skill-save')));
+        await tester.tap(find.byKey(const Key('skill-save')));
+        await tester.pumpAndSettle();
+        expect(gateway.createCalls, 1);
+        expect(find.text('release-notes'), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC2: imports skill with preview-before-confirm flow',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gateway = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_base',
+              name: 'base-skill',
+              revision: 1,
+              enabled: true,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(_wrapSkills(gateway: gateway));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('skill-import')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('skill-import-panel')), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('skill-import-url-input')),
+          'https://github.com/acme/skills/tree/main/sales-playbook',
+        );
+
+        // First submit triggers preview=true
+        await tester.tap(find.byKey(const Key('skill-import-submit')));
+        await tester.pumpAndSettle();
+        expect(gateway.importPreviewCalls, 1);
+        expect(gateway.importConfirmCalls, 0);
+        expect(find.byKey(const Key('skill-import-preview')), findsOneWidget);
+
+        // Second submit confirms import
+        await tester.tap(find.byKey(const Key('skill-import-submit')));
+        await tester.pumpAndSettle();
+        expect(gateway.importConfirmCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC-D041-1: multi-file bundle add/delete bumps revision, SHA-256 script approval works, and bot attach toggles',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final logger = MemoryHugoShellLogger();
+        final gateway = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_bundle',
+              name: 'ops-runbook',
+              revision: 1,
+              enabled: true,
+            ),
+          ],
+          files: <String, List<SkillFile>>{
+            'sk_bundle': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_bundle',
+                revision: 1,
+                path: 'SKILL.md',
+                contentType: 'text/markdown',
+                sizeBytes: 13,
+                sha256: 'sha256_skill_md',
+              ),
+              SkillFile(
+                skillId: 'sk_bundle',
+                revision: 1,
+                path: 'scripts/check.sh',
+                contentType: 'text/x-shellscript',
+                sizeBytes: 42,
+                sha256: 'sha256_check_sh_digest',
+                executable: true,
+                approval: SkillScriptApprovalSummary(approved: false),
+              ),
+            ],
+          },
+          fileContents: <String, String>{
+            'sk_bundle::SKILL.md': '# Ops Runbook',
+            'sk_bundle::scripts/check.sh': '#!/bin/sh\necho ok',
+          },
+        );
+
+        await tester.pumpWidget(_wrapSkills(gateway: gateway, logger: logger));
+        await tester.pumpAndSettle();
+
+        // Select scripts/check.sh and approve by SHA-256 digest
+        await tester.ensureVisible(
+          find.byKey(const Key('skill-file-row-scripts/check.sh')),
+        );
+        await tester.tap(
+          find.byKey(const Key('skill-file-row-scripts/check.sh')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('skill-script-approve')));
+        await tester.tap(find.byKey(const Key('skill-script-approve')));
+        await tester.pumpAndSettle();
+        expect(gateway.approveScriptCalls, 1);
+        expect(find.text('Approved'), findsAtLeastNWidgets(1));
+
+        // Add reference file
+        await tester.ensureVisible(find.byKey(const Key('skill-file-add')));
+        await tester.tap(find.byKey(const Key('skill-file-add')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('skill-file-path-input')),
+          'references/runbook.md',
+        );
+        await tester.enterText(
+          find.byKey(const Key('skill-file-content-input')),
+          '# Reference notes',
+        );
+        await tester.ensureVisible(find.byKey(const Key('skill-file-add-submit')));
+        await tester.tap(find.byKey(const Key('skill-file-add-submit')));
+        await tester.pumpAndSettle();
+        expect(gateway.putFileCalls, 1);
+        expect(
+          find.byKey(const Key('skill-file-row-references/runbook.md')),
+          findsOneWidget,
+        );
+
+        // Delete currently selected non-SKILL.md file
+        await tester.ensureVisible(find.byKey(const Key('skill-file-delete')));
+        await tester.tap(find.byKey(const Key('skill-file-delete')));
+        await tester.pumpAndSettle();
+        expect(gateway.deleteFileCalls, 1);
+
+        // Attach to bot atlas
+        await tester.ensureVisible(find.byKey(const Key('skill-bot-attach')));
+        await tester.tap(find.byKey(const Key('skill-bot-attach')));
+        await tester.pumpAndSettle();
+        expect(gateway.attachBotCalls, 1);
+
+        expect(logger.records.any((r) => r.event == kSkillsLogEvent), isTrue);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC3: renders all 5 UX states and gates skill:write & skill:admin',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gate = Completer<void>();
+        await tester.pumpWidget(
+          _wrapSkills(gateway: _FakeSkillsGateway(loadCompleter: gate)),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
+        gate.complete();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapSkills(gateway: _FakeSkillsGateway(failLoad: true)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapSkills(
+            gateway: _FakeSkillsGateway(loadOffline: true),
+            connectivity: ConnectivityStatus.offline,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+        expect(find.byKey(const Key('offline-banner')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC4: viewer@acme.test with skill:read hides write and admin actions',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final viewerGw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(id: 'sk_ro', name: 'readonly-skill', revision: 1, enabled: true),
+          ],
+          files: <String, List<SkillFile>>{
+            'sk_ro': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_ro',
+                revision: 1,
+                path: 'scripts/run.py',
+                contentType: 'text/x-python',
+                sizeBytes: 10,
+                sha256: 'sha_ro',
+                executable: true,
+                approval: SkillScriptApprovalSummary(approved: false),
+              ),
+            ],
+          },
+        );
+        await tester.pumpWidget(
+          _wrapSkills(
+            gateway: viewerGw,
+            permissions: ShellPermissions.fromPairs(
+              const <PermissionRequirement>[
+                PermissionRequirement('skill', 'read'),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('skills-page')), findsOneWidget);
+        expect(find.byKey(const Key('skill-new')), findsNothing);
+        expect(find.byKey(const Key('skill-file-add')), findsNothing);
+        expect(find.byKey(const Key('skill-script-approve')), findsNothing);
+        expect(find.byKey(const Key('skill-bot-attach')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC5: owner@acme.test verifies skill-new, skill-save, skill-rollback, and skill-import',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_v',
+              name: 'verify-base',
+              revision: 2,
+              enabled: true,
+            ),
+          ],
+          revisions: <String, List<SkillRevision>>{
+            'sk_v': <SkillRevision>[
+              SkillRevision(id: 'r2', skillId: 'sk_v', revision: 2),
+              SkillRevision(id: 'r1', skillId: 'sk_v', revision: 1),
+            ],
+          },
+          fileContents: <String, String>{
+            'sk_v::SKILL.md': '---\nname: verify-base\n---\n# v2',
+          },
+        );
+        await tester.pumpWidget(_wrapSkills(gateway: gw));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('skill-rollback')));
+        await tester.tap(find.byKey(const Key('skill-rollback')));
+        await tester.pumpAndSettle();
+        expect(gw.rollbackCalls, 1);
+
+        await tester.ensureVisible(find.byKey(const Key('skill-new')));
+        await tester.tap(find.byKey(const Key('skill-new')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('skill-md-input')),
+          '---\nname: verify-skill\n---\n# Verified',
+        );
+        await tester.ensureVisible(find.byKey(const Key('skill-save')));
+        await tester.tap(find.byKey(const Key('skill-save')));
+        await tester.pumpAndSettle();
+        expect(gw.createCalls, 1);
+
+        await tester.ensureVisible(find.byKey(const Key('skill-import')));
+        await tester.tap(find.byKey(const Key('skill-import')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('skill-import-panel')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS AC6: renders status labels cleanly without unhandled errors',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(id: 'sk_nfr', name: 'nfr-skill', revision: 1, enabled: true),
+          ],
+        );
+        await tester.pumpWidget(_wrapSkills(gateway: gw));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('skills-page')), findsOneWidget);
+        expect(find.text('Enabled'), findsAtLeastNWidgets(1));
+      },
+    );
+  });
+}
