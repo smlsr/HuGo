@@ -1,0 +1,130 @@
+# Seeded CR-010 natural-language model profiles, account model governance
+# policies, and Atlas default selection (`CAP-MDL-SEED`, docs/spec/SEED.md).
+# Loaded after 020-accounts, 030-users, and 110-bots; idempotent natural-key
+# upserts on:
+#   - model_profiles: [account_id, scope, bot_id, owner_user_id, slug]
+#   - account_model_policies: [account_id, bot_id, role_name]
+#   - bots: [account_id, name] (sets atlas default_selection to Adaptive NEON)
+version: 1
+name: 185-model-profiles
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+sections:
+  - entity: model_profiles
+    natural_key: [account_id, scope, bot_id, owner_user_id, slug]
+    tenant_scoped: true
+    records:
+      # --- Account: acme (Acme Robotics, pro) ---
+      - id: 01J0SEED000000000000MP0001
+        account_id: 01J0000000000000000000ACME
+        scope: account
+        owner_user_id: 01J00000000000000000ACME01
+        bot_id: null
+        name: Adaptive NEON
+        slug: adaptive-neon
+        description: Account-wide default routing profile using NEON with adaptive thinking effort based on task complexity.
+        instructions: use NEON model adjusting thinking based on complexity
+        fallback_model_ref: cloud:google/gemini-4-neon
+        default_reasoning_effort: auto
+        is_default: true
+        locked_by_org: false
+        version: 1
+        created_at: "2026-01-01T00:00:00Z"
+        updated_at: "2026-01-01T00:00:00Z"
+        deleted_at: null
+
+      - id: 01J0SEED000000000000MP0002
+        account_id: 01J0000000000000000000ACME
+        scope: account
+        owner_user_id: 01J00000000000000000ACME01
+        bot_id: null
+        name: Tiered Haiku / NEON / Opus
+        slug: tiered-haiku-neon-opus
+        description: Shared account profile routing easy tasks to Haiku, medium-large tasks to NEON, and expert tasks to Opus.
+        instructions: use haiku for easy, neon for med-large, and opus for anything above
+        fallback_model_ref: cloud:google/gemini-4-neon
+        default_reasoning_effort: auto
+        is_default: false
+        locked_by_org: false
+        version: 1
+        created_at: "2026-01-01T00:00:00Z"
+        updated_at: "2026-01-01T00:00:00Z"
+        deleted_at: null
+
+      - id: 01J0SEED000000000000MP0003
+        account_id: 01J0000000000000000000ACME
+        scope: bot
+        owner_user_id: 01J00000000000000000ACME01
+        bot_id: 01J0SEED0000000000000B0T01
+        name: Atlas Deep Coding
+        slug: atlas-deep-coding
+        description: Bot-scoped profile for Atlas favoring Opus (cloud or local BYOK) for architecture and code reviews and Haiku for quick lookups.
+        instructions: prefer cloud:anthropic/claude-opus-4-6 or local:anthropic/claude-opus-4-6 for architecture and code reviews, haiku for quick lookups
+        fallback_model_ref: cloud:anthropic/claude-opus-4-6
+        default_reasoning_effort: high
+        is_default: false
+        locked_by_org: false
+        version: 1
+        created_at: "2026-01-01T00:00:00Z"
+        updated_at: "2026-01-01T00:00:00Z"
+        deleted_at: null
+
+  - entity: account_model_policies
+    natural_key: [account_id, bot_id, role_name]
+    tenant_scoped: true
+    records:
+      # --- Account: acme (curated; all 3 modes + custom profile text + local BYOK enabled) ---
+      - id: 01J0SEED000000000000AP0001
+        account_id: 01J0000000000000000000ACME
+        bot_id: null
+        role_name: null
+        lock_mode: curated
+        locked_profile_id: null
+        default_cloud_model: cloud:google/gemini-4-neon
+        allowed_modes:
+          - cloud
+          - profile
+          - manual
+        allow_custom_profile_text: true
+        allow_local_byok: true
+        allowed_cloud_models: []
+        allowed_local_providers: []
+        max_reasoning_effort: high
+        max_cost_tier: flagship
+        version: 1
+        updated_by: 01J00000000000000000ACME01
+        updated_at: "2026-01-01T00:00:00Z"
+
+      # --- Account: globex (cloud_auto_only Auto Lockdown — zero user choice, preserves Q6 keyless cloud chat) ---
+      - id: 01J0SEED000000000000AP0002
+        account_id: 01J0000000000000000000GLOB
+        bot_id: null
+        role_name: null
+        lock_mode: cloud_auto_only
+        locked_profile_id: null
+        default_cloud_model: cloud:google/gemini-4-neon
+        allowed_modes:
+          - cloud
+        allow_custom_profile_text: false
+        allow_local_byok: false
+        allowed_cloud_models: []
+        allowed_local_providers: []
+        max_reasoning_effort: medium
+        max_cost_tier: standard
+        version: 1
+        updated_by: 01J00000000000000000GLOB01
+        updated_at: "2026-01-01T00:00:00Z"
+
+  - entity: bots
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      # --- Account: acme, Bot: atlas default_selection referencing Adaptive NEON ---
+      - account_id: 01J0000000000000000000ACME
+        name: atlas
+        default_selection:
+          mode: profile
+          profile_id: 01J0SEED000000000000MP0001
+          reasoning_effort: auto

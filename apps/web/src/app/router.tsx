@@ -69,6 +69,15 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import {
+  AuthAppCompletePage,
+  captureHandoffKeyFromFragment,
+  isValidHandoffId,
+  rememberPendingHandoff,
+  takePendingHandoff,
+} from '../routes/auth-app-complete';
+import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
+import { SettingsProfileScreen } from '../routes/settings-profile';
 
 export {
   SHELL_NAV_ITEMS,
@@ -315,6 +324,21 @@ export function ShellScreenView({
             tone={online ? 'ok' : 'warn'}
             label={online ? 'Ready' : 'Offline'}
           />
+          {definition.id === 'S22' && (
+            <Link
+              to="/settings/profile"
+              data-testid="settings-open-profile"
+              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+              style={{
+                borderColor: 'var(--hugo-fill-border-strong)',
+                backgroundColor: 'var(--hugo-fill-control)',
+                color: 'var(--hugo-ink-primary)',
+                borderRadius: 'var(--hugo-radius-md)',
+              }}
+            >
+              Profile &amp; tokens
+            </Link>
+          )}
           {definition.id === 'S02' && (
             <PermissionGate require={{ obj: 'bot', act: 'write' }}>
               <Link
@@ -647,9 +671,31 @@ export function createAppRouter({
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    validateSearch: (search: Record<string, unknown>): { redirect?: string } => {
-      const safe = sanitizeRedirectPath(search.redirect);
-      return safe ? { redirect: safe } : {};
+    validateSearch: (search: Record<string, unknown>): { redirect?: string; handoff?: string } => {
+      const handoff = isValidHandoffId(search.handoff)
+        ? search.handoff.trim()
+        : undefined;
+      const safe =
+        sanitizeRedirectPath(search.redirect) ??
+        (handoff ? `/auth/app-complete?handoff=${handoff}` : undefined);
+      return {
+        ...(safe ? { redirect: safe } : {}),
+        ...(handoff ? { handoff } : {}),
+      };
+    },
+    beforeLoad: async ({ context, search }) => {
+      if (search.handoff) {
+        captureHandoffKeyFromFragment();
+        rememberPendingHandoff(search.handoff);
+        const state = await context.auth.ensureLoaded();
+        if (state.status === 'authenticated') {
+          takePendingHandoff();
+          throw redirect({
+            to: '/auth/app-complete',
+            search: { handoff: search.handoff },
+          });
+        }
+      }
     },
     component: () => {
       const Custom = screens?.S01;
@@ -679,6 +725,15 @@ export function createAppRouter({
           search: safeRedirect ? { redirect: safeRedirect } : {},
         });
       }
+      if (state.status === 'authenticated' && location.pathname !== '/auth/app-complete') {
+        const pendingHandoff = takePendingHandoff();
+        if (pendingHandoff) {
+          throw redirect({
+            to: '/auth/app-complete',
+            search: { handoff: pendingHandoff },
+          });
+        }
+      }
     },
     component: () => <ProtectedShellLayout initialTheme={initialTheme} />,
   });
@@ -689,7 +744,32 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        if (def.id === 'S44') {
+          return <SettingsProfileScreen />;
+        }
+        if (def.id === 'S45') {
+          return (
+            <PermissionGate
+              require={def.requiredPermissions}
+              fallback={
+                <section data-testid={def.testId}>
+                  <div data-testid="shell-forbidden">
+                    <ScreenState
+                      state="error"
+                      errorMessage="You do not have permission to view token policies."
+                    />
+                  </div>
+                </section>
+              }
+            >
+              <PortalTokenPoliciesPage />
+            </PermissionGate>
+          );
+        }
+        return <ShellScreenView definition={def} />;
       },
     }),
   );
@@ -723,10 +803,34 @@ export function createAppRouter({
     },
   });
 
+  const authAppCompleteRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/auth/app-complete',
+    validateSearch: (search: Record<string, unknown>): { handoff?: string; account_id?: string } => ({
+      ...(typeof search.handoff === 'string' && search.handoff.trim() !== ''
+        ? { handoff: search.handoff.trim() }
+        : {}),
+      ...(typeof search.account_id === 'string' && search.account_id.trim() !== ''
+        ? { account_id: search.account_id.trim() }
+        : {}),
+    }),
+    component: function AuthAppCompleteRouteComponent() {
+      const navigate = useNavigate();
+      const search = authAppCompleteRoute.useSearch();
+      return (
+        <AuthAppCompletePage
+          handoffId={search.handoff}
+          accountId={search.account_id}
+          onReturnWeb={() => void navigate({ to: '/' })}
+        />
+      );
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute]),
+    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute, authAppCompleteRoute]),
   ]);
 
   return createRouter({

@@ -166,7 +166,7 @@
       login `email`, `avatar_url`, `locale`, `timezone`, `bio`, `job_title`, and
       `notification_preferences`) for the Profile page (`S44`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-USER-PROFILE
     security:
     - session: []
@@ -226,7 +226,7 @@
       The canonical login `email` is read-only and controlled by verified IdP claims;
       attempting to modify `email` returns `422 validation_failed`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-USER-PROFILE
     security:
     - session: []
@@ -306,7 +306,7 @@
       as Google / Gmail or corporate SSO) bound to their user record. Never
       returns tokens, hashes, or secrets.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-USER-PROFILE
     security:
     - session: []
@@ -362,7 +362,7 @@
       `api_key`) with expiry timestamps, `reauth_required` flags, and device metadata.
       Raw token secrets are never returned.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-USER-PROFILE
     security:
     - session: []
@@ -421,7 +421,7 @@
       authenticated caller in their active tenant account. Attempting to revoke
       another user's or another tenant's token returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-USER-PROFILE
     security:
     - session: []

@@ -1293,6 +1293,51 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+- operationId: getUsageSummary
+  method: GET
+  path: /api/v1/billing/usage/summary
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: exportUsage
+  method: GET
+  path: /api/v1/billing/usage/export
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBillingBudget
+  method: GET
+  path: /api/v1/billing/budget
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putBillingBudget
+  method: PUT
+  path: /api/v1/billing/budget
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPriceList
+  method: GET
+  path: /api/v1/billing/price-list
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
 - operationId: getEntitlements
   method: GET
   path: /api/v1/entitlements
@@ -1303,7 +1348,7 @@ cases:
 - operationId: putEntitlementOverrides
   method: PUT
   path: /api/v1/admin/accounts/{accountId}/entitlement-overrides
-  allow: &id012
+  allow: &id013
   - operator
   deny:
   - owner
@@ -1402,7 +1447,8 @@ cases:
 - operationId: putPlan
   method: PUT
   path: /api/v1/admin/plans/{planId}
-  allow: *id012
+  allow: &id012
+  - operator
   deny:
   - owner
   - admin
@@ -1410,6 +1456,14 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+  path_params:
+    planId: pro
+  body:
+    name: Pro
+    entitlements:
+      max_bots: 10
+      max_computers: 2
+      always_on: true
 - operationId: getPlatformMaintenance
   method: GET
   path: /api/v1/platform/maintenance
@@ -1432,6 +1486,11 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  body:
+    maintenance_mode: false
+    drain_state: idle
+    cache_state: warm
+    reason: catalog contract check
 - operationId: listPlatformAdmins
   method: GET
   path: /api/v1/platform/admins
@@ -1454,6 +1513,10 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  body:
+    email: ops-catalog@hugo.test
+    role_label: Platform Admin
+    note: catalog contract test grant
 - operationId: updatePlatformAdmin
   method: PATCH
   path: /api/v1/platform/admins/{adminId}
@@ -1465,6 +1528,12 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  path_params:
+    adminId: plat-admin-2
+  body:
+    role_label: Platform Admin
+    status: active
+    note: updated by catalog contract harness
 - operationId: removePlatformAdmin
   method: DELETE
   path: /api/v1/platform/admins/{adminId}
@@ -1476,6 +1545,8 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  path_params:
+    adminId: plat-admin-3
 - operationId: listPlatformSecrets
   method: GET
   path: /api/v1/platform/secrets
@@ -1498,6 +1569,12 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  body:
+    name: bifrost/catalog/api_key
+    plane: platform_managed
+    provider: openai
+    service: bifrost
+    secret_ref: gsm://hugo-517401/catalog-openai-key
 - operationId: rotatePlatformSecret
   method: POST
   path: /api/v1/platform/secrets/{secretId}/rotate
@@ -1509,6 +1586,11 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  path_params:
+    secretId: plat-sec-bifrost-openai
+  body:
+    secret_ref: gsm://hugo-517401/platform-bifrost-openai-key-catalog-v2
+    reason: catalog contract rotation
 - operationId: revokePlatformSecret
   method: POST
   path: /api/v1/platform/secrets/{secretId}/revoke
@@ -1520,6 +1602,10 @@ cases:
   - viewer
   - approver
   cross_tenant: n/a
+  path_params:
+    secretId: plat-sec-bifrost-anthropic
+  body:
+    reason: catalog contract revoke
 - operationId: getPlatformOtelStatus
   method: GET
   path: /api/v1/platform/otel/status
@@ -1545,7 +1631,7 @@ cases:
 - operationId: putPlatformOtelConfig
   method: PUT
   path: /api/v1/platform/otel/config
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1556,7 +1642,7 @@ cases:
 - operationId: validatePlatformOtelConfig
   method: POST
   path: /api/v1/platform/otel/validate
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1567,7 +1653,7 @@ cases:
 - operationId: reloadPlatformOtelConfig
   method: POST
   path: /api/v1/platform/otel/reload
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1578,7 +1664,7 @@ cases:
 - operationId: restartPlatformOtel
   method: POST
   path: /api/v1/platform/otel/restart
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1611,7 +1697,7 @@ cases:
 - operationId: putPlatformBifrostConfig
   method: PUT
   path: /api/v1/platform/bifrost/config
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1622,7 +1708,7 @@ cases:
 - operationId: validatePlatformBifrostConfig
   method: POST
   path: /api/v1/platform/bifrost/validate
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1633,7 +1719,7 @@ cases:
 - operationId: reloadPlatformBifrostConfig
   method: POST
   path: /api/v1/platform/bifrost/reload
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1644,7 +1730,7 @@ cases:
 - operationId: restartPlatformBifrost
   method: POST
   path: /api/v1/platform/bifrost/restart
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1666,7 +1752,7 @@ cases:
 - operationId: putPlatformBifrostProviderSecret
   method: PUT
   path: /api/v1/platform/bifrost/providers/{providerId}/secret
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1677,7 +1763,7 @@ cases:
 - operationId: revokePlatformBifrostProviderSecret
   method: POST
   path: /api/v1/platform/bifrost/providers/{providerId}/revoke
-  allow: *id012
+  allow: *id013
   deny:
   - owner
   - admin
@@ -1703,11 +1789,12 @@ cases:
   - anonymous
   deny: []
   cross_tenant: n/a
+  query:
+    platform: web
 - operationId: putClientVersionPolicy
   method: PUT
   path: /api/v1/admin/client-version-policies/{platform}
-  allow:
-  - operator
+  allow: *id012
   deny:
   - owner
   - admin
@@ -1715,11 +1802,19 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+  path_params:
+    platform: web
+  body:
+    min_supported_version: 0.1.0
+    recommended_version: 0.1.0
+    force_update: false
+    update_url: https://hugo.localtest.me/update/web
+    release_notes_url: https://hugo.localtest.me/releases/0.1.0
+    message: Current supported release
 - operationId: putKnownDirectoryEntry
   method: PUT
   path: /api/v1/admin/integrations/directory/{entryId}
-  allow:
-  - operator
+  allow: *id012
   deny:
   - owner
   - admin
@@ -1727,11 +1822,24 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+  path_params:
+    entryId: dir-github-mcp
+  body:
+    domain_pattern: github.com
+    vendor_name: GitHub
+    connector_kind: mcp
+    endpoint_url: https://api.githubcopilot.com/mcp/
+    transport: streamable_http
+    auth_method: oauth21
+    trust_tier: verified_vendor
+    capabilities:
+    - issues.read
+    - pull_requests.write
+    signature: ed25519:signed-github-mcp-v1
 - operationId: putPriceListEntry
   method: PUT
   path: /api/v1/operator/price-list
-  allow:
-  - operator
+  allow: *id012
   deny:
   - owner
   - admin
@@ -1739,6 +1847,20 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+  body:
+    model: anthropic/claude-sonnet-4-6
+    sku_kind: llm
+    provider: anthropic
+    upstream_model: claude-sonnet-4-6
+    unit_kind: token
+    input_per_mtok_micros: 3000000
+    output_per_mtok_micros: 15000000
+    cache_read_per_mtok_micros: 300000
+    cache_write_per_mtok_micros: 3750000
+    reasoning_per_mtok_micros: 15000000
+    markup_bps: 1000
+    rate_card_version: v1
+    enabled: true
 - operationId: openTunnel
   method: GET
   path: /api/v1/tunnel
@@ -1749,7 +1871,7 @@ cases:
 - operationId: scimListUsers
   method: GET
   path: /scim/v2/Users
-  allow: &id013
+  allow: &id014
   - owner
   deny:
   - admin
@@ -1760,7 +1882,7 @@ cases:
 - operationId: scimCreateUser
   method: POST
   path: /scim/v2/Users
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1770,7 +1892,7 @@ cases:
 - operationId: scimGetUser
   method: GET
   path: /scim/v2/Users/{id}
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1780,7 +1902,7 @@ cases:
 - operationId: scimPatchUser
   method: PATCH
   path: /scim/v2/Users/{id}
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1790,7 +1912,7 @@ cases:
 - operationId: scimDeleteUser
   method: DELETE
   path: /scim/v2/Users/{id}
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1800,7 +1922,7 @@ cases:
 - operationId: scimListGroups
   method: GET
   path: /scim/v2/Groups
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1810,7 +1932,7 @@ cases:
 - operationId: scimCreateGroup
   method: POST
   path: /scim/v2/Groups
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1820,7 +1942,7 @@ cases:
 - operationId: scimPatchGroup
   method: PATCH
   path: /scim/v2/Groups/{id}
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1830,7 +1952,7 @@ cases:
 - operationId: scimDeleteGroup
   method: DELETE
   path: /scim/v2/Groups/{id}
-  allow: *id013
+  allow: *id014
   deny:
   - admin
   - member
@@ -1840,7 +1962,7 @@ cases:
 - operationId: listCredentials
   method: GET
   path: /api/v1/credentials
-  allow: &id014
+  allow: &id015
   - owner
   - admin
   - member
@@ -1851,7 +1973,7 @@ cases:
 - operationId: createCredential
   method: POST
   path: /api/v1/credentials
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -1859,7 +1981,7 @@ cases:
 - operationId: getCredential
   method: GET
   path: /api/v1/credentials/{credentialId}
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -1867,7 +1989,7 @@ cases:
 - operationId: updateCredential
   method: PATCH
   path: /api/v1/credentials/{credentialId}
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -1875,7 +1997,7 @@ cases:
 - operationId: deleteCredential
   method: DELETE
   path: /api/v1/credentials/{credentialId}
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -1883,7 +2005,7 @@ cases:
 - operationId: rotateCredential
   method: POST
   path: /api/v1/credentials/{credentialId}/rotate
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -1891,7 +2013,7 @@ cases:
 - operationId: putCredentialGrants
   method: PUT
   path: /api/v1/credentials/{credentialId}/grants
-  allow: *id014
+  allow: *id015
   deny:
   - viewer
   - approver
@@ -2153,6 +2275,17 @@ cases:
   - member
   - viewer
   - approver
+  body:
+    default_access_ttl_seconds: 900
+    default_max_lifetime_seconds: 86400
+    default_idle_expiry_seconds: 3600
+    min_access_ttl_seconds: 60
+    max_access_ttl_seconds: 3600
+    min_max_lifetime_sec: 300
+    max_lifetime_ceiling_seconds: 604800
+    min_idle_expiry_sec: 60
+    max_idle_expiry_sec: 86400
+    reauth_grace_sec: 300
   cross_tenant: n/a
 - operationId: sendNotification
   method: POST
@@ -2366,6 +2499,303 @@ cases:
 - operationId: clearLocalCache
   method: POST
   path: /api/v1/storage/cache/clear
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBrowserBackends
+  method: GET
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBrowserBackend
+  method: GET
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateBrowserBackend
+  method: PATCH
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBrowserBackend
+  method: DELETE
+  path: /api/v1/browser/backends/{backendId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testBrowserBackend
+  method: POST
+  path: /api/v1/browser/backends/{backendId}/test
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getOrgBrowserRouting
+  method: GET
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putOrgBrowserRouting
+  method: PUT
+  path: /api/v1/browser/routing
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: previewBrowserRouting
+  method: POST
+  path: /api/v1/browser/routing/preview
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getBotBrowserRouting
+  method: GET
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putBotBrowserRouting
+  method: PUT
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBotBrowserRouting
+  method: DELETE
+  path: /api/v1/bots/{botId}/browser-routing
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: selectInferenceModel
+  method: POST
+  path: /api/v1/inference/select
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: evictStagedSelection
+  method: DELETE
+  path: /api/v1/inference/selections/{selectionId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listSelectableModels
+  method: GET
+  path: /api/v1/models/catalog
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: listModelProfiles
+  method: GET
+  path: /api/v1/model-profiles
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createModelProfile
+  method: POST
+  path: /api/v1/model-profiles
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getModelProfile
+  method: GET
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateModelProfile
+  method: PATCH
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteModelProfile
+  method: DELETE
+  path: /api/v1/model-profiles/{profileId}
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testModelProfile
+  method: POST
+  path: /api/v1/model-profiles:test
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getAccountModelPolicy
+  method: GET
+  path: /api/v1/model-policy
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putAccountModelPolicy
+  method: PUT
+  path: /api/v1/model-policy
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: deleteAccountModelPolicyOverride
+  method: DELETE
+  path: /api/v1/model-policy/overrides/{overrideId}
+  allow:
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getEffectiveModelPolicy
+  method: GET
+  path: /api/v1/model-policy/effective
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: selectRunModel
+  method: POST
+  path: /api/v1/bots/{botId}/runs/select
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: createConversationRun
+  method: POST
+  path: /api/v1/bots/{botId}/conversations/{conversationId}/runs
   allow:
   - owner
   - admin

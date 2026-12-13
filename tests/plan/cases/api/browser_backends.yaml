@@ -1,0 +1,262 @@
+# Contract test cases for CAP-BRW-API (12 operations: listBrowserBackends,
+# createBrowserBackend, getBrowserBackend, updateBrowserBackend,
+# deleteBrowserBackend, testBrowserBackend, getOrgBrowserRouting,
+# putOrgBrowserRouting, previewBrowserRouting, getBotBrowserRouting,
+# putBotBrowserRouting, deleteBotBrowserRouting). Covers Casbin allow/403 deny,
+# cross-tenant 404, write-only BYOK secret hygiene, 422 validation (D-046/D-047),
+# and offline corporate-intranet routing preview (AC1..AC5).
+cases:
+  # --- listBrowserBackends (GET /api/v1/browser/backends) ---
+  - id: browser-backends-list-owner
+    name: List browser backends as acme owner
+    operationId: listBrowserBackends
+    area: browser
+    method: GET
+    path: /api/v1/browser/backends
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-backends-list-viewer
+    name: List browser backends as acme viewer
+    operationId: listBrowserBackends
+    area: browser
+    method: GET
+    path: /api/v1/browser/backends
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-backends-list-approver-deny
+    name: Approver denied listBrowserBackends
+    operationId: listBrowserBackends
+    area: browser
+    method: GET
+    path: /api/v1/browser/backends
+    persona: approver@acme.test
+    account: acme
+    expected_status: 403
+
+  # --- createBrowserBackend (POST /api/v1/browser/backends) ---
+  - id: browser-backends-create-owner
+    name: Create BYOK cloud stealth browser backend as acme owner
+    operationId: createBrowserBackend
+    area: browser
+    method: POST
+    path: /api/v1/browser/backends
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: cap-brw-api-create-owner-1
+    body:
+      id: 01JBRW0C0NTRACT00000000001
+      name: Browserbase Contract
+      kind: browserbase-mcp
+      runs_on: gateway
+      enabled: true
+      credential_source: byok
+      secret: bb_contract_write_only_secret
+      config:
+        project_id: proj_contract_acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-backends-create-member-deny
+    name: Member denied createBrowserBackend
+    operationId: createBrowserBackend
+    area: browser
+    method: POST
+    path: /api/v1/browser/backends
+    persona: member@acme.test
+    account: acme
+    body:
+      name: Denied Backend
+      kind: playwright-mcp
+      runs_on: computer
+    expected_status: 403
+
+  - id: browser-backends-create-non-loopback-devtools-422
+    name: Reject non-loopback chrome-devtools-mcp endpoint with 422
+    operationId: createBrowserBackend
+    area: browser
+    method: POST
+    path: /api/v1/browser/backends
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: Remote DevTools Rejected
+      kind: chrome-devtools-mcp
+      runs_on: host
+      endpoint_url: http://0.0.0.0:9222
+    expected_status: 422
+
+  # --- getBrowserBackend / updateBrowserBackend / testBrowserBackend / deleteBrowserBackend ---
+  - id: browser-backends-get-cross-tenant-404
+    name: Globex owner receives 404 on Acme browser backend
+    operationId: getBrowserBackend
+    area: browser
+    method: GET
+    path: /api/v1/browser/backends/01JBRW0C0NTRACT00000000001
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+
+  - id: browser-backends-test-member-allow
+    name: Member allowed to probe browser backend health
+    operationId: testBrowserBackend
+    area: browser
+    method: POST
+    path: /api/v1/browser/backends/01JBRW0C0NTRACT00000000001/test
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-backends-test-viewer-deny
+    name: Viewer denied testBrowserBackend
+    operationId: testBrowserBackend
+    area: browser
+    method: POST
+    path: /api/v1/browser/backends/01JBRW0C0NTRACT00000000001/test
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 403
+
+  - id: browser-backends-update-admin-allow
+    name: Admin updates browser backend with optimistic version
+    operationId: updateBrowserBackend
+    area: browser
+    method: PATCH
+    path: /api/v1/browser/backends/01JBRW0C0NTRACT00000000001
+    persona: admin@acme.test
+    account: acme
+    body:
+      version: 2
+      name: Browserbase Contract Updated
+      clear_secret: true
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-backends-delete-owner-allow
+    name: Owner deletes browser backend
+    operationId: deleteBrowserBackend
+    area: browser
+    method: DELETE
+    path: /api/v1/browser/backends/01JBRW0C0NTRACT00000000001
+    persona: owner@acme.test
+    account: acme
+    expected_status: 204
+
+  # --- getOrgBrowserRouting / putOrgBrowserRouting ---
+  - id: browser-routing-org-put-owner
+    name: Owner saves org browser routing policy with locked corporate VPN rule
+    operationId: putOrgBrowserRouting
+    area: browser
+    method: PUT
+    path: /api/v1/browser/routing
+    persona: owner@acme.test
+    account: acme
+    body:
+      mode: auto
+      offline_fallback: queue_and_notify
+      snapshot_first: true
+      screenshot_mode: on_demand
+      version: 0
+      rules:
+        - priority: 10
+          domain_pattern: "*.corp.acme.test"
+          mode: local_only
+          offline_fallback: queue_and_notify
+          locked: true
+    expected_status: 200
+    validate_schema: true
+
+  - id: browser-routing-org-put-member-deny
+    name: Member denied putOrgBrowserRouting
+    operationId: putOrgBrowserRouting
+    area: browser
+    method: PUT
+    path: /api/v1/browser/routing
+    persona: member@acme.test
+    account: acme
+    body:
+      mode: auto
+      offline_fallback: queue_and_notify
+      version: 1
+    expected_status: 403
+
+  - id: browser-routing-org-get-viewer
+    name: Viewer reads org browser routing policy
+    operationId: getOrgBrowserRouting
+    area: browser
+    method: GET
+    path: /api/v1/browser/routing
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  # --- previewBrowserRouting (POST /api/v1/browser/routing/preview) ---
+  - id: browser-routing-preview-offline-corp-intranet
+    name: Offline corporate intranet preview resolves to tier2_local_portal local_only queue_and_notify (AC4)
+    operationId: previewBrowserRouting
+    area: browser
+    method: POST
+    path: /api/v1/browser/routing/preview
+    persona: viewer@acme.test
+    account: acme
+    body:
+      url: https://intranet.corp.acme.test
+      host_online: false
+    expected_status: 200
+    validate_schema: true
+
+  # --- getBotBrowserRouting / putBotBrowserRouting / deleteBotBrowserRouting ---
+  - id: browser-routing-bot-put-local-only-fallback-422
+    name: Reject local_only combined with fallback_cloud_stealth with 422 (AC3)
+    operationId: putBotBrowserRouting
+    area: browser
+    method: PUT
+    path: /api/v1/bots/01JHG000000000000000000301/browser-routing
+    persona: member@acme.test
+    account: acme
+    body:
+      mode: local_only
+      offline_fallback: fallback_cloud_stealth
+      version: 0
+    expected_status: 422
+
+  - id: browser-routing-bot-put-weaken-locked-org-rule-422
+    name: Reject bot rule weakening org locked corporate VPN rule with 422 (AC3)
+    operationId: putBotBrowserRouting
+    area: browser
+    method: PUT
+    path: /api/v1/bots/01JHG000000000000000000301/browser-routing
+    persona: member@acme.test
+    account: acme
+    body:
+      mode: auto
+      offline_fallback: queue_and_notify
+      version: 0
+      rules:
+        - priority: 1
+          domain_pattern: "*.corp.acme.test"
+          mode: cloud_stealth
+          offline_fallback: queue_and_notify
+    expected_status: 422
+
+  - id: browser-routing-bot-put-viewer-deny
+    name: Viewer denied putBotBrowserRouting
+    operationId: putBotBrowserRouting
+    area: browser
+    method: PUT
+    path: /api/v1/bots/01JHG000000000000000000301/browser-routing
+    persona: viewer@acme.test
+    account: acme
+    body:
+      mode: auto
+      offline_fallback: queue_and_notify
+      version: 0
+    expected_status: 403

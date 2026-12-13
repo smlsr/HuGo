@@ -263,7 +263,7 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
         ..httpClientAdapter = _MockAdapter((options) {
           expect(options.method, equals('GET'));
-          expect(options.path, equals('/api/v1/billing/balance'));
+          expect(options.path, equals('/api/v1/public/openapi.json'));
           return ResponseBody.fromString(
             jsonEncode(payload),
             200,
@@ -274,7 +274,7 @@ void main() {
         });
 
       final api = HugoApi(dio: dio);
-      final response = await api.getBillingApi().getBalance();
+      final response = await api.getPublicApi().getPublicOpenAPIJSON();
 
       expect(response.statusCode, equals(200));
       expect(response.data, isA<Map<String, Object?>>());
@@ -324,13 +324,15 @@ void main() {
             jsonEncode(<String, Object?>{
               'items': <Object?>[
                 <String, Object?>{
-                  'id': 'u_1',
-                  'cost_micros': 1200,
-                  'error': null,
-                  'meta': <String, Object?>{'model': 'claude', 'note': null},
+                  'id': 'plan_pro',
+                  'name': 'Pro',
+                  'entitlements': <String, Object?>{
+                    'cost_micros': 1200,
+                    'error': null,
+                    'meta': <String, Object?>{'model': 'claude', 'note': null},
+                  },
                 },
               ],
-              'next_cursor': null,
             }),
             200,
             headers: <String, List<String>>{
@@ -354,10 +356,10 @@ void main() {
       expect(chatResp.data?['id'], equals('chatcmpl_1'));
       expect(chatResp.data?['usage'], isNull);
 
-      final usageResp = await api.getBillingApi().listUsage();
-      expect(usageResp.data, isNotNull);
-      expect(usageResp.data!.items.single['error'], isNull);
-      expect(usageResp.data!.items.single['cost_micros'], equals(1200));
+      final plansResp = await api.getPlatformApi().listPlans();
+      expect(plansResp.data, isNotNull);
+      expect(plansResp.data!.items.single.entitlements['error'], isNull);
+      expect(plansResp.data!.items.single.entitlements['cost_micros'], equals(1200));
     });
 
     test('deserialize handles untyped List<Object?> and Set<Object?> with primitives, nulls, and nested maps', () {
@@ -403,6 +405,85 @@ void main() {
         () => deserialize<ClientPlatform, ClientPlatform>('unknown-os', 'ClientPlatform'),
         throwsFormatException,
       );
+    });
+
+    test('LoginRequest, 202 ChooserChallenge, ChooseAccountRequest, and Session round-trip over Dio', () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+        ..httpClientAdapter = _MockAdapter((options) {
+          if (options.path == '/api/v1/auth/login') {
+            return ResponseBody.fromString(
+              jsonEncode(<String, Object?>{
+                'chooser_ticket': 'ct_roundtrip_1',
+                'expires_in': 300,
+                'expires_at': '2026-12-12T12:05:00Z',
+                'accounts': <Object?>[
+                  <String, Object?>{
+                    'account_id': '01J00000000000000000000010',
+                    'account_slug': 'acme',
+                    'user_id': '01J00000000000000000000002',
+                  },
+                  <String, Object?>{
+                    'account_id': '01J00000000000000000000020',
+                    'account_slug': 'globex',
+                    'user_id': '01J00000000000000000000002',
+                  },
+                ],
+              }),
+              202,
+              headers: <String, List<String>>{
+                Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+              },
+            );
+          }
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object?>{
+              'session_id': '01J00000000000000000000099',
+              'account_id': '01J00000000000000000000020',
+              'account_slug': 'globex',
+              'user_id': '01J00000000000000000000002',
+              'access_token': 'at_chosen_1',
+              'refresh_token': 'rt_chosen_1',
+              'token_type': 'Bearer',
+              'expires_in': 900,
+            }),
+            200,
+            headers: <String, List<String>>{
+              Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+            },
+          );
+        });
+
+      final api = HugoApi(dio: dio);
+      final req = LoginRequest.fromJson(<String, dynamic>{
+        'auth_type': 'sso',
+        'idp': 'fake',
+        'id_token': 'fake_tok',
+        'nonce': 'n1',
+      });
+      final rawLoginResp = await api.dio.request<Object>(
+        r'/api/v1/auth/login',
+        data: jsonEncode(req),
+        options: Options(method: 'POST', contentType: 'application/json'),
+      );
+      expect(rawLoginResp.statusCode, equals(202));
+      final challenge = ChooserChallenge.fromJson(
+        Map<String, dynamic>.from(rawLoginResp.data! as Map),
+      );
+      expect(challenge.chooserTicket, equals('ct_roundtrip_1'));
+      expect(challenge.expiresIn, equals(300));
+      expect(challenge.accounts, hasLength(2));
+      expect(challenge.accounts[1].accountSlug, equals('globex'));
+
+      final chosenResp = await api.getAuthApi().chooseAccount(
+        chooseAccountRequest: ChooseAccountRequest.fromJson(<String, dynamic>{
+          'chooser_ticket': challenge.chooserTicket,
+          'account_id': challenge.accounts[1].accountId,
+        }),
+        idempotencyKey: 'idem_dart_choose_1',
+      );
+      expect(chosenResp.statusCode, equals(200));
+      expect(chosenResp.data?.accessToken, equals('at_chosen_1'));
+      expect(chosenResp.data?.accountId, equals('01J00000000000000000000020'));
     });
   });
 }

@@ -50,7 +50,7 @@ func WireApp(a *app.App) {
 
 	// Keep nil-safe platform endpoint-kind fallback unless an explicit
 	// DeviceMetaLookup is registered (corestore.PushToken has no device_id
-	// column yet; see docs/spec/GAP-REPORT.md G-048).
+	// column yet; see docs/spec/GAP-REPORT.md G-055).
 	var devLookup DeviceMetaLookup
 	if raw, ok := a.Repos.Lookup("push.device_lookup"); ok {
 		if d, ok := raw.(DeviceMetaLookup); ok && d != nil {
