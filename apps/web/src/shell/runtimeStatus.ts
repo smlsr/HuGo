@@ -5,64 +5,60 @@ import { useApiClient, type ApiClient } from '../app/api';
 import { useOnlineStatus, usePermissions } from '../app/auth';
 import type { StatusTone } from '../components/ui';
 
-export type Device = components['schemas']['Device'];
-export type Computer = components['schemas']['Computer'];
-export type Bot = components['schemas']['Bot'];
-export type FleetServiceRow = components['schemas']['FleetServiceRow'];
+type Device = components['schemas']['Device'];
+type Computer = components['schemas']['Computer'];
+type Bot = components['schemas']['Bot'];
 
 export type EventStreamState = 'live' | 'polling' | 'offline';
 
 /**
- * Maximum age (5 minutes) for a paired device / computer heartbeat timestamp to
- * count as live-connected rather than paired-but-offline (prevents stale seeded
- * rows from falsely enabling New Bot or reporting a live Bot Server).
+ * Maximum age of a device/computer heartbeat to be considered currently connected.
+ * Prevents stale seeded rows (e.g. months-old `last_seen_at` in `210-devices.yaml`)
+ * from falsely displaying as live connected Bot Servers or Companions.
  */
 export const HEARTBEAT_FRESHNESS_MS = 5 * 60 * 1000;
 
-export const RUNTIME_DEVICES_QUERY_KEY = ['shell', 'runtime', 'devices'] as const;
-export const RUNTIME_COMPUTERS_QUERY_KEY = ['shell', 'runtime', 'computers'] as const;
-export const RUNTIME_HEALTH_QUERY_KEY = ['shell', 'runtime', 'healthz'] as const;
-export const RUNTIME_BOTS_QUERY_KEY = ['shell', 'runtime', 'bots'] as const;
+const RUNTIME_POLL_INTERVAL_MS = 30_000;
 
-export interface RuntimeNamedBot {
+export interface NamedBotSummary {
   readonly id: string;
   readonly name: string;
   readonly placement: string;
 }
 
-export interface ConnectedBotServer {
+export interface BotServerItem {
   readonly id: string;
   readonly name: string;
-  readonly source: 'device' | 'runnerd';
+  readonly source: 'device';
   readonly kindLabel: string;
   readonly version?: string;
   readonly lastSeenAt?: string;
   readonly connected: boolean;
   readonly reauthRequired?: boolean;
-  readonly bots: readonly RuntimeNamedBot[];
+  readonly bots: readonly NamedBotSummary[];
 }
 
-export interface ConnectedCompanion {
+export interface CompanionItem {
   readonly id: string;
   readonly name: string;
   readonly platformLabel: string;
-  readonly source: 'device' | 'computer' | 'runnerd';
+  readonly source: 'device' | 'computer';
   readonly stateLabel: string;
   readonly version?: string;
   readonly lastSeenAt?: string;
   readonly connected: boolean;
   readonly reauthRequired?: boolean;
-  readonly bots: readonly RuntimeNamedBot[];
+  readonly bots: readonly NamedBotSummary[];
 }
 
 export interface RuntimeConnectivitySummary {
+  readonly online: boolean;
   readonly isLoading: boolean;
   readonly isError: boolean;
-  readonly online: boolean;
   readonly connectedBotServers: number;
   readonly connectedCompanions: number;
-  readonly botServers: readonly ConnectedBotServer[];
-  readonly companions: readonly ConnectedCompanion[];
+  readonly botServers: readonly BotServerItem[];
+  readonly companions: readonly CompanionItem[];
   readonly eventStreamState: EventStreamState;
   readonly summaryLabel: string;
   readonly summaryTone: StatusTone;
@@ -71,13 +67,15 @@ export interface RuntimeConnectivitySummary {
 
 // Lightweight reactive store so RosterRoute can publish WebSocket/polling stream state
 // to the upper-right RuntimeConnectivityBar without opening duplicate sockets.
-// Defaults to 'polling' so non-roster routes never falsely claim a live WebSocket.
-let currentEventStreamState: EventStreamState = 'polling';
+// Defaults to 'polling' so non-roster routes never falsely claim a live WebSocket;
+// offline state is always derived dynamically from `useOnlineStatus()`.
+let currentEventStreamState: 'live' | 'polling' = 'polling';
 const streamListeners = new Set<() => void>();
 
 export function setEventStreamState(next: EventStreamState): void {
-  if (currentEventStreamState === next) return;
-  currentEventStreamState = next;
+  const normalized: 'live' | 'polling' = next === 'live' ? 'live' : 'polling';
+  if (currentEventStreamState === normalized) return;
+  currentEventStreamState = normalized;
   for (const listener of streamListeners) {
     listener();
   }
@@ -99,7 +97,7 @@ export function useEventStreamState(): EventStreamState {
   const state = useSyncExternalStore(
     subscribeEventStreamState,
     () => currentEventStreamState,
-    () => 'polling' as EventStreamState,
+    () => 'polling' as const,
   );
   return online ? state : 'offline';
 }
@@ -120,7 +118,7 @@ export function isFreshTimestamp(
 function formatPlatformLabel(rawKind: string, endpointKind?: string): string {
   const ep = (endpointKind ?? '').trim().toLowerCase();
   const k = rawKind.trim().toLowerCase();
-  const key = ep && ep !== 'companion' ? ep : k;
+  const key = ep || k;
   switch (key) {
     case 'macos':
     case 'darwin':
@@ -134,6 +132,8 @@ function formatPlatformLabel(rawKind: string, endpointKind?: string): string {
       return 'iOS Companion';
     case 'android':
       return 'Android Companion';
+    case 'web':
+      return 'Web Companion';
     case 'cli':
       return 'CLI Companion';
     case 'companion':
@@ -162,6 +162,15 @@ function formatHostKindLabel(rawKind: string): string {
       return 'Local Bot Server (hugod)';
   }
 }
+
+const COMPANION_ENDPOINT_KINDS = new Set([
+  'ios',
+  'android',
+  'macos',
+  'windows',
+  'web',
+  'companion',
+]);
 
 const BOT_SERVER_DEVICE_KINDS = new Set([
   'hugod',
@@ -193,27 +202,27 @@ const COMPANION_DEVICE_KINDS = new Set([
   'web',
 ]);
 
+/**
+ * Distinguishes Companion devices from Local/Host Bot Servers (`hugod`).
+ * Checks `endpoint_kind` FIRST because paired human/mobile endpoints (`ios`,
+ * `android`, `macos`, `windows`, `web`) are stored in Postgres with
+ * `devices.kind = 'desktop'` and identified by `endpoint_kind`. Checks
+ * explicit Bot Server `kind` BEFORE `token_class` because `devices.token_class`
+ * defaults to `companion_daemon` for all rows including `desktop`/`server` hosts.
+ */
 function isCompanionDevice(device: Device): boolean {
   const kind = (device.kind ?? '').trim().toLowerCase();
   const endpointKind = (device.endpoint_kind ?? '').trim().toLowerCase();
   const tokenClass = (device.token_class ?? '').trim().toLowerCase();
 
-  // Check explicit device kind BEFORE token_class because `devices.token_class`
-  // defaults to `companion_daemon` in Postgres for all rows including `desktop`/`server` hosts.
-  if (BOT_SERVER_DEVICE_KINDS.has(kind)) {
-    return false;
+  if (COMPANION_ENDPOINT_KINDS.has(endpointKind)) {
+    return true;
   }
   if (COMPANION_DEVICE_KINDS.has(kind)) {
     return true;
   }
-  if (
-    endpointKind === 'companion' ||
-    endpointKind === 'macos' ||
-    endpointKind === 'windows' ||
-    endpointKind === 'ios' ||
-    endpointKind === 'android'
-  ) {
-    return true;
+  if (BOT_SERVER_DEVICE_KINDS.has(kind)) {
+    return false;
   }
   if (kind === '' && endpointKind === '' && tokenClass === 'companion_daemon') {
     return true;
@@ -221,85 +230,80 @@ function isCompanionDevice(device: Device): boolean {
   return false;
 }
 
-function isRunnerdCompanionRow(row: FleetServiceRow): boolean {
-  const hay = `${row.service ?? ''} ${row.module ?? ''} ${row.kind ?? ''}`.toLowerCase();
-  return hay.includes('boxd') || hay.includes('companion');
-}
-
-function isRunnerdOnline(status: string | undefined): boolean {
-  const s = (status ?? '').trim().toLowerCase();
-  return s === 'ok' || s === 'up' || s === 'ready';
-}
-
 function isComputerRunning(state: string | undefined): boolean {
-  const s = (state ?? '').trim().toLowerCase();
-  return s === 'running' || s === 'ready';
+  const normalized = (state ?? '').trim().toLowerCase();
+  return normalized === 'running' || normalized === 'ready' || normalized === 'online';
 }
 
-export interface ClassifyRuntimeInput {
-  devices: readonly Device[];
-  computers: readonly Computer[];
-  runnerd: readonly FleetServiceRow[];
-  bots: readonly Bot[];
-  online: boolean;
-  eventStreamState: EventStreamState;
-  nowMs?: number;
-  freshnessWindowMs?: number;
+export interface ClassifyRuntimeConnectivityInput {
+  readonly devices: readonly Device[];
+  readonly computers: readonly Computer[];
+  readonly bots: readonly Bot[];
+  readonly online: boolean;
+  readonly eventStreamState: EventStreamState;
+  readonly nowMs?: number;
+  readonly freshnessWindowMs?: number;
 }
 
-export function classifyRuntimeConnectivity({
-  devices,
-  computers,
-  runnerd,
-  bots,
-  online,
-  eventStreamState,
-  nowMs = Date.now(),
-  freshnessWindowMs = HEARTBEAT_FRESHNESS_MS,
-}: ClassifyRuntimeInput): Omit<RuntimeConnectivitySummary, 'isLoading' | 'isError' | 'refetch'> {
-  const normalizedBots: RuntimeNamedBot[] = bots
-    .filter((b) => typeof b.id === 'string' && b.id.trim() !== '')
-    .map((b) => ({
-      id: b.id!.trim(),
-      name: (b.name && b.name.trim() !== '' ? b.name.trim() : b.id!.trim()),
-      placement: (b.placement ?? 'local').trim().toLowerCase(),
-    }));
-  const localBots = normalizedBots.filter((b) => b.placement !== 'cloud');
-  const botsByComputerId = new Map<string, RuntimeNamedBot[]>();
+/**
+ * Classifies strictly tenant-scoped `/api/v1/devices`, `/api/v1/computers`, and
+ * `/api/v1/bots` into Local/Host Bot Servers (`hugod`) and Companions with
+ * heartbeat freshness filtering and named-bot attribution.
+ * Never consumes global unauthenticated `/api/v1/healthz` rows so tenant
+ * isolation is strictly preserved and redacted `agent-N` rows never double-count.
+ */
+export function classifyRuntimeConnectivity(
+  input: ClassifyRuntimeConnectivityInput,
+): Omit<RuntimeConnectivitySummary, 'isLoading' | 'isError' | 'refetch'> {
+  const {
+    devices,
+    computers,
+    bots,
+    online,
+    eventStreamState,
+    nowMs = Date.now(),
+    freshnessWindowMs = HEARTBEAT_FRESHNESS_MS,
+  } = input;
+
+  const localBots: NamedBotSummary[] = [];
+  const botsByComputerId = new Map<string, NamedBotSummary[]>();
+
   for (const bot of bots) {
-    const compId = typeof bot.computer_id === 'string' ? bot.computer_id.trim() : '';
-    const botId = typeof bot.id === 'string' ? bot.id.trim() : '';
-    if (!compId || !botId) continue;
-    const entry: RuntimeNamedBot = {
-      id: botId,
-      name: bot.name && bot.name.trim() !== '' ? bot.name.trim() : botId,
-      placement: (bot.placement ?? 'cloud').trim().toLowerCase(),
+    const id = bot.id?.trim() || '';
+    const name = bot.name?.trim() || id;
+    if (!id && !name) continue;
+    const summary: NamedBotSummary = {
+      id: id || name,
+      name,
+      placement: bot.placement ?? 'local',
     };
-    const list = botsByComputerId.get(compId);
-    if (list) list.push(entry);
-    else botsByComputerId.set(compId, [entry]);
+    if ((bot.placement ?? 'local') === 'local') {
+      localBots.push(summary);
+    }
+    const compId = bot.computer_id?.trim();
+    if (compId) {
+      const existing = botsByComputerId.get(compId);
+      if (existing) {
+        existing.push(summary);
+      } else {
+        botsByComputerId.set(compId, [summary]);
+      }
+    }
   }
 
-  const botServersByName = new Map<string, ConnectedBotServer>();
-  const companionsByKey = new Map<string, ConnectedCompanion>();
+  const botServersById = new Map<string, BotServerItem>();
+  const companionsByKey = new Map<string, CompanionItem>();
   const companionKeyByDeviceId = new Map<string, string>();
 
-  // 1. Active paired devices (revoked devices excluded).
+  // 1. Tenant-scoped paired devices from GET /api/v1/devices (skip revoked).
   for (const dev of devices) {
     if (dev.revoked_at) continue;
-    const id = dev.id?.trim() || dev.name?.trim() || '';
-    const name = dev.name?.trim() || id || 'Unnamed device';
+    const id = dev.id?.trim() || '';
     if (!id) continue;
-
-    const kind = (dev.kind ?? '').trim().toLowerCase();
-    // Skip browser web-only endpoints; they are not Bot Servers or Companions.
-    if (kind === 'web' || dev.endpoint_kind === 'web') continue;
-
-    const reauthRequired = dev.reauth_required === true;
-    const connected =
-      online &&
-      !reauthRequired &&
-      isFreshTimestamp(dev.last_seen_at, nowMs, freshnessWindowMs);
+    const name = dev.name?.trim() || id;
+    const reauthRequired = Boolean(dev.reauth_required);
+    const fresh = isFreshTimestamp(dev.last_seen_at, nowMs, freshnessWindowMs);
+    const connected = online && !reauthRequired && fresh;
 
     if (isCompanionDevice(dev)) {
       const key = `dev:${id}`;
@@ -307,7 +311,7 @@ export function classifyRuntimeConnectivity({
       companionsByKey.set(key, {
         id,
         name,
-        platformLabel: formatPlatformLabel(kind, dev.endpoint_kind),
+        platformLabel: formatPlatformLabel(dev.kind ?? 'companion', dev.endpoint_kind),
         source: 'device',
         stateLabel: reauthRequired
           ? 'Re-auth required'
@@ -321,12 +325,11 @@ export function classifyRuntimeConnectivity({
         bots: [],
       });
     } else {
-      const nameKey = name.toLowerCase();
-      botServersByName.set(nameKey, {
+      botServersById.set(`dev:${id}`, {
         id,
         name,
         source: 'device',
-        kindLabel: formatHostKindLabel(kind),
+        kindLabel: formatHostKindLabel(dev.kind ?? 'desktop'),
         version: dev.version,
         lastSeenAt: dev.last_seen_at,
         connected,
@@ -336,63 +339,7 @@ export function classifyRuntimeConnectivity({
     }
   }
 
-  // 2. Live heartbeat agents from /api/v1/healthz (`report.runnerd`).
-  for (const row of runnerd) {
-    const svcName = (row.service ?? '').trim();
-    if (!svcName) continue;
-    const rowOnline = online && isRunnerdOnline(row.status);
-    if (isRunnerdCompanionRow(row)) {
-      const existingEntry = [...companionsByKey.entries()].find(
-        ([, c]) => c.name.toLowerCase() === svcName.toLowerCase(),
-      );
-      if (existingEntry) {
-        const [existingKey, existing] = existingEntry;
-        if (rowOnline && !existing.connected) {
-          companionsByKey.set(existingKey, {
-            ...existing,
-            connected: true,
-            stateLabel: 'Connected',
-            version: row.version || existing.version,
-          });
-        }
-      } else {
-        companionsByKey.set(`runnerd:${svcName.toLowerCase()}`, {
-          id: `runnerd-${svcName}`,
-          name: svcName,
-          platformLabel: 'Companion Daemon (hugo-boxd)',
-          source: 'runnerd',
-          stateLabel: rowOnline ? 'Connected' : 'Offline',
-          version: row.version,
-          connected: rowOnline,
-          bots: [],
-        });
-      }
-    } else {
-      const nameKey = svcName.toLowerCase();
-      const existing = botServersByName.get(nameKey);
-      if (existing) {
-        const mergedConnected = existing.connected || rowOnline;
-        botServersByName.set(nameKey, {
-          ...existing,
-          connected: mergedConnected,
-          version: row.version || existing.version,
-          bots: mergedConnected ? localBots : existing.bots,
-        });
-      } else {
-        botServersByName.set(nameKey, {
-          id: `runnerd-${svcName}`,
-          name: svcName,
-          source: 'runnerd',
-          kindLabel: formatHostKindLabel(row.kind ?? 'runnerd'),
-          version: row.version,
-          connected: rowOnline,
-          bots: rowOnline ? localBots : [],
-        });
-      }
-    }
-  }
-
-  // 3. Companion computers from /api/v1/computers (deduplicated via device_id).
+  // 2. Tenant-scoped companion computers from GET /api/v1/computers (deduplicated via device_id).
   for (const comp of computers) {
     const id = comp.id?.trim() || '';
     if (!id) continue;
@@ -419,13 +366,20 @@ export function classifyRuntimeConnectivity({
     if (existingDeviceKey) {
       const existing = companionsByKey.get(existingDeviceKey);
       if (existing) {
-        const mergedConnected = existing.connected || connected;
+        // Never allow a linked computer row to override an active re-auth block.
+        const isReauthBlocked = Boolean(existing.reauthRequired);
+        const mergedConnected = !isReauthBlocked && (existing.connected || connected);
+        const mergedStateLabel = isReauthBlocked
+          ? 'Re-auth required'
+          : mergedConnected
+            ? 'Connected'
+            : stateLabel;
         companionsByKey.set(existingDeviceKey, {
           ...existing,
           name,
           platformLabel: formatPlatformLabel(comp.provider ?? 'companion'),
           connected: mergedConnected,
-          stateLabel: mergedConnected ? 'Connected' : stateLabel,
+          stateLabel: mergedStateLabel,
           lastSeenAt: comp.last_active_at ?? existing.lastSeenAt,
           bots: boundBots,
         });
@@ -445,7 +399,7 @@ export function classifyRuntimeConnectivity({
     });
   }
 
-  const botServers = [...botServersByName.values()].sort((a, b) => {
+  const botServers = [...botServersById.values()].sort((a, b) => {
     if (a.connected !== b.connected) return a.connected ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
@@ -485,7 +439,9 @@ export function classifyRuntimeConnectivity({
   };
 }
 
-const RUNTIME_POLL_INTERVAL_MS = 30_000;
+export const RUNTIME_DEVICES_QUERY_KEY = ['shell', 'runtime', 'devices'] as const;
+export const RUNTIME_COMPUTERS_QUERY_KEY = ['shell', 'runtime', 'computers'] as const;
+export const RUNTIME_BOTS_QUERY_KEY = ['shell', 'runtime', 'bots'] as const;
 
 async function fetchRuntimeDevices(api: ApiClient, signal?: AbortSignal): Promise<Device[]> {
   const { data, response } = await api.GET('/api/v1/devices', {
@@ -512,23 +468,6 @@ async function fetchRuntimeComputers(api: ApiClient, signal?: AbortSignal): Prom
   return data && Array.isArray(data.items) ? data.items : [];
 }
 
-async function fetchRuntimeRunnerd(
-  api: ApiClient,
-  signal?: AbortSignal,
-): Promise<FleetServiceRow[]> {
-  const { data, response } = await api.GET('/api/v1/healthz', {
-    params: { query: { all: true } },
-    signal,
-  });
-  if (response.status === 403 || response.status === 404) {
-    return [];
-  }
-  if (!response.ok) {
-    throw new Error(`Failed to fetch fleet health (${response.status})`);
-  }
-  return data && Array.isArray(data.runnerd) ? data.runnerd : [];
-}
-
 async function fetchRuntimeBots(api: ApiClient, signal?: AbortSignal): Promise<Bot[]> {
   const { data, response } = await api.GET('/api/v1/bots', { signal });
   if (response.status === 403 || response.status === 404) {
@@ -549,6 +488,8 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
 
   useEffect(() => {
     if (!online) return;
+    // Immediately advance clock when returning online so expired heartbeats cannot linger.
+    setClockNowMs(Date.now());
     const timer = setInterval(() => {
       setClockNowMs(Date.now());
     }, RUNTIME_POLL_INTERVAL_MS);
@@ -575,14 +516,6 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     queryFn: ({ signal }) => fetchRuntimeComputers(api, signal),
   });
 
-  const healthQuery = useQuery({
-    queryKey: RUNTIME_HEALTH_QUERY_KEY,
-    enabled: online && permissionsLoaded,
-    staleTime: 15_000,
-    refetchInterval: online ? RUNTIME_POLL_INTERVAL_MS : false,
-    queryFn: ({ signal }) => fetchRuntimeRunnerd(api, signal),
-  });
-
   const botsQuery = useQuery({
     queryKey: RUNTIME_BOTS_QUERY_KEY,
     enabled: online && canReadBots,
@@ -594,25 +527,21 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     setClockNowMs(Date.now());
     if (canReadDevices) void devicesQuery.refetch();
     if (canReadComputers) void computersQuery.refetch();
-    void healthQuery.refetch();
     if (canReadBots) void botsQuery.refetch();
-  }, [canReadDevices, canReadComputers, canReadBots, devicesQuery, computersQuery, healthQuery, botsQuery]);
+  }, [canReadDevices, canReadComputers, canReadBots, devicesQuery, computersQuery, botsQuery]);
 
   const isLoading =
     online &&
     (!permissionsLoaded ||
       (canReadDevices && devicesQuery.isPending) ||
-      (canReadComputers && computersQuery.isPending) ||
-      healthQuery.isPending);
+      (canReadComputers && computersQuery.isPending));
 
-  const isError =
-    devicesQuery.isError || computersQuery.isError || healthQuery.isError;
+  const isError = devicesQuery.isError || computersQuery.isError;
 
   const effectiveNowMs = Math.max(
     clockNowMs,
     devicesQuery.dataUpdatedAt,
     computersQuery.dataUpdatedAt,
-    healthQuery.dataUpdatedAt,
   );
 
   const classified = useMemo(
@@ -620,7 +549,6 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
       classifyRuntimeConnectivity({
         devices: devicesQuery.data ?? [],
         computers: computersQuery.data ?? [],
-        runnerd: healthQuery.data ?? [],
         bots: botsQuery.data ?? [],
         online,
         eventStreamState,
@@ -629,7 +557,6 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     [
       devicesQuery.data,
       computersQuery.data,
-      healthQuery.data,
       botsQuery.data,
       online,
       eventStreamState,
@@ -637,8 +564,19 @@ export function useRuntimeConnectivity(): RuntimeConnectivitySummary {
     ],
   );
 
+  const summaryLabel =
+    !isLoading && isError && classified.connectedBotServers === 0
+      ? 'Bot Server Status Unavailable'
+      : classified.summaryLabel;
+  const summaryTone: StatusTone =
+    !isLoading && isError && classified.connectedBotServers === 0
+      ? 'error'
+      : classified.summaryTone;
+
   return {
     ...classified,
+    summaryLabel,
+    summaryTone,
     isLoading,
     isError,
     refetch,

@@ -748,7 +748,11 @@ function ProtectedShellLayout({
     }
 
     if (isFirstSync || pathChanged) {
-      const inferred = inferModeForPath(currentPath, eligibleModes, activeMode);
+      const currentModeForInfer =
+        effectivePreferred && eligibleModes.includes(effectivePreferred)
+          ? effectivePreferred
+          : activeMode;
+      const inferred = inferModeForPath(currentPath, eligibleModes, currentModeForInfer);
       if (inferred && inferred !== effectivePreferred && eligibleModes.includes(inferred)) {
         setPreferredMode(inferred);
       }

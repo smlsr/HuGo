@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useApiClient, type ApiClient } from '../app/api';
 import type { AuthUser, PermissionCheck } from '../app/auth';
@@ -688,13 +689,26 @@ export function inferModeForPath(
     return eligibleModes.includes('org-admin') ? 'org-admin' : null;
   }
 
-  // Shared routes across User and Org Admin stay in the active mode when eligible.
+  // Shared routes across User and Org Admin stay in the active mode when it
+  // owns them, and transition out of Platform Admin (which does not include them).
   if (
     clean === '/devices' ||
     clean === '/integrations' ||
     clean === '/models/profiles' ||
     clean === '/model-profiles'
   ) {
+    if (
+      currentMode &&
+      (currentMode === 'user' || currentMode === 'org-admin') &&
+      eligibleModes.includes(currentMode)
+    ) {
+      return null;
+    }
+    if (clean === '/model-profiles' && eligibleModes.includes('org-admin')) {
+      return 'org-admin';
+    }
+    if (eligibleModes.includes('user')) return 'user';
+    if (eligibleModes.includes('org-admin')) return 'org-admin';
     return null;
   }
 
@@ -977,9 +991,13 @@ export function useAccountContextQuery(options: {
     queryFn: ({ signal }) => fetchPlatformAdminMembershipOptional(api, userEmail, signal),
   });
 
-  return deriveAccountContext(
-    options.user,
-    accountQuery.data,
-    platformAdminsQuery.data,
+  return useMemo(
+    () =>
+      deriveAccountContext(
+        options.user,
+        accountQuery.data,
+        platformAdminsQuery.data,
+      ),
+    [options.user, accountQuery.data, platformAdminsQuery.data],
   );
 }

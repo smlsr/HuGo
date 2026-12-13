@@ -51,6 +51,8 @@ function dotColorForTone(tone: StatusTone): string {
 export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
 
@@ -60,9 +62,12 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
 
   useEffect(() => {
     if (!open) return;
+    popoverRef.current?.focus();
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setOpen(false);
+        triggerRef.current?.focus();
       }
     };
     const handlePointerDown = (event: MouseEvent) => {
@@ -89,6 +94,7 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="runtime-status-trigger"
         data-connected-bot-servers={summary.connectedBotServers}
@@ -116,10 +122,12 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
 
       {open && (
         <div
+          ref={popoverRef}
+          tabIndex={-1}
           role="dialog"
           aria-label="Bot Server and Companion connectivity"
           data-testid="runtime-status-popover"
-          className="absolute right-0 top-full z-50 mt-2 w-96 max-w-[92vw] space-y-4 border p-4 shadow-xl"
+          className="hugo-focus-ring absolute right-0 top-full z-50 mt-2 w-96 max-w-[92vw] space-y-4 border p-4 shadow-xl"
           style={{
             backgroundColor: 'var(--hugo-surface-elevated)',
             borderColor: 'var(--hugo-fill-border-strong)',
@@ -150,12 +158,31 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
                 size="sm"
                 data-testid="runtime-status-close"
                 aria-label="Close connectivity popover"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
               >
                 Close
               </Button>
             </div>
           </div>
+
+          {summary.isError && (
+            <div
+              role="alert"
+              data-testid="runtime-status-error"
+              className="border px-3 py-2 text-xs"
+              style={{
+                borderRadius: 'var(--hugo-radius-sm)',
+                borderColor: 'var(--hugo-status-error)',
+                backgroundColor: 'var(--hugo-status-error-surface)',
+                color: 'var(--hugo-status-error)',
+              }}
+            >
+              Unable to verify live Bot Server and Companion status right now. Click Refresh to retry.
+            </div>
+          )}
 
           {/* Section 1: Local / Host Bot Servers */}
           <div data-testid="runtime-bot-servers-section" className="space-y-2">
@@ -167,7 +194,7 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
                 Local / Host Bot Servers (hugod)
               </span>
               <StatusPill
-                tone={summary.connectedBotServers > 0 ? 'ok' : 'warn'}
+                tone={summary.connectedBotServers > 0 ? 'ok' : summary.isError ? 'error' : 'warn'}
                 label={`${summary.connectedBotServers} connected`}
               />
             </div>
@@ -183,7 +210,9 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
                   borderRadius: 'var(--hugo-radius-sm)',
                 }}
               >
-                No Local Bot Server (hugod) connected. Connect a Bot Server to create and run local bots and tasks.
+                {summary.isError
+                  ? 'Could not load Bot Servers. Retry to check connectivity.'
+                  : 'No Local Bot Server (hugod) connected. Connect a Bot Server to create and run local bots and tasks.'}
               </p>
             ) : (
               <ul

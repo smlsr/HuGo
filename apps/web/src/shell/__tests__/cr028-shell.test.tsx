@@ -734,7 +734,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     expect(await screen.findByTestId('screen-create-bot')).toBeInTheDocument();
   });
 
-  it('AC5: Unit tests freshness boundary, runnerd deduplication, mode eligibility, and sticky /audit route inference', () => {
+  it('AC5: Unit tests freshness boundary, duplicate Bot Server names, endpoint_kind mobile classification, reauth preservation, and mode route inference', () => {
     const nowMs = Date.parse('2026-12-13T17:00:00Z');
     const freshTs = new Date(nowMs - HEARTBEAT_FRESHNESS_MS + 30_000).toISOString();
     const staleTs = new Date(nowMs - HEARTBEAT_FRESHNESS_MS - 30_000).toISOString();
@@ -747,59 +747,64 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
         {
           id: 'd1',
           name: 'studio-hugod',
-          kind: 'hugod',
+          kind: 'desktop',
+          token_class: 'companion_daemon',
           last_seen_at: freshTs,
         },
         {
           id: 'd2',
-          name: 'laptop-hugod',
-          kind: 'hugod',
+          name: 'studio-hugod',
+          kind: 'desktop',
+          token_class: 'companion_daemon',
           last_seen_at: staleTs,
         },
         {
           id: 'd3',
           name: 'pixel-phone',
-          kind: 'android',
+          kind: 'desktop',
+          endpoint_kind: 'android',
           reauth_required: true,
           last_seen_at: freshTs,
         },
-      ],
-      runnerd: [
-        // Deduplicates with d1 by service name
         {
-          service: 'studio-hugod',
-          program: 'Host',
-          module: 'hugod',
-          status: 'ok',
-          version: '0.1.0',
-          versionMatch: true,
-          kind: 'runnerd',
-        },
-        // Companion daemon hugo-boxd classified as companion, not bot server
-        {
-          service: 'hugo-boxd-linux',
-          program: 'Companion',
-          module: 'hugo-boxd',
-          status: 'ok',
-          version: '0.1.0',
-          versionMatch: true,
-          kind: 'companion',
+          id: 'd4',
+          name: 'shawn-iphone',
+          kind: 'desktop',
+          endpoint_kind: 'ios',
+          last_seen_at: freshTs,
         },
       ],
-      computers: [],
+      computers: [
+        // Linked to reauth_required d3 -> must NOT override reauth block
+        {
+          id: 'cmp_reauth',
+          device_id: 'd3',
+          name: 'pixel-phone',
+          provider: 'android',
+          state: 'running',
+          last_active_at: freshTs,
+        },
+      ],
       bots: [
         { id: 'b1', name: 'atlas', placement: 'local' },
         { id: 'b2', name: 'cloud-relay', placement: 'cloud' },
       ],
     });
 
+    // Duplicate-named Bot Servers are keyed by ID so the stale one never overwrites the connected one
     expect(classified.connectedBotServers).toBe(1);
     expect(classified.botServers).toHaveLength(2);
-    expect(classified.botServers[0]?.name).toBe('studio-hugod');
+    expect(classified.botServers[0]?.id).toBe('d1');
     expect(classified.botServers[0]?.bots.map((b) => b.name)).toEqual(['atlas']);
+    expect(classified.botServers[1]?.id).toBe('d2');
     expect(classified.botServers[1]?.connected).toBe(false);
-    // pixel-phone requires reauth so it is NOT counted as connected; hugo-boxd-linux IS connected
+
+    // Paired iPhone (`kind: desktop`, `endpoint_kind: ios`) is a Companion (never a Bot Server);
+    // pixel-phone stays blocked by `reauth_required` even with a running computer record.
     expect(classified.connectedCompanions).toBe(1);
+    expect(classified.companions.find((c) => c.id === 'd4')?.platformLabel).toBe('iOS Companion');
+    expect(classified.companions.find((c) => c.id === 'd3')?.connected).toBe(false);
+    expect(classified.companions.find((c) => c.id === 'd3')?.stateLabel).toBe('Re-auth required');
     expect(classified.summaryLabel).toBe('1 Local Bot Server · 1 Companion');
 
     // Individual account never gets org-admin even with org-admin perms
@@ -810,16 +815,18 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
       'user',
     ]);
 
-    // /audit preserves active mode between platform-admin and org-admin
+    // /audit preserves active mode between platform-admin and org-admin;
+    // shared non-platform routes transition cleanly out of platform-admin.
     const allModes = ['platform-admin', 'org-admin', 'user'] as const;
     expect(inferModeForPath('/audit', allModes, 'platform-admin')).toBe('platform-admin');
     expect(inferModeForPath('/audit', allModes, 'org-admin')).toBe('org-admin');
     expect(inferModeForPath('/operator', allModes, 'user')).toBe('platform-admin');
     expect(inferModeForPath('/portal/members', allModes, 'user')).toBe('org-admin');
     expect(inferModeForPath('/devices', allModes, 'org-admin')).toBeNull();
+    expect(inferModeForPath('/devices', allModes, 'platform-admin')).toBe('user');
   });
 
-  it('AC6: Regression coverage for Bugbot findings (JIT personal accounts, healthz?all=true, desktop+companion_daemon host classification, dual S38 cmdk items, notification:read non-spinning, and ARIA keyboard nav)', async () => {
+  it('AC6: Regression coverage for Bugbot findings (JIT personal accounts, desktop+companion_daemon host classification, runtime 500 error surfacing, dual S38 cmdk items, notification:read non-spinning, and ARIA focus nav)', async () => {
     const user = userEvent.setup();
 
     // 1. Live Google JIT personal workspace (no explicit `kind` field, plan_id: 'free') -> classified as 'individual'
@@ -863,7 +870,6 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
           last_seen_at: freshTs,
         },
       ],
-      runnerd: [],
       computers: [],
       bots: [{ id: 'b1', name: 'atlas', placement: 'local' }],
     });
@@ -872,7 +878,7 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     expect(hostClassification.botServers[0]?.name).toBe('acme-host-01');
     expect(hostClassification.companions[0]?.name).toBe('acme-companion-01');
 
-    // 3. Verify /api/v1/healthz?all=true query param, dual S38 Command Palette items, notification:read non-spinning, and ARIA keyboard nav
+    // 3. Verify runtime 500 error surfacing, dual S38 Command Palette items, notification:read non-spinning, and ARIA focus nav
     const seenUrls: string[] = [];
     const baseFetch = createMockShellFetch({
       permissions: ALL_THREE_MODE_PERMS.filter((p) => p.obj !== 'notification'),
@@ -880,6 +886,10 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     });
     const spyingFetch = vi.fn(async (input: Request): Promise<Response> => {
       seenUrls.push(input.url);
+      const url = new URL(input.url, 'http://localhost');
+      if (url.pathname === '/api/v1/devices') {
+        return json({ title: 'Upstream failure', status: 503 }, 503);
+      }
       return baseFetch(input);
     });
 
@@ -893,9 +903,24 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
     );
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
+    // Runtime 503 surfaces error state rather than falsely claiming zero paired Bot Servers
     await waitFor(() => {
-      expect(seenUrls.some((u) => u.includes('/api/v1/healthz?all=true'))).toBe(true);
+      expect(screen.getByTestId('runtime-status-trigger')).toHaveTextContent(
+        'Bot Server Status Unavailable',
+      );
     });
+    expect(screen.getByTestId('roster-status-pill')).toHaveTextContent('Status Unavailable');
+
+    // RuntimeConnectivityBar focus management: open focuses popover, Escape restores trigger focus
+    const runtimeTrigger = screen.getByTestId('runtime-status-trigger');
+    await user.click(runtimeTrigger);
+    expect(await screen.findByTestId('runtime-status-error')).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('runtime-status-popover'));
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('runtime-status-popover')).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(runtimeTrigger);
 
     // Command Palette retains BOTH org-model-profiles AND User S38 Model Profiles
     await user.click(screen.getByTestId('cmdk-open'));

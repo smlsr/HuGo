@@ -281,11 +281,8 @@ export function RosterRoute({
   // Subscribe to live HugoEvent stream to fold run/approval/presence updates into per-bot attention rims.
   // Automatically falls back to 15s REST polling (`listBots` + `listApprovals`) when WebSocket fails (G-048).
   useEffect(() => {
-    if (!online) {
-      setEventStreamState('offline');
-      return;
-    }
-    if (!canReadEvents) {
+    if (!online || !canReadEvents) {
+      setEventStreamState('polling');
       return;
     }
     const handleEvent = (event: AttentionStreamEvent) => {
@@ -787,7 +784,9 @@ export function RosterRoute({
                     ? 'info'
                     : runtimeSummary.connectedBotServers > 0
                       ? 'ok'
-                      : 'warn'
+                      : runtimeSummary.isError
+                        ? 'error'
+                        : 'warn'
             }
             label={
               !online
@@ -802,7 +801,9 @@ export function RosterRoute({
                         ? 'Checking Bot Servers…'
                         : runtimeSummary.connectedBotServers > 0
                           ? 'Bot Server Online'
-                          : 'No Bot Server'
+                          : runtimeSummary.isError
+                            ? 'Status Unavailable'
+                            : 'No Bot Server'
             }
           />
           <PermissionGate require={{ obj: 'bot', act: 'write' }}>
@@ -851,7 +852,11 @@ export function RosterRoute({
                   aria-disabled="true"
                   aria-describedby="roster-new-bot-gate-reason"
                   data-testid="roster-new-bot"
-                  title="Connect a Bot Server first to create a new bot"
+                  title={
+                    runtimeSummary.isError
+                      ? 'Unable to verify Bot Server connectivity — refresh to retry'
+                      : 'Connect a Bot Server first to create a new bot'
+                  }
                   className="inline-flex cursor-not-allowed items-center border text-sm font-medium opacity-50"
                   style={{
                     borderColor: 'var(--hugo-fill-border-strong)',
@@ -868,9 +873,15 @@ export function RosterRoute({
                   id="roster-new-bot-gate-reason"
                   data-testid="roster-new-bot-gate-reason"
                   className="text-xs"
-                  style={{ color: 'var(--hugo-status-warn)' }}
+                  style={{
+                    color: runtimeSummary.isError
+                      ? 'var(--hugo-status-error)'
+                      : 'var(--hugo-status-warn)',
+                  }}
                 >
-                  Connect a Bot Server first to create a new bot
+                  {runtimeSummary.isError
+                    ? 'Unable to verify Bot Server connectivity — refresh to retry'
+                    : 'Connect a Bot Server first to create a new bot'}
                 </span>
               </div>
             )}

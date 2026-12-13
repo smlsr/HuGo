@@ -86,12 +86,19 @@ export function WorkspaceModeSwitcher({
   const initials = formatUserInitials(displayName);
   const membershipLabel = formatAccountMembershipLabel(accountContext, eligibleModes);
 
+  const activeModeRef = useRef(activeMode);
+  const eligibleModesRef = useRef(eligibleModes);
+  activeModeRef.current = activeMode;
+  eligibleModesRef.current = eligibleModes;
+
   useEffect(() => {
     if (!menuOpen) return;
-    // Move focus to the currently active mode option (or the first eligible option) when opened.
+    // Focus active option once when the menu opens; do not snap focus back on unrelated re-renders.
+    const currentActive = activeModeRef.current;
+    const currentEligible = eligibleModesRef.current;
     const focusTarget =
-      optionRefs.current[activeMode] ??
-      (eligibleModes[0] ? optionRefs.current[eligibleModes[0]] : null);
+      optionRefs.current[currentActive] ??
+      (currentEligible[0] ? optionRefs.current[currentEligible[0]] : null);
     focusTarget?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -115,7 +122,7 @@ export function WorkspaceModeSwitcher({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [menuOpen, activeMode, eligibleModes]);
+  }, [menuOpen]);
 
   // Close the menu if eligible modes drop below 2.
   useEffect(() => {
