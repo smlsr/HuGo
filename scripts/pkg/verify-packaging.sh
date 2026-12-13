@@ -91,7 +91,18 @@ assert 'create("release")' in gradle_kts, "android/app/build.gradle.kts must def
 assert "ANDROID_KEYSTORE_PATH" in gradle_kts, "android/app/build.gradle.kts must read ANDROID_KEYSTORE_PATH"
 
 fastfile_text = open(os.path.join(root, "apps/hugo_app/fastlane/Fastfile"), encoding="utf-8").read()
-for token in ("setup_ci", "app_store_connect_api_key", "match(", "ANDROID_KEYSTORE_PATH", "CN=Android Debug"):
+for token in (
+    "setup_ci",
+    "app_store_connect_api_key",
+    "match(",
+    "update_code_signing_settings",
+    "--export-options-plist",
+    "ANDROID_KEYSTORE_PATH",
+    "jarsigner",
+    "jar verified.",
+    "Not a signed jar file",
+    "CN=Android Debug",
+):
     assert token in fastfile_text, f"Fastfile missing release signing guard: {token}"
 
 bridge_kt = open(os.path.join(root, "apps/hugo_app/android/app/src/main/kotlin/ai/hugo/hugo_app/HugoNativeBridge.kt"), encoding="utf-8").read()
@@ -167,8 +178,17 @@ lin_run = "\n".join(str(s.get("run", "")) for s in jobs["linux"]["steps"])
 assert "--deb " in lin_run and "--appimage " in lin_run and "--apt-dir " in lin_run, "linux verify.sh must pass --deb/--appimage/--apt-dir"
 assert "libgtk-3-dev" in lin_run, "linux job must install libgtk-3-dev and Linux build deps"
 assert "APPIMAGETOOL" in lin_run, "linux job must install appimagetool and export APPIMAGETOOL"
+assert "/releases/download/continuous/appimagetool" not in lin_run, "linux job must pin appimagetool release tag instead of mutable continuous"
+assert "sha256sum -c -" in lin_run, "linux job must verify appimagetool SHA-256 checksum"
 assert "--enable-linux-desktop" in lin_run, "linux job must run flutter config --enable-linux-desktop"
 assert "HUGO_APT_GPG_KEY_ID" in raw, "linux job must pass HUGO_APT_GPG_KEY_ID"
+for step in jobs["linux"]["steps"]:
+    srun = str(step.get("run", ""))
+    senv = step.get("env") or {}
+    if "packaging/linux/build.sh" in srun or "APPIMAGETOOL" in srun:
+        assert "HUGO_APT_GPG_PRIVATE_KEY" not in senv and "HUGO_GPG_PRIVATE_KEY" not in senv and "HUGO_APT_GPG_PASSPHRASE" not in senv, (
+            "linux step invoking appimagetool/build.sh must not receive GPG signing secrets"
+        )
 
 import os
 repo_root = os.path.dirname(os.path.dirname(os.path.dirname(path)))

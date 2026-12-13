@@ -365,6 +365,38 @@ void main() {
       expect(next.snapshot.primaryTarget, isNull);
     });
 
+    test('AC13f: active run transitioning to run.failed preserves pre-existing seeded failedRuns placeholder', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(activeRuns: 1, failedRuns: 1),
+      );
+      expect(tray.snapshot.state, AttentionState.urgent);
+      expect(tray.snapshot.badgeCount, 1);
+
+      await tray.applyStreamEvent(
+        const AttentionStreamEvent(type: 'run.started', runId: 'r1'),
+      );
+      expect(tray.snapshot.totals.working, 1);
+      expect(tray.snapshot.totals.urgent, 1);
+
+      final afterFail = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'run.failed',
+          runId: 'r1',
+          botId: 'atlas',
+          conversationId: 'c1',
+        ),
+      );
+      expect(afterFail.snapshot.state, AttentionState.urgent);
+      expect(afterFail.snapshot.totals.working, 0);
+      expect(afterFail.snapshot.totals.urgent, 2);
+      expect(afterFail.snapshot.badgeCount, 2);
+      expect(afterFail.snapshot.primaryTarget?.id, 'r1');
+    });
+
     test('AC14: sanitizeInternalAppRoute accepts every registered HugoRoutes path and rejects invalid/excluded routes', () {
       const allowedCases = <(String, String)>[
         ('/', '/'),

@@ -2,8 +2,10 @@
 # All version metadata is stamped strictly from repo root `VERSION` + `scripts/buildinfo.sh --json`
 # per docs/spec/VERSIONING.md (never hard-coded).
 
+require "cgi"
 require "json"
 require "open3"
+require "tempfile"
 
 default_platform(:ios)
 
@@ -63,6 +65,8 @@ platform :ios do
     key_content = require_env!("APP_STORE_CONNECT_API_KEY_B64")
     require_env!("MATCH_GIT_URL")
     require_env!("MATCH_PASSWORD")
+    app_identifier = ENV["APPLE_APP_IDENTIFIER"].to_s.strip
+    app_identifier = "ai.hugo.hugoApp" if app_identifier.empty?
 
     setup_ci if ENV["CI"]
     api_key = app_store_connect_api_key(
@@ -73,17 +77,62 @@ platform :ios do
     )
     match(
       type: "appstore",
+      app_identifier: app_identifier,
       readonly: true,
       api_key: api_key
     )
 
-    Dir.chdir(hugo_app_root) do
-      sh(
-        "flutter", "build", "ipa", "--release",
-        "--build-name=#{info.fetch('baseVersion')}",
-        "--build-number=#{info.fetch('build')}",
-        *defines
-      )
+    profile_name = ENV["sigh_#{app_identifier}_appstore_profile-name"].to_s.strip
+    team_id = ENV["sigh_#{app_identifier}_appstore_team-id"].to_s.strip
+    team_id = ENV["APPLE_TEAM_ID"].to_s.strip if team_id.empty?
+    UI.user_error!("match did not populate provisioning profile name for #{app_identifier}") if profile_name.empty?
+    UI.user_error!("match did not populate Apple Team ID for #{app_identifier}") if team_id.empty?
+
+    update_code_signing_settings(
+      use_automatic_signing: false,
+      path: File.join(hugo_app_root, "ios/Runner.xcodeproj"),
+      targets: ["Runner"],
+      team_id: team_id,
+      bundle_identifier: app_identifier,
+      code_sign_identity: "Apple Distribution",
+      profile_name: profile_name
+    )
+
+    export_plist = Tempfile.new(["hugo-export-options-", ".plist"])
+    begin
+      export_plist.write(<<~PLIST)
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>method</key>
+          <string>app-store</string>
+          <key>signingStyle</key>
+          <string>manual</string>
+          <key>teamID</key>
+          <string>#{CGI.escapeHTML(team_id)}</string>
+          <key>provisioningProfiles</key>
+          <dict>
+            <key>#{CGI.escapeHTML(app_identifier)}</key>
+            <string>#{CGI.escapeHTML(profile_name)}</string>
+          </dict>
+        </dict>
+        </plist>
+      PLIST
+      export_plist.flush
+
+      Dir.chdir(hugo_app_root) do
+        sh(
+          "flutter", "build", "ipa", "--release",
+          "--export-options-plist=#{export_plist.path}",
+          "--build-name=#{info.fetch('baseVersion')}",
+          "--build-number=#{info.fetch('build')}",
+          *defines
+        )
+      end
+    ensure
+      export_plist.close
+      export_plist.unlink
     end
   end
 
@@ -125,9 +174,18 @@ platform :android do
 
     aab_path = File.join(hugo_app_root, "build/app/outputs/bundle/release/app-release.aab")
     UI.user_error!("Exported .aab not found at #{aab_path}") unless File.file?(aab_path)
-    stdout, stderr, status = Open3.capture3("keytool", "-printcert", "-jarfile", aab_path)
-    UI.user_error!("keytool -printcert failed for #{aab_path}: #{stderr}") unless status.success?
-    if stdout.include?("CN=Android Debug")
+
+    verify_out, verify_err, verify_status = Open3.capture3("jarsigner", "-verify", "-verbose", "-certs", aab_path)
+    unless verify_status.success? && verify_out.include?("jar verified.")
+      UI.user_error!("jarsigner verification failed for #{aab_path}: #{verify_err} #{verify_out}")
+    end
+
+    cert_out, cert_err, cert_status = Open3.capture3("keytool", "-printcert", "-jarfile", aab_path)
+    UI.user_error!("keytool -printcert failed for #{aab_path}: #{cert_err}") unless cert_status.success?
+    if cert_out.include?("Not a signed jar file") || !cert_out.include?("Owner:")
+      UI.user_error!("Refusing unsigned release .aab (missing signing certificate Owner): #{aab_path}")
+    end
+    if cert_out.include?("CN=Android Debug")
       UI.user_error!("Refusing release .aab signed with Android Debug certificate")
     end
   end

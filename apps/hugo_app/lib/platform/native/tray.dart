@@ -298,9 +298,9 @@ class HugoDesktopTrayController {
     );
   }
 
-  void _popAndClearPlaceholder(_TraySignalCategory category) {
+  bool _popAndClearPlaceholder(_TraySignalCategory category) {
     final list = _placeholders[category]!;
-    if (list.isEmpty) return;
+    if (list.isEmpty) return false;
     final ph = list.removeLast();
     switch (category) {
       case _TraySignalCategory.approval:
@@ -339,6 +339,7 @@ class HugoDesktopTrayController {
         // placeholders are reconciled on the next updateFromSignals call.
         break;
     }
+    return true;
   }
 
   void _reconcileBeforeEvent(AttentionStreamEvent event) {
@@ -412,10 +413,11 @@ class HugoDesktopTrayController {
       case 'run.failed':
         final id =
             _readEventString(event.data, 'run_id') ?? event.runId ?? 'run';
-        if (!_realIds[_TraySignalCategory.activeRun]!.remove(id)) {
-          _popAndClearPlaceholder(_TraySignalCategory.activeRun);
-        }
-        if (_realIds[_TraySignalCategory.failedRun]!.add(id)) {
+        final transitionedFromActive =
+            _realIds[_TraySignalCategory.activeRun]!.remove(id) ||
+                _popAndClearPlaceholder(_TraySignalCategory.activeRun);
+        if (_realIds[_TraySignalCategory.failedRun]!.add(id) &&
+            !transitionedFromActive) {
           _popAndClearPlaceholder(_TraySignalCategory.failedRun);
         }
       case 'mcp.reconnect.needed':

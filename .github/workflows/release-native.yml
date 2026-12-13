@@ -278,20 +278,17 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install appimagetool
+      - name: Install pinned appimagetool (v1.9.1) and verify SHA-256
         run: |
           set -euo pipefail
           tool_path="${RUNNER_TEMP}/appimagetool"
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o "$tool_path"
+          expected_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" -o "$tool_path"
+          printf '%s  %s\n' "$expected_sha256" "$tool_path" | sha256sum -c -
           chmod 0755 "$tool_path"
           echo "APPIMAGETOOL=${tool_path}" >> "$GITHUB_ENV"
 
-      - name: Build, GPG-sign, and verify Linux package
-        env:
-          HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
-          HUGO_GPG_PRIVATE_KEY: ${{ secrets.HUGO_GPG_PRIVATE_KEY }}
-          HUGO_APT_GPG_KEY_ID: ${{ secrets.HUGO_APT_GPG_KEY_ID }}
-          HUGO_APT_GPG_PASSPHRASE: ${{ secrets.HUGO_APT_GPG_PASSPHRASE }}
+      - name: Build Linux packages (.deb & AppImage) without signing secrets
         run: |
           set -euo pipefail
           flutter config --enable-linux-desktop
@@ -304,26 +301,72 @@ jobs:
               --dry-run
             bash apps/hugo_app/packaging/linux/verify.sh --dry-run
           else
-            gpg_home="${RUNNER_TEMP}/hugo-gnupg"
-            mkdir -p "$gpg_home"
-            chmod 0700 "$gpg_home"
-            gpg_key_pem="${HUGO_APT_GPG_PRIVATE_KEY:-${HUGO_GPG_PRIVATE_KEY:-}}"
-            if [ -z "$gpg_key_pem" ] || [ -z "${HUGO_APT_GPG_KEY_ID:-}" ]; then
-              echo "error: HUGO_APT_GPG_PRIVATE_KEY (or HUGO_GPG_PRIVATE_KEY) and HUGO_APT_GPG_KEY_ID are required for signed Linux builds" >&2
-              exit 1
-            fi
-            printf '%s' "$gpg_key_pem" | gpg --batch --no-tty --homedir "$gpg_home" --import >/dev/null 2>&1
             bash apps/hugo_app/packaging/linux/build.sh \
               --out-dir dist/native/linux \
               --arch amd64 \
-              --gpg-key "${HUGO_APT_GPG_KEY_ID}" \
-              --gpg-home "$gpg_home"
-            bash apps/hugo_app/packaging/linux/verify.sh \
-              --deb "dist/native/linux/hugo_${VERSION}_amd64.deb" \
-              --appimage "dist/native/linux/HuGo-${VERSION}-x86_64.AppImage" \
-              --apt-dir dist/native/linux/apt \
-              --expected-version "$VERSION"
+              --allow-unsigned
           fi
+          rm -f "${RUNNER_TEMP}/appimagetool"
+
+      - name: GPG-sign Linux APT metadata and verify packages
+        if: ${{ env.DRY_RUN != '1' }}
+        env:
+          HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
+          HUGO_GPG_PRIVATE_KEY: ${{ secrets.HUGO_GPG_PRIVATE_KEY }}
+          HUGO_APT_GPG_KEY_ID: ${{ secrets.HUGO_APT_GPG_KEY_ID }}
+          HUGO_APT_GPG_PASSPHRASE: ${{ secrets.HUGO_APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          gpg_home="${RUNNER_TEMP}/hugo-gnupg"
+          mkdir -p "$gpg_home"
+          chmod 0700 "$gpg_home"
+          gpg_key_pem="${HUGO_APT_GPG_PRIVATE_KEY:-${HUGO_GPG_PRIVATE_KEY:-}}"
+          if [ -z "$gpg_key_pem" ] || [ -z "${HUGO_APT_GPG_KEY_ID:-}" ]; then
+            echo "error: HUGO_APT_GPG_PRIVATE_KEY (or HUGO_GPG_PRIVATE_KEY) and HUGO_APT_GPG_KEY_ID are required for signed Linux builds" >&2
+            exit 1
+          fi
+          printf '%s' "$gpg_key_pem" | gpg --batch --no-tty --homedir "$gpg_home" --import >/dev/null 2>&1
+
+          run_gpg() {
+            local gpg_args=(--batch --yes --no-tty --homedir "$gpg_home")
+            if [ -n "${HUGO_APT_GPG_PASSPHRASE:-}" ]; then
+              gpg_args+=(--pinentry-mode loopback --passphrase-fd 0)
+              printf '%s' "$HUGO_APT_GPG_PASSPHRASE" | gpg "${gpg_args[@]}" "$@"
+            else
+              gpg "${gpg_args[@]}" "$@"
+            fi
+          }
+
+          apt_dir="dist/native/linux/apt"
+          release_file="${apt_dir}/dists/stable/Release"
+          run_gpg --local-user "${HUGO_APT_GPG_KEY_ID}" --digest-algo SHA256 --armor --detach-sign \
+            --output "${apt_dir}/dists/stable/Release.gpg" "$release_file"
+          run_gpg --local-user "${HUGO_APT_GPG_KEY_ID}" --digest-algo SHA256 --clearsign \
+            --output "${apt_dir}/dists/stable/InRelease" "$release_file"
+          run_gpg --export "${HUGO_APT_GPG_KEY_ID}" > "${apt_dir}/hugo-archive-keyring.gpg"
+          run_gpg --armor --export "${HUGO_APT_GPG_KEY_ID}" > "${apt_dir}/hugo-archive-keyring.asc"
+          run_gpg --local-user "${HUGO_APT_GPG_KEY_ID}" --digest-algo SHA256 --armor --detach-sign \
+            --output "dist/native/linux/SHA256SUMS.asc" "dist/native/linux/SHA256SUMS"
+
+          python3 - "dist/native/linux/manifest.json" "${HUGO_APT_GPG_KEY_ID}" <<'PYEOF'
+          import json, sys
+          path, key_id = sys.argv[1], sys.argv[2]
+          with open(path, encoding="utf-8") as fh:
+              data = json.load(fh)
+          data["signed"] = True
+          data["gpgKeyId"] = key_id
+          data["artifacts"]["aptReleaseGpg"] = "apt/dists/stable/Release.gpg"
+          data["artifacts"]["aptInRelease"] = "apt/dists/stable/InRelease"
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(data, fh, indent=2, sort_keys=True)
+              fh.write("\n")
+          PYEOF
+
+          bash apps/hugo_app/packaging/linux/verify.sh \
+            --deb "dist/native/linux/hugo_${VERSION}_amd64.deb" \
+            --appimage "dist/native/linux/HuGo-${VERSION}-x86_64.AppImage" \
+            --apt-dir "$apt_dir" \
+            --expected-version "$VERSION"
 
       - name: Clean up ephemeral GPG home
         if: always()
