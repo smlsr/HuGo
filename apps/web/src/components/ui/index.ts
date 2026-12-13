@@ -25,6 +25,11 @@ export {
   type ScreenLifecycleState,
   type ScreenStateProps,
 } from './ScreenState';
+export {
+  SecretInfoPopover,
+  type SecretInfoDetails,
+  type SecretInfoPopoverProps,
+} from './SecretInfoPopover';
 export { StatusPill, type StatusPillProps, type StatusTone } from './StatusPill';
 export { Switch, type SwitchProps } from './Switch';
 export { TabsList, TabsPanel, TabsRoot, TabsTab } from './Tabs';

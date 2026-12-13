@@ -11,8 +11,10 @@ import {
   DialogRoot,
   Input,
   ScreenState,
+  SecretInfoPopover,
   StatusPill,
   type ScreenLifecycleState,
+  type SecretInfoDetails,
 } from '../../components/ui';
 import { PermissionGate, useOnlineStatus, usePermissions } from '../../app/auth';
 import {
@@ -33,9 +35,11 @@ interface EngineMeta {
   readonly id: EngineProviderId;
   readonly name: string;
   readonly badge: string;
+  readonly secretKey: string;
   readonly keyEnvHint: string;
   readonly supportsBaseUrl: boolean;
   readonly defaultBaseUrl?: string;
+  readonly secretInfo: SecretInfoDetails;
 }
 
 const ENGINE_CATALOG: readonly EngineMeta[] = [
@@ -43,38 +47,88 @@ const ENGINE_CATALOG: readonly EngineMeta[] = [
     id: 'anthropic',
     name: 'Anthropic',
     badge: 'Anthropic',
+    secretKey: 'ANTHROPIC_API_KEY',
     keyEnvHint: 'ANTHROPIC_API_KEY',
     supportsBaseUrl: false,
+    secretInfo: {
+      secretKey: 'ANTHROPIC_API_KEY',
+      summary:
+        'Tenant BYOK Anthropic API key sealed in your account credential vault to run Claude models directly on local:anthropic/* without consuming HuGo Cloud inference credits.',
+      consumers: ['hugod', 'hugo-cloud-api'],
+      requirement: 'Optional BYOK (per tenant account)',
+      howToObtain:
+        'Create or rotate an API key in the Anthropic Console (console.anthropic.com/settings/keys) and save it here.',
+    },
   },
   {
     id: 'openai',
     name: 'OpenAI',
     badge: 'OpenAI',
+    secretKey: 'OPENAI_API_KEY',
     keyEnvHint: 'OPENAI_API_KEY',
     supportsBaseUrl: false,
+    secretInfo: {
+      secretKey: 'OPENAI_API_KEY',
+      summary:
+        'Tenant BYOK OpenAI API key sealed in your account credential vault to run OpenAI models directly under local:openai/*.',
+      consumers: ['hugod', 'hugo-cloud-api'],
+      requirement: 'Optional BYOK (per tenant account)',
+      howToObtain:
+        'Create or rotate an API key in the OpenAI Platform dashboard (platform.openai.com/api-keys) and save it here.',
+    },
   },
   {
     id: 'google',
     name: 'Google Gemini',
     badge: 'Google',
+    secretKey: 'GEMINI_API_KEY',
     keyEnvHint: 'GEMINI_API_KEY / Vertex ADC',
     supportsBaseUrl: false,
+    secretInfo: {
+      secretKey: 'GEMINI_API_KEY',
+      summary:
+        'Tenant BYOK Google AI Studio API key for Gemini models when using google_ai_studio mode. When using google_vertex mode, bots use Vertex AI Application Default Credentials instead.',
+      consumers: ['hugod', 'hugo-cloud-api'],
+      requirement: 'Optional BYOK (not required in google_vertex ADC mode)',
+      howToObtain:
+        'Generate an API key in Google AI Studio (aistudio.google.com/apikey) or switch the Gemini backend selector to Vertex AI ADC.',
+    },
   },
   {
     id: 'xai',
     name: 'xAI (Grok)',
     badge: 'xAI',
+    secretKey: 'XAI_API_KEY',
     keyEnvHint: 'XAI_API_KEY',
     supportsBaseUrl: true,
     defaultBaseUrl: 'https://api.x.ai/v1',
+    secretInfo: {
+      secretKey: 'XAI_API_KEY',
+      summary:
+        'Tenant BYOK xAI API key sealed in your account credential vault to run Grok models directly via https://api.x.ai/v1 under local:xai/*.',
+      consumers: ['hugod', 'hugo-cloud-api'],
+      requirement: 'Optional BYOK (per tenant account)',
+      howToObtain:
+        'Create or rotate an API key in the xAI Console (console.x.ai) and save it here.',
+    },
   },
   {
     id: 'compat',
     name: 'OpenAI-compatible',
     badge: 'Compatible',
+    secretKey: 'OPENAI_COMPAT_API_KEY',
     keyEnvHint: 'OPENAI_COMPAT_API_KEY',
     supportsBaseUrl: true,
     defaultBaseUrl: 'https://api.example.com/v1',
+    secretInfo: {
+      secretKey: 'OPENAI_COMPAT_API_KEY',
+      summary:
+        'Tenant BYOK bearer key for a custom OpenAI-compatible inference endpoint (such as vLLM, Ollama gateway, or an internal enterprise LLM proxy).',
+      consumers: ['hugod', 'hugo-cloud-api'],
+      requirement: 'Optional BYOK (per tenant account)',
+      howToObtain:
+        'Obtain the bearer token from your custom OpenAI-compatible provider and supply its /v1 base URL below.',
+    },
   },
 ];
 
@@ -645,8 +699,12 @@ export function ModelsRoute() {
                         label={connected ? 'Connected' : 'Not connected'}
                       />
                     </div>
-                    <div className="font-mono text-xs" style={{ color: 'var(--hugo-ink-muted)' }}>
-                      {engine.keyEnvHint}
+                    <div
+                      className="flex items-center gap-1.5 font-mono text-xs"
+                      style={{ color: 'var(--hugo-ink-muted)' }}
+                    >
+                      <span>{engine.keyEnvHint}</span>
+                      <SecretInfoPopover info={engine.secretInfo} />
                     </div>
                   </div>
 
@@ -1095,9 +1153,17 @@ export function ModelsRoute() {
               </div>
 
               <div className="space-y-1">
-                <label htmlFor="engine-api-key" className="block text-sm font-medium">
-                  API key ({selectedEngineMeta.keyEnvHint})
-                </label>
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="engine-api-key" className="block text-sm font-medium">
+                    API key ({selectedEngineMeta.keyEnvHint})
+                  </label>
+                  <SecretInfoPopover
+                    info={selectedEngineMeta.secretInfo}
+                    triggerTestId={`engine-dialog-secret-info-trigger-${selectedEngineMeta.secretKey}`}
+                    popoverTestId={`engine-dialog-secret-info-popover-${selectedEngineMeta.secretKey}`}
+                    ariaLabel={`About ${selectedEngineMeta.secretKey} in connect dialog`}
+                  />
+                </div>
                 <Input
                   id="engine-api-key"
                   type="password"
