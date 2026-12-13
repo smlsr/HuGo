@@ -1,0 +1,3654 @@
+{
+  "schemaVersion": 1,
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "themes": [
+    "dark",
+    "light",
+    "high-contrast"
+  ],
+  "screenCount": 45,
+  "entries": {
+    "S01:dark": {
+      "screenId": "S01",
+      "slug": "login",
+      "route": "/login",
+      "rootTestId": "screen-login",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "a796ec0b659e318b"
+    },
+    "S01:light": {
+      "screenId": "S01",
+      "slug": "login",
+      "route": "/login",
+      "rootTestId": "screen-login",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "428ea5daf3c2a041"
+    },
+    "S01:high-contrast": {
+      "screenId": "S01",
+      "slug": "login",
+      "route": "/login",
+      "rootTestId": "screen-login",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "c2daeec4f4b29b50"
+    },
+    "S02:dark": {
+      "screenId": "S02",
+      "slug": "roster",
+      "route": "/",
+      "rootTestId": "screen-roster",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "f9d2a37084a4dd65"
+    },
+    "S02:light": {
+      "screenId": "S02",
+      "slug": "roster",
+      "route": "/",
+      "rootTestId": "screen-roster",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "cd576068c641a74c"
+    },
+    "S02:high-contrast": {
+      "screenId": "S02",
+      "slug": "roster",
+      "route": "/",
+      "rootTestId": "screen-roster",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "44a7ffdacbb2c378"
+    },
+    "S03:dark": {
+      "screenId": "S03",
+      "slug": "chat",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01",
+      "rootTestId": "screen-chat",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0ae5a559c8384b01"
+    },
+    "S03:light": {
+      "screenId": "S03",
+      "slug": "chat",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01",
+      "rootTestId": "screen-chat",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "64c25fd91038c55f"
+    },
+    "S03:high-contrast": {
+      "screenId": "S03",
+      "slug": "chat",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01",
+      "rootTestId": "screen-chat",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "1f3ea6fbf2b6e842"
+    },
+    "S04:dark": {
+      "screenId": "S04",
+      "slug": "approval-cards",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01#card",
+      "rootTestId": "screen-chat",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "27911b377a94e624"
+    },
+    "S04:light": {
+      "screenId": "S04",
+      "slug": "approval-cards",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01#card",
+      "rootTestId": "screen-chat",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "9a9306b53fe7ed1b"
+    },
+    "S04:high-contrast": {
+      "screenId": "S04",
+      "slug": "approval-cards",
+      "route": "/bots/01J0SEED0000000000000B0T01/c/01J0SEED000000000000C0NV01#card",
+      "rootTestId": "screen-chat",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "75cb3a2dcd6429fb"
+    },
+    "S05:dark": {
+      "screenId": "S05",
+      "slug": "bot-panel",
+      "route": "/bots/01J0SEED0000000000000B0T01/panel",
+      "rootTestId": "screen-bot-panel",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "4f00af842016556c"
+    },
+    "S05:light": {
+      "screenId": "S05",
+      "slug": "bot-panel",
+      "route": "/bots/01J0SEED0000000000000B0T01/panel",
+      "rootTestId": "screen-bot-panel",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0fdaf42da532e9ba"
+    },
+    "S05:high-contrast": {
+      "screenId": "S05",
+      "slug": "bot-panel",
+      "route": "/bots/01J0SEED0000000000000B0T01/panel",
+      "rootTestId": "screen-bot-panel",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "3e93f0260d2fa026"
+    },
+    "S06:dark": {
+      "screenId": "S06",
+      "slug": "create-bot",
+      "route": "/bots/new",
+      "rootTestId": "screen-create-bot",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0133462ac23c6748"
+    },
+    "S06:light": {
+      "screenId": "S06",
+      "slug": "create-bot",
+      "route": "/bots/new",
+      "rootTestId": "screen-create-bot",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "255fe7a9292939ff"
+    },
+    "S06:high-contrast": {
+      "screenId": "S06",
+      "slug": "create-bot",
+      "route": "/bots/new",
+      "rootTestId": "screen-create-bot",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "55065d5452a72edd"
+    },
+    "S07:dark": {
+      "screenId": "S07",
+      "slug": "live-computer",
+      "route": "/computers/01J0SEED000000000000CMP001/live",
+      "rootTestId": "screen-live-computer",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "bcd42b5bfff602b9"
+    },
+    "S07:light": {
+      "screenId": "S07",
+      "slug": "live-computer",
+      "route": "/computers/01J0SEED000000000000CMP001/live",
+      "rootTestId": "screen-live-computer",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "210b51362d233654"
+    },
+    "S07:high-contrast": {
+      "screenId": "S07",
+      "slug": "live-computer",
+      "route": "/computers/01J0SEED000000000000CMP001/live",
+      "rootTestId": "screen-live-computer",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "e3a47b6a93fbe7a5"
+    },
+    "S08:dark": {
+      "screenId": "S08",
+      "slug": "terminal-files",
+      "route": "/computers/01J0SEED000000000000CMP001/tools",
+      "rootTestId": "screen-terminal-files",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "6a7721832e730efc"
+    },
+    "S08:light": {
+      "screenId": "S08",
+      "slug": "terminal-files",
+      "route": "/computers/01J0SEED000000000000CMP001/tools",
+      "rootTestId": "screen-terminal-files",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "e019ef957b24af7e"
+    },
+    "S08:high-contrast": {
+      "screenId": "S08",
+      "slug": "terminal-files",
+      "route": "/computers/01J0SEED000000000000CMP001/tools",
+      "rootTestId": "screen-terminal-files",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "1c4c29093185375f"
+    },
+    "S09:dark": {
+      "screenId": "S09",
+      "slug": "teach",
+      "route": "/bots/01J0SEED0000000000000B0T01/teach",
+      "rootTestId": "screen-teach",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "3b33c63c42b32390"
+    },
+    "S09:light": {
+      "screenId": "S09",
+      "slug": "teach",
+      "route": "/bots/01J0SEED0000000000000B0T01/teach",
+      "rootTestId": "screen-teach",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "74bb6e3a8a8d143d"
+    },
+    "S09:high-contrast": {
+      "screenId": "S09",
+      "slug": "teach",
+      "route": "/bots/01J0SEED0000000000000B0T01/teach",
+      "rootTestId": "screen-teach",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "32a6878caf03a8b1"
+    },
+    "S10:dark": {
+      "screenId": "S10",
+      "slug": "approvals",
+      "route": "/approvals",
+      "rootTestId": "screen-approvals",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ad6c2d1557d0bb56"
+    },
+    "S10:light": {
+      "screenId": "S10",
+      "slug": "approvals",
+      "route": "/approvals",
+      "rootTestId": "screen-approvals",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "7d0851ad088336ce"
+    },
+    "S10:high-contrast": {
+      "screenId": "S10",
+      "slug": "approvals",
+      "route": "/approvals",
+      "rootTestId": "screen-approvals",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "c3229b2eb7d6e040"
+    },
+    "S11:dark": {
+      "screenId": "S11",
+      "slug": "routines",
+      "route": "/routines",
+      "rootTestId": "screen-routines",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "8ad425b1ea98de2e"
+    },
+    "S11:light": {
+      "screenId": "S11",
+      "slug": "routines",
+      "route": "/routines",
+      "rootTestId": "screen-routines",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "107d038534989e91"
+    },
+    "S11:high-contrast": {
+      "screenId": "S11",
+      "slug": "routines",
+      "route": "/routines",
+      "rootTestId": "screen-routines",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "253bd4772f93595d"
+    },
+    "S12:dark": {
+      "screenId": "S12",
+      "slug": "skills",
+      "route": "/skills",
+      "rootTestId": "screen-skills",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "56749c0f348b6d32"
+    },
+    "S12:light": {
+      "screenId": "S12",
+      "slug": "skills",
+      "route": "/skills",
+      "rootTestId": "screen-skills",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "4a88f1f335bf7cb7"
+    },
+    "S12:high-contrast": {
+      "screenId": "S12",
+      "slug": "skills",
+      "route": "/skills",
+      "rootTestId": "screen-skills",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "347028f9eaf006f5"
+    },
+    "S13:dark": {
+      "screenId": "S13",
+      "slug": "plugins",
+      "route": "/plugins",
+      "rootTestId": "screen-plugins",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d64b21b146ab0ecf"
+    },
+    "S13:light": {
+      "screenId": "S13",
+      "slug": "plugins",
+      "route": "/plugins",
+      "rootTestId": "screen-plugins",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "9da2be932553f2a4"
+    },
+    "S13:high-contrast": {
+      "screenId": "S13",
+      "slug": "plugins",
+      "route": "/plugins",
+      "rootTestId": "screen-plugins",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "417773731dd697e5"
+    },
+    "S14:dark": {
+      "screenId": "S14",
+      "slug": "mcp",
+      "route": "/mcp",
+      "rootTestId": "screen-mcp",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "834be6bc17654e60"
+    },
+    "S14:light": {
+      "screenId": "S14",
+      "slug": "mcp",
+      "route": "/mcp",
+      "rootTestId": "screen-mcp",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "a034d86f1d79d4dd"
+    },
+    "S14:high-contrast": {
+      "screenId": "S14",
+      "slug": "mcp",
+      "route": "/mcp",
+      "rootTestId": "screen-mcp",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "30570e71fd25cc0e"
+    },
+    "S15:dark": {
+      "screenId": "S15",
+      "slug": "companions",
+      "route": "/companions",
+      "rootTestId": "screen-companions",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "8aaa37cda204132a"
+    },
+    "S15:light": {
+      "screenId": "S15",
+      "slug": "companions",
+      "route": "/companions",
+      "rootTestId": "screen-companions",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "9e90380ae7861f2f"
+    },
+    "S15:high-contrast": {
+      "screenId": "S15",
+      "slug": "companions",
+      "route": "/companions",
+      "rootTestId": "screen-companions",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "eaeac79051c21074"
+    },
+    "S16:dark": {
+      "screenId": "S16",
+      "slug": "devices",
+      "route": "/devices",
+      "rootTestId": "screen-devices",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2acbfefdb547dd82"
+    },
+    "S16:light": {
+      "screenId": "S16",
+      "slug": "devices",
+      "route": "/devices",
+      "rootTestId": "screen-devices",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "10ada3ce2159059d"
+    },
+    "S16:high-contrast": {
+      "screenId": "S16",
+      "slug": "devices",
+      "route": "/devices",
+      "rootTestId": "screen-devices",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "a5c9037c30f640ec"
+    },
+    "S17:dark": {
+      "screenId": "S17",
+      "slug": "models",
+      "route": "/models",
+      "rootTestId": "screen-models",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "7cb3a372068a7f13"
+    },
+    "S17:light": {
+      "screenId": "S17",
+      "slug": "models",
+      "route": "/models",
+      "rootTestId": "screen-models",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2d65ef3312fb1070"
+    },
+    "S17:high-contrast": {
+      "screenId": "S17",
+      "slug": "models",
+      "route": "/models",
+      "rootTestId": "screen-models",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "91565983dc091660"
+    },
+    "S18:dark": {
+      "screenId": "S18",
+      "slug": "memory",
+      "route": "/bots/01J0SEED0000000000000B0T01/memory",
+      "rootTestId": "screen-memory",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "65e5ec17a16e585f"
+    },
+    "S18:light": {
+      "screenId": "S18",
+      "slug": "memory",
+      "route": "/bots/01J0SEED0000000000000B0T01/memory",
+      "rootTestId": "screen-memory",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0ce83f49dc0a7a19"
+    },
+    "S18:high-contrast": {
+      "screenId": "S18",
+      "slug": "memory",
+      "route": "/bots/01J0SEED0000000000000B0T01/memory",
+      "rootTestId": "screen-memory",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0414aff67c0d8209"
+    },
+    "S19:dark": {
+      "screenId": "S19",
+      "slug": "channel",
+      "route": "/channels/01J0SEED0000000000000CH001",
+      "rootTestId": "screen-channel",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "521e8844e11fd4f3"
+    },
+    "S19:light": {
+      "screenId": "S19",
+      "slug": "channel",
+      "route": "/channels/01J0SEED0000000000000CH001",
+      "rootTestId": "screen-channel",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "6991eb1b47f7ebcb"
+    },
+    "S19:high-contrast": {
+      "screenId": "S19",
+      "slug": "channel",
+      "route": "/channels/01J0SEED0000000000000CH001",
+      "rootTestId": "screen-channel",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5f7ed6ad4c045b97"
+    },
+    "S20:dark": {
+      "screenId": "S20",
+      "slug": "audit",
+      "route": "/audit",
+      "rootTestId": "screen-audit",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "898e964c176a428d"
+    },
+    "S20:light": {
+      "screenId": "S20",
+      "slug": "audit",
+      "route": "/audit",
+      "rootTestId": "screen-audit",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "b3ca5c27b9bc8d31"
+    },
+    "S20:high-contrast": {
+      "screenId": "S20",
+      "slug": "audit",
+      "route": "/audit",
+      "rootTestId": "screen-audit",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "cad9f2790e711b8d"
+    },
+    "S21:dark": {
+      "screenId": "S21",
+      "slug": "health",
+      "route": "/health",
+      "rootTestId": "system-health-page",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "701e0c5b1abf150b"
+    },
+    "S21:light": {
+      "screenId": "S21",
+      "slug": "health",
+      "route": "/health",
+      "rootTestId": "system-health-page",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ba34a33845aabc83"
+    },
+    "S21:high-contrast": {
+      "screenId": "S21",
+      "slug": "health",
+      "route": "/health",
+      "rootTestId": "system-health-page",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "f9fdd8ec98a79537"
+    },
+    "S22:dark": {
+      "screenId": "S22",
+      "slug": "settings",
+      "route": "/settings",
+      "rootTestId": "screen-settings",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "b3892416b476cf7d"
+    },
+    "S22:light": {
+      "screenId": "S22",
+      "slug": "settings",
+      "route": "/settings",
+      "rootTestId": "screen-settings",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "42a73cf555584a1a"
+    },
+    "S22:high-contrast": {
+      "screenId": "S22",
+      "slug": "settings",
+      "route": "/settings",
+      "rootTestId": "screen-settings",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2bb8d9d5d3b4ef63"
+    },
+    "S23:dark": {
+      "screenId": "S23",
+      "slug": "portal-billing",
+      "route": "/portal/billing",
+      "rootTestId": "screen-portal-billing",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d6bb850818364c8d"
+    },
+    "S23:light": {
+      "screenId": "S23",
+      "slug": "portal-billing",
+      "route": "/portal/billing",
+      "rootTestId": "screen-portal-billing",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "3495d1a4fa8ec14d"
+    },
+    "S23:high-contrast": {
+      "screenId": "S23",
+      "slug": "portal-billing",
+      "route": "/portal/billing",
+      "rootTestId": "screen-portal-billing",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "e11b8a9008b131f7"
+    },
+    "S24:dark": {
+      "screenId": "S24",
+      "slug": "portal-plan",
+      "route": "/portal/plan",
+      "rootTestId": "screen-portal-plan",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "fb8670d216c19c10"
+    },
+    "S24:light": {
+      "screenId": "S24",
+      "slug": "portal-plan",
+      "route": "/portal/plan",
+      "rootTestId": "screen-portal-plan",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5336633d4d43b158"
+    },
+    "S24:high-contrast": {
+      "screenId": "S24",
+      "slug": "portal-plan",
+      "route": "/portal/plan",
+      "rootTestId": "screen-portal-plan",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2797c0f1c2156af9"
+    },
+    "S25:dark": {
+      "screenId": "S25",
+      "slug": "portal-members",
+      "route": "/portal/members",
+      "rootTestId": "screen-portal-members",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "791c5930d6456996"
+    },
+    "S25:light": {
+      "screenId": "S25",
+      "slug": "portal-members",
+      "route": "/portal/members",
+      "rootTestId": "screen-portal-members",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "3bd0c79ebf9d1a96"
+    },
+    "S25:high-contrast": {
+      "screenId": "S25",
+      "slug": "portal-members",
+      "route": "/portal/members",
+      "rootTestId": "screen-portal-members",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "c589064895c959d9"
+    },
+    "S26:dark": {
+      "screenId": "S26",
+      "slug": "portal-sso",
+      "route": "/portal/sso",
+      "rootTestId": "screen-portal-sso",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "283f58519d9729b4"
+    },
+    "S26:light": {
+      "screenId": "S26",
+      "slug": "portal-sso",
+      "route": "/portal/sso",
+      "rootTestId": "screen-portal-sso",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "271e409b37d407cb"
+    },
+    "S26:high-contrast": {
+      "screenId": "S26",
+      "slug": "portal-sso",
+      "route": "/portal/sso",
+      "rootTestId": "screen-portal-sso",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "8ba062e1b9557908"
+    },
+    "S27:dark": {
+      "screenId": "S27",
+      "slug": "portal-policies",
+      "route": "/portal/policies",
+      "rootTestId": "screen-portal-policies",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "b63ac8419af0b36b"
+    },
+    "S27:light": {
+      "screenId": "S27",
+      "slug": "portal-policies",
+      "route": "/portal/policies",
+      "rootTestId": "screen-portal-policies",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "54bc1a099de0917a"
+    },
+    "S27:high-contrast": {
+      "screenId": "S27",
+      "slug": "portal-policies",
+      "route": "/portal/policies",
+      "rootTestId": "screen-portal-policies",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "1799e84150159438"
+    },
+    "S28:dark": {
+      "screenId": "S28",
+      "slug": "portal-publisher",
+      "route": "/portal/publisher",
+      "rootTestId": "screen-portal-publisher",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "25a0ec6e1a4189e7"
+    },
+    "S28:light": {
+      "screenId": "S28",
+      "slug": "portal-publisher",
+      "route": "/portal/publisher",
+      "rootTestId": "screen-portal-publisher",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "98a61d28a2c4ab1f"
+    },
+    "S28:high-contrast": {
+      "screenId": "S28",
+      "slug": "portal-publisher",
+      "route": "/portal/publisher",
+      "rootTestId": "screen-portal-publisher",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "66b9d01b3e607c92"
+    },
+    "S29:dark": {
+      "screenId": "S29",
+      "slug": "operator",
+      "route": "/operator",
+      "rootTestId": "screen-operator",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "04ad149b585ed1c3"
+    },
+    "S29:light": {
+      "screenId": "S29",
+      "slug": "operator",
+      "route": "/operator",
+      "rootTestId": "screen-operator",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "4a7a016316813752"
+    },
+    "S29:high-contrast": {
+      "screenId": "S29",
+      "slug": "operator",
+      "route": "/operator",
+      "rootTestId": "screen-operator",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "108b94fbb6e7b844"
+    },
+    "S30:dark": {
+      "screenId": "S30",
+      "slug": "link",
+      "route": "/link",
+      "rootTestId": "screen-link",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "51af2ee9994be9e7"
+    },
+    "S30:light": {
+      "screenId": "S30",
+      "slug": "link",
+      "route": "/link",
+      "rootTestId": "screen-link",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "a1edfbc2603db236"
+    },
+    "S30:high-contrast": {
+      "screenId": "S30",
+      "slug": "link",
+      "route": "/link",
+      "rootTestId": "screen-link",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "047ca42c2bbae3bd"
+    },
+    "S31:dark": {
+      "screenId": "S31",
+      "slug": "assignments",
+      "route": "/assignments",
+      "rootTestId": "screen-assignments",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ba0d070505fbe899"
+    },
+    "S31:light": {
+      "screenId": "S31",
+      "slug": "assignments",
+      "route": "/assignments",
+      "rootTestId": "screen-assignments",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "318197d05967421f"
+    },
+    "S31:high-contrast": {
+      "screenId": "S31",
+      "slug": "assignments",
+      "route": "/assignments",
+      "rootTestId": "screen-assignments",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ee73e973dfce1cae"
+    },
+    "S32:dark": {
+      "screenId": "S32",
+      "slug": "credentials",
+      "route": "/credentials",
+      "rootTestId": "screen-credentials",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "6898d346c169fe03"
+    },
+    "S32:light": {
+      "screenId": "S32",
+      "slug": "credentials",
+      "route": "/credentials",
+      "rootTestId": "screen-credentials",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "8c5c17d6e5384284"
+    },
+    "S32:high-contrast": {
+      "screenId": "S32",
+      "slug": "credentials",
+      "route": "/credentials",
+      "rootTestId": "screen-credentials",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5a736b7712a80b53"
+    },
+    "S33:dark": {
+      "screenId": "S33",
+      "slug": "knowledge",
+      "route": "/knowledge",
+      "rootTestId": "screen-knowledge",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "17090a012b0b508a"
+    },
+    "S33:light": {
+      "screenId": "S33",
+      "slug": "knowledge",
+      "route": "/knowledge",
+      "rootTestId": "screen-knowledge",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "8057205541735c58"
+    },
+    "S33:high-contrast": {
+      "screenId": "S33",
+      "slug": "knowledge",
+      "route": "/knowledge",
+      "rootTestId": "screen-knowledge",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "82ea174d640f1983"
+    },
+    "S34:dark": {
+      "screenId": "S34",
+      "slug": "browser-backends",
+      "route": "/browser-backends",
+      "rootTestId": "screen-browser-backends",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "773679b4eba5896f"
+    },
+    "S34:light": {
+      "screenId": "S34",
+      "slug": "browser-backends",
+      "route": "/browser-backends",
+      "rootTestId": "screen-browser-backends",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ae918ca1cb701926"
+    },
+    "S34:high-contrast": {
+      "screenId": "S34",
+      "slug": "browser-backends",
+      "route": "/browser-backends",
+      "rootTestId": "screen-browser-backends",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "89272733d7a9fd5a"
+    },
+    "S35:dark": {
+      "screenId": "S35",
+      "slug": "research",
+      "route": "/research",
+      "rootTestId": "screen-research",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "304b295e5f85b731"
+    },
+    "S35:light": {
+      "screenId": "S35",
+      "slug": "research",
+      "route": "/research",
+      "rootTestId": "screen-research",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "ee9803ef1eb06b00"
+    },
+    "S35:high-contrast": {
+      "screenId": "S35",
+      "slug": "research",
+      "route": "/research",
+      "rootTestId": "screen-research",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0953363b5aa9a3cb"
+    },
+    "S36:dark": {
+      "screenId": "S36",
+      "slug": "storage",
+      "route": "/storage",
+      "rootTestId": "screen-storage",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "701ea0ed396facdb"
+    },
+    "S36:light": {
+      "screenId": "S36",
+      "slug": "storage",
+      "route": "/storage",
+      "rootTestId": "screen-storage",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5473be200386ed0b"
+    },
+    "S36:high-contrast": {
+      "screenId": "S36",
+      "slug": "storage",
+      "route": "/storage",
+      "rootTestId": "screen-storage",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2b27528f3b06cccc"
+    },
+    "S37:dark": {
+      "screenId": "S37",
+      "slug": "integrations",
+      "route": "/integrations",
+      "rootTestId": "screen-integrations",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "0d8c6db4a82514f3"
+    },
+    "S37:light": {
+      "screenId": "S37",
+      "slug": "integrations",
+      "route": "/integrations",
+      "rootTestId": "screen-integrations",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "25c2728b11edb50c"
+    },
+    "S37:high-contrast": {
+      "screenId": "S37",
+      "slug": "integrations",
+      "route": "/integrations",
+      "rootTestId": "screen-integrations",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d4c85506c79c09d8"
+    },
+    "S38:dark": {
+      "screenId": "S38",
+      "slug": "model-profiles",
+      "route": "/models/profiles",
+      "rootTestId": "screen-model-profiles",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5c4b1ad7bc8cbda7"
+    },
+    "S38:light": {
+      "screenId": "S38",
+      "slug": "model-profiles",
+      "route": "/models/profiles",
+      "rootTestId": "screen-model-profiles",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d7e4fe60d0a4efb7"
+    },
+    "S38:high-contrast": {
+      "screenId": "S38",
+      "slug": "model-profiles",
+      "route": "/models/profiles",
+      "rootTestId": "screen-model-profiles",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "aa42b29bf3cc73db"
+    },
+    "S39:dark": {
+      "screenId": "S39",
+      "slug": "platform-maintenance",
+      "route": "/admin/platform/maintenance",
+      "rootTestId": "screen-platform-maintenance",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "2a62f0e5293d9439"
+    },
+    "S39:light": {
+      "screenId": "S39",
+      "slug": "platform-maintenance",
+      "route": "/admin/platform/maintenance",
+      "rootTestId": "screen-platform-maintenance",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "3b282f2a40d18fb3"
+    },
+    "S39:high-contrast": {
+      "screenId": "S39",
+      "slug": "platform-maintenance",
+      "route": "/admin/platform/maintenance",
+      "rootTestId": "screen-platform-maintenance",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "70f250d4ac8c7122"
+    },
+    "S40:dark": {
+      "screenId": "S40",
+      "slug": "platform-admins",
+      "route": "/admin/platform/admins",
+      "rootTestId": "screen-platform-admins",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "a75d5ece9ba276d2"
+    },
+    "S40:light": {
+      "screenId": "S40",
+      "slug": "platform-admins",
+      "route": "/admin/platform/admins",
+      "rootTestId": "screen-platform-admins",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "9cab81fb97091ef5"
+    },
+    "S40:high-contrast": {
+      "screenId": "S40",
+      "slug": "platform-admins",
+      "route": "/admin/platform/admins",
+      "rootTestId": "screen-platform-admins",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "aa21b908cda6a888"
+    },
+    "S41:dark": {
+      "screenId": "S41",
+      "slug": "platform-secrets",
+      "route": "/admin/platform/secrets",
+      "rootTestId": "screen-platform-secrets",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "cb405c01a7813f23"
+    },
+    "S41:light": {
+      "screenId": "S41",
+      "slug": "platform-secrets",
+      "route": "/admin/platform/secrets",
+      "rootTestId": "screen-platform-secrets",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d1dbab90a6dbf0f4"
+    },
+    "S41:high-contrast": {
+      "screenId": "S41",
+      "slug": "platform-secrets",
+      "route": "/admin/platform/secrets",
+      "rootTestId": "screen-platform-secrets",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "43687cf7a380af12"
+    },
+    "S42:dark": {
+      "screenId": "S42",
+      "slug": "platform-otel",
+      "route": "/admin/platform/otel",
+      "rootTestId": "screen-platform-otel",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "68d8059e11277f3d"
+    },
+    "S42:light": {
+      "screenId": "S42",
+      "slug": "platform-otel",
+      "route": "/admin/platform/otel",
+      "rootTestId": "screen-platform-otel",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "d41213c0fdb10684"
+    },
+    "S42:high-contrast": {
+      "screenId": "S42",
+      "slug": "platform-otel",
+      "route": "/admin/platform/otel",
+      "rootTestId": "screen-platform-otel",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "7fe9a8a34d8dd367"
+    },
+    "S43:dark": {
+      "screenId": "S43",
+      "slug": "platform-bifrost",
+      "route": "/admin/platform/bifrost",
+      "rootTestId": "screen-platform-bifrost",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "1a5f36a3ad5e79b8"
+    },
+    "S43:light": {
+      "screenId": "S43",
+      "slug": "platform-bifrost",
+      "route": "/admin/platform/bifrost",
+      "rootTestId": "screen-platform-bifrost",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "763375ef86c08e0f"
+    },
+    "S43:high-contrast": {
+      "screenId": "S43",
+      "slug": "platform-bifrost",
+      "route": "/admin/platform/bifrost",
+      "rootTestId": "screen-platform-bifrost",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "1a6f9f30ec7ce6fe"
+    },
+    "S44:dark": {
+      "screenId": "S44",
+      "slug": "settings-profile",
+      "route": "/settings/profile",
+      "rootTestId": "screen-settings-profile",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "348577c864678960"
+    },
+    "S44:light": {
+      "screenId": "S44",
+      "slug": "settings-profile",
+      "route": "/settings/profile",
+      "rootTestId": "screen-settings-profile",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "43fcb96a715e14da"
+    },
+    "S44:high-contrast": {
+      "screenId": "S44",
+      "slug": "settings-profile",
+      "route": "/settings/profile",
+      "rootTestId": "screen-settings-profile",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5366347900906466"
+    },
+    "S45:dark": {
+      "screenId": "S45",
+      "slug": "portal-token-policies",
+      "route": "/portal/token-policies",
+      "rootTestId": "screen-portal-token-policies",
+      "theme": "dark",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#0F1115",
+        "surfaceCard": "#171B25",
+        "inkPrimary": "#E8EAF0",
+        "inkSecondary": "#AAB1C3",
+        "inkFocusRing": "#7CB2FF",
+        "statusOk": "#2DD488",
+        "statusError": "#F87171"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "628a7ef6c8992bfc"
+    },
+    "S45:light": {
+      "screenId": "S45",
+      "slug": "portal-token-policies",
+      "route": "/portal/token-policies",
+      "rootTestId": "screen-portal-token-policies",
+      "theme": "light",
+      "palette": {
+        "colorScheme": "light",
+        "surfaceCanvas": "#F8F9FB",
+        "surfaceCard": "#FFFFFF",
+        "inkPrimary": "#11131A",
+        "inkSecondary": "#475066",
+        "inkFocusRing": "#1D4ED8",
+        "statusOk": "#0F7B4B",
+        "statusError": "#B91C1C"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "e52b5243f43feff6"
+    },
+    "S45:high-contrast": {
+      "screenId": "S45",
+      "slug": "portal-token-policies",
+      "route": "/portal/token-policies",
+      "rootTestId": "screen-portal-token-policies",
+      "theme": "high-contrast",
+      "palette": {
+        "colorScheme": "dark",
+        "surfaceCanvas": "#000000",
+        "surfaceCard": "#0D0D0D",
+        "inkPrimary": "#FFFFFF",
+        "inkSecondary": "#F0F0F0",
+        "inkFocusRing": "#FFE600",
+        "statusOk": "#4ADE80",
+        "statusError": "#FF6B6B"
+      },
+      "landmarks": [
+        "banner",
+        "contentinfo",
+        "main",
+        "navigation"
+      ],
+      "hasVersionFooter": true,
+      "hasStatusLabel": true,
+      "headingCount": 1,
+      "layoutFingerprint": "5f714f3d1942ed57"
+    }
+  }
+}
