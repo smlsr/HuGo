@@ -738,4 +738,96 @@ describe('WEB-MEMORY (S18) /bots/$botId/memory', () => {
     });
     expect(document.querySelector('[data-state="error"]')).not.toBeInTheDocument();
   });
+
+  it('memory-retry does not bypass fileQueryEnabled on SOUL.md when filesQuery is errored, recovering cleanly once filesQuery succeeds', async () => {
+    const user = userEvent.setup();
+    let filesCalls = 0;
+    let resolveThirdFiles!: (resp: Response) => void;
+    const thirdFilesPending = new Promise<Response>((resolve) => {
+      resolveThirdFiles = resolve;
+    });
+    let trackingScreenRetry = false;
+    let soulCallsAfterScreenRetry = 0;
+
+    renderMemory({
+      fetch: async (input) => {
+        const url = new URL(input.url, 'http://localhost');
+        const method = input.method.toUpperCase();
+        if (url.pathname === '/api/v1/bots/atlas') {
+          return jsonResponse({ id: 'atlas', name: 'Atlas', memory_on: true });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory' && method === 'GET') {
+          filesCalls += 1;
+          if (filesCalls === 2) {
+            return jsonResponse(
+              { title: 'Unavailable', status: 503, code: 'unavailable', detail: 'Temporary blip' },
+              503,
+            );
+          }
+          if (filesCalls === 3) {
+            return thirdFilesPending;
+          }
+          return jsonResponse({ items: [] });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/file' && method === 'GET') {
+          const requestedPath = url.searchParams.get('path');
+          if (requestedPath === 'SOUL.md') {
+            if (trackingScreenRetry) {
+              soulCallsAfterScreenRetry += 1;
+            }
+            return jsonResponse({ title: 'Not Found', status: 404, code: 'not_found' }, 404);
+          }
+          return jsonResponse({
+            bot_id: 'atlas',
+            path: 'MEMORY.md',
+            content: 'Ready',
+            rev: 1,
+            updated_at: '2026-12-12T10:00:00Z',
+          });
+        }
+        if (url.pathname === '/api/v1/bots/atlas/memory/file' && method === 'PUT') {
+          return jsonResponse(
+            { title: 'Error', status: 500, code: 'internal', detail: 'Save failed' },
+            500,
+          );
+        }
+        if (
+          url.pathname === '/api/v1/bots/atlas/memory/journal' ||
+          url.pathname === '/api/v1/knowledge'
+        ) {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+
+    expect(await screen.findByTestId('memory-editor')).toHaveValue('Ready');
+
+    // Switch to uncreated SOUL.md (404 -> empty rev 0 draft).
+    await user.click(screen.getByTestId('memory-file-tab-SOUL-md'));
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-editor')).toHaveValue('');
+    });
+
+    // Trigger action error, then click memory-error-retry while GET /memory fails (putting filesQuery into error -> fileQueryEnabled=false).
+    await user.click(screen.getByTestId('memory-save'));
+    await user.click(await screen.findByTestId('memory-error-retry'));
+    const screenRetry = await screen.findByTestId('memory-retry');
+    expect(document.querySelector('[data-state="error"]')).toBeInTheDocument();
+
+    // Clicking memory-retry must NOT fire SOUL.md while filesQuery is still pending/not-succeeded.
+    trackingScreenRetry = true;
+    await user.click(screenRetry);
+    await waitFor(() => {
+      expect(filesCalls).toBe(3);
+    });
+    expect(soulCallsAfterScreenRetry).toBe(0);
+
+    // Once filesQuery succeeds, fileQueryEnabled flips back to true and SOUL.md recovers cleanly to ready without a false 404 error.
+    resolveThirdFiles(jsonResponse({ items: [] }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-state="error"]')).not.toBeInTheDocument();
+      expect(screen.getByTestId('memory-editor')).toHaveValue('');
+    });
+  });
 });

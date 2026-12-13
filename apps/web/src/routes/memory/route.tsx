@@ -249,6 +249,7 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
   const handleReloadLatest = async () => {
     setConflictNotice(null);
     setActionError(null);
+    if (!fileQueryEnabled) return;
     const refreshed = await fileQuery.refetch();
     if (refreshed.data) {
       setDraftContent(refreshed.data.content);
@@ -465,7 +466,9 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
               onClick={() => {
                 setActionError(null);
                 void filesQuery.refetch();
-                void fileQuery.refetch();
+                if (fileQueryEnabled) {
+                  void fileQuery.refetch();
+                }
               }}
             >
               Retry
@@ -479,7 +482,9 @@ export function MemoryRoute({ botId: botIdProp }: MemoryRouteProps = {}) {
         errorMessage={primaryErrorMessage}
         onRetry={() => {
           void filesQuery.refetch();
-          void fileQuery.refetch();
+          if (fileQueryEnabled) {
+            void fileQuery.refetch();
+          }
         }}
         retryTestId="memory-retry"
       >
