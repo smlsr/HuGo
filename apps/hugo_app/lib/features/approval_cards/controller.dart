@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -39,22 +40,34 @@ class ApprovalCardsArgs {
   int get hashCode => Object.hash(botId, conversationId, focusApprovalId);
 }
 
-/// UI state for an inline bot question card (`ask_user` / `question.asked`).
+/// UI state for an inline bot question card (`ask_user`, `request_secret`,
+/// or `question.asked`).
+///
+/// Only approval-backed choices whose values map to the OpenAPI approval answer
+/// enum (`allow_once`, `allow_conversation`, `allow_always`, `deny`) are
+/// interactive; general `ask_user` and `request_secret` cards render read-only
+/// until the Question Answer REST endpoint ships (`GAP-REPORT.md` G-048).
 @immutable
 class ApprovalQuestionItem {
   const ApprovalQuestionItem({
     required this.id,
     required this.question,
+    this.kind = 'ask_user',
+    this.secretName,
     this.options = const <HugoQuestionOption>[],
     this.recordedAnswer,
-    this.allowCustomAnswer = true,
+    this.allowCustomAnswer = false,
   });
 
   final String id;
   final String question;
+  final String kind;
+  final String? secretName;
   final List<HugoQuestionOption> options;
   final String? recordedAnswer;
   final bool allowCustomAnswer;
+
+  bool get isSecret => kind == 'request_secret';
 
   ApprovalQuestionItem copyWith({
     String? recordedAnswer,
@@ -62,6 +75,8 @@ class ApprovalQuestionItem {
     return ApprovalQuestionItem(
       id: id,
       question: question,
+      kind: kind,
+      secretName: secretName,
       options: options,
       recordedAnswer: recordedAnswer ?? this.recordedAnswer,
       allowCustomAnswer: allowCustomAnswer,
@@ -290,7 +305,7 @@ class ApprovalCardsState {
       }
     }
     for (final item in approvals) {
-      if (_isPending(item)) return item;
+      if (isApprovalOpen(item)) return item;
     }
     return approvals.first;
   }
@@ -396,10 +411,76 @@ Map<String, String> formatApprovalDetails(Object? detail) {
   return out;
 }
 
-bool _isPending(Approval approval) {
-  final status = approval.status?.toLowerCase() ?? 'pending';
-  return status == 'pending' || status == 'open';
+const String _kQueuedApprovalsMetaScope = 'approvals:queued_answers';
+
+/// Returns `true` when [approval] is still unanswered and awaiting human action
+/// (`status == 'open'`, or `'pending'` from local cache, with no recorded answer).
+bool isApprovalOpen(Approval approval) {
+  final status = (approval.status ?? 'open').toLowerCase();
+  if (status != 'open' && status != 'pending') return false;
+  final answer = approval.answer;
+  return answer == null || answer.trim().isEmpty;
 }
+
+/// Returns `true` when [approval] is in a terminal server state (`answered`,
+/// `expired`, `cancelled`, `denied`).
+bool _isApprovalTerminal(Approval approval) {
+  final status = (approval.status ?? '').toLowerCase();
+  return status == 'answered' ||
+      status == 'expired' ||
+      status == 'cancelled' ||
+      status == 'denied';
+}
+
+/// Returns `true` when an `answerApproval` response was queued for offline
+/// bot delivery (`HTTP 202 Accepted`, `X-Hugo-Command-CSeq`, or
+/// `detail['queued_command_cseq']`).
+bool isApprovalQueuedResponse(
+  int? statusCode,
+  Approval answered, {
+  String? commandCSeqHeader,
+}) {
+  if (statusCode == 202) return true;
+  if (commandCSeqHeader != null && commandCSeqHeader.trim().isNotEmpty) {
+    return true;
+  }
+  if ((answered.status ?? '').toLowerCase() == 'queued') return true;
+  final detail = answered.detail;
+  if (detail is Map && detail['queued_command_cseq'] != null) return true;
+  return false;
+}
+
+/// Scoped event stream for S04 Approval Cards.
+///
+/// Subscribes to `conversation:<conversationId>` and `bot:<botId>` on the
+/// shared [EventStreamClient] (which calls `connect()` and sends WebSocket
+/// `subscribe` frames) whenever `shellPermissionsProvider` grants `event:read`.
+final approvalCardsScopedEventsProvider =
+    StreamProvider.autoDispose.family<HugoEvent, ApprovalCardsArgs>(
+  (Ref ref, ApprovalCardsArgs args) {
+    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
+          data: (ShellPermissions value) => value,
+          orElse: ShellPermissions.empty,
+        );
+    if (!perms.can('event', 'read')) {
+      return const Stream<HugoEvent>.empty();
+    }
+    final client = ref.watch(eventStreamClientProvider);
+    final controller = StreamController<HugoEvent>.broadcast();
+    final convSub = client
+        .subscribe(EventSubscriptionScope.conversation(args.conversationId))
+        .listen(controller.add);
+    final botSub = client
+        .subscribe(EventSubscriptionScope.bot(args.botId))
+        .listen(controller.add);
+    ref.onDispose(() {
+      unawaited(convSub.cancel());
+      unawaited(botSub.cancel());
+      unawaited(controller.close());
+    });
+    return controller.stream;
+  },
+);
 
 /// Controller for S04 Approval, Question, and CR-009 Interactive Cards.
 class ApprovalCardsController extends Notifier<ApprovalCardsState> {
@@ -407,7 +488,119 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
 
   final ApprovalCardsArgs args;
   StreamSubscription<CachedSnapshot<List<Approval>>>? _approvalsSub;
+  final Map<String, ({String answer, String idempotencyKey})> _queuedStore =
+      <String, ({String answer, String idempotencyKey})>{};
+  final Map<String, String> _idempotencyKeys = <String, String>{};
+  bool _queuedStoreLoaded = false;
   final Random _random = Random.secure();
+
+  Future<void> _ensureQueuedStoreLoaded() async {
+    if (_queuedStoreLoaded) return;
+    _queuedStoreLoaded = true;
+    try {
+      final accountId = ref.read(activeAccountIdProvider);
+      final meta = await ref.read(hugoCacheDbProvider).getSyncMeta(
+            accountId: accountId,
+            scopeKey: _kQueuedApprovalsMetaScope,
+          );
+      final raw = meta?.nextCursor;
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final id = entry.key.toString();
+        final val = entry.value;
+        if (val is Map) {
+          final ans = val['answer']?.toString() ?? '';
+          final key = val['idempotency_key']?.toString() ?? '';
+          if (ans.isNotEmpty) {
+            _queuedStore[id] = (
+              answer: ans,
+              idempotencyKey:
+                  key.isNotEmpty ? key : resolveIdempotencyKey(null),
+            );
+            if (key.isNotEmpty) {
+              _idempotencyKeys[id] = key;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort Drift hydration; never block approval card rendering.
+    }
+  }
+
+  Future<void> _persistQueuedStore() async {
+    try {
+      final accountId = ref.read(activeAccountIdProvider);
+      final encoded = jsonEncode(<String, Object?>{
+        for (final entry in _queuedStore.entries)
+          entry.key: <String, String>{
+            'answer': entry.value.answer,
+            'idempotency_key': entry.value.idempotencyKey,
+          },
+      });
+      await ref.read(hugoCacheDbProvider).setSyncMeta(
+            accountId: accountId,
+            scopeKey: _kQueuedApprovalsMetaScope,
+            lastSyncedAt: DateTime.now().toUtc(),
+            nextCursor: encoded,
+          );
+    } catch (_) {
+      // Best-effort Drift write.
+    }
+  }
+
+  String _stableIdempotencyKey(String approvalId) {
+    final existingQueued = _queuedStore[approvalId]?.idempotencyKey;
+    if (existingQueued != null && existingQueued.isNotEmpty) {
+      _idempotencyKeys[approvalId] = existingQueued;
+      return existingQueued;
+    }
+    return _idempotencyKeys.putIfAbsent(
+      approvalId,
+      () => resolveIdempotencyKey(null),
+    );
+  }
+
+  ({List<Approval> items, Set<String> queuedIds, bool dirty})
+      _overlayQueuedApprovals(List<Approval> raw) {
+    var dirty = false;
+    final nextQueued = <String>{};
+    final out = <Approval>[];
+    for (final item in raw) {
+      final id = item.id;
+      if (id == null || id.isEmpty) {
+        out.add(item);
+        continue;
+      }
+      if (_isApprovalTerminal(item) ||
+          (item.answer != null &&
+              item.answer!.trim().isNotEmpty &&
+              !isApprovalQueuedResponse(null, item))) {
+        if (_queuedStore.remove(id) != null) {
+          dirty = true;
+        }
+        out.add(item);
+        continue;
+      }
+      final persisted = _queuedStore[id];
+      if (persisted != null) {
+        nextQueued.add(id);
+        out.add(
+          item.answer != null && item.answer!.trim().isNotEmpty
+              ? item
+              : item.copyWith(answer: persisted.answer),
+        );
+      } else if (isApprovalQueuedResponse(null, item)) {
+        nextQueued.add(id);
+        out.add(item);
+      } else {
+        out.add(item);
+      }
+    }
+    return (items: out, queuedIds: nextQueued, dirty: dirty);
+  }
 
   @override
   ApprovalCardsState build() {
@@ -415,6 +608,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       unawaited(_approvalsSub?.cancel());
       _approvalsSub = null;
     });
+
+    ref.listen<AsyncValue<HugoEvent>>(
+      approvalCardsScopedEventsProvider(args),
+      (AsyncValue<HugoEvent>? previous, AsyncValue<HugoEvent> next) {
+        next.whenData(applyEvent);
+      },
+    );
 
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (
       AsyncValue<HugoEvent>? previous,
@@ -447,9 +647,15 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     unawaited(_approvalsSub?.cancel());
     final repo = ref.read(approvalRepositoryProvider);
     _approvalsSub = repo.watchApprovals().listen(
-      (CachedSnapshot<List<Approval>> snapshot) {
+      (CachedSnapshot<List<Approval>> snapshot) async {
+        await _ensureQueuedStoreLoaded();
         if (!ref.mounted) return;
-        final filtered = _filterForConversation(snapshot.data);
+        final rawFiltered = _filterForConversation(snapshot.data);
+        final overlaid = _overlayQueuedApprovals(rawFiltered);
+        if (overlaid.dirty) {
+          unawaited(_persistQueuedStore());
+        }
+        final filtered = overlaid.items;
         final derived = _deriveCardsFromApprovals(filtered);
         final supplement = ref.read(approvalCardsSupplementProvider(args));
 
@@ -502,6 +708,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           mfaChallenges: mergedMfa,
           routineBatches: mergedBatches,
           discoveryCards: mergedDiscovery,
+          queuedApprovalIds: overlaid.queuedIds,
           isOffline: snapshot.isOffline,
           offlineBanner: snapshot.isOffline
               ? 'Offline — showing cached approvals. Answers will queue when reconnected.'
@@ -549,17 +756,33 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
   }
 
   Future<void> _loadMfaSignIns() async {
+    ShellPermissions perms;
     try {
+      perms = await ref.read(shellPermissionsProvider.future);
+    } catch (_) {
+      perms = ShellPermissions.empty();
+    }
+    if (!ref.mounted) return;
+    // `approver` holds `signin:write` but not `sign_in:read`; gate REST polling
+    // on `sign_in:read` so approvers do not trigger noisy 403s (GAP-REPORT G-049).
+    if (!perms.can('sign_in', 'read')) return;
+
+    try {
+      // Omit `status` query parameter and filter client-side for non-closed
+      // sign-in requests (`pending` or `taken_over`), since the backend accepts
+      // MFA quick-entry codes in any non-closed state.
       final response = await ref
           .read(hugoApiProvider)
           .getSigninApi()
-          .listSignInRequests(botId: args.botId, status: 'open');
+          .listSignInRequests(botId: args.botId);
       if (!ref.mounted) return;
       final items = response.data?.items ?? const <SignInRequest>[];
       final mfaFromSignIns = <MfaQuickEntryItem>[];
       for (final req in items) {
         final id = req.id;
         if (id == null || id.isEmpty) continue;
+        final status = (req.status ?? 'pending').toLowerCase();
+        if (status != 'pending' && status != 'taken_over') continue;
         final reasonLower = (req.reason ?? '').toLowerCase();
         if (reasonLower.contains('mfa') ||
             reasonLower.contains('otp') ||
@@ -619,7 +842,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       final detail = item.detail is Map ? item.detail as Map : null;
       if (detail == null) continue;
       final cardKind = detail['card_kind']?.toString();
-      if (cardKind == 'question') {
+      if (cardKind == 'question' || cardKind == 'request_secret') {
         final rawChoices = detail['choices'];
         final options = <HugoQuestionOption>[];
         if (rawChoices is List) {
@@ -630,12 +853,18 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
             );
           }
         }
+        final questionKind = cardKind == 'request_secret'
+            ? 'request_secret'
+            : (detail['question_kind']?.toString() ?? 'ask_user');
         questions.add(
           ApprovalQuestionItem(
             id: item.id ?? 'q_${questions.length}',
             question: detail['prompt']?.toString() ??
                 item.summary ??
                 'Please answer the bot question.',
+            kind: questionKind,
+            secretName: detail['secret_name']?.toString() ??
+                detail['name']?.toString(),
             options: options,
             recordedAnswer: item.answer,
           ),
@@ -673,7 +902,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
 
       final batchId = detail['routine_fire_id']?.toString() ??
           detail['batch_id']?.toString();
-      if (batchId != null && batchId.isNotEmpty && _isPending(item)) {
+      if (batchId != null && batchId.isNotEmpty && isApprovalOpen(item)) {
         batchGroups.putIfAbsent(batchId, () => <Approval>[]).add(item);
       }
     }
@@ -717,7 +946,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       return args.focusApprovalId;
     }
     for (final a in items) {
-      if (_isPending(a)) return a.id;
+      if (isApprovalOpen(a)) return a.id;
     }
     return items.first.id;
   }
@@ -734,11 +963,33 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     _subscribe();
   }
 
+  /// Filters incoming AsyncAPI events by `botId` and `conversationId`,
+  /// treating omitted/null optional envelope fields as a match (consistent
+  /// with `_filterForConversation`) so `signin.requested` and other events
+  /// without conversation IDs are never silently dropped.
+  bool _matchesEventScope(
+    HugoEvent event, {
+    Map<String, Object?>? detail,
+  }) {
+    final evBot = event.botId ?? detail?['bot_id']?.toString();
+    if (evBot != null && evBot.isNotEmpty && evBot != args.botId) {
+      return false;
+    }
+    final evConv = event.conversationId ?? detail?['conversation_id']?.toString();
+    if (evConv != null && evConv.isNotEmpty && evConv != args.conversationId) {
+      return false;
+    }
+    return true;
+  }
+
   /// Applies live AsyncAPI events to keep cards synchronized across devices.
   void applyEvent(HugoEvent event) {
     if (!ref.mounted) return;
     switch (event) {
       case ApprovalRequestedEvent():
+        if (!_matchesEventScope(event, detail: event.data.detail)) {
+          return;
+        }
         final next = Approval(
           id: event.data.id,
           runId: event.runId,
@@ -746,7 +997,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           kind: event.data.kind,
           summary: event.data.summary,
           detail: event.data.detail,
-          status: 'pending',
+          status: 'open',
           createdAt: event.at,
         );
         final updated = <Approval>[
@@ -761,6 +1012,12 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           focusedApprovalId: state.focusedApprovalId ?? next.id,
         );
       case ApprovalAnsweredEvent():
+        if (_queuedStore.remove(event.data.id) != null) {
+          unawaited(_persistQueuedStore());
+        }
+        if (!state.approvals.any((Approval a) => a.id == event.data.id)) {
+          return;
+        }
         final updated = state.approvals
             .map(
               (Approval a) => a.id == event.data.id
@@ -777,11 +1034,17 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         if (event.data.answer == 'allow_always') {
           ruleAdded.add(event.data.id);
         }
+        final nextQueued = Set<String>.from(state.queuedApprovalIds)
+          ..remove(event.data.id);
         state = state.copyWith(
           approvals: updated,
           ruleAddedApprovalIds: ruleAdded,
+          queuedApprovalIds: nextQueued,
         );
       case QuestionAskedEvent():
+        if (!_matchesEventScope(event)) {
+          return;
+        }
         final options = <HugoQuestionOption>[
           for (var i = 0; i < (event.data.choices?.length ?? 0); i++)
             HugoQuestionOption(
@@ -789,9 +1052,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
               label: event.data.choices![i],
             ),
         ];
+        final isSecret = event.data.kind == 'request_secret';
         final item = ApprovalQuestionItem(
           id: event.data.id,
-          question: event.data.prompt ?? 'Question from bot',
+          question: event.data.prompt ??
+              (isSecret ? 'Secret requested by bot' : 'Question from bot'),
+          kind: event.data.kind,
+          secretName: isSecret ? _deriveSecretName(event.data.prompt, event.data.id) : null,
           options: options,
         );
         state = state.copyWith(
@@ -804,16 +1071,26 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           ],
         );
       case QuestionAnsweredEvent():
+        if (!state.questions.any((ApprovalQuestionItem q) => q.id == event.data.id)) {
+          return;
+        }
         final answerText = event.data.selected ?? 'Answered';
         final updated = state.questions
             .map(
               (ApprovalQuestionItem q) => q.id == event.data.id
-                  ? q.copyWith(recordedAnswer: answerText)
+                  ? q.copyWith(
+                      recordedAnswer: q.isSecret
+                          ? 'Stored in vault (${q.secretName ?? q.id})'
+                          : answerText,
+                    )
                   : q,
             )
             .toList(growable: false);
         state = state.copyWith(questions: updated);
       case SigninRequestedEvent():
+        if (!_matchesEventScope(event)) {
+          return;
+        }
         final item = MfaQuickEntryItem(
           requestId: event.data.requestId,
           site: event.data.site,
@@ -831,16 +1108,81 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
           ],
         );
       case SigninFinishedEvent():
+        if (!state.mfaChallenges
+            .any((MfaQuickEntryItem m) => m.requestId == event.data.requestId)) {
+          return;
+        }
+        final accepted = event.data.status == 'completed' ||
+            event.data.status == 'finished';
         final updated = state.mfaChallenges
             .map(
               (MfaQuickEntryItem m) => m.requestId == event.data.requestId
-                  ? m.copyWith(submitted: true, accepted: true)
+                  ? m.copyWith(submitted: true, accepted: accepted)
                   : m,
             )
             .toList(growable: false);
         state = state.copyWith(mfaChallenges: updated);
       default:
         break;
+    }
+  }
+
+  String _deriveSecretName(String? prompt, String fallbackId) {
+    if (prompt != null) {
+      final tokenMatch = RegExp(r'\b([A-Za-z][A-Za-z0-9_.-]{1,63})\b')
+          .allMatches(prompt)
+          .map((RegExpMatch m) => m.group(1)!)
+          .where((String w) => w.contains('_') || w == w.toUpperCase())
+          .toList();
+      if (tokenMatch.isNotEmpty) return tokenMatch.first;
+    }
+    return 'secret_$fallbackId';
+  }
+
+  Future<({Approval approval, bool queued})> _submitApprovalAnswer(
+    String approvalId,
+    Map<String, Object?> requestBody,
+  ) async {
+    await _ensureQueuedStoreLoaded();
+    final idemKey = _stableIdempotencyKey(approvalId);
+    try {
+      final response = await ref
+          .read(hugoApiProvider)
+          .getApprovalsApi()
+          .answerApproval(
+            approvalId: approvalId,
+            requestBody: requestBody,
+            idempotencyKey: idemKey,
+          );
+      final answered = response.data!;
+      final queued = isApprovalQueuedResponse(
+        response.statusCode,
+        answered,
+        commandCSeqHeader: response.headers.value('x-hugo-command-cseq'),
+      );
+      final wireAnswer =
+          answered.answer ?? requestBody['answer']?.toString() ?? 'allow_once';
+      if (queued) {
+        _queuedStore[approvalId] = (
+          answer: wireAnswer,
+          idempotencyKey: idemKey,
+        );
+        await _persistQueuedStore();
+      } else if (_queuedStore.remove(approvalId) != null) {
+        await _persistQueuedStore();
+      }
+      try {
+        await ref.read(hugoCacheDbProvider).upsertApproval(
+              answered,
+              accountId: ref.read(activeAccountIdProvider),
+              cachedAt: DateTime.now().toUtc(),
+            );
+      } catch (_) {
+        // Cache update is best-effort; never fail an already-recorded answer.
+      }
+      return (approval: answered, queued: queued);
+    } on DioException catch (err) {
+      throw HugoApiException.fromDio(err);
     }
   }
 
@@ -859,12 +1201,13 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     );
 
     try {
-      final answered = await ref.read(approvalRepositoryProvider).answerApproval(
-            approvalId,
-            <String, Object?>{'answer': wireAnswer},
-            idempotencyKey: resolveIdempotencyKey(null),
-          );
+      final result = await _submitApprovalAnswer(
+        approvalId,
+        <String, Object?>{'answer': wireAnswer},
+      );
       if (!ref.mounted) return;
+      final answered = result.approval;
+      final queued = result.queued;
       final updated = state.approvals
           .map((Approval a) => a.id == approvalId ? answered : a)
           .toList(growable: false);
@@ -874,10 +1217,11 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       if (answer == HugoApprovalAnswer.allowAlways) {
         nextRuleAdded.add(approvalId);
       }
-      final queued = (answered.status ?? '').toLowerCase() == 'queued';
       final nextQueued = Set<String>.from(state.queuedApprovalIds);
       if (queued) {
         nextQueued.add(approvalId);
+      } else {
+        nextQueued.remove(approvalId);
       }
       state = state.copyWith(
         approvals: updated,
@@ -914,40 +1258,63 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
   }
 
-  /// Records a human answer for an inline bot question card.
+  /// Answers an approval-backed question whose selected value maps to a valid
+  /// OpenAPI approval answer enum (`allow_once`, `allow_conversation`,
+  /// `allow_always`, `deny`).
+  ///
+  /// Standalone `ask_user` and `request_secret` questions currently have no
+  /// REST answer endpoint (`docs/spec/GAP-REPORT.md` G-048) and are rendered
+  /// read-only so neither free-text nor plaintext secrets are ever placed on
+  /// `answerApproval` or sent to unrelated routes.
   Future<void> answerQuestion(String questionId, String answer) async {
     final trimmed = answer.trim();
     if (trimmed.isEmpty) return;
 
     final matchesApproval = state.approvals.any((Approval a) => a.id == questionId);
-    if (matchesApproval) {
-      await ref.read(approvalRepositoryProvider).answerApproval(
-            questionId,
-            <String, Object?>{'answer': trimmed},
-            idempotencyKey: resolveIdempotencyKey(null),
-          );
+    final parsed = parseApprovalAnswer(trimmed);
+    if (!matchesApproval || parsed == null) {
+      return;
     }
 
+    final wireAnswer = encodeApprovalAnswer(parsed);
+    final result = await _submitApprovalAnswer(
+      questionId,
+      <String, Object?>{'answer': wireAnswer},
+    );
     if (!ref.mounted) return;
-    final updated = state.questions
+    final updatedApprovals = state.approvals
+        .map((Approval a) => a.id == questionId ? result.approval : a)
+        .toList(growable: false);
+    final updatedQuestions = state.questions
         .map(
           (ApprovalQuestionItem q) =>
-              q.id == questionId ? q.copyWith(recordedAnswer: trimmed) : q,
+              q.id == questionId ? q.copyWith(recordedAnswer: wireAnswer) : q,
         )
         .toList(growable: false);
+    final nextQueued = Set<String>.from(state.queuedApprovalIds);
+    if (result.queued) {
+      nextQueued.add(questionId);
+    }
     state = state.copyWith(
-      questions: updated,
-      actionNotice: 'Question answered.',
+      approvals: updatedApprovals,
+      questions: updatedQuestions,
+      queuedApprovalIds: nextQueued,
+      actionNotice: result.queued
+          ? 'Answer queued — will apply when bot reconnects.'
+          : 'Recorded: ${parsed.displayLabel}',
     );
     _emitLog(
       level: 'info',
-      msg: 'question card answered',
-      outcome: 'answered',
+      msg: 'approval-backed question answered',
+      outcome: result.queued ? 'queued' : wireAnswer,
     );
   }
 
   /// Submits a masked 6-digit MFA verification code to `submitSignInMFACode`
   /// without ever storing, echoing, or logging the submitted code (CR-009, F26).
+  ///
+  /// `challenge_id` and `domain` are intentionally omitted so the backend binds
+  /// them authoritatively from `requestId` and the sign-in request's host.
   Future<void> submitMfaCode(String requestId, String code) async {
     final sanitized = code.trim();
     if (sanitized.isEmpty) return;
@@ -970,14 +1337,12 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
             requestId: requestId,
             signInMFACodeInput: SignInMFACodeInput(
               code: sanitized,
-              challengeId: target.challengeId,
-              domain: target.site,
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
       final result = response.data;
-      final accepted = result?.accepted ?? true;
+      final accepted = result?.accepted ?? false;
       final remaining = result?.attemptsRemaining ?? 0;
       final escalated = !accepted && remaining == 0;
       _replaceMfa(
@@ -1014,6 +1379,7 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
         requestId,
         target.copyWith(
           submitting: false,
+          attemptsRemaining: escalated ? 0 : target.attemptsRemaining,
           escalatedToTakeover: escalated,
           errorMessage: _describeError(apiError),
         ),
@@ -1087,7 +1453,9 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
   }
 
-  /// Answers every grouped approval inside a CR-009 Routine Approval Bundle.
+  /// Answers every grouped unanswered approval inside a CR-009 Routine
+  /// Approval Bundle, persisting each succeeded answer immediately so partial
+  /// failures never replay already-answered IDs on retry.
   Future<void> approveRoutineBatch(String batchId) async {
     final idx = state.routineBatches
         .indexWhere((RoutineBatchItem b) => b.batchId == batchId);
@@ -1095,31 +1463,77 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     final batch = state.routineBatches[idx];
     if (batch.submitting || batch.approved) return;
 
+    final pendingIds = batch.approvalIds.where((String id) {
+      for (final a in state.approvals) {
+        if (a.id == id) return isApprovalOpen(a);
+      }
+      return true;
+    }).toList(growable: false);
+
+    if (pendingIds.isEmpty) {
+      _replaceBatch(
+        batchId,
+        batch.copyWith(submitting: false, approved: true, clearError: true),
+      );
+      return;
+    }
+
     _replaceBatch(batchId, batch.copyWith(submitting: true, clearError: true));
 
+    var succeededCount = 0;
     try {
-      final repo = ref.read(approvalRepositoryProvider);
-      final updatedById = <String, Approval>{};
-      for (final approvalId in batch.approvalIds) {
-        final answered = await repo.answerApproval(
-          approvalId,
-          <String, Object?>{'answer': 'allow_once'},
-          idempotencyKey: resolveIdempotencyKey(null),
-        );
-        updatedById[approvalId] = answered;
+      for (final approvalId in pendingIds) {
+        try {
+          final result = await _submitApprovalAnswer(
+            approvalId,
+            <String, Object?>{'answer': 'allow_once'},
+          );
+          if (!ref.mounted) return;
+          succeededCount++;
+          final nextApprovals = state.approvals
+              .map((Approval a) => a.id == approvalId ? result.approval : a)
+              .toList(growable: false);
+          final nextQueued = Set<String>.from(state.queuedApprovalIds);
+          if (result.queued) {
+            nextQueued.add(approvalId);
+          }
+          state = state.copyWith(
+            approvals: nextApprovals,
+            queuedApprovalIds: nextQueued,
+          );
+        } on HugoApiException catch (apiError) {
+          if (apiError.statusCode == 409) {
+            final codeText =
+                '${apiError.problem?.code ?? ''} ${apiError.problem?.detail ?? ''}'
+                    .toLowerCase();
+            final isAlreadyAnswered =
+                codeText.contains('approval_already_answered') ||
+                    codeText.contains('already answered');
+            final terminalStatus = isAlreadyAnswered ? 'answered' : 'expired';
+            final nextApprovals = state.approvals
+                .map(
+                  (Approval a) => a.id == approvalId
+                      ? a.copyWith(status: terminalStatus)
+                      : a,
+                )
+                .toList(growable: false);
+            state = state.copyWith(approvals: nextApprovals);
+            if (isAlreadyAnswered) {
+              succeededCount++;
+            }
+            continue;
+          }
+          rethrow;
+        }
       }
       if (!ref.mounted) return;
-      final nextApprovals = state.approvals
-          .map((Approval a) => updatedById[a.id] ?? a)
-          .toList(growable: false);
       _replaceBatch(
         batchId,
         batch.copyWith(submitting: false, approved: true, clearError: true),
       );
       state = state.copyWith(
-        approvals: nextApprovals,
         actionNotice:
-            'Approved ${batch.approvalIds.length} routine steps in ${batch.routineName}.',
+            'Approved $succeededCount routine steps in ${batch.routineName}.',
       );
       _emitLog(
         level: 'info',
@@ -1131,11 +1545,14 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
       final apiError = error is DioException
           ? HugoApiException.fromDio(error)
           : error;
+      final detail = _describeError(apiError);
       _replaceBatch(
         batchId,
         batch.copyWith(
           submitting: false,
-          errorMessage: _describeError(apiError),
+          errorMessage: succeededCount > 0
+              ? 'Approved $succeededCount of ${pendingIds.length} steps before error: $detail'
+              : detail,
         ),
       );
       _emitLog(
@@ -1146,8 +1563,12 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
     }
   }
 
-  /// Submits a human consent decision on a CR-009 Discovered Digital MCP card
-  /// and writes `force_browser` domain routing policy when denying permanently.
+  /// Submits a human consent decision on a CR-009 Discovered Digital MCP card.
+  ///
+  /// `POST /api/v1/integrations/discover/{id}:decide` atomically merges
+  /// `denied_connectors` and upserts the `force_browser` domain routing policy
+  /// on `deny_and_force_browser`, returning the updated `policy` directly.
+  /// No separate `PUT /api/v1/integrations/domain-policies` call is made.
   Future<void> decideDiscovery(
     String integrationId,
     IntegrationDecisionRequestDecisionEnum decision,
@@ -1166,31 +1587,34 @@ class ApprovalCardsController extends Notifier<ApprovalCardsState> {
 
     try {
       final mcpApi = ref.read(hugoApiProvider).getMcpApi();
-      await mcpApi.decideDiscoveredIntegration(
+      final targetBotId = card.botId ?? args.botId;
+      final decideResponse = await mcpApi.decideDiscoveredIntegration(
         id: integrationId,
         integrationDecisionRequest: IntegrationDecisionRequest(
           decision: decision,
-          botId: card.botId ?? args.botId,
+          botId: targetBotId,
           reason: 'user_consent_card',
         ),
         idempotencyKey: resolveIdempotencyKey(null),
       );
 
+      final serverPolicy = decideResponse.data?.policy;
       PutIntegrationDomainPolicyRequestRoutingModeEnum? routingMode;
-      if (decision ==
+      if (serverPolicy != null) {
+        routingMode = switch (serverPolicy.routingMode) {
+          IntegrationDomainPolicyRoutingModeEnum.forceBrowser =>
+            PutIntegrationDomainPolicyRequestRoutingModeEnum.forceBrowser,
+          IntegrationDomainPolicyRoutingModeEnum.digitalPreferred =>
+            PutIntegrationDomainPolicyRequestRoutingModeEnum.digitalPreferred,
+          IntegrationDomainPolicyRoutingModeEnum.askOnDiscover =>
+            PutIntegrationDomainPolicyRequestRoutingModeEnum.askOnDiscover,
+          IntegrationDomainPolicyRoutingModeEnum.digitalOnly =>
+            PutIntegrationDomainPolicyRequestRoutingModeEnum.digitalOnly,
+        };
+      } else if (decision ==
           IntegrationDecisionRequestDecisionEnum.denyAndForceBrowser) {
         routingMode =
             PutIntegrationDomainPolicyRequestRoutingModeEnum.forceBrowser;
-        await mcpApi.putDomainRoutingPolicy(
-          putIntegrationDomainPolicyRequest: PutIntegrationDomainPolicyRequest(
-            domain: card.domain,
-            botId: card.botId ?? args.botId,
-            routingMode: routingMode,
-            deniedConnectors: <String>[card.connectorName],
-            reason: 'user_denied_discovery_force_browser',
-          ),
-          idempotencyKey: resolveIdempotencyKey(null),
-        );
       } else if (decision == IntegrationDecisionRequestDecisionEnum.approve) {
         routingMode =
             PutIntegrationDomainPolicyRequestRoutingModeEnum.digitalPreferred;

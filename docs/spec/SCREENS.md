@@ -80,8 +80,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S04 Approval and question cards
 
 - Route: `/bots/:botId/c/:conversationId#card` · Clients: FW · Tickets: FL-APPROVAL-CARDS, WEB-APPROVAL-CARDS
-- Job: Answer what a bot is about to do in plain words, including masked 6-digit MFA quick-entry (`CR-009`), batched routine approval bundles, and discovered Digital MCP consent cards.
-- Binds to: `getApproval`, `answerApproval`, `listSignInRequests`, `submitSignInMFACode`, `takeOverSignIn`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`
+- Job: Answer what a bot is about to do in plain words.
+- Binds to: `getApproval`, `answerApproval`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -90,13 +90,6 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `approval-allow-conversation` | run continues and banner shows the grant |
 | `approval-allow-always` | rule saved |
 | `approval-deny` | bot is told no |
-| `mfa-code-input` | enters masked 6-digit MFA code without logging or echoing |
-| `mfa-code-submit` | submits MFA code to `submitSignInMFACode` and clears the input |
-| `mfa-takeover-fallback` | escalates sign-in to live screen takeover (`S07`) |
-| `routine-batch-approve` | answers every grouped approval in the routine wave |
-| `discovery-use-mcp` | approves discovered Digital MCP integration (`approve`) |
-| `discovery-deny-browser` | denies integration and writes `routing_mode: force_browser` domain policy |
-| `discovery-browser-once` | uses browser for this run only (`deny`) |
 
 ## S05 Bot panel
 
@@ -141,7 +134,6 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `screen-takeover` | input goes to the computer or sandboxed provider Live View frame |
 | `screen-handback` | bot resumes |
 | `signin-finish` | sign-in card closes and bot resumes with persistent session/context |
-| `signin-cancel` | cancels active sign-in handoff request |
 | `browser-restart` | Chrome restarts on the same profile |
 
 ## S08 Terminal and files

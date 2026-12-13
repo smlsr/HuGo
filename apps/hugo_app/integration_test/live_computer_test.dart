@@ -155,6 +155,7 @@ void main() {
           return _json(<String, Object?>{
             'computer_id': 'comp_1',
             'restarted': true,
+            'throttled': false,
             'profile_dir': '/home/hugo/profile',
             'reason': 'restarted',
           });

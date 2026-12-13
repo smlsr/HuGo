@@ -84,63 +84,12 @@ class _TerminalFilesBody extends ConsumerWidget {
       return;
     }
 
-    final nameController = TextEditingController();
-    final contentController = TextEditingController();
     final result = await showHugoDialog<ComputerFileUploadPayload>(
       context: context,
       builder: (BuildContext dialogContext) {
-        return HugoDialog(
-          key: const Key('file-upload-dialog'),
-          title: 'Upload file to ${state.currentPath}',
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              HugoTextField(
-                key: const Key('file-upload-name'),
-                controller: nameController,
-                label: 'File name',
-                hintText: 'notes.txt',
-              ),
-              const SizedBox(height: 10),
-              HugoTextField(
-                key: const Key('file-upload-content'),
-                controller: contentController,
-                label: 'Content',
-                hintText: 'Paste file content...',
-                maxLines: 4,
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            HugoButton(
-              label: 'Cancel',
-              variant: HugoButtonVariant.ghost,
-              size: HugoButtonSize.sm,
-              onPressed: () => Navigator.of(dialogContext).pop(),
-            ),
-            HugoButton(
-              key: const Key('file-upload-confirm'),
-              label: 'Upload',
-              variant: HugoButtonVariant.primary,
-              size: HugoButtonSize.sm,
-              onPressed: () {
-                final name = nameController.text.trim();
-                if (name.isEmpty) return;
-                Navigator.of(dialogContext).pop(
-                  ComputerFileUploadPayload(
-                    path: name,
-                    content: contentController.text,
-                  ),
-                );
-              },
-            ),
-          ],
-        );
+        return _FileUploadDialog(currentPath: state.currentPath);
       },
     );
-    nameController.dispose();
-    contentController.dispose();
     if (result != null) {
       await controller.uploadFile(result);
     }
@@ -539,7 +488,9 @@ class _FilesPane extends StatelessWidget {
                 Wrap(
                   spacing: 8,
                   children: <Widget>[
-                    if (currentPath != '.' && currentPath.isNotEmpty)
+                    if (canControl &&
+                        currentPath != '.' &&
+                        currentPath.isNotEmpty)
                       HugoButton(
                         key: const Key('files-up'),
                         label: 'Up',
@@ -588,7 +539,7 @@ class _FilesPane extends StatelessWidget {
                                 : HugoStatusKind.idle,
                             label: entry.isDir ? 'Directory' : 'File',
                           ),
-                          onTap: () => onOpenEntry(entry),
+                          onTap: canControl ? () => onOpenEntry(entry) : null,
                         ),
                       ),
                     ),
@@ -787,6 +738,79 @@ class _ProcessesPane extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _FileUploadDialog extends StatefulWidget {
+  const _FileUploadDialog({required this.currentPath});
+
+  final String currentPath;
+
+  @override
+  State<_FileUploadDialog> createState() => _FileUploadDialogState();
+}
+
+class _FileUploadDialogState extends State<_FileUploadDialog> {
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _contentController = TextEditingController();
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _contentController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return HugoDialog(
+      key: const Key('file-upload-dialog'),
+      title: 'Upload file to ${widget.currentPath}',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          HugoTextField(
+            key: const Key('file-upload-name'),
+            controller: _nameController,
+            label: 'File name',
+            hintText: 'notes.txt',
+          ),
+          const SizedBox(height: 10),
+          HugoTextField(
+            key: const Key('file-upload-content'),
+            controller: _contentController,
+            label: 'Content',
+            hintText: 'Paste file content...',
+            maxLines: 4,
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        HugoButton(
+          label: 'Cancel',
+          variant: HugoButtonVariant.ghost,
+          size: HugoButtonSize.sm,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        HugoButton(
+          key: const Key('file-upload-confirm'),
+          label: 'Upload',
+          variant: HugoButtonVariant.primary,
+          size: HugoButtonSize.sm,
+          onPressed: () {
+            final name = _nameController.text.trim();
+            if (name.isEmpty) return;
+            Navigator.of(context).pop(
+              ComputerFileUploadPayload(
+                path: name,
+                content: _contentController.text,
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 }

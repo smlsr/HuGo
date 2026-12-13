@@ -1,6 +1,7 @@
 // Ticket: FL-LIVE-COMPUTER
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -54,6 +55,26 @@ class _FakeLiveScreenSession implements LiveScreenSession {
   }
 }
 
+class _FakeSocketChannel implements EventSocketChannel {
+  final StreamController<dynamic> incoming = StreamController<dynamic>.broadcast();
+  final List<String> sent = <String>[];
+  bool closed = false;
+
+  @override
+  Stream<dynamic> get stream => incoming.stream;
+
+  @override
+  void send(String data) {
+    sent.add(data);
+  }
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    closed = true;
+    await incoming.close();
+  }
+}
+
 class _FakeHttpAdapter implements HttpClientAdapter {
   _FakeHttpAdapter(this.handler);
 
@@ -102,6 +123,16 @@ ShellPermissions _ownerPerms() => ShellPermissions.fromPayload(
       },
     );
 
+ShellPermissions _approverOnlySignInPerms() => ShellPermissions.fromPayload(
+      const <String, Object?>{
+        'permissions': <Map<String, String>>[
+          <String, String>{'obj': 'computer', 'act': 'read'},
+          <String, String>{'obj': 'sign_in', 'act': 'read'},
+          <String, String>{'obj': 'signin', 'act': 'write'},
+        ],
+      },
+    );
+
 ShellPermissions _viewerPerms() => ShellPermissions.fromPayload(
       const <String, Object?>{
         'permissions': <Map<String, String>>[
@@ -129,15 +160,14 @@ Widget _wrapLive(List<dynamic> overrides, {String computerId = 'comp_1'}) {
 
 void main() {
   testWidgets(
-    'FL-LIVE-COMPUTER AC1 streams frames, takes over & forwards input, hands back, restarts browser, and finishes sign-in',
+    'FL-LIVE-COMPUTER AC1 activates screen-takeover and forwards pointer input to computer',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 960));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final logger = MemoryHugoShellLogger();
       final fakeSession = _FakeLiveScreenSession();
       final adapter = _FakeHttpAdapter((RequestOptions options) {
-        if (options.method == 'GET' && options.path == '/api/v1/computers/comp_1') {
+        if (options.path == '/api/v1/computers/comp_1') {
           return _jsonResponse(<String, Object?>{
             'id': 'comp_1',
             'name': 'Atlas Companion',
@@ -145,59 +175,12 @@ void main() {
             'state': 'running',
           });
         }
-        if (options.method == 'GET' && options.path == '/api/v1/sign-in-requests') {
-          return _jsonResponse(<String, Object?>{
-            'items': <Map<String, Object?>>[
-              <String, Object?>{
-                'id': 'signin_1',
-                'bot_id': 'bot_atlas',
-                'computer_id': 'comp_1',
-                'site': 'portal.acme.test',
-                'reason': 'Session expired — sign in required',
-                'status': 'open',
-                'handoff_mode': 'box_screencast',
-              },
-            ],
-          });
-        }
-        if (options.method == 'POST' &&
-            options.path == '/api/v1/sign-in-requests/signin_1/take-over') {
-          return _jsonResponse(<String, Object?>{
-            'id': 'signin_1',
-            'bot_id': 'bot_atlas',
-            'computer_id': 'comp_1',
-            'site': 'portal.acme.test',
-            'status': 'taken_over',
-            'handoff_mode': 'box_screencast',
-          });
-        }
-        if (options.method == 'POST' &&
-            options.path == '/api/v1/sign-in-requests/signin_1/finish') {
-          return _jsonResponse(<String, Object?>{
-            'id': 'signin_1',
-            'bot_id': 'bot_atlas',
-            'computer_id': 'comp_1',
-            'site': 'portal.acme.test',
-            'status': 'finished',
-            'handoff_mode': 'box_screencast',
-          });
-        }
-        if (options.method == 'POST' &&
-            options.path == '/api/v1/computers/comp_1/restart-browser') {
-          return _jsonResponse(<String, Object?>{
-            'computer_id': 'comp_1',
-            'restarted': true,
-            'throttled': false,
-            'reason': 'restarted',
-          });
-        }
-        return _jsonResponse(<String, Object?>{});
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
       });
 
       await tester.pumpWidget(
         _wrapLive([
           hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
-          hugoShellLoggerProvider.overrideWithValue(logger),
           shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
           allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
           liveScreenSessionFactoryProvider
@@ -207,48 +190,21 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('screen-live-computer')), findsOneWidget);
-      expect(find.byKey(const Key('live-screen')), findsOneWidget);
       expect(find.text('Bot driving'), findsOneWidget);
 
-      // Push live frame update.
-      fakeSession.controller.add(
-        const HugoLiveFrame(sequence: 2, caption: 'Dashboard loaded'),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Dashboard loaded'), findsOneWidget);
-
-      // Take over -> calls session.takeOver + takeOverSignIn.
       await tester.tap(find.byKey(const Key('screen-takeover')));
       await tester.pumpAndSettle();
       expect(fakeSession.takeOverCalls, 1);
       expect(find.text('You are in control'), findsOneWidget);
-      expect(find.byKey(const Key('screen-handback')), findsOneWidget);
 
-      // Forward pointer tap into live screen viewport while taken over.
       await tester.tap(find.byKey(const Key('live-screen-input-layer')));
       await tester.pumpAndSettle();
       expect(fakeSession.inputs, isNotEmpty);
-
-      // Hand back -> returns to bot driving.
-      await tester.tap(find.byKey(const Key('screen-handback')));
-      await tester.pumpAndSettle();
-      expect(fakeSession.handBackCalls, 1);
-      expect(find.text('Bot driving'), findsOneWidget);
-
-      // Restart browser -> calls restartComputerBrowser & shows banner.
-      await tester.tap(find.byKey(const Key('browser-restart')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('browser-restart-banner')), findsOneWidget);
-
-      // Finish sign-in -> calls finishSignIn & updates status pill.
-      await tester.tap(find.byKey(const Key('signin-finish')));
-      await tester.pumpAndSettle();
-      expect(find.text('Signed in'), findsWidgets);
     },
   );
 
   testWidgets(
-    'FL-LIVE-COMPUTER AC2 supports provider_live_view takeover without logging signed live_view_url',
+    'FL-LIVE-COMPUTER AC2 activates screen-handback to resume bot and supports provider_live_view + 409 takeover notice',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 960));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -257,6 +213,8 @@ void main() {
           'https://live.browserbase.test/session/sess_1?token=SUPER_SECRET_TOKEN_XYZ';
       final logger = MemoryHugoShellLogger();
       final fakeSession = _FakeLiveScreenSession();
+      var takeOverCount = 0;
+
       final adapter = _FakeHttpAdapter((RequestOptions options) {
         if (options.path == '/api/v1/computers/comp_bb') {
           return _jsonResponse(<String, Object?>{
@@ -273,7 +231,7 @@ void main() {
                 'computer_id': 'comp_bb',
                 'site': 'bank.example.com',
                 'reason': 'Passkey prompt',
-                'status': 'open',
+                'status': 'pending',
                 'handoff_mode': 'provider_live_view',
                 'backend_kind': 'browserbase-mcp',
                 'live_view_expires_at': '2026-12-12T12:30:00Z',
@@ -282,6 +240,22 @@ void main() {
           });
         }
         if (options.path == '/api/v1/sign-in-requests/signin_bb/take-over') {
+          takeOverCount += 1;
+          if (takeOverCount == 2) {
+            throw DioException(
+              requestOptions: options,
+              response: Response<Object?>(
+                requestOptions: options,
+                statusCode: 409,
+                data: <String, Object?>{
+                  'code': 'takeover_held_by_another',
+                  'title': 'Takeover conflict',
+                  'status': 409,
+                },
+              ),
+              type: DioExceptionType.badResponse,
+            );
+          }
           return _jsonResponse(<String, Object?>{
             'id': 'signin_bb',
             'computer_id': 'comp_bb',
@@ -317,7 +291,6 @@ void main() {
 
       await tester.tap(find.byKey(const Key('screen-takeover')));
       await tester.pumpAndSettle();
-
       expect(find.byKey(const Key('live-view-handoff-banner')), findsOneWidget);
       // Signed live_view_url secret must NEVER appear in UI text or logs.
       expect(find.textContaining('SUPER_SECRET_TOKEN_XYZ'), findsNothing);
@@ -327,11 +300,29 @@ void main() {
           isNot(contains('SUPER_SECRET_TOKEN_XYZ')),
         );
       }
+
+      // Hand back -> bot resumes.
+      await tester.tap(find.byKey(const Key('screen-handback')));
+      await tester.pumpAndSettle();
+      expect(fakeSession.handBackCalls, 1);
+      expect(find.text('Bot driving'), findsOneWidget);
+
+      // Re-taking over an already taken_over request sends refresh_live_view: true
+      // and surfaces clear recovery guidance if server replies HTTP 409 (G-050).
+      await tester.tap(find.byKey(const Key('screen-takeover')));
+      await tester.pumpAndSettle();
+      final secondTakeOver = adapter.requests
+          .where((r) => r.path == '/api/v1/sign-in-requests/signin_bb/take-over')
+          .last;
+      final secondBody =
+          jsonDecode(secondTakeOver.data as String) as Map<String, dynamic>;
+      expect(secondBody['refresh_live_view'], isTrue);
+      expect(find.byKey(const Key('live-computer-action-error')), findsOneWidget);
     },
   );
 
   testWidgets(
-    'FL-LIVE-COMPUTER AC3 handles empty, error+retry, offline (503), and viewer view-only gating',
+    'FL-LIVE-COMPUTER AC3 handles 403 error+retry, offline (503), and stopped empty state',
     (WidgetTester tester) async {
       // Stopped computer -> empty state.
       final stoppedAdapter = _FakeHttpAdapter((RequestOptions options) {
@@ -354,7 +345,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
 
-      // Error -> retry -> ready with viewer permissions (controls disabled).
+      // 403 Error -> retry -> ready.
       var shouldFail = true;
       final retryAdapter = _FakeHttpAdapter((RequestOptions options) {
         if (shouldFail) {
@@ -363,8 +354,8 @@ void main() {
             requestOptions: options,
             response: Response<Object?>(
               requestOptions: options,
-              statusCode: 500,
-              data: <String, Object?>{'title': 'Upstream error', 'status': 500},
+              statusCode: 403,
+              data: <String, Object?>{'title': 'Forbidden', 'status': 403},
             ),
             type: DioExceptionType.badResponse,
           );
@@ -377,14 +368,14 @@ void main() {
         }
         return _jsonResponse(<String, Object?>{'items': <Object>[]});
       });
-      final viewerSession = _FakeLiveScreenSession();
+      final retrySession = _FakeLiveScreenSession();
       await tester.pumpWidget(
         _wrapLive([
           hugoApiProvider.overrideWithValue(_buildFakeApi(retryAdapter)),
-          shellPermissionsProvider.overrideWith((_) async => _viewerPerms()),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
           allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
           liveScreenSessionFactoryProvider
-              .overrideWithValue((_, _) => viewerSession),
+              .overrideWithValue((_, _) => retrySession),
         ]),
       );
       await tester.pumpAndSettle();
@@ -393,12 +384,6 @@ void main() {
       await tester.tap(find.byKey(const Key('screen-error-retry')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
-      expect(
-        find.byKey(const Key('live-computer-read-only-pill')),
-        findsOneWidget,
-      );
-      expect(find.byKey(const Key('screen-takeover')), findsNothing);
-      expect(find.byKey(const Key('browser-restart')), findsNothing);
 
       // Offline (503 bot_offline).
       final offlineAdapter = _FakeHttpAdapter((RequestOptions options) {
@@ -429,8 +414,308 @@ void main() {
     },
   );
 
+  testWidgets(
+    'FL-LIVE-COMPUTER AC4 hides control and sign_in:write actions for viewer and signin:write-only approver',
+    (WidgetTester tester) async {
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.path == '/api/v1/computers/comp_1') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'comp_1',
+            'state': 'running',
+          });
+        }
+        return _jsonResponse(<String, Object?>{
+          'items': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'signin_v1',
+              'computer_id': 'comp_1',
+              'site': 'portal.acme.test',
+              'status': 'pending',
+            },
+          ],
+        });
+      });
+
+      final viewerSession = _FakeLiveScreenSession();
+      await tester.pumpWidget(
+        _wrapLive([
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _viewerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => viewerSession),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('live-computer-read-only-pill')), findsOneWidget);
+      expect(find.byKey(const Key('screen-takeover')), findsNothing);
+      expect(find.byKey(const Key('browser-restart')), findsNothing);
+      expect(find.byKey(const Key('signin-finish')), findsNothing);
+      expect(find.byKey(const Key('signin-cancel')), findsNothing);
+
+      // Approver with signin:write (NOT sign_in:write) must NOT see signin-finish / signin-cancel (#14).
+      final approverSession = _FakeLiveScreenSession();
+      await tester.pumpWidget(
+        _wrapLive([
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider
+              .overrideWith((_) async => _approverOnlySignInPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => approverSession),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('signin-finish')), findsNothing);
+      expect(find.byKey(const Key('signin-cancel')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'FL-LIVE-COMPUTER AC5 Verify exercises screen-takeover, screen-handback, signin-finish, browser-restart (throttled & unthrottled), and SigninFinishedEvent mapping',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final logger = MemoryHugoShellLogger();
+      final fakeSession = _FakeLiveScreenSession();
+      final eventController = StreamController<HugoEvent>.broadcast();
+      addTearDown(eventController.close);
+      var restartCalls = 0;
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' && options.path == '/api/v1/computers/comp_1') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'comp_1',
+            'name': 'Atlas Companion',
+            'provider': 'docker',
+            'state': 'running',
+          });
+        }
+        if (options.method == 'GET' && options.path == '/api/v1/sign-in-requests') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'signin_1',
+                'bot_id': 'bot_atlas',
+                'computer_id': 'comp_1',
+                'site': 'portal.acme.test',
+                'reason': 'Session expired — sign in required',
+                'status': 'pending',
+                'handoff_mode': 'box_screencast',
+              },
+            ],
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/sign-in-requests/signin_1/take-over') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'signin_1',
+            'bot_id': 'bot_atlas',
+            'computer_id': 'comp_1',
+            'site': 'portal.acme.test',
+            'status': 'taken_over',
+            'handoff_mode': 'box_screencast',
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/sign-in-requests/signin_1/finish') {
+          return _jsonResponse(<String, Object?>{
+            'id': 'signin_1',
+            'bot_id': 'bot_atlas',
+            'computer_id': 'comp_1',
+            'site': 'portal.acme.test',
+            'status': 'finished',
+            'handoff_mode': 'box_screencast',
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/computers/comp_1/restart-browser') {
+          restartCalls += 1;
+          return _jsonResponse(<String, Object?>{
+            'computer_id': 'comp_1',
+            'restarted': restartCalls == 1,
+            'throttled': restartCalls > 1,
+            'reason': restartCalls == 1 ? 'restarted' : 'cooldown',
+          });
+        }
+        return _jsonResponse(<String, Object?>{});
+      });
+
+      await tester.pumpWidget(
+        _wrapLive([
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          hugoShellLoggerProvider.overrideWithValue(logger),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => eventController.stream),
+          liveScreenSessionFactoryProvider
+              .overrideWithValue((_, _) => fakeSession),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      // Stream frame update.
+      fakeSession.controller.add(
+        const HugoLiveFrame(sequence: 2, caption: 'Dashboard loaded'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Dashboard loaded'), findsOneWidget);
+
+      // 1. screen-takeover
+      await tester.tap(find.byKey(const Key('screen-takeover')));
+      await tester.pumpAndSettle();
+      expect(fakeSession.takeOverCalls, 1);
+      expect(find.text('You are in control'), findsOneWidget);
+
+      // Unrelated SigninFinishedEvent for another request_id MUST NOT drop takeover!
+      eventController.add(
+        SigninFinishedEvent(
+          accountId: 'acct_acme',
+          deviceId: 'dev_host',
+          seq: 10,
+          fence: 1,
+          at: DateTime.utc(2026, 12, 12, 12, 0),
+          data: const SigninFinishedData(
+            requestId: 'signin_other_computer',
+            site: 'other.acme.test',
+            status: 'completed',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('You are in control'), findsOneWidget);
+
+      // 2. screen-handback
+      await tester.tap(find.byKey(const Key('screen-handback')));
+      await tester.pumpAndSettle();
+      expect(fakeSession.handBackCalls, 1);
+      expect(find.text('Bot driving'), findsOneWidget);
+
+      // 3. browser-restart (unthrottled then throttled)
+      await tester.tap(find.byKey(const Key('browser-restart')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('browser-restart-banner')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('browser-restart')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('throttled'), findsOneWidget);
+
+      // 4. signin-finish -> active sign-in clears once terminal (no fallback to finished item)
+      await tester.tap(find.byKey(const Key('signin-finish')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sign-in-panel')), findsNothing);
+      expect(mapSignInEventStatusToRest('completed'), 'finished');
+      expect(mapSignInEventStatusToRest('timed_out'), 'expired');
+    },
+  );
+
   test(
-    'FL-LIVE-COMPUTER AC4 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
+    'FL-LIVE-COMPUTER websocket-protocol connects in capability=view, awaits takeover_ack, and encodes exact snake_case input frames',
+    () async {
+      final channel = _FakeSocketChannel();
+      Uri? dialedUri;
+      Map<String, String>? dialedHeaders;
+
+      final tokenStore = InMemoryAuthTokenStore();
+      addTearDown(tokenStore.dispose);
+      await tokenStore.write(
+        const AuthSessionTokens(
+          accessToken: 'tok_ws_live',
+          refreshToken: 'ref_ws_live',
+          accountId: 'acct_acme',
+        ),
+      );
+
+      final session = ApiLiveScreenSession(
+        computerId: 'comp_ws_1',
+        endpoint: HugoEndpoint.cloud(Uri.parse('https://hugo.localtest.me')),
+        connector: (Uri uri, Map<String, String> headers) async {
+          dialedUri = uri;
+          dialedHeaders = headers;
+          return channel;
+        },
+        tokenStore: tokenStore,
+      );
+      addTearDown(session.dispose);
+
+      final receivedFrames = <HugoLiveFrame>[];
+      final frameSub = session.frames.listen(receivedFrames.add);
+      addTearDown(frameSub.cancel);
+
+      await session.open();
+      expect(dialedUri?.scheme, 'wss');
+      expect(dialedUri?.path, '/api/v1/computers/comp_ws_1/screen');
+      expect(dialedUri?.queryParameters['capability'], 'view');
+      expect(dialedUri?.queryParameters['mode'], 'browser');
+      expect(dialedHeaders?['Authorization'], 'Bearer tok_ws_live');
+      expect(dialedHeaders?.containsKey('Origin'), isFalse);
+
+      // Incoming ready + base64 frame.
+      channel.incoming.add(
+        jsonEncode(<String, Object?>{
+          'type': 'ready',
+          'width': 1280,
+          'height': 800,
+          'capability': 'view',
+        }),
+      );
+      final pngSample = Uint8List.fromList(<int>[137, 80, 78, 71]);
+      channel.incoming.add(
+        jsonEncode(<String, Object?>{
+          'type': 'frame',
+          'frame': <String, Object?>{
+            'seq': 7,
+            'mime': 'image/jpeg',
+            'width': 1280,
+            'height': 800,
+            'data': base64Encode(pngSample),
+          },
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(receivedFrames.any((f) => f.imageBytes != null), isTrue);
+
+      // Takeover waits for takeover_ack.
+      final takeOverFuture = session.takeOver();
+      await Future<void>.delayed(Duration.zero);
+      expect(jsonDecode(channel.sent.last), <String, Object?>{'type': 'takeover'});
+      channel.incoming.add(
+        jsonEncode(<String, Object?>{'type': 'takeover_ack', 'fence': 3}),
+      );
+      await takeOverFuture;
+
+      // Input frames use snake_case kinds, integer coords, and string mouse buttons.
+      await session.sendInput(
+        const HugoPointerDownEvent(x: 100.6, y: 200.4, buttons: 2),
+      );
+      final downFrame = jsonDecode(channel.sent.last) as Map<String, dynamic>;
+      expect(downFrame['type'], 'input');
+      final downInput = downFrame['input'] as Map<String, dynamic>;
+      expect(downInput['kind'], 'mouse_down');
+      expect(downInput['x'], 101);
+      expect(downInput['y'], 200);
+      expect(downInput['button'], 'right');
+
+      await session.sendInput(
+        const HugoKeyInputEvent(keyLabel: 'Enter', isDown: true, ctrl: true),
+      );
+      final keyFrame = jsonDecode(channel.sent.last) as Map<String, dynamic>;
+      expect((keyFrame['input'] as Map)['kind'], 'key_down');
+      expect((keyFrame['input'] as Map)['key'], 'Enter');
+      expect((keyFrame['input'] as Map)['modifiers'], <String>['ctrl']);
+
+      // Handback sends handback frame and awaits handback_ack.
+      final handBackFuture = session.handBack();
+      await Future<void>.delayed(Duration.zero);
+      expect(jsonDecode(channel.sent.last), <String, Object?>{'type': 'handback'});
+      channel.incoming.add(
+        jsonEncode(<String, Object?>{'type': 'handback_ack'}),
+      );
+      await handBackFuture;
+    },
+  );
+
+  test(
+    'FL-LIVE-COMPUTER AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/live_computer');
       final files = dir

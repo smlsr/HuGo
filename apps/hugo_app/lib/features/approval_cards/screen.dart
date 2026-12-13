@@ -46,12 +46,9 @@ class ApprovalCardsScreen extends ConsumerWidget {
         );
 
     final canAnswerApproval = perms.can('approval', 'answer');
-    final canAnswerQuestion =
-        perms.can('approval', 'answer') || perms.can('conversation', 'write');
-    final canSubmitMfa =
-        perms.can('signin', 'write') || perms.can('sign_in', 'write');
-    final canDecideDiscovery = perms.can('integration_policy', 'write') ||
-        perms.can('integration_policy', 'admin');
+    final canSubmitMfa = perms.can('signin', 'write');
+    final canTakeOverSignIn = perms.can('sign_in', 'write');
+    final canDecideDiscovery = perms.can('integration_policy', 'write');
 
     return KeyedSubtree(
       key: const Key('chat-page'),
@@ -73,8 +70,8 @@ class ApprovalCardsScreen extends ConsumerWidget {
             state: state,
             controller: controller,
             canAnswerApproval: canAnswerApproval,
-            canAnswerQuestion: canAnswerQuestion,
             canSubmitMfa: canSubmitMfa,
+            canTakeOverSignIn: canTakeOverSignIn,
             canDecideDiscovery: canDecideDiscovery,
           ),
         ),
@@ -89,8 +86,8 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
     required this.state,
     required this.controller,
     required this.canAnswerApproval,
-    required this.canAnswerQuestion,
     required this.canSubmitMfa,
+    required this.canTakeOverSignIn,
     required this.canDecideDiscovery,
   });
 
@@ -98,17 +95,15 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
   final ApprovalCardsState state;
   final ApprovalCardsController controller;
   final bool canAnswerApproval;
-  final bool canAnswerQuestion;
   final bool canSubmitMfa;
+  final bool canTakeOverSignIn;
   final bool canDecideDiscovery;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
     final focused = state.focusedApproval;
-    final pendingCount = state.approvals
-        .where((Approval a) => (a.status ?? 'pending') == 'pending')
-        .length;
+    final pendingCount = state.approvals.where(isApprovalOpen).length;
 
     return LayoutBuilder(
       builder: (BuildContext ctx, BoxConstraints constraints) {
@@ -181,16 +176,29 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
             ],
             for (final question in state.questions) ...<Widget>[
               const SizedBox(height: 16),
-              HugoQuestionCard(
-                id: question.id,
-                question: question.question,
-                options: question.options,
-                allowCustomAnswer: question.allowCustomAnswer,
-                recordedAnswer: question.recordedAnswer,
-                canAnswer: canAnswerQuestion,
-                onAnswer: (String answer) =>
-                    controller.answerQuestion(question.id, answer),
-              ),
+              if (!question.isSecret &&
+                  state.approvals.any((Approval a) => a.id == question.id) &&
+                  question.options.isNotEmpty &&
+                  question.options.every(
+                    (HugoQuestionOption o) =>
+                        parseApprovalAnswer(o.label) != null,
+                  ))
+                HugoQuestionCard(
+                  key: ValueKey<String>('question-${question.id}'),
+                  id: question.id,
+                  question: question.question,
+                  options: question.options,
+                  allowCustomAnswer: false,
+                  recordedAnswer: question.recordedAnswer,
+                  canAnswer: canAnswerApproval,
+                  onAnswer: (String answer) =>
+                      controller.answerQuestion(question.id, answer),
+                )
+              else
+                _ReadOnlyQuestionCard(
+                  key: ValueKey<String>('question-readonly-${question.id}'),
+                  item: question,
+                ),
             ],
           ],
         );
@@ -201,8 +209,10 @@ class _ApprovalCardsReadyBody extends StatelessWidget {
           children: <Widget>[
             for (final mfa in state.mfaChallenges) ...<Widget>[
               _MfaQuickEntryCard(
+                key: ValueKey<String>('mfa-card-${mfa.requestId}'),
                 item: mfa,
-                canSubmit: canSubmitMfa,
+                canSubmitCode: canSubmitMfa,
+                canTakeOver: canTakeOverSignIn,
                 onSubmitCode: (String code) =>
                     controller.submitMfaCode(mfa.requestId, code),
                 onTakeOver: () async {
@@ -423,16 +433,89 @@ class _FocusedApprovalSection extends StatelessWidget {
   }
 }
 
+class _ReadOnlyQuestionCard extends StatelessWidget {
+  const _ReadOnlyQuestionCard({
+    super.key,
+    required this.item,
+  });
+
+  final ApprovalQuestionItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.hugoTokens;
+    final answered = item.recordedAnswer != null;
+    final title = item.isSecret
+        ? 'Secret requested (${item.secretName ?? 'credential'})'
+        : 'Question from bot';
+
+    return HugoChatCardShell(
+      key: const Key('question-card'),
+      title: title,
+      subtitle: item.question,
+      statusKind: answered ? HugoStatusKind.ok : HugoStatusKind.idle,
+      statusLabel: answered ? 'Answered' : 'Read only',
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (item.options.isNotEmpty) ...<Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final opt in item.options)
+                  HugoChip(
+                    key: Key('question-option-${opt.id}'),
+                    label: opt.label,
+                    selected: item.recordedAnswer == opt.label,
+                    enabled: false,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (answered)
+            Text(
+              'Recorded answer: ${item.recordedAnswer}',
+              key: const Key('question-recorded-answer'),
+              style: TextStyle(
+                fontSize: tokens.typeCaptionSize,
+                fontWeight: hugoFontWeight(tokens.typeTitleWeight),
+                color: tokens.statusOk,
+              ),
+            )
+          else
+            Text(
+              item.isSecret
+                  ? 'Inline secret submission is unavailable until the Question Answer API ships (GAP-REPORT G-048). Do not enter secrets into chat messages.'
+                  : 'Inline question replies are read-only until the Question Answer API ships (GAP-REPORT G-048).',
+              key: const Key('question-readonly-notice'),
+              style: TextStyle(
+                fontSize: tokens.typeCaptionSize,
+                color: tokens.inkSecondary,
+              ),
+            ),
+        ],
+      ),
+      actions: const <Widget>[],
+    );
+  }
+}
+
 class _MfaQuickEntryCard extends StatefulWidget {
   const _MfaQuickEntryCard({
+    super.key,
     required this.item,
-    required this.canSubmit,
+    required this.canSubmitCode,
+    required this.canTakeOver,
     required this.onSubmitCode,
     required this.onTakeOver,
   });
 
   final MfaQuickEntryItem item;
-  final bool canSubmit;
+  final bool canSubmitCode;
+  final bool canTakeOver;
   final Future<void> Function(String code) onSubmitCode;
   final Future<void> Function() onTakeOver;
 
@@ -452,7 +535,7 @@ class _MfaQuickEntryCardState extends State<_MfaQuickEntryCard> {
 
   Future<void> _submit() async {
     final code = _codeController.text.trim();
-    if (code.isEmpty || !widget.canSubmit || widget.item.submitting) return;
+    if (code.isEmpty || !widget.canSubmitCode || widget.item.submitting) return;
     _codeController.clear();
     await widget.onSubmitCode(code);
   }
@@ -461,8 +544,10 @@ class _MfaQuickEntryCardState extends State<_MfaQuickEntryCard> {
   Widget build(BuildContext context) {
     final tokens = context.hugoTokens;
     final item = widget.item;
-    final enabled =
-        widget.canSubmit && !item.submitting && !item.accepted && !item.escalatedToTakeover;
+    final enabled = widget.canSubmitCode &&
+        !item.submitting &&
+        !item.accepted &&
+        !item.escalatedToTakeover;
 
     final HugoStatusKind statusKind;
     final String statusLabel;
@@ -527,7 +612,7 @@ class _MfaQuickEntryCardState extends State<_MfaQuickEntryCard> {
           label: 'Take over browser instead',
           variant: HugoButtonVariant.secondary,
           size: HugoButtonSize.sm,
-          onPressed: widget.canSubmit && !item.submitting && !item.accepted
+          onPressed: widget.canTakeOver && !item.submitting && !item.accepted
               ? widget.onTakeOver
               : null,
         ),

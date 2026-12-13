@@ -122,7 +122,7 @@ void main() {
                   'conversation_id': 'conv_1',
                   'recipient': 'partner@acme.test',
                 },
-                'status': 'pending',
+                'status': 'open',
               },
             ],
           });

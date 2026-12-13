@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -25,6 +27,7 @@ class ApprovalsInboxState {
     this.submittingIds = const <String>{},
     this.bulkSubmitting = false,
     this.ruleAddedIds = const <String>{},
+    this.queuedIds = const <String>{},
     this.bulkResultMessage,
     this.actionError,
     this.isOffline = false,
@@ -43,6 +46,7 @@ class ApprovalsInboxState {
   final Set<String> submittingIds;
   final bool bulkSubmitting;
   final Set<String> ruleAddedIds;
+  final Set<String> queuedIds;
   final String? bulkResultMessage;
   final String? actionError;
   final bool isOffline;
@@ -121,6 +125,7 @@ class ApprovalsInboxState {
     Set<String>? submittingIds,
     bool? bulkSubmitting,
     Set<String>? ruleAddedIds,
+    Set<String>? queuedIds,
     String? bulkResultMessage,
     bool clearBulkResult = false,
     String? actionError,
@@ -145,6 +150,7 @@ class ApprovalsInboxState {
       submittingIds: submittingIds ?? this.submittingIds,
       bulkSubmitting: bulkSubmitting ?? this.bulkSubmitting,
       ruleAddedIds: ruleAddedIds ?? this.ruleAddedIds,
+      queuedIds: queuedIds ?? this.queuedIds,
       bulkResultMessage: clearBulkResult
           ? null
           : (bulkResultMessage ?? this.bulkResultMessage),
@@ -159,9 +165,30 @@ class ApprovalsInboxState {
   }
 }
 
+/// Returns `true` when [approval] is still open and unanswered (`status == 'open'`
+/// or `'pending'` with no recorded `answer`).
 bool isApprovalPending(Approval approval) {
-  final status = (approval.status ?? 'pending').toLowerCase();
-  return status == 'pending' || status == 'open';
+  final status = (approval.status ?? 'open').toLowerCase();
+  if (status != 'open' && status != 'pending') return false;
+  final answer = approval.answer;
+  return answer == null || answer.trim().isEmpty;
+}
+
+/// Returns `true` when an `answerApproval` response was queued for offline
+/// delivery (`HTTP 202`, `X-Hugo-Command-CSeq`, or `detail['queued_command_cseq']`).
+bool isInboxApprovalQueuedResponse(
+  int? statusCode,
+  Approval answered, {
+  String? commandCSeqHeader,
+}) {
+  if (statusCode == 202) return true;
+  if (commandCSeqHeader != null && commandCSeqHeader.trim().isNotEmpty) {
+    return true;
+  }
+  if ((answered.status ?? '').toLowerCase() == 'queued') return true;
+  final detail = answered.detail;
+  if (detail is Map && detail['queued_command_cseq'] != null) return true;
+  return false;
 }
 
 String? extractApprovalBotId(Approval approval) {
@@ -217,11 +244,145 @@ Map<String, String> formatInboxApprovalDetails(Object? detail) {
   return out;
 }
 
+/// Scoped account-wide event stream for S10 Approvals Inbox.
+final approvalsInboxScopedEventsProvider =
+    StreamProvider.autoDispose<HugoEvent>((Ref ref) {
+  final perms = ref.watch(shellPermissionsProvider).maybeWhen(
+        data: (ShellPermissions value) => value,
+        orElse: ShellPermissions.empty,
+      );
+  if (!perms.can('event', 'read')) {
+    return const Stream<HugoEvent>.empty();
+  }
+  final accountId = ref.watch(activeAccountIdProvider);
+  final scope = accountId.isNotEmpty
+      ? EventSubscriptionScope.account(accountId)
+      : const EventSubscriptionScope();
+  return ref.watch(eventStreamClientProvider).subscribe(scope);
+});
+
+const String _kInboxQueuedMetaScope = 'approvals:queued_answers';
+
+bool _isInboxApprovalTerminal(Approval approval) {
+  final status = (approval.status ?? '').toLowerCase();
+  return status == 'answered' ||
+      status == 'expired' ||
+      status == 'cancelled' ||
+      status == 'denied';
+}
+
 /// Controller for S10 Approvals Inbox across all tenant bots.
 class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
   StreamSubscription<CachedSnapshot<List<Approval>>>? _approvalsSub;
   StreamSubscription<CachedSnapshot<List<Bot>>>? _botsSub;
+  final Map<String, ({String answer, String idempotencyKey})> _queuedStore =
+      <String, ({String answer, String idempotencyKey})>{};
+  final Map<String, String> _idempotencyKeys = <String, String>{};
+  bool _queuedStoreLoaded = false;
   final Random _random = Random.secure();
+
+  Future<void> _ensureQueuedStoreLoaded() async {
+    if (_queuedStoreLoaded) return;
+    _queuedStoreLoaded = true;
+    try {
+      final meta = await ref.read(hugoCacheDbProvider).getSyncMeta(
+            accountId: ref.read(activeAccountIdProvider),
+            scopeKey: _kInboxQueuedMetaScope,
+          );
+      final raw = meta?.nextCursor;
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final id = entry.key.toString();
+        final val = entry.value;
+        if (val is Map) {
+          final ans = val['answer']?.toString() ?? '';
+          final key = val['idempotency_key']?.toString() ?? '';
+          if (ans.isNotEmpty) {
+            _queuedStore[id] = (
+              answer: ans,
+              idempotencyKey:
+                  key.isNotEmpty ? key : resolveIdempotencyKey(null),
+            );
+            if (key.isNotEmpty) _idempotencyKeys[id] = key;
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort Drift hydration.
+    }
+  }
+
+  Future<void> _persistQueuedStore() async {
+    try {
+      final encoded = jsonEncode(<String, Object?>{
+        for (final entry in _queuedStore.entries)
+          entry.key: <String, String>{
+            'answer': entry.value.answer,
+            'idempotency_key': entry.value.idempotencyKey,
+          },
+      });
+      await ref.read(hugoCacheDbProvider).setSyncMeta(
+            accountId: ref.read(activeAccountIdProvider),
+            scopeKey: _kInboxQueuedMetaScope,
+            lastSyncedAt: DateTime.now().toUtc(),
+            nextCursor: encoded,
+          );
+    } catch (_) {
+      // Best-effort Drift persistence.
+    }
+  }
+
+  String _stableIdempotencyKey(String approvalId) {
+    final existingQueued = _queuedStore[approvalId]?.idempotencyKey;
+    if (existingQueued != null && existingQueued.isNotEmpty) {
+      _idempotencyKeys[approvalId] = existingQueued;
+      return existingQueued;
+    }
+    return _idempotencyKeys.putIfAbsent(
+      approvalId,
+      () => resolveIdempotencyKey(null),
+    );
+  }
+
+  ({List<Approval> items, Set<String> queuedIds, bool dirty}) _overlayQueued(
+    List<Approval> raw,
+  ) {
+    var dirty = false;
+    final nextQueued = <String>{};
+    final out = <Approval>[];
+    for (final item in raw) {
+      final id = item.id;
+      if (id == null || id.isEmpty) {
+        out.add(item);
+        continue;
+      }
+      if (_isInboxApprovalTerminal(item) ||
+          (item.answer != null &&
+              item.answer!.trim().isNotEmpty &&
+              !isInboxApprovalQueuedResponse(null, item))) {
+        if (_queuedStore.remove(id) != null) dirty = true;
+        out.add(item);
+        continue;
+      }
+      final persisted = _queuedStore[id];
+      if (persisted != null) {
+        nextQueued.add(id);
+        out.add(
+          item.answer != null && item.answer!.trim().isNotEmpty
+              ? item
+              : item.copyWith(answer: persisted.answer),
+        );
+      } else if (isInboxApprovalQueuedResponse(null, item)) {
+        nextQueued.add(id);
+        out.add(item);
+      } else {
+        out.add(item);
+      }
+    }
+    return (items: out, queuedIds: nextQueued, dirty: dirty);
+  }
 
   @override
   ApprovalsInboxState build() {
@@ -230,6 +391,13 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
       unawaited(_botsSub?.cancel());
       _approvalsSub = null;
       _botsSub = null;
+    });
+
+    ref.listen<AsyncValue<HugoEvent>>(approvalsInboxScopedEventsProvider, (
+      AsyncValue<HugoEvent>? previous,
+      AsyncValue<HugoEvent> next,
+    ) {
+      next.whenData(applyEvent);
     });
 
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (
@@ -267,9 +435,14 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     );
 
     _approvalsSub = ref.read(approvalRepositoryProvider).watchApprovals().listen(
-      (CachedSnapshot<List<Approval>> snapshot) {
+      (CachedSnapshot<List<Approval>> snapshot) async {
+        await _ensureQueuedStoreLoaded();
         if (!ref.mounted) return;
-        final items = snapshot.data;
+        final overlaid = _overlayQueued(snapshot.data);
+        if (overlaid.dirty) {
+          unawaited(_persistQueuedStore());
+        }
+        final items = overlaid.items;
         final HugoScreenStatus nextStatus;
         if (snapshot.isOffline) {
           nextStatus = HugoScreenStatus.offline;
@@ -282,6 +455,7 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
         state = state.copyWith(
           status: nextStatus,
           approvals: items,
+          queuedIds: overlaid.queuedIds,
           isOffline: snapshot.isOffline,
           offlineBanner: snapshot.isOffline
               ? 'Offline — showing cached approvals.'
@@ -373,7 +547,7 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
           kind: event.data.kind,
           summary: event.data.summary,
           detail: detail,
-          status: 'pending',
+          status: 'open',
           createdAt: event.at,
         );
         final next = <Approval>[
@@ -387,6 +561,9 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
           approvals: next,
         );
       case ApprovalAnsweredEvent():
+        if (_queuedStore.remove(event.data.id) != null) {
+          unawaited(_persistQueuedStore());
+        }
         final next = state.approvals
             .map(
               (Approval a) => a.id == event.data.id
@@ -399,9 +576,58 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
                   : a,
             )
             .toList(growable: false);
-        state = state.copyWith(approvals: next);
+        final nextQueued = Set<String>.from(state.queuedIds)
+          ..remove(event.data.id);
+        state = state.copyWith(approvals: next, queuedIds: nextQueued);
       default:
         break;
+    }
+  }
+
+  Future<({Approval approval, bool queued})> _submitInboxAnswer(
+    String approvalId,
+    Map<String, Object?> requestBody,
+  ) async {
+    await _ensureQueuedStoreLoaded();
+    final idemKey = _stableIdempotencyKey(approvalId);
+    try {
+      final response = await ref
+          .read(hugoApiProvider)
+          .getApprovalsApi()
+          .answerApproval(
+            approvalId: approvalId,
+            requestBody: requestBody,
+            idempotencyKey: idemKey,
+          );
+      final answered = response.data!;
+      final queued = isInboxApprovalQueuedResponse(
+        response.statusCode,
+        answered,
+        commandCSeqHeader: response.headers.value('x-hugo-command-cseq'),
+      );
+      final wireAnswer =
+          answered.answer ?? requestBody['answer']?.toString() ?? 'allow_once';
+      if (queued) {
+        _queuedStore[approvalId] = (
+          answer: wireAnswer,
+          idempotencyKey: idemKey,
+        );
+        await _persistQueuedStore();
+      } else if (_queuedStore.remove(approvalId) != null) {
+        await _persistQueuedStore();
+      }
+      try {
+        await ref.read(hugoCacheDbProvider).upsertApproval(
+              answered,
+              accountId: ref.read(activeAccountIdProvider),
+              cachedAt: DateTime.now().toUtc(),
+            );
+      } catch (_) {
+        // Cache update is best-effort.
+      }
+      return (approval: answered, queued: queued);
+    } on DioException catch (err) {
+      throw HugoApiException.fromDio(err);
     }
   }
 
@@ -418,12 +644,13 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     );
 
     try {
-      final answered = await ref.read(approvalRepositoryProvider).answerApproval(
-            approvalId,
-            <String, Object?>{'answer': wire},
-            idempotencyKey: resolveIdempotencyKey(null),
-          );
+      final result = await _submitInboxAnswer(
+        approvalId,
+        <String, Object?>{'answer': wire},
+      );
       if (!ref.mounted) return;
+      final answered = result.approval;
+      final queued = result.queued;
       final nextItems = state.approvals
           .map((Approval a) => a.id == approvalId ? answered : a)
           .toList(growable: false);
@@ -433,11 +660,20 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
       if (answer == HugoApprovalAnswer.allowAlways) {
         nextRuleAdded.add(approvalId);
       }
-      final queued = (answered.status ?? '').toLowerCase() == 'queued';
+      final nextQueued = Set<String>.from(state.queuedIds);
+      if (queued) {
+        nextQueued.add(approvalId);
+      } else {
+        nextQueued.remove(approvalId);
+      }
       state = state.copyWith(
         approvals: nextItems,
         submittingIds: nextSubmitting,
         ruleAddedIds: nextRuleAdded,
+        queuedIds: nextQueued,
+        bulkResultMessage: queued
+            ? 'Answer queued — will apply when bot reconnects.'
+            : state.bulkResultMessage,
       );
       _emitLog(
         level: 'info',
@@ -463,7 +699,9 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
     }
   }
 
-  /// Bulk-allows all pending approvals matching the active identical action kind.
+  /// Bulk-allows all pending approvals matching the active identical action
+  /// kind, persisting each succeeded answer immediately so partial failures
+  /// never replay already-answered IDs on retry.
   Future<void> bulkAllowIdentical() async {
     if (state.bulkSubmitting) return;
     final targets = state.bulkIdenticalTargets;
@@ -476,39 +714,76 @@ class ApprovalsInboxController extends Notifier<ApprovalsInboxState> {
       clearActionError: true,
     );
 
+    var succeeded = 0;
+    var queuedCount = 0;
     try {
-      final repo = ref.read(approvalRepositoryProvider);
-      final updatedById = <String, Approval>{};
       for (final item in targets) {
         final id = item.id;
         if (id == null || id.isEmpty) continue;
-        final answered = await repo.answerApproval(
-          id,
-          <String, Object?>{'answer': 'allow_once'},
-          idempotencyKey: resolveIdempotencyKey(null),
-        );
-        updatedById[id] = answered;
+        try {
+          final result = await _submitInboxAnswer(
+            id,
+            <String, Object?>{'answer': 'allow_once'},
+          );
+          if (!ref.mounted) return;
+          succeeded++;
+          if (result.queued) queuedCount++;
+          final nextItems = state.approvals
+              .map((Approval a) => a.id == id ? result.approval : a)
+              .toList(growable: false);
+          final nextQueued = Set<String>.from(state.queuedIds);
+          if (result.queued) {
+            nextQueued.add(id);
+          }
+          state = state.copyWith(
+            approvals: nextItems,
+            queuedIds: nextQueued,
+          );
+        } on HugoApiException catch (apiError) {
+          if (apiError.statusCode == 409) {
+            final codeText =
+                '${apiError.problem?.code ?? ''} ${apiError.problem?.detail ?? ''}'
+                    .toLowerCase();
+            final isAlreadyAnswered =
+                codeText.contains('approval_already_answered') ||
+                    codeText.contains('already answered');
+            final terminalStatus = isAlreadyAnswered ? 'answered' : 'expired';
+            final nextItems = state.approvals
+                .map(
+                  (Approval a) =>
+                      a.id == id ? a.copyWith(status: terminalStatus) : a,
+                )
+                .toList(growable: false);
+            state = state.copyWith(approvals: nextItems);
+            if (isAlreadyAnswered) {
+              succeeded++;
+            }
+            continue;
+          }
+          rethrow;
+        }
       }
       if (!ref.mounted) return;
-      final nextItems = state.approvals
-          .map((Approval a) => updatedById[a.id] ?? a)
-          .toList(growable: false);
+      final msg = queuedCount > 0
+          ? 'Allowed $succeeded identical "$kind" approvals ($queuedCount queued for offline delivery).'
+          : 'Allowed $succeeded identical "$kind" approvals.';
       state = state.copyWith(
-        approvals: nextItems,
         bulkSubmitting: false,
-        bulkResultMessage:
-            'Allowed ${updatedById.length} identical "$kind" approvals.',
+        bulkResultMessage: msg,
       );
       _emitLog(
         level: 'info',
         msg: 'inbox bulk allow identical succeeded',
-        outcome: 'bulk_allow_once',
+        outcome: queuedCount > 0 ? 'bulk_queued' : 'bulk_allow_once',
       );
     } catch (error) {
       if (!ref.mounted) return;
+      final detail = _describeError(error);
       state = state.copyWith(
         bulkSubmitting: false,
-        actionError: _describeError(error),
+        actionError: succeeded > 0
+            ? 'Allowed $succeeded of ${targets.length} approvals before error: $detail'
+            : detail,
       );
       _emitLog(
         level: 'warn',

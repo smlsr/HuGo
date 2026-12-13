@@ -76,6 +76,14 @@ class TeachState {
 
   TeachDraft? get draft => session?.draft;
 
+  /// True once `saveTeachDraft` returned a server-assigned `skill_id` (present
+  /// even on HTTP 202 queued offline saves).
+  bool get hasSavedSkillId =>
+      session?.skillId != null && session!.skillId!.trim().isNotEmpty;
+
+  /// True when the save completed via HTTP 202 offline queue (`queued: true`).
+  bool get saveQueued => session?.queued ?? false;
+
   /// Formats `elapsed / max` as `MM:SS / MM:SS` (hard 10-minute cap per F6).
   String get formattedTimer {
     String fmt(int secs) {
@@ -92,7 +100,7 @@ class TeachState {
     if (currentDraft == null) return null;
     final steps = _extractSteps(currentDraft);
     return HugoDraftSkillData(
-      id: session?.skillId ?? session?.id ?? 'teach-draft',
+      id: session?.skillId ?? 'teach-draft',
       name: currentDraft.name ?? 'taught-skill',
       whenToUse: currentDraft.description ??
           session?.goal ??
@@ -170,6 +178,26 @@ class TeachState {
   }
 }
 
+/// Hard backend limit on recorded teach events per session (`teach/handlers.go`).
+const int kMaxTeachRecordedEvents = 500;
+
+/// Scoped bot event stream for S09 Teach a Task when `event:read` is granted.
+final teachScopedEventsProvider =
+    StreamProvider.autoDispose.family<HugoEvent, String>(
+  (Ref ref, String botId) {
+    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
+          data: (ShellPermissions value) => value,
+          orElse: ShellPermissions.empty,
+        );
+    if (!perms.can('event', 'read')) {
+      return const Stream<HugoEvent>.empty();
+    }
+    return ref
+        .watch(eventStreamClientProvider)
+        .subscribe(EventSubscriptionScope.bot(botId));
+  },
+);
+
 /// Controller for S09 Teach a Task (`/bots/:botId/teach`).
 class TeachController extends Notifier<TeachState> {
   TeachController(this.botId);
@@ -185,6 +213,13 @@ class TeachController extends Notifier<TeachState> {
       _stopTimer();
       unawaited(_botSub?.cancel());
       _botSub = null;
+    });
+
+    ref.listen<AsyncValue<HugoEvent>>(teachScopedEventsProvider(botId), (
+      AsyncValue<HugoEvent>? previous,
+      AsyncValue<HugoEvent> next,
+    ) {
+      next.whenData(applyEvent);
     });
 
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (
@@ -419,6 +454,7 @@ class TeachController extends Notifier<TeachState> {
 
   /// Captures a user demonstration step unless [TeachState.protectedInputActive]
   /// is enabled, in which case the keystrokes are scrubbed and never recorded.
+  /// Enforces the backend 500-event cap so `stopTeachSession` never hits 422.
   void recordInteraction({
     required String kind,
     String? label,
@@ -428,6 +464,13 @@ class TeachController extends Notifier<TeachState> {
     if (state.protectedInputActive) {
       state = state.copyWith(
         protectedKeystrokesSuppressed: state.protectedKeystrokesSuppressed + 1,
+      );
+      return;
+    }
+    if (state.recordedEvents.length >= kMaxTeachRecordedEvents) {
+      state = state.copyWith(
+        statusNotice:
+            'Maximum of $kMaxTeachRecordedEvents recorded steps reached — stop recording to compile.',
       );
       return;
     }
@@ -514,7 +557,12 @@ class TeachController extends Notifier<TeachState> {
   /// Saves the compiled draft skill via `saveTeachDraft`.
   Future<void> saveDraft(String editedName) async {
     final sessionId = state.session?.id;
-    if (sessionId == null || sessionId.isEmpty || state.busy) return;
+    if (sessionId == null || sessionId.isEmpty) {
+      throw StateError('No active teach session to save.');
+    }
+    if (state.busy) {
+      throw StateError('Teach action already in progress.');
+    }
     final cleanName = editedName.trim().isEmpty
         ? (state.draft?.name ?? 'taught-skill')
         : editedName.trim();
@@ -549,21 +597,27 @@ class TeachController extends Notifier<TeachState> {
             status: 'saved',
             draft: state.draft?.copyWith(name: cleanName),
           );
+      final queued =
+          response.statusCode == 202 || (savedSession?.queued ?? false);
+      final effectiveSession =
+          queued && savedSession != null && !(savedSession.queued ?? false)
+              ? savedSession.copyWith(queued: true)
+              : savedSession;
       state = state.copyWith(
         busy: false,
         phase: TeachPhase.saved,
-        session: savedSession,
-        statusNotice: (savedSession?.queued ?? false)
-            ? 'Skill "$cleanName" saved and queued for bot sync.'
+        session: effectiveSession,
+        statusNotice: queued
+            ? 'Skill "$cleanName" queued for bot sync.'
             : 'Skill "$cleanName" saved.',
       );
       _emitLog(
         level: 'info',
         msg: 'teach draft saved',
-        outcome: (savedSession?.queued ?? false) ? 'queued' : 'saved',
+        outcome: queued ? 'queued' : 'saved',
       );
     } catch (error) {
-      if (!ref.mounted) return;
+      if (!ref.mounted) rethrow;
       final apiError =
           error is DioException ? HugoApiException.fromDio(error) : error;
       state = state.copyWith(
@@ -579,11 +633,20 @@ class TeachController extends Notifier<TeachState> {
     }
   }
 
-  /// Launches a force-ask skill test run via `SkillsApi.testSkill`.
+  /// Launches a skill validation/test run via `SkillsApi.testSkill` (`mode: 'validate'`).
+  ///
+  /// Requires a saved server-assigned `skill_id`; never falls back to the
+  /// teach `session.id`.
   Future<void> testDraftSkill() async {
-    if (state.busy) return;
-    final skillId = state.session?.skillId ?? state.session?.id;
-    if (skillId == null || skillId.isEmpty) return;
+    if (state.busy) {
+      throw StateError('Teach action already in progress.');
+    }
+    final skillId = state.session?.skillId;
+    if (skillId == null || skillId.trim().isEmpty) {
+      const msg = 'Save the draft skill before running a test.';
+      state = state.copyWith(actionError: msg);
+      throw StateError(msg);
+    }
 
     state = state.copyWith(
       busy: true,
@@ -598,7 +661,7 @@ class TeachController extends Notifier<TeachState> {
             skillId: skillId,
             skillTestRequest: SkillTestRequest(
               botId: botId,
-              mode: 'fast',
+              mode: 'validate',
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
@@ -618,7 +681,7 @@ class TeachController extends Notifier<TeachState> {
         outcome: (result?.ok ?? true) ? 'started' : 'warnings',
       );
     } catch (error) {
-      if (!ref.mounted) return;
+      if (!ref.mounted) rethrow;
       final apiError =
           error is DioException ? HugoApiException.fromDio(error) : error;
       state = state.copyWith(

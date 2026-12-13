@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/events.gen.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -25,18 +27,98 @@ abstract interface class LiveScreenSession {
   Future<void> dispose();
 }
 
-/// Default [LiveScreenSession] backed by the generated [ComputerctlApi].
+/// Maps Flutter pointer button bitmask values to the backend `ports.InputRequest`
+/// string button names (`"left"`, `"middle"`, `"right"`).
+String encodeScreenMouseButton(int buttons) {
+  if ((buttons & kSecondaryMouseButton) != 0) return 'right';
+  if ((buttons & kMiddleMouseButton) != 0) return 'middle';
+  return 'left';
+}
+
+/// Encodes a [HugoScreenInputEvent] into the exact `screenClientMessage` JSON
+/// envelope expected by `GET /api/v1/computers/{computerId}/screen`
+/// (`internal/cloud/api/computerctl/screen.go`, `pkg/ports/box.go`).
+Map<String, Object?> encodeScreenInputFrame(HugoScreenInputEvent event) {
+  final Map<String, Object?> input = switch (event) {
+    HugoPointerDownEvent() => <String, Object?>{
+        'kind': 'mouse_down',
+        'x': event.x.round(),
+        'y': event.y.round(),
+        'button': encodeScreenMouseButton(event.buttons),
+      },
+    HugoPointerMoveEvent() => <String, Object?>{
+        'kind': 'mouse_move',
+        'x': event.x.round(),
+        'y': event.y.round(),
+      },
+    HugoPointerUpEvent() => <String, Object?>{
+        'kind': 'mouse_up',
+        'x': event.x.round(),
+        'y': event.y.round(),
+        'button': 'left',
+      },
+    HugoScrollInputEvent() => <String, Object?>{
+        'kind': 'wheel',
+        'x': event.x.round(),
+        'y': event.y.round(),
+        'delta_x': event.deltaX.round(),
+        'delta_y': event.deltaY.round(),
+      },
+    HugoKeyInputEvent() => <String, Object?>{
+        'kind': event.isDown ? 'key_down' : 'key_up',
+        'key': event.keyLabel,
+        'modifiers': <String>[
+          if (event.ctrl) 'ctrl',
+          if (event.meta) 'meta',
+          if (event.shift) 'shift',
+          if (event.alt) 'alt',
+        ],
+      },
+  };
+  return <String, Object?>{
+    'type': 'input',
+    'input': input,
+  };
+}
+
+/// Default [LiveScreenSession] connected over WebSocket to
+/// `GET /api/v1/computers/{computerId}/screen`.
+///
+/// Opens in `capability=view` first so opening S07 never preempts a driving
+/// bot; sending `{"type":"takeover"}` upgrades the box session to control and
+/// waits for `{"type":"takeover_ack"}` before forwarding any input frames.
 class ApiLiveScreenSession implements LiveScreenSession {
   ApiLiveScreenSession({
     required this.computerId,
-    required this.computerctlApi,
+    required this.endpoint,
+    required this.connector,
+    required this.tokenStore,
+    this.localTokenReader = defaultLocalTokenReader,
+    this.mode = 'browser',
+    this.ackTimeout = const Duration(seconds: 5),
   });
 
   final String computerId;
-  final ComputerctlApi computerctlApi;
+  final HugoEndpoint endpoint;
+  final EventSocketConnector connector;
+  final AuthTokenStore tokenStore;
+  final LocalTokenReader localTokenReader;
+  final String mode;
+  final Duration ackTimeout;
+
   final StreamController<HugoLiveFrame> _framesController =
       StreamController<HugoLiveFrame>.broadcast();
+  EventSocketChannel? _channel;
+  StreamSubscription<dynamic>? _socketSub;
+  Completer<void>? _takeoverCompleter;
+  Completer<void>? _handbackCompleter;
+  bool _takenOver = false;
   bool _closed = false;
+  int _fence = 0;
+  int _seq = 1;
+
+  bool get isTakenOver => _takenOver;
+  int get fence => _fence;
 
   @override
   Stream<HugoLiveFrame> get frames => _framesController.stream;
@@ -44,50 +126,241 @@ class ApiLiveScreenSession implements LiveScreenSession {
   @override
   HugoLiveFrame? get initialFrame => HugoLiveFrame(
         sequence: 1,
-        caption: 'Live stream connected ($computerId)',
+        caption: 'Connecting live stream ($computerId)...',
       );
 
-  Future<void> open({required bool canControl}) async {
+  Uri buildScreenUri({String capability = 'view'}) {
+    final scheme = endpoint.baseUri.scheme == 'https' ? 'wss' : 'ws';
+    return endpoint.baseUri.replace(
+      scheme: scheme,
+      path: '/api/v1/computers/${Uri.encodeComponent(computerId)}/screen',
+      queryParameters: <String, String>{
+        'capability': capability,
+        'mode': mode,
+      },
+      fragment: null,
+    );
+  }
+
+  Future<Map<String, String>> _buildAuthHeaders() async {
+    final headers = <String, String>{};
+    if (endpoint.isLocal) {
+      final localToken = await localTokenReader();
+      if (localToken != null && localToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $localToken';
+      }
+      return headers;
+    }
+    final tokens = await tokenStore.read();
+    if (tokens != null && tokens.accessToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${tokens.accessToken}';
+    }
+    return headers;
+  }
+
+  Future<void> open({String capability = 'view'}) async {
+    if (_closed || _channel != null) return;
+    final uri = buildScreenUri(capability: capability);
+    final headers = await _buildAuthHeaders();
+    final channel = await connector(uri, headers);
+    if (_closed) {
+      await channel.close();
+      return;
+    }
+    _channel = channel;
+    _socketSub = channel.stream.listen(
+      _handleServerFrame,
+      onError: _handleSocketError,
+      onDone: _handleSocketDone,
+    );
+  }
+
+  void _handleServerFrame(dynamic raw) {
+    if (_closed) return;
+    final String text;
+    if (raw is String) {
+      text = raw;
+    } else if (raw is List<int>) {
+      text = utf8.decode(raw, allowMalformed: true);
+    } else {
+      return;
+    }
+
+    Object? decoded;
     try {
-      await computerctlApi.openComputerScreen(
-        computerId: computerId,
-        capability: canControl ? 'control' : 'view',
-        mode: 'browser',
-      );
+      decoded = jsonDecode(text);
     } catch (_) {
-      // HTTP-only test zones return non-101 for WS upgrade; keep screen mounted.
+      return;
+    }
+    if (decoded is! Map) return;
+    final type = decoded['type']?.toString() ?? '';
+    switch (type) {
+      case 'ready':
+        final fenceVal = decoded['fence'];
+        if (fenceVal is num) _fence = fenceVal.toInt();
+        final cap = decoded['capability']?.toString() ?? 'view';
+        _takenOver = cap == 'control' && _fence > 0;
+        _framesController.add(
+          HugoLiveFrame(
+            sequence: ++_seq,
+            caption: 'Live stream connected ($computerId)',
+          ),
+        );
+      case 'frame':
+        final frameObj = decoded['frame'];
+        if (frameObj is! Map) return;
+        final rawData = frameObj['data']?.toString();
+        final width = (frameObj['width'] is num)
+            ? (frameObj['width'] as num).toDouble()
+            : 1280.0;
+        final height = (frameObj['height'] is num)
+            ? (frameObj['height'] as num).toDouble()
+            : 720.0;
+        final seq = (frameObj['seq'] is num)
+            ? (frameObj['seq'] as num).toInt()
+            : ++_seq;
+        _seq = seq > _seq ? seq : _seq;
+        try {
+          final bytes =
+              (rawData != null && rawData.isNotEmpty) ? base64Decode(rawData) : null;
+          _framesController.add(
+            HugoLiveFrame(
+              sequence: seq,
+              width: width,
+              height: height,
+              imageBytes: bytes,
+            ),
+          );
+        } catch (_) {
+          // Drop malformed base64 frame without terminating the stream.
+        }
+      case 'takeover_ack':
+        final fenceVal = decoded['fence'];
+        if (fenceVal is num) _fence = fenceVal.toInt();
+        _takenOver = true;
+        final completer = _takeoverCompleter;
+        _takeoverCompleter = null;
+        if (completer != null && !completer.isCompleted) {
+          completer.complete();
+        }
+      case 'handback_ack':
+        _takenOver = false;
+        final completer = _handbackCompleter;
+        _handbackCompleter = null;
+        if (completer != null && !completer.isCompleted) {
+          completer.complete();
+        }
+      case 'input_ack':
+      case 'pong':
+        break;
+      case 'error':
+        final code = decoded['code']?.toString() ?? 'screen_error';
+        final message =
+            decoded['message']?.toString() ?? 'Screen stream error ($code)';
+        if (code == 'forbidden' || code == 'lease_lost') {
+          _takenOver = false;
+        }
+        final err = StateError('$code: $message');
+        final takeCompleter = _takeoverCompleter;
+        _takeoverCompleter = null;
+        if (takeCompleter != null && !takeCompleter.isCompleted) {
+          takeCompleter.completeError(err);
+        }
+        final handCompleter = _handbackCompleter;
+        _handbackCompleter = null;
+        if (handCompleter != null && !handCompleter.isCompleted) {
+          handCompleter.completeError(err);
+        }
+      default:
+        break;
+    }
+  }
+
+  void _handleSocketError(Object error, StackTrace stackTrace) {
+    _takenOver = false;
+    final takeCompleter = _takeoverCompleter;
+    _takeoverCompleter = null;
+    if (takeCompleter != null && !takeCompleter.isCompleted) {
+      takeCompleter.completeError(error, stackTrace);
+    }
+    final handCompleter = _handbackCompleter;
+    _handbackCompleter = null;
+    if (handCompleter != null && !handCompleter.isCompleted) {
+      handCompleter.completeError(error, stackTrace);
+    }
+  }
+
+  void _handleSocketDone() {
+    _takenOver = false;
+    _channel = null;
+    final takeCompleter = _takeoverCompleter;
+    _takeoverCompleter = null;
+    if (takeCompleter != null && !takeCompleter.isCompleted) {
+      takeCompleter.completeError(StateError('Live screen WebSocket closed.'));
+    }
+    final handCompleter = _handbackCompleter;
+    _handbackCompleter = null;
+    if (handCompleter != null && !handCompleter.isCompleted) {
+      handCompleter.complete();
     }
   }
 
   @override
   Future<void> takeOver() async {
     if (_closed) return;
-    _framesController.add(
-      HugoLiveFrame(
-        sequence: DateTime.now().millisecondsSinceEpoch,
-        caption: 'Human takeover active ($computerId)',
-      ),
-    );
+    if (_channel == null) {
+      await open(capability: 'view');
+    }
+    final channel = _channel;
+    if (channel == null) {
+      throw StateError('Live screen WebSocket is not connected.');
+    }
+    final completer = Completer<void>();
+    _takeoverCompleter = completer;
+    channel.send(jsonEncode(const <String, Object?>{'type': 'takeover'}));
+    await completer.future.timeout(ackTimeout);
   }
 
   @override
   Future<void> handBack() async {
     if (_closed) return;
-    _framesController.add(
-      HugoLiveFrame(
-        sequence: DateTime.now().millisecondsSinceEpoch,
-        caption: 'Bot driving ($computerId)',
-      ),
-    );
+    final channel = _channel;
+    _takenOver = false;
+    if (channel == null) return;
+    final completer = Completer<void>();
+    _handbackCompleter = completer;
+    channel.send(jsonEncode(const <String, Object?>{'type': 'handback'}));
+    try {
+      await completer.future.timeout(ackTimeout);
+    } on TimeoutException {
+      _handbackCompleter = null;
+    }
   }
 
   @override
-  Future<void> sendInput(HugoScreenInputEvent event) async {}
+  Future<void> sendInput(HugoScreenInputEvent event) async {
+    if (_closed || !_takenOver) return;
+    final channel = _channel;
+    if (channel == null) return;
+    channel.send(jsonEncode(encodeScreenInputFrame(event)));
+  }
 
   @override
   Future<void> dispose() async {
     if (_closed) return;
     _closed = true;
+    _takenOver = false;
+    await _socketSub?.cancel();
+    _socketSub = null;
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      try {
+        await ch.close();
+      } catch (_) {
+        // Ignore close errors during teardown.
+      }
+    }
     await _framesController.close();
   }
 }
@@ -100,7 +373,10 @@ typedef LiveScreenSessionFactory = LiveScreenSession Function(
 final liveScreenSessionFactoryProvider = Provider<LiveScreenSessionFactory>(
   (Ref ref) => (Ref r, String computerId) => ApiLiveScreenSession(
         computerId: computerId,
-        computerctlApi: r.read(hugoApiProvider).getComputerctlApi(),
+        endpoint: r.read(hugoEndpointProvider),
+        connector: r.read(eventSocketConnectorProvider),
+        tokenStore: r.read(authTokenStoreProvider),
+        localTokenReader: r.read(localTokenReaderProvider),
       ),
 );
 
@@ -156,15 +432,17 @@ class LiveComputerState {
     return computerId;
   }
 
-  /// Most relevant open or taken-over sign-in request, if any.
+  /// Most relevant non-terminal (`pending` or `taken_over`) sign-in request,
+  /// or `null` when all requests are terminal (`finished`, `cancelled`,
+  /// `expired`). Never falls back to a closed request.
   SignInRequest? get activeSignInRequest {
     for (final req in signInRequests) {
-      final st = (req.status ?? 'open').toLowerCase();
-      if (st == 'taken_over' || st == 'open' || st == 'pending') {
+      final st = (req.status ?? 'pending').toLowerCase();
+      if (st == 'taken_over' || st == 'pending') {
         return req;
       }
     }
-    return signInRequests.isNotEmpty ? signInRequests.first : null;
+    return null;
   }
 
   LiveComputerState copyWith({
@@ -222,6 +500,42 @@ class LiveComputerState {
   }
 }
 
+/// Scoped event stream for S07 Live Computer when `event:read` is granted.
+final liveComputerScopedEventsProvider =
+    StreamProvider.autoDispose.family<HugoEvent, String>(
+  (Ref ref, String computerId) {
+    final perms = ref.watch(shellPermissionsProvider).maybeWhen(
+          data: (ShellPermissions value) => value,
+          orElse: ShellPermissions.empty,
+        );
+    if (!perms.can('event', 'read')) {
+      return const Stream<HugoEvent>.empty();
+    }
+    final accountId = ref.watch(activeAccountIdProvider);
+    final scope = accountId.isNotEmpty
+        ? EventSubscriptionScope.account(accountId)
+        : const EventSubscriptionScope();
+    return ref.watch(eventStreamClientProvider).subscribe(scope);
+  },
+);
+
+/// Maps `signin.finished` AsyncAPI event status (`completed | cancelled |
+/// expired`) to the REST `SignInRequest` status enum (`finished | cancelled |
+/// expired`).
+String mapSignInEventStatusToRest(String raw) {
+  switch (raw.trim().toLowerCase()) {
+    case 'completed':
+      return 'finished';
+    case 'cancelled':
+      return 'cancelled';
+    case 'expired':
+    case 'timed_out':
+      return 'expired';
+    default:
+      return raw.trim().toLowerCase();
+  }
+}
+
 /// Controller for S07 Live Computer (`/computers/:computerId/live`).
 class LiveComputerController extends Notifier<LiveComputerState> {
   LiveComputerController(this.computerId);
@@ -242,6 +556,13 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       }
     });
 
+    ref.listen<AsyncValue<HugoEvent>>(
+      liveComputerScopedEventsProvider(computerId),
+      (AsyncValue<HugoEvent>? previous, AsyncValue<HugoEvent> next) {
+        next.whenData(applyEvent);
+      },
+    );
+
     ref.listen<AsyncValue<HugoEvent>>(allEventsProvider, (
       AsyncValue<HugoEvent>? previous,
       AsyncValue<HugoEvent> next,
@@ -260,37 +581,47 @@ class LiveComputerController extends Notifier<LiveComputerState> {
           await ref.read(computersRepositoryProvider).getComputer(computerId);
       if (!ref.mounted) return;
 
-      List<SignInRequest> signIns = const <SignInRequest>[];
+      ShellPermissions perms;
       try {
-        final signInResp = await ref
-            .read(hugoApiProvider)
-            .getSigninApi()
-            .listSignInRequests(computerId: computerId);
-        signIns = signInResp.data?.items ?? const <SignInRequest>[];
+        perms = await ref.read(shellPermissionsProvider.future);
       } catch (_) {
-        // Sign-in list enrichment never blocks viewing the live computer screen.
+        perms = ShellPermissions.empty();
+      }
+      if (!ref.mounted) return;
+      List<SignInRequest> signIns = const <SignInRequest>[];
+      if (perms.can('sign_in', 'read')) {
+        try {
+          final signInResp = await ref
+              .read(hugoApiProvider)
+              .getSigninApi()
+              .listSignInRequests(computerId: computerId);
+          signIns = signInResp.data?.items ?? const <SignInRequest>[];
+        } catch (_) {
+          // Sign-in list enrichment never blocks viewing the live computer screen.
+        }
       }
       if (!ref.mounted) return;
 
+      final computerState = (computer.state ?? 'running').toLowerCase();
+      final isStopped = computerState == 'stopped' || computerState == 'gone';
+      final isPaused = computerState == 'paused' || computerState == 'sleeping';
+
       final factory = ref.read(liveScreenSessionFactoryProvider);
       final oldSession = _session;
-      final newSession = factory(ref, computerId);
+      final newSession = isStopped ? null : factory(ref, computerId);
       _session = newSession;
       if (oldSession != null) {
         unawaited(oldSession.dispose());
       }
 
       if (newSession is ApiLiveScreenSession) {
-        final perms = ref.read(shellPermissionsProvider).maybeWhen(
-              data: (ShellPermissions p) => p,
-              orElse: ShellPermissions.empty,
-            );
-        unawaited(newSession.open(canControl: perms.can('computer', 'control')));
+        unawaited(
+          newSession.open(capability: 'view').catchError((Object _) {
+            // Keep screen mounted if WS upgrade fails during initial load;
+            // explicit Take Over surfaces any connection error.
+          }),
+        );
       }
-
-      final computerState = (computer.state ?? 'running').toLowerCase();
-      final isStopped = computerState == 'stopped' || computerState == 'gone';
-      final isPaused = computerState == 'paused' || computerState == 'sleeping';
 
       final HugoLiveStreamState streamState;
       if (isStopped) {
@@ -382,7 +713,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
           computerId: event.data.computerId ?? computerId,
           site: event.data.site,
           reason: event.data.reason ?? 'Sign-in required',
-          status: 'open',
+          status: 'pending',
           createdAt: event.at,
         );
         state = state.copyWith(
@@ -394,10 +725,19 @@ class LiveComputerController extends Notifier<LiveComputerState> {
           signInNotice: 'Sign-in requested for ${event.data.site}.',
         );
       case SigninFinishedEvent():
+        // Match strictly on `request_id` (since `computer_id` is optional on
+        // the event) so another computer's sign-in never drops this screen's
+        // takeover lease.
+        if (!state.signInRequests
+            .any((SignInRequest r) => r.id == event.data.requestId)) {
+          return;
+        }
+        final mappedStatus =
+            mapSignInEventStatusToRest(event.data.status ?? 'completed');
         final updated = state.signInRequests
             .map(
               (SignInRequest r) => r.id == event.data.requestId
-                  ? r.copyWith(status: event.data.status)
+                  ? r.copyWith(status: mappedStatus)
                   : r,
             )
             .toList(growable: false);
@@ -405,7 +745,7 @@ class LiveComputerController extends Notifier<LiveComputerState> {
           signInRequests: updated,
           takenOver: false,
           clearActiveLiveView: true,
-          signInNotice: 'Sign-in ${event.data.status}.',
+          signInNotice: 'Sign-in $mappedStatus.',
         );
       case ComputerBrowserRestartedEvent():
         if (event.data.computerId != computerId) return;
@@ -443,15 +783,18 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       String? liveViewUrl;
       DateTime? liveViewExpiresAt;
 
+      final reqStatus = (activeReq?.status ?? '').toLowerCase();
       if (activeReq != null &&
           activeReq.id != null &&
-          (activeReq.status ?? 'open').toLowerCase() == 'open') {
+          (reqStatus == 'pending' || reqStatus == 'taken_over')) {
         final response = await ref
             .read(hugoApiProvider)
             .getSigninApi()
             .takeOverSignIn(
               requestId: activeReq.id!,
-              signInTakeOverInput: SignInTakeOverInput(),
+              signInTakeOverInput: SignInTakeOverInput(
+                refreshLiveView: reqStatus == 'taken_over' ? true : null,
+              ),
               idempotencyKey: resolveIdempotencyKey(null),
             );
         final updated = response.data;
@@ -485,9 +828,12 @@ class LiveComputerController extends Notifier<LiveComputerState> {
       if (!ref.mounted) return;
       final apiError =
           error is DioException ? HugoApiException.fromDio(error) : error;
+      final message = (apiError is HugoApiException && apiError.statusCode == 409)
+          ? 'Takeover conflict (409) — lease is held elsewhere or cleared after server restart. Cancel the sign-in or refresh to retry.'
+          : _describeError(apiError);
       state = state.copyWith(
         busySignIn: false,
-        actionError: _describeError(apiError),
+        actionError: message,
       );
       _emitLog(
         level: 'warn',

@@ -38,8 +38,7 @@ class LiveComputerScreen extends ConsumerWidget {
           orElse: ShellPermissions.empty,
         );
     final canControlScreen = perms.can('computer', 'control');
-    final canManageSignIn =
-        perms.can('sign_in', 'write') || perms.can('signin', 'write');
+    final canManageSignIn = perms.can('sign_in', 'write');
 
     return KeyedSubtree(
       key: const Key('live-computer-page'),
@@ -255,10 +254,10 @@ class _LiveComputerBody extends StatelessWidget {
                 liveViewExpiresAt: state.activeLiveViewExpiresAt ??
                     activeSignIn.liveViewExpiresAt,
                 canManageSignIn: canManageSignIn,
-                onFinish: activeSignIn.id != null
+                onFinish: canManageSignIn && activeSignIn.id != null
                     ? () => controller.finishSignIn(activeSignIn.id!)
                     : null,
-                onCancel: activeSignIn.id != null
+                onCancel: canManageSignIn && activeSignIn.id != null
                     ? () => controller.cancelSignIn(activeSignIn.id!)
                     : null,
               )
@@ -411,20 +410,22 @@ class _SignInHandoffPanel extends StatelessWidget {
         ],
       ),
       actions: <Widget>[
-        HugoButton(
-          key: const Key('signin-finish'),
-          label: finished ? 'Signed in' : "I'm signed in",
-          variant: HugoButtonVariant.primary,
-          size: HugoButtonSize.sm,
-          onPressed: active ? onFinish : null,
-        ),
-        HugoButton(
-          key: const Key('signin-cancel'),
-          label: 'Cancel',
-          variant: HugoButtonVariant.ghost,
-          size: HugoButtonSize.sm,
-          onPressed: active ? onCancel : null,
-        ),
+        if (onFinish != null)
+          HugoButton(
+            key: const Key('signin-finish'),
+            label: finished ? 'Signed in' : "I'm signed in",
+            variant: HugoButtonVariant.primary,
+            size: HugoButtonSize.sm,
+            onPressed: active ? onFinish : null,
+          ),
+        if (onCancel != null)
+          HugoButton(
+            key: const Key('signin-cancel'),
+            label: 'Cancel',
+            variant: HugoButtonVariant.ghost,
+            size: HugoButtonSize.sm,
+            onPressed: active ? onCancel : null,
+          ),
       ],
     );
   }

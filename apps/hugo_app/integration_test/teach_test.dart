@@ -131,8 +131,8 @@ void main() {
             'status': 'drafted',
             'draft': <String, Object?>{
               'name': 'Invoice Triage',
-              'body': '## Steps\n1. Open inbox\n2. Categorize invoice',
-              'steps': <String>['Open inbox', 'Categorize invoice'],
+              'skill_md': '## Steps\n1. Open inbox\n2. Categorize invoice',
+              'steps_count': 2,
             },
           });
         }
@@ -142,12 +142,25 @@ void main() {
             'id': 'teach_int_1',
             'bot_id': 'bot_atlas',
             'status': 'saved',
-            'saved_skill_id': 'skill_int_1',
+            'skill_id': 'skill_int_1',
             'draft': <String, Object?>{
               'name': 'Invoice Triage',
-              'body': '## Steps\n1. Open inbox\n2. Categorize invoice',
-              'steps': <String>['Open inbox', 'Categorize invoice'],
+              'skill_md': '## Steps\n1. Open inbox\n2. Categorize invoice',
+              'steps_count': 2,
             },
+          });
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/skills/skill_int_1/test') {
+          final body = jsonDecode(options.data as String) as Map<String, dynamic>;
+          expect(body['mode'], 'validate');
+          return _json(<String, Object?>{
+            'id': 'skill_int_1',
+            'bot_id': 'bot_atlas',
+            'ok': true,
+            'valid': true,
+            'mode': 'validate',
+            'output': 'Validated 2 steps',
           });
         }
         return _json(<String, Object?>{'items': <Object>[]});
@@ -188,6 +201,10 @@ void main() {
       await tester.tap(find.byKey(const Key('draft-save')));
       await tester.pumpAndSettle();
       expect(find.textContaining('Saved'), findsWidgets);
+
+      await tester.tap(find.byKey(const Key('draft-test')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Validated 2 steps'), findsOneWidget);
     },
   );
 }

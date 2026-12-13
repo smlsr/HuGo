@@ -33,7 +33,17 @@ class _TeachScreenState extends ConsumerState<TeachScreen> {
   final TextEditingController _captureController = TextEditingController();
 
   @override
+  void didUpdateWidget(covariant TeachScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.botId != widget.botId) {
+      _captureController.clear();
+      _goalController.clear();
+    }
+  }
+
+  @override
   void dispose() {
+    _captureController.clear();
     _goalController.dispose();
     _captureController.dispose();
     super.dispose();
@@ -41,6 +51,22 @@ class _TeachScreenState extends ConsumerState<TeachScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<TeachState>(teachControllerProvider(widget.botId), (
+      TeachState? previous,
+      TeachState next,
+    ) {
+      final toggledProtected = previous != null &&
+          previous.protectedInputActive != next.protectedInputActive;
+      final leftRecording = previous != null &&
+          previous.phase == TeachPhase.recording &&
+          next.phase != TeachPhase.recording;
+      final changedSession =
+          previous != null && previous.session?.id != next.session?.id;
+      if (toggledProtected || leftRecording || changedSession) {
+        _captureController.clear();
+      }
+    });
+
     final state = ref.watch(teachControllerProvider(widget.botId));
     final controller = ref.read(teachControllerProvider(widget.botId).notifier);
     final perms = ref.watch(shellPermissionsProvider).maybeWhen(
@@ -109,7 +135,9 @@ class _TeachReadyBody extends StatelessWidget {
       case TeachPhase.drafted:
         return (HugoStatusKind.ok, 'Draft ready');
       case TeachPhase.saved:
-        return (HugoStatusKind.ok, 'Skill saved');
+        return state.saveQueued
+            ? (HugoStatusKind.info, 'Queued for sync')
+            : (HugoStatusKind.ok, 'Skill saved');
       case TeachPhase.expired:
         return (HugoStatusKind.error, 'Expired');
     }
@@ -280,7 +308,10 @@ class _TeachReadyBody extends StatelessWidget {
                                 ? HugoButtonVariant.primary
                                 : HugoButtonVariant.secondary,
                             size: HugoButtonSize.sm,
-                            onPressed: () => controller.toggleProtectedInput(),
+                            onPressed: () {
+                              captureController.clear();
+                              controller.toggleProtectedInput();
+                            },
                           ),
                           HugoButton(
                             key: const Key('teach-stop'),
@@ -365,10 +396,12 @@ class _TeachReadyBody extends StatelessWidget {
                                       key: const Key('teach-capture-input'),
                                       controller: captureController,
                                       obscureText: state.protectedInputActive,
+                                      enabled: canTeach && !state.busy,
                                       hintText: state.protectedInputActive
                                           ? 'Protected input (not recorded)...'
                                           : 'Add step note or simulated input...',
                                       onSubmitted: (String value) {
+                                        if (!canTeach || state.busy) return;
                                         if (value.trim().isEmpty) return;
                                         captureController.clear();
                                         controller.recordInteraction(
@@ -387,17 +420,19 @@ class _TeachReadyBody extends StatelessWidget {
                                         : 'Record step',
                                     variant: HugoButtonVariant.secondary,
                                     size: HugoButtonSize.sm,
-                                    onPressed: () {
-                                      final text =
-                                          captureController.text.trim();
-                                      if (text.isEmpty) return;
-                                      captureController.clear();
-                                      controller.recordInteraction(
-                                        kind: 'input',
-                                        label: 'user_step',
-                                        textHint: text,
-                                      );
-                                    },
+                                    onPressed: canTeach && !state.busy
+                                        ? () {
+                                            final text =
+                                                captureController.text.trim();
+                                            if (text.isEmpty) return;
+                                            captureController.clear();
+                                            controller.recordInteraction(
+                                              kind: 'input',
+                                              label: 'user_step',
+                                              textHint: text,
+                                            );
+                                          }
+                                        : null,
                                   ),
                                 ],
                               ),
@@ -429,10 +464,13 @@ class _TeachReadyBody extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   HugoDraftSkillCard(
+                    key: ValueKey<String>(
+                      'draft-card-$botId-${state.session?.id ?? 'none'}-${draftCardData.name}',
+                    ),
                     draft: draftCardData,
                     saved: state.phase == TeachPhase.saved,
                     canSave: canTeach,
-                    canTest: canTestSkill,
+                    canTest: canTestSkill && state.hasSavedSkillId,
                     onSave: controller.saveDraft,
                     onTest: controller.testDraftSkill,
                   ),
@@ -441,9 +479,15 @@ class _TeachReadyBody extends StatelessWidget {
                     DecoratedBox(
                       key: const Key('teach-saved-banner'),
                       decoration: BoxDecoration(
-                        color: tokens.statusOkSurface,
+                        color: state.saveQueued
+                            ? tokens.statusInfoSurface
+                            : tokens.statusOkSurface,
                         borderRadius: BorderRadius.circular(tokens.radiusSm),
-                        border: Border.all(color: tokens.statusOk),
+                        border: Border.all(
+                          color: state.saveQueued
+                              ? tokens.statusInfo
+                              : tokens.statusOk,
+                        ),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -451,10 +495,14 @@ class _TeachReadyBody extends StatelessWidget {
                           vertical: 8,
                         ),
                         child: Text(
-                          'Skill saved to ${state.botName ?? botId}.',
+                          state.saveQueued
+                              ? 'Skill queued for sync to ${state.botName ?? botId}.'
+                              : 'Skill saved to ${state.botName ?? botId}.',
                           style: TextStyle(
                             fontSize: tokens.typeBodySize,
-                            color: tokens.statusOk,
+                            color: state.saveQueued
+                                ? tokens.statusInfo
+                                : tokens.statusOk,
                           ),
                         ),
                       ),

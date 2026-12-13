@@ -119,14 +119,14 @@ void main() {
                 'kind': 'send',
                 'summary': 'Send morning briefing #1',
                 'detail': <String, Object?>{'bot_id': 'bot_atlas'},
-                'status': 'pending',
+                'status': 'open',
               },
               <String, Object?>{
                 'id': 'appr_2',
                 'kind': 'send',
                 'summary': 'Send morning briefing #2',
                 'detail': <String, Object?>{'bot_id': 'bot_atlas'},
-                'status': 'pending',
+                'status': 'open',
               },
             ],
           });

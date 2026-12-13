@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -20,40 +21,194 @@ abstract interface class ComputerTerminalSession {
   Future<void> dispose();
 }
 
-/// Default [ComputerTerminalSession] backed by the generated [ComputerctlApi].
+/// Default [ComputerTerminalSession] connected over WebSocket to
+/// `GET /api/v1/computers/{computerId}/terminal` (`internal/cloud/api/computerctl/terminal.go`).
 class ApiComputerTerminalSession implements ComputerTerminalSession {
   ApiComputerTerminalSession({
     required this.computerId,
-    required this.computerctlApi,
+    required this.endpoint,
+    required this.connector,
+    required this.tokenStore,
+    this.localTokenReader = defaultLocalTokenReader,
   });
 
   final String computerId;
-  final ComputerctlApi computerctlApi;
+  final HugoEndpoint endpoint;
+  final EventSocketConnector connector;
+  final AuthTokenStore tokenStore;
+  final LocalTokenReader localTokenReader;
+
   final StreamController<String> _outputController =
       StreamController<String>.broadcast();
+  EventSocketChannel? _channel;
+  StreamSubscription<dynamic>? _socketSub;
+  bool _started = false;
   bool _closed = false;
+
+  bool get isConnected => _channel != null && !_closed;
+  bool get isStarted => _started;
 
   @override
   Stream<String> get output => _outputController.stream;
 
-  Future<void> open() async {
-    try {
-      await computerctlApi.openComputerTerminal(computerId: computerId);
-    } catch (_) {
-      // Non-WS test zones return fast HTTP failure; keep session handle valid.
+  Uri buildTerminalUri({int cols = 120, int rows = 36}) {
+    final safeCols = cols.clamp(1, 1000);
+    final safeRows = rows.clamp(1, 1000);
+    final scheme = endpoint.baseUri.scheme == 'https' ? 'wss' : 'ws';
+    return endpoint.baseUri.replace(
+      scheme: scheme,
+      path: '/api/v1/computers/${Uri.encodeComponent(computerId)}/terminal',
+      queryParameters: <String, String>{
+        'cols': '$safeCols',
+        'rows': '$safeRows',
+      },
+      fragment: null,
+    );
+  }
+
+  Future<Map<String, String>> _buildAuthHeaders() async {
+    final headers = <String, String>{};
+    if (endpoint.isLocal) {
+      final localToken = await localTokenReader();
+      if (localToken != null && localToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $localToken';
+      }
+      return headers;
     }
+    final tokens = await tokenStore.read();
+    if (tokens != null && tokens.accessToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${tokens.accessToken}';
+    }
+    return headers;
+  }
+
+  Future<void> open({int cols = 120, int rows = 36}) async {
+    if (_closed || _channel != null) return;
+    final uri = buildTerminalUri(cols: cols, rows: rows);
+    final headers = await _buildAuthHeaders();
+    final channel = await connector(uri, headers);
+    if (_closed) {
+      await channel.close();
+      return;
+    }
+    _channel = channel;
+    _socketSub = channel.stream.listen(
+      _handleServerFrame,
+      onError: (Object err) {
+        if (!_closed) {
+          _outputController.add('[terminal disconnected]');
+        }
+      },
+      onDone: () {
+        _channel = null;
+        _started = false;
+      },
+    );
+  }
+
+  void _handleServerFrame(dynamic raw) {
+    if (_closed) return;
+    final String text;
+    if (raw is String) {
+      text = raw;
+    } else if (raw is List<int>) {
+      text = utf8.decode(raw, allowMalformed: true);
+    } else {
+      return;
+    }
+
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    final type = decoded['type']?.toString() ?? '';
+    switch (type) {
+      case 'started':
+        _started = true;
+      case 'output':
+        final rawData = decoded['data']?.toString() ?? '';
+        if (rawData.isEmpty) return;
+        final encoding = (decoded['encoding']?.toString() ?? 'utf8').toLowerCase();
+        if (encoding == 'base64') {
+          try {
+            final bytes = base64Decode(rawData);
+            _outputController.add(utf8.decode(bytes, allowMalformed: true));
+          } catch (_) {
+            // Drop malformed base64 output frame without logging contents.
+          }
+        } else {
+          _outputController.add(rawData);
+        }
+      case 'exit':
+        final code = decoded['exit_code'];
+        _outputController.add('[process exited (code ${code ?? 0})]');
+      case 'error':
+        final msg =
+            decoded['message']?.toString() ?? decoded['code']?.toString() ?? 'unknown';
+        _outputController.add('[terminal error: $msg]');
+      case 'resized':
+      case 'pong':
+      default:
+        break;
+    }
+  }
+
+  void resize({required int cols, required int rows}) {
+    final channel = _channel;
+    if (_closed || channel == null) return;
+    channel.send(
+      jsonEncode(<String, Object?>{
+        'type': 'resize',
+        'cols': cols.clamp(1, 1000),
+        'rows': rows.clamp(1, 1000),
+      }),
+    );
   }
 
   @override
   Future<void> sendCommand(String command) async {
     if (_closed) return;
-    _outputController.add('\$ $command');
+    if (_channel == null) {
+      await open();
+    }
+    final channel = _channel;
+    if (channel == null) {
+      throw StateError('Terminal WebSocket is not connected.');
+    }
+    channel.send(
+      jsonEncode(<String, Object?>{
+        'type': 'input',
+        'data': '$command\n',
+        'encoding': 'utf8',
+      }),
+    );
   }
 
   @override
   Future<void> dispose() async {
     if (_closed) return;
     _closed = true;
+    final ch = _channel;
+    _channel = null;
+    if (ch != null) {
+      try {
+        ch.send(jsonEncode(const <String, Object?>{'type': 'close'}));
+      } catch (_) {
+        // Best-effort close frame before closing socket.
+      }
+    }
+    await _socketSub?.cancel();
+    _socketSub = null;
+    if (ch != null) {
+      try {
+        await ch.close();
+      } catch (_) {
+        // Ignore teardown socket errors.
+      }
+    }
     await _outputController.close();
   }
 }
@@ -67,7 +222,10 @@ final computerTerminalSessionFactoryProvider =
     Provider<ComputerTerminalSessionFactory>(
   (Ref ref) => (Ref r, String computerId) => ApiComputerTerminalSession(
         computerId: computerId,
-        computerctlApi: r.read(hugoApiProvider).getComputerctlApi(),
+        endpoint: r.read(hugoEndpointProvider),
+        connector: r.read(eventSocketConnectorProvider),
+        tokenStore: r.read(authTokenStoreProvider),
+        localTokenReader: r.read(localTokenReaderProvider),
       ),
 );
 
@@ -233,10 +391,9 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
 
       final files = filesResp.data?.items ?? const <ComputerFileEntry>[];
       final processes = procsResp.data?.items ?? const <ComputerProcess>[];
-      final isEmpty = files.isEmpty && processes.isEmpty && !state.terminalConnected;
 
       state = state.copyWith(
-        status: isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
+        status: HugoScreenStatus.ready,
         currentPath: filesResp.data?.path ?? targetPath,
         files: files,
         processes: processes,
@@ -249,7 +406,7 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
       _emitLog(
         level: 'info',
         msg: 'computer tools loaded',
-        outcome: isEmpty ? 'empty' : 'ready',
+        outcome: 'ready',
       );
     } catch (error) {
       if (!ref.mounted) return;
@@ -290,7 +447,17 @@ class TerminalFilesController extends Notifier<TerminalFilesState> {
     final session = factory(ref, computerId);
     _terminalSession = session;
     if (session is ApiComputerTerminalSession) {
-      unawaited(session.open());
+      final perms = ref.read(shellPermissionsProvider).maybeWhen(
+            data: (ShellPermissions p) => p,
+            orElse: ShellPermissions.empty,
+          );
+      if (perms.can('computer', 'control')) {
+        unawaited(
+          session.open().catchError((Object _) {
+            // Keep tools workspace usable; sendCommand surfaces any error.
+          }),
+        );
+      }
     }
     _terminalSub = session.output.listen((String chunk) {
       if (!ref.mounted) return;

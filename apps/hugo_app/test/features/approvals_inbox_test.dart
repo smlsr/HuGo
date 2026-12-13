@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/events.gen.dart';
@@ -35,12 +36,17 @@ class _FakeHttpAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-ResponseBody _jsonResponse(Object payload, {int statusCode = 200}) {
+ResponseBody _jsonResponse(
+  Object payload, {
+  int statusCode = 200,
+  Map<String, List<String>>? extraHeaders,
+}) {
   return ResponseBody.fromString(
     jsonEncode(payload),
     statusCode,
     headers: <String, List<String>>{
       Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      ...?extraHeaders,
     },
   );
 }
@@ -84,34 +90,90 @@ Widget _wrapInbox(List<dynamic> overrides) {
 }
 
 void main() {
+  setUpAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
   testWidgets(
-    'FL-APPROVALS-INBOX AC1 filters by bot, opens approval card on row tap, and bulk-allows identical approvals',
+    'FL-APPROVALS-INBOX AC1 tapping inbox-row opens the inline approval card',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1200, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final logger = MemoryHugoShellLogger();
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' && options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
+            ],
+          });
+        }
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'appr_a1',
+                'kind': 'send',
+                'summary': 'Send customer recap #1',
+                'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+                'status': 'open',
+              },
+            ],
+          });
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      await tester.pumpWidget(
+        _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('screen-approvals-inbox')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('inbox-row')).first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('inbox-detail-card')), findsOneWidget);
+      expect(find.byKey(const Key('approval-card')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'FL-APPROVALS-INBOX AC2 activates inbox-bulk-allow, persists per item, and handles 409 approval_already_answered',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
       final approvals = <Map<String, Object?>>[
         <String, Object?>{
           'id': 'appr_a1',
           'kind': 'send',
           'summary': 'Send customer recap #1',
           'detail': <String, Object?>{'bot_id': 'bot_atlas'},
-          'status': 'pending',
+          'status': 'open',
         },
         <String, Object?>{
           'id': 'appr_a2',
           'kind': 'send',
           'summary': 'Send customer recap #2',
           'detail': <String, Object?>{'bot_id': 'bot_atlas'},
-          'status': 'pending',
+          'status': 'open',
         },
         <String, Object?>{
-          'id': 'appr_b1',
-          'kind': 'pay',
-          'summary': 'Pay vendor invoice',
-          'detail': <String, Object?>{'bot_id': 'bot_nova'},
-          'status': 'pending',
+          'id': 'appr_a3',
+          'kind': 'send',
+          'summary': 'Send customer recap #3',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'open',
         },
       ];
 
@@ -120,12 +182,26 @@ void main() {
           return _jsonResponse(<String, Object?>{
             'items': <Map<String, Object?>>[
               <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
-              <String, Object?>{'id': 'bot_nova', 'name': 'Nova'},
             ],
           });
         }
         if (options.method == 'GET' && options.path == '/api/v1/approvals') {
           return _jsonResponse(<String, Object?>{'items': approvals});
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_a2/answer') {
+          throw DioException(
+            requestOptions: options,
+            response: Response<Object?>(
+              requestOptions: options,
+              statusCode: 409,
+              data: <String, Object?>{
+                'code': 'approval_already_answered',
+                'status': 409,
+              },
+            ),
+            type: DioExceptionType.badResponse,
+          );
         }
         if (options.method == 'POST' && options.path.endsWith('/answer')) {
           final id = options.path.split('/')[4];
@@ -143,39 +219,14 @@ void main() {
 
       await tester.pumpWidget(
         _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
           hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
-          hugoShellLoggerProvider.overrideWithValue(logger),
           shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
           allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
         ]),
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('screen-approvals-inbox')), findsOneWidget);
-      expect(find.byKey(const Key('inbox-row')), findsNWidgets(3));
-
-      // Filter by bot Nova using inbox-filter-bot.
-      await tester.tap(find.byKey(const Key('inbox-filter-bot')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Nova').last);
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('inbox-row')), findsOneWidget);
-      expect(find.text('Pay vendor invoice'), findsOneWidget);
-
-      // Tap inbox-row -> opens inline approval card.
-      await tester.tap(find.byKey(const Key('inbox-row')).first);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('inbox-detail-card')), findsOneWidget);
-      expect(find.byKey(const Key('approval-card')), findsOneWidget);
-
-      // Switch filter back to Atlas and tap inbox-bulk-allow.
-      await tester.tap(find.byKey(const Key('inbox-filter-bot')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Atlas').last);
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('inbox-row')), findsNWidgets(2));
       await tester.tap(find.byKey(const Key('inbox-bulk-allow')));
       await tester.pumpAndSettle();
 
@@ -188,6 +239,7 @@ void main() {
         containsAll(<String>[
           '/api/v1/approvals/appr_a1/answer',
           '/api/v1/approvals/appr_a2/answer',
+          '/api/v1/approvals/appr_a3/answer',
         ]),
       );
       expect(find.byKey(const Key('inbox-bulk-result')), findsOneWidget);
@@ -195,25 +247,247 @@ void main() {
   );
 
   testWidgets(
-    'FL-APPROVALS-INBOX AC2 updates live on ApprovalRequestedEvent and ApprovalAnsweredEvent',
+    'FL-APPROVALS-INBOX AC3 handles 403 error+retry, offline banner, loading, and empty state',
     (WidgetTester tester) async {
-      final eventController = StreamController<HugoEvent>.broadcast();
-      addTearDown(eventController.close);
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
 
+      // Loading -> Empty state.
+      final emptyAdapter = _FakeHttpAdapter((_) => _jsonResponse({'items': []}));
+      await tester.pumpWidget(
+        _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(emptyAdapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ]),
+      );
+      expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+      // 403 Error -> retry -> ready.
+      var shouldFail = true;
       final adapter = _FakeHttpAdapter((RequestOptions options) {
-        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+        if (options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{'items': <Object>[]});
+        }
+        if (shouldFail) {
+          shouldFail = false;
+          throw DioException(
+            requestOptions: options,
+            response: Response<Object?>(
+              requestOptions: options,
+              statusCode: 403,
+              data: <String, Object?>{'title': 'Forbidden', 'status': 403},
+            ),
+            type: DioExceptionType.badResponse,
+          );
+        }
+        return _jsonResponse(<String, Object?>{
+          'items': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'appr_v1',
+              'kind': 'send',
+              'summary': 'Send summary',
+              'status': 'open',
+            },
+          ],
+        });
       });
 
       await tester.pumpWidget(
         _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
           hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
           shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
-          allEventsProvider.overrideWith((_) => eventController.stream),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
         ]),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+      expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('screen-error-retry')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+
+      // Offline state.
+      final offlineAdapter = _FakeHttpAdapter((RequestOptions options) {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
+          error: const SocketException('offline'),
+        );
+      });
+      await tester.pumpWidget(
+        _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(offlineAdapter)),
+          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
+      expect(find.byKey(const Key('offline-banner')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'FL-APPROVALS-INBOX AC4 hides bulk-allow and renders read-only pill for viewer@acme.test',
+    (WidgetTester tester) async {
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{'items': <Object>[]});
+        }
+        return _jsonResponse(<String, Object?>{
+          'items': <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'appr_v1',
+              'kind': 'send',
+              'summary': 'Send summary',
+              'status': 'open',
+            },
+          ],
+        });
+      });
+
+      await tester.pumpWidget(
+        _wrapInbox([
+          hugoCacheDbProvider.overrideWithValue(db),
+          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+          shellPermissionsProvider.overrideWith((_) async => _viewerPerms()),
+          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
+      expect(find.byKey(const Key('inbox-read-only-pill')), findsOneWidget);
+      expect(find.byKey(const Key('inbox-bulk-allow')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'FL-APPROVALS-INBOX AC5 Verify exercises inbox-filter-bot, inbox-row, inbox-bulk-allow, live events, and offline 202 persistence',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final db = HugoCacheDb.inMemory();
+      addTearDown(db.close);
+      final logger = MemoryHugoShellLogger();
+      final eventController = StreamController<HugoEvent>.broadcast();
+      addTearDown(eventController.close);
+
+      final approvals = <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'appr_a1',
+          'kind': 'send',
+          'summary': 'Send customer recap #1',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'open',
+        },
+        <String, Object?>{
+          'id': 'appr_a2',
+          'kind': 'send',
+          'summary': 'Send customer recap #2',
+          'detail': <String, Object?>{'bot_id': 'bot_atlas'},
+          'status': 'open',
+        },
+        <String, Object?>{
+          'id': 'appr_b1',
+          'kind': 'pay',
+          'summary': 'Pay vendor invoice',
+          'detail': <String, Object?>{'bot_id': 'bot_nova'},
+          'status': 'open',
+        },
+      ];
+
+      final adapter = _FakeHttpAdapter((RequestOptions options) {
+        if (options.method == 'GET' && options.path == '/api/v1/bots') {
+          return _jsonResponse(<String, Object?>{
+            'items': <Map<String, Object?>>[
+              <String, Object?>{'id': 'bot_atlas', 'name': 'Atlas'},
+              <String, Object?>{'id': 'bot_nova', 'name': 'Nova'},
+            ],
+          });
+        }
+        if (options.method == 'GET' && options.path == '/api/v1/approvals') {
+          return _jsonResponse(<String, Object?>{'items': approvals});
+        }
+        if (options.method == 'POST' &&
+            options.path == '/api/v1/approvals/appr_b1/answer') {
+          return _jsonResponse(
+            <String, Object?>{
+              'id': 'appr_b1',
+              'kind': 'pay',
+              'summary': 'Pay vendor invoice',
+              'status': 'open',
+              'detail': <String, Object?>{
+                'bot_id': 'bot_nova',
+                'queued_command_cseq': 99,
+              },
+            },
+            statusCode: 202,
+            extraHeaders: <String, List<String>>{
+              'X-Hugo-Command-CSeq': <String>['99'],
+            },
+          );
+        }
+        if (options.method == 'POST' && options.path.endsWith('/answer')) {
+          final id = options.path.split('/')[4];
+          final body = jsonDecode(options.data as String) as Map<String, dynamic>;
+          final base = approvals.firstWhere((e) => e['id'] == id);
+          return _jsonResponse(<String, Object?>{
+            ...base,
+            'status': 'answered',
+            'answer': body['answer'],
+            'answered_by': 'owner@acme.test',
+          });
+        }
+        return _jsonResponse(<String, Object?>{'items': <Object>[]});
+      });
+
+      final overrides = [
+        hugoCacheDbProvider.overrideWithValue(db),
+        hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
+        hugoShellLoggerProvider.overrideWithValue(logger),
+        shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
+        allEventsProvider.overrideWith((_) => eventController.stream),
+      ];
+
+      await tester.pumpWidget(_wrapInbox(overrides));
+      await tester.pumpAndSettle();
+
+      // 1. Filter by bot Nova using inbox-filter-bot.
+      await tester.tap(find.byKey(const Key('inbox-filter-bot')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nova').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-row')), findsOneWidget);
+
+      // 2. Tap inbox-row -> open inline card & answer with 202 queued response.
+      await tester.tap(find.byKey(const Key('inbox-row')).first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-detail-card')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('approval-allow-once')));
+      await tester.pumpAndSettle();
+
+      // 3. Switch filter to Atlas and tap inbox-bulk-allow.
+      await tester.tap(find.byKey(const Key('inbox-filter-bot')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Atlas').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-row')), findsNWidgets(2));
+
+      await tester.tap(find.byKey(const Key('inbox-bulk-allow')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-bulk-result')), findsOneWidget);
+
+      // 4. Live ApprovalRequestedEvent & ApprovalAnsweredEvent sync.
       eventController.add(
         ApprovalRequestedEvent(
           accountId: 'acct_acme',
@@ -230,7 +504,6 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('inbox-row')), findsOneWidget);
       expect(find.text('Share quarterly report'), findsOneWidget);
 
       eventController.add(
@@ -251,95 +524,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Allowed once'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'FL-APPROVALS-INBOX AC3 handles 5 states, error retry, offline banner, and viewer permission hiding',
-    (WidgetTester tester) async {
-      // Loading -> Empty state.
-      final emptyAdapter = _FakeHttpAdapter((_) => _jsonResponse({'items': []}));
-      await tester.pumpWidget(
-        _wrapInbox([
-          hugoApiProvider.overrideWithValue(_buildFakeApi(emptyAdapter)),
-          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
-          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
-        ]),
-      );
-      expect(find.byKey(const Key('screen-state-loading')), findsOneWidget);
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
-
-      // Error -> retry -> ready with viewer perms.
-      var shouldFail = true;
-      final adapter = _FakeHttpAdapter((RequestOptions options) {
-        if (options.path == '/api/v1/bots') {
-          return _jsonResponse(<String, Object?>{'items': <Object>[]});
-        }
-        if (shouldFail) {
-          shouldFail = false;
-          throw DioException(
-            requestOptions: options,
-            response: Response<Object?>(
-              requestOptions: options,
-              statusCode: 500,
-              data: <String, Object?>{'title': 'Internal error', 'status': 500},
-            ),
-            type: DioExceptionType.badResponse,
-          );
-        }
-        return _jsonResponse(<String, Object?>{
-          'items': <Map<String, Object?>>[
-            <String, Object?>{
-              'id': 'appr_v1',
-              'kind': 'send',
-              'summary': 'Send summary',
-              'status': 'pending',
-            },
-          ],
-        });
-      });
-
-      await tester.pumpWidget(
-        _wrapInbox([
-          hugoApiProvider.overrideWithValue(_buildFakeApi(adapter)),
-          shellPermissionsProvider.overrideWith((_) async => _viewerPerms()),
-          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
-        ]),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('screen-state-error')), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('screen-error-retry')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('screen-state-ready')), findsOneWidget);
-      expect(find.byKey(const Key('inbox-read-only-pill')), findsOneWidget);
-      expect(find.byKey(const Key('inbox-bulk-allow')), findsNothing);
-
-      // Offline state.
-      final offlineAdapter = _FakeHttpAdapter((RequestOptions options) {
-        throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.connectionError,
-          error: const SocketException('offline'),
-        );
-      });
-      await tester.pumpWidget(
-        _wrapInbox([
-          hugoApiProvider.overrideWithValue(_buildFakeApi(offlineAdapter)),
-          shellPermissionsProvider.overrideWith((_) async => _ownerPerms()),
-          allEventsProvider.overrideWith((_) => const Stream<HugoEvent>.empty()),
-        ]),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('screen-state-offline')), findsOneWidget);
-      expect(find.byKey(const Key('offline-banner')), findsOneWidget);
+      expect(find.text('Allowed once'), findsWidgets);
     },
   );
 
   test(
-    'FL-APPROVALS-INBOX AC4 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
+    'FL-APPROVALS-INBOX AC6 satisfies NFR-1 with zero vendor telemetry, role checks, hand-written DTOs, or cross-feature imports',
     () {
       final dir = Directory('lib/features/approvals_inbox');
       final files = dir
