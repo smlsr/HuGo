@@ -53,24 +53,36 @@ function getSizeStyle(size: ButtonSize): CSSProperties {
   switch (size) {
     case 'sm':
       return {
-        minHeight: 'var(--hugo-control-height-sm)',
-        paddingInline: '14px',
-        paddingBlock: '4px',
+        minHeight: 'var(--hugo-control-height-sm, 28px)',
+        paddingLeft: 'var(--hugo-control-padding-x-sm, 14px)',
+        paddingRight: 'var(--hugo-control-padding-x-sm, 14px)',
+        paddingTop: '6px',
+        paddingBottom: '6px',
         fontSize: 'var(--hugo-type-caption-size)',
+        whiteSpace: 'nowrap',
+        boxSizing: 'border-box',
       };
     case 'md':
       return {
-        minHeight: 'var(--hugo-control-height-md)',
-        paddingInline: '16px',
-        paddingBlock: '6px',
+        minHeight: 'var(--hugo-control-height-md, 36px)',
+        paddingLeft: 'var(--hugo-control-padding-x-md, 16px)',
+        paddingRight: 'var(--hugo-control-padding-x-md, 16px)',
+        paddingTop: '8px',
+        paddingBottom: '8px',
         fontSize: 'var(--hugo-type-body-size)',
+        whiteSpace: 'nowrap',
+        boxSizing: 'border-box',
       };
     case 'lg':
       return {
-        minHeight: 'var(--hugo-control-height-lg)',
-        paddingInline: '18px',
-        paddingBlock: '8px',
+        minHeight: 'var(--hugo-control-height-lg, 44px)',
+        paddingLeft: 'var(--hugo-control-padding-x-lg, 20px)',
+        paddingRight: 'var(--hugo-control-padding-x-lg, 20px)',
+        paddingTop: '10px',
+        paddingBottom: '10px',
         fontSize: 'var(--hugo-type-body-size)',
+        whiteSpace: 'nowrap',
+        boxSizing: 'border-box',
       };
     default: {
       const _exhaustive: never = size;

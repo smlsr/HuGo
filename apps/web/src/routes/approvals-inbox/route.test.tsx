@@ -349,4 +349,53 @@ describe('WEB-APPROVALS-INBOX (S10) approvals inbox', () => {
       expect(container.querySelector('[data-state="empty"]')).toBeInTheDocument();
     });
   });
+
+  it('AC2 (CR-032): renders human-readable display names instead of raw opaque IDs and reveals ID on click', async () => {
+    const user = userEvent.setup();
+    const opaqueApprovalId = '01J0SEED0000000000000APR01';
+    const opaqueBotId = '01J0SEED0000000000000B0T01';
+    const stubFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/api/v1/bots') {
+        return new Response(
+          JSON.stringify({ items: [{ id: opaqueBotId, name: 'Atlas', status: 'online' }] }),
+          { status: 200 },
+        );
+      }
+      if (url.pathname === '/api/v1/approvals') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                ...SAMPLE_APPROVALS[0],
+                id: opaqueApprovalId,
+                bot_id: opaqueBotId,
+                bot_name: 'Atlas',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { container } = renderInbox({ fetchImpl: stubFetch });
+    const row = await screen.findByTestId('inbox-row');
+    expect(row).toHaveTextContent('Atlas');
+    expect(row).not.toHaveTextContent(opaqueBotId);
+
+    const botEntity = container.querySelector(`[data-entity-id="${opaqueBotId}"]`) as HTMLElement;
+    expect(botEntity).toBeInTheDocument();
+    expect(botEntity).toHaveTextContent('Atlas');
+    expect(botEntity).not.toHaveTextContent(opaqueBotId);
+
+    await user.click(botEntity);
+    expect(botEntity).toHaveAttribute('data-id-pinned', 'true');
+    expect(botEntity).toHaveTextContent(opaqueBotId);
+
+    await user.keyboard('{Escape}');
+    expect(botEntity).toHaveAttribute('data-id-pinned', 'false');
+    expect(botEntity).toHaveTextContent('Atlas');
+  });
 });

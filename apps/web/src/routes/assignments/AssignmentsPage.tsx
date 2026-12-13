@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  EntityLabel,
   Input,
   ScreenState,
   StatusPill,
@@ -338,7 +339,7 @@ export function AssignmentsPage() {
               value={statusFilter}
               disabled={!canRead || !online}
               onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
-              className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+              className="hugo-focus-ring border px-3.5 py-2 text-sm"
               style={{
                 backgroundColor: 'var(--hugo-surface-panel)',
                 borderColor: 'var(--hugo-fill-border-strong)',
@@ -437,8 +438,21 @@ export function AssignmentsPage() {
                                   style={{ color: 'var(--hugo-ink-secondary)' }}
                                 >
                                   <span>
-                                    {item.requester.bot_id ?? item.requester.id} →{' '}
-                                    {item.assignee.bot_id ?? item.assignee.id}
+                                    <EntityLabel
+                                      id={item.requester.bot_id ?? item.requester.id}
+                                      fallbackLabel={
+                                        item.requester.kind === 'bot' ? 'Requester bot' : 'Requester'
+                                      }
+                                      nested
+                                    />{' '}
+                                    →{' '}
+                                    <EntityLabel
+                                      id={item.assignee.bot_id ?? item.assignee.id}
+                                      fallbackLabel={
+                                        item.assignee.kind === 'bot' ? 'Assignee bot' : 'Assignee'
+                                      }
+                                      nested
+                                    />
                                   </span>
                                   <span>Mode: {assignmentModeLabel(item.mode)}</span>
                                   <span>Depth: {item.depth}</span>
@@ -556,12 +570,20 @@ export function AssignmentsPage() {
                       </div>
                       {activeAssignment.delegated_by_user_id && (
                         <div style={{ color: 'var(--hugo-ink-secondary)' }}>
-                          Delegated by user: {activeAssignment.delegated_by_user_id}
+                          Delegated by:{' '}
+                          <EntityLabel
+                            id={activeAssignment.delegated_by_user_id}
+                            fallbackLabel="Workspace user"
+                          />
                         </div>
                       )}
                       {activeAssignment.routed_device_id && (
                         <div style={{ color: 'var(--hugo-ink-secondary)' }}>
-                          Routed device: {activeAssignment.routed_device_id}
+                          Routed device:{' '}
+                          <EntityLabel
+                            id={activeAssignment.routed_device_id}
+                            fallbackLabel="Routed device"
+                          />
                         </div>
                       )}
                     </div>
