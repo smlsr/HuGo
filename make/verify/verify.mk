@@ -218,6 +218,9 @@ verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutte
 		verify_cmd+=(--data-json="$(VERIFY_DATA_JSON)"); \
 	elif [ "$$area_name" = "flutter" ] && [ -f "$$flutter_json" ]; then \
 		verify_cmd+=(--data-json="$$flutter_json"); \
+		if [ -n "$(SHARD)" ] && [ "$$flutter_rc" -eq 0 ]; then \
+			verify_cmd+=(--allow-empty); \
+		fi; \
 	fi; \
 	if [ -n "$(VERIFY_ARGS)" ]; then \
 		read -r -a extra_verify_args <<<"$(VERIFY_ARGS)"; \

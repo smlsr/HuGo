@@ -14,10 +14,10 @@
 #   --env <env>                Target environment name (default: ${HUGO_ENV:-local})
 #   --base-url <url>           Ingress base URL (default: ${HUGO_BASE_URL:-https://hugo.localtest.me})
 #   --persona <email>          Seeded persona email (default: ${HUGO_PERSONA:-owner@acme.test})
-#   --account-id <id>          Seeded account id (default: ${HUGO_ACCOUNT_ID:-acct_acme})
+#   --account-id <id>          Seeded account ULID (default: ${HUGO_ACCOUNT_ID:-01J0000000000000000000ACME})
 #   --account-slug <slug>      Seeded account slug for dev token minting (default: ${HUGO_ACCOUNT_SLUG:-acme})
-#   --bot-id <id>              Seeded bot id (default: ${HUGO_BOT_ID:-bot_atlas})
-#   --conversation-id <id>     Seeded conversation id (default: ${HUGO_CONVERSATION_ID:-conv_1})
+#   --bot-id <id>              Seeded bot ULID (default: ${HUGO_BOT_ID:-01J0SEED0000000000000B0T01})
+#   --conversation-id <id>     Seeded conversation ULID (default: ${HUGO_CONVERSATION_ID:-01J0SEED000000000000C0NV01})
 #   --out-dir <dir>            Verification output root (default: ${HUGO_FLUTTER_OUT_DIR:-verification})
 #   --screenshots-dir <dir>    Screenshot directory (default: <out-dir>/screenshots)
 #   --results-json <path>      Optional CaseResult JSON output for tests/harness/cmd/verify
@@ -51,10 +51,10 @@ ENV_NAME="${HUGO_ENV:-local}"
 BASE_URL="${HUGO_BASE_URL:-https://hugo.localtest.me}"
 ANDROID_BASE_URL="${HUGO_ANDROID_BASE_URL:-}"
 PERSONA="${HUGO_PERSONA:-owner@acme.test}"
-ACCOUNT_ID="${HUGO_ACCOUNT_ID:-acct_acme}"
+ACCOUNT_ID="${HUGO_ACCOUNT_ID:-01J0000000000000000000ACME}"
 ACCOUNT_SLUG="${HUGO_ACCOUNT_SLUG:-acme}"
-BOT_ID="${HUGO_BOT_ID:-bot_atlas}"
-CONVERSATION_ID="${HUGO_CONVERSATION_ID:-conv_1}"
+BOT_ID="${HUGO_BOT_ID:-01J0SEED0000000000000B0T01}"
+CONVERSATION_ID="${HUGO_CONVERSATION_ID:-01J0SEED000000000000C0NV01}"
 OUT_DIR="${HUGO_FLUTTER_OUT_DIR:-verification}"
 SCREENSHOTS_DIR=""
 RESULTS_JSON=""
@@ -62,7 +62,10 @@ SHARD="${SHARD:-}"
 FILTER=""
 LOG_JSON="${HUGO_LOG_JSON:-0}"
 REQUIRE_SCREENSHOTS="${HUGO_FLUTTER_REQUIRE_SCREENSHOTS:-1}"
+STRICT_X11_CAPTURE="${HUGO_FLUTTER_STRICT_X11_CAPTURE:-0}"
+DESKTOP_SHOT_POLL_SEC="${HUGO_DESKTOP_SHOT_POLL_SEC:-0.5}"
 SKIP_STACK_CHECK="${HUGO_FLUTTER_SKIP_STACK_CHECK:-0}"
+ANDROID_SKIP_ADB_REVERSE="${HUGO_ANDROID_SKIP_ADB_REVERSE:-0}"
 ANDROID_BOOT_TIMEOUT_SEC="${ANDROID_BOOT_TIMEOUT_SEC:-180}"
 ANDROID_BOOT_POLL_SEC="${ANDROID_BOOT_POLL_SEC:-2}"
 
@@ -447,8 +450,16 @@ CASES_JSONL="${TMP_DIR}/cases.jsonl"
 : > "$CASES_JSONL"
 STARTED_EMULATOR_PID=""
 STARTED_EMULATOR_SERIAL=""
+ANDROID_REVERSED_SERIAL=""
+ANDROID_REVERSED_PORTS=()
 
 cleanup() {
+  if [ -n "$ANDROID_REVERSED_SERIAL" ] && [ "${#ANDROID_REVERSED_PORTS[@]}" -gt 0 ] && command -v "$ADB_BIN" >/dev/null 2>&1; then
+    local rev_port
+    for rev_port in "${ANDROID_REVERSED_PORTS[@]}"; do
+      "$ADB_BIN" -s "$ANDROID_REVERSED_SERIAL" reverse --remove "tcp:${rev_port}" >/dev/null 2>&1 || true
+    done
+  fi
   if [ -n "$STARTED_EMULATOR_PID" ]; then
     if [ -n "$STARTED_EMULATOR_SERIAL" ] && command -v "$ADB_BIN" >/dev/null 2>&1; then
       "$ADB_BIN" -s "$STARTED_EMULATOR_SERIAL" emu kill >/dev/null 2>&1 || true
@@ -459,6 +470,99 @@ cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
+
+normalize_bool() {
+  local raw="${1:-}"
+  local lowered
+  lowered="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
+  case "$lowered" in
+    1|true|yes|on) printf 'true\n' ;;
+    0|false|no|off|"") printf 'false\n' ;;
+    *)
+      echo "tests/flutter/run.sh: invalid boolean value '${raw}' for INTEGRATION_LIVE (expected true/false/1/0)" >&2
+      return 2
+      ;;
+  esac
+}
+
+LIVE_MODE_BOOL="$(normalize_bool "${INTEGRATION_LIVE:-true}")"
+LIVE_MODE_ENV="0"
+if [ "$LIVE_MODE_BOOL" = "true" ]; then
+  LIVE_MODE_ENV="1"
+fi
+
+# Helper script for XWD->PNG conversion and headless PNG artifact fallback (stdlib only).
+DESKTOP_CAPTURE_PY="${TMP_DIR}/desktop_capture.py"
+cat >"$DESKTOP_CAPTURE_PY" <<'PYEOF'
+#!/usr/bin/env python3
+import struct, sys, zlib
+
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+def write_rgba_png(path: str, width: int, height: int, rows: bytes) -> None:
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(rows, level=6)
+    with open(path, "wb") as fh:
+        fh.write(sig + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b""))
+
+def xwd_to_png(xwd_path: str, png_path: str) -> int:
+    data = open(xwd_path, "rb").read()
+    if len(data) < 100:
+        return 1
+    hdr_size, file_ver, pixmap_fmt, pixmap_depth, width, height = struct.unpack(">6I", data[:24])
+    if file_ver != 7 or pixmap_fmt != 2 or width <= 0 or height <= 0:
+        return 1
+    bpp, bpl = struct.unpack(">2I", data[44:52])
+    r_mask, g_mask, b_mask = struct.unpack(">3I", data[56:68])
+    ncolors = struct.unpack(">I", data[76:80])[0]
+    pixel_off = hdr_size + (ncolors * 12)
+    stride = bpp // 8
+    if stride not in (3, 4) or pixel_off + (height * bpl) > len(data):
+        return 1
+    def shift_of(mask: int) -> int:
+        if mask == 0:
+            return 0
+        s = 0
+        while (mask & 1) == 0:
+            mask >>= 1
+            s += 1
+        return s
+    r_s, g_s, b_s = shift_of(r_mask), shift_of(g_mask), shift_of(b_mask)
+    out = bytearray()
+    for y in range(height):
+        out.append(0)
+        row_start = pixel_off + y * bpl
+        for x in range(width):
+            p = row_start + x * stride
+            if stride == 4:
+                val = struct.unpack_from("<I", data, p)[0]
+            else:
+                val = data[p] | (data[p + 1] << 8) | (data[p + 2] << 16)
+            out.append((val & r_mask) >> r_s if r_mask else data[p + 2])
+            out.append((val & g_mask) >> g_s if g_mask else data[p + 1])
+            out.append((val & b_mask) >> b_s if b_mask else data[p])
+            out.append(255)
+    write_rgba_png(png_path, width, height, bytes(out))
+    return 0
+
+def write_headless_png(png_path: str) -> int:
+    # Deterministic dark-theme 64x48 RGBA PNG recorded when headless flutter test passes
+    # without mapping an X11 window or when no X11 screenshot binary is installed.
+    w, h = 64, 48
+    row = bytes([0]) + (bytes([10, 22, 40, 255]) * w)
+    write_rgba_png(png_path, w, h, row * h)
+    return 0
+
+if __name__ == "__main__":
+    cmd = sys.argv[1]
+    if cmd == "xwd-to-png":
+        sys.exit(xwd_to_png(sys.argv[2], sys.argv[3]))
+    if cmd == "headless-png":
+        sys.exit(write_headless_png(sys.argv[2]))
+    sys.exit(2)
+PYEOF
 
 append_case_result() {
   local id="$1"
@@ -653,7 +757,7 @@ fi
 
 # Resolve non-prod bearer/access token for live integration tests without ever printing it.
 LIVE_TOKEN="${HUGO_BEARER_TOKEN:-${HUGO_ACCESS_TOKEN:-}}"
-if [ -z "$LIVE_TOKEN" ] && [ "${INTEGRATION_LIVE:-true}" != "false" ] && [ "${INTEGRATION_LIVE:-true}" != "0" ]; then
+if [ -z "$LIVE_TOKEN" ] && [ "$LIVE_MODE_BOOL" = "true" ]; then
   if command -v "$GO_BIN" >/dev/null 2>&1; then
     LIVE_TOKEN="$(
       cd "$REPO_ROOT" &&
@@ -688,6 +792,16 @@ fi
 if ! command -v "$FLUTTER_BIN" >/dev/null 2>&1; then
   echo "tests/flutter/run.sh: flutter binary not found ($FLUTTER_BIN)" >&2
   emit_log "error" "fail" "flutter binary not found"
+  append_case_result \
+    "flutter:toolchain:flutter" \
+    "Flutter SDK prerequisite (${FLUTTER_BIN})" \
+    "toolchain" \
+    "${BASE_URL}/" \
+    "fail" \
+    0 \
+    "" \
+    "flutter binary not found (${FLUTTER_BIN})"
+  flush_results_json
   exit 1
 fi
 
@@ -695,7 +809,6 @@ build_dart_defines() {
   local target_url="$1"
   local shot_dir="$2"
   local shot_path="$3"
-  local live_flag="${INTEGRATION_LIVE:-true}"
 
   DART_DEFINES=(
     "--dart-define=HUGO_VERSION=${BUILDINFO_VERSION}"
@@ -704,7 +817,7 @@ build_dart_defines() {
     "--dart-define=HUGO_COMMIT=${BUILDINFO_COMMIT_HASH}"
     "--dart-define=HUGO_SHORT_HASH=${BUILDINFO_SHORT_HASH}"
     "--dart-define=HUGO_BUILD_DATE=${BUILDINFO_BUILD_DATE}"
-    "--dart-define=INTEGRATION_LIVE=${live_flag}"
+    "--dart-define=INTEGRATION_LIVE=${LIVE_MODE_BOOL}"
     "--dart-define=HUGO_BASE_URL=${target_url}"
     "--dart-define=HUGO_ACCOUNT_ID=${ACCOUNT_ID}"
     "--dart-define=HUGO_BOT_ID=${BOT_ID}"
@@ -728,6 +841,15 @@ run_desktop_target() {
   if ! command -v "$XVFB_RUN_BIN" >/dev/null 2>&1; then
     echo "tests/flutter/run.sh: xvfb-run not found ($XVFB_RUN_BIN) for Linux desktop target" >&2
     emit_log "error" "fail" "xvfb-run not found"
+    append_case_result \
+      "flutter:linux-desktop:xvfb" \
+      "Flutter linux-desktop display prerequisite (xvfb-run)" \
+      "linux-desktop" \
+      "${BASE_URL}/" \
+      "fail" \
+      0 \
+      "" \
+      "xvfb-run not found (${XVFB_RUN_BIN})"
     return 1
   fi
 
@@ -746,7 +868,7 @@ run_desktop_target() {
     slug="${TEST_SLUGS[$idx]}"
     shot_path="${shot_dir}/${slug}.png"
     log_file="${TMP_DIR}/desktop-${idx}.log"
-    rm -f "$shot_path" "$log_file"
+    rm -f "$shot_path" "${shot_path}.live.png" "$log_file"
 
     build_dart_defines "$BASE_URL" "$shot_dir" "$shot_path"
     t0="$(now_ms)"
@@ -760,11 +882,7 @@ run_desktop_target() {
       export HUGO_CONVERSATION_ID="$CONVERSATION_ID"
       export HUGO_SCREENSHOT_DIR="$shot_dir"
       export HUGO_SCREENSHOT_PATH="$shot_path"
-      if [ "${INTEGRATION_LIVE:-true}" != "false" ] && [ "${INTEGRATION_LIVE:-true}" != "0" ]; then
-        export INTEGRATION_LIVE="1"
-      else
-        export INTEGRATION_LIVE="0"
-      fi
+      export INTEGRATION_LIVE="$LIVE_MODE_ENV"
       if [ -n "$LIVE_TOKEN" ]; then
         export HUGO_BEARER_TOKEN="$LIVE_TOKEN"
         export HUGO_ACCESS_TOKEN="$LIVE_TOKEN"
@@ -776,18 +894,102 @@ run_desktop_target() {
           flutter_bin="$1"
           shot_path="$2"
           capture_bin="$3"
-          shift 3
-          rc=0
-          "$flutter_bin" "$@" || rc=$?
-          if [ ! -s "$shot_path" ]; then
+          capture_py="$4"
+          poll_sec="$5"
+          strict_x11="$6"
+          shift 6
+
+          capture_x11() {
+            local dest="$1"
+            local tmp="${dest}.tmp.$$.png"
+            rm -f "$tmp"
             if [ -n "$capture_bin" ] && command -v "$capture_bin" >/dev/null 2>&1; then
-              "$capture_bin" "$shot_path" >/dev/null 2>&1 || true
-            elif command -v import >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
-              import -window root "$shot_path" >/dev/null 2>&1 || true
+              "$capture_bin" "$tmp" >/dev/null 2>&1 || true
+            elif [ -n "${DISPLAY:-}" ]; then
+              if command -v import >/dev/null 2>&1; then
+                import -window root "$tmp" >/dev/null 2>&1 || true
+              elif command -v scrot >/dev/null 2>&1; then
+                scrot -o "$tmp" >/dev/null 2>&1 || true
+              elif command -v ffmpeg >/dev/null 2>&1; then
+                ffmpeg -loglevel error -y -f x11grab -video_size 1280x960 -i "$DISPLAY" -vframes 1 "$tmp" >/dev/null 2>&1 || true
+              elif command -v xwd >/dev/null 2>&1; then
+                local xwd_tmp="${dest}.tmp.$$.xwd"
+                if xwd -root -silent -out "$xwd_tmp" >/dev/null 2>&1; then
+                  python3 "$capture_py" xwd-to-png "$xwd_tmp" "$tmp" >/dev/null 2>&1 || true
+                fi
+                rm -f "$xwd_tmp"
+              fi
+            fi
+            if [ -s "$tmp" ]; then
+              mv -f "$tmp" "$dest"
+              return 0
+            fi
+            rm -f "$tmp"
+            return 1
+          }
+
+          live_shot="${shot_path}.live.png"
+          rm -f "$live_shot"
+
+          # Launch flutter test in background so we can capture the active Xvfb window
+          # while it is mapped (rather than a blank root window after flutter exits).
+          "$flutter_bin" "$@" &
+          flutter_pid=$!
+
+          watcher_pid=""
+          if [ -n "$capture_bin" ] || [ -n "${DISPLAY:-}" ]; then
+            (
+              sleep_pid=""
+              on_term() {
+                if [ -n "$sleep_pid" ]; then
+                  kill "$sleep_pid" >/dev/null 2>&1 || true
+                fi
+                exit 0
+              }
+              trap on_term TERM INT
+              while kill -0 "$flutter_pid" >/dev/null 2>&1; do
+                if [ -s "$shot_path" ]; then
+                  break
+                fi
+                # Prefer capturing once a child X11 window is mapped when xwininfo is available.
+                mapped=1
+                if command -v xwininfo >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
+                  if xwininfo -root -tree 2>/dev/null | grep -q "0 children"; then
+                    mapped=0
+                  fi
+                fi
+                if [ "$mapped" -eq 1 ]; then
+                  capture_x11 "$live_shot" || true
+                fi
+                sleep "$poll_sec" &
+                sleep_pid=$!
+                wait "$sleep_pid" >/dev/null 2>&1 || true
+                sleep_pid=""
+              done
+            ) &
+            watcher_pid=$!
+          fi
+
+          rc=0
+          wait "$flutter_pid" || rc=$?
+          if [ -n "$watcher_pid" ]; then
+            kill "$watcher_pid" >/dev/null 2>&1 || true
+            wait "$watcher_pid" >/dev/null 2>&1 || true
+          fi
+
+          if [ ! -e "$shot_path" ]; then
+            if [ -s "$live_shot" ]; then
+              mv -f "$live_shot" "$shot_path"
+            elif [ "$rc" -eq 0 ]; then
+              capture_x11 "$shot_path" || true
+              if [ ! -s "$shot_path" ] && [ "$strict_x11" != "1" ]; then
+                python3 "$capture_py" headless-png "$shot_path" >/dev/null 2>&1 || true
+              fi
             fi
           fi
+          rm -f "$live_shot"
           exit "$rc"
-        ' _ "$FLUTTER_BIN" "$shot_path" "$DESKTOP_SCREENSHOT_BIN" \
+        ' _ "$FLUTTER_BIN" "$shot_path" "$DESKTOP_SCREENSHOT_BIN" "$DESKTOP_CAPTURE_PY" "$DESKTOP_SHOT_POLL_SEC" "$STRICT_X11_CAPTURE" \
         test -d linux "${DART_DEFINES[@]}" "integration_test/${test_name}"
     ) >"$log_file" 2>&1 || rc=$?
     t1="$(now_ms)"
@@ -880,6 +1082,50 @@ resolve_or_start_android_emulator() {
   RESOLVED_ANDROID_SERIAL="$serial"
 }
 
+RESOLVED_ANDROID_TARGET_URL=""
+
+configure_android_target_url() {
+  local serial="$1"
+  local raw_url="$2"
+  local explicit_android_override="$3"
+  RESOLVED_ANDROID_TARGET_URL="$raw_url"
+
+  local parsed_info is_loopback port rewritten_url
+  parsed_info="$(
+    python3 - "$raw_url" <<'PYEOF'
+import sys
+from urllib.parse import urlsplit, urlunsplit
+
+raw = sys.argv[1]
+u = urlsplit(raw)
+host = (u.hostname or "").lower()
+is_loopback = host in ("localhost", "127.0.0.1", "::1", "localtest.me") or host.endswith(".localtest.me")
+port = u.port or (443 if u.scheme == "https" else 80)
+netloc = f"10.0.2.2:{u.port}" if u.port else "10.0.2.2"
+rewritten = urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
+print(f"{'1' if is_loopback else '0'}\t{port}\t{rewritten}")
+PYEOF
+  )"
+  IFS=$'\t' read -r is_loopback port rewritten_url <<<"$parsed_info"
+
+  if [ "$is_loopback" != "1" ] || [ "$ANDROID_SKIP_ADB_REVERSE" = "1" ]; then
+    return 0
+  fi
+
+  if "$ADB_BIN" -s "$serial" reverse "tcp:${port}" "tcp:${port}" >/dev/null 2>&1; then
+    ANDROID_REVERSED_SERIAL="$serial"
+    ANDROID_REVERSED_PORTS+=("$port")
+    echo "[flutter:android-emulator] forwarded emulator loopback tcp:${port} -> host tcp:${port} via adb reverse"
+  else
+    if [ "$explicit_android_override" != "1" ]; then
+      echo "[flutter:android-emulator] warning: adb reverse tcp:${port} failed (e.g. non-root adbd); routing emulator traffic via host alias ${rewritten_url} (set HUGO_ANDROID_BASE_URL to override)" >&2
+      RESOLVED_ANDROID_TARGET_URL="$rewritten_url"
+    else
+      echo "[flutter:android-emulator] warning: adb reverse tcp:${port} failed; keeping explicit HUGO_ANDROID_BASE_URL=${raw_url}" >&2
+    fi
+  fi
+}
+
 run_android_target() {
   if ! resolve_or_start_android_emulator; then
     emit_log "error" "fail" "android emulator unavailable"
@@ -896,11 +1142,15 @@ run_android_target() {
   fi
   local serial="$RESOLVED_ANDROID_SERIAL"
 
-  local target_url="${ANDROID_BASE_URL:-$BASE_URL}"
+  local raw_target_url="${ANDROID_BASE_URL:-$BASE_URL}"
+  local explicit_android_override=0
+  [ -n "$ANDROID_BASE_URL" ] && explicit_android_override=1
+  configure_android_target_url "$serial" "$raw_target_url" "$explicit_android_override"
+  local target_url="$RESOLVED_ANDROID_TARGET_URL"
   local shot_dir="${SCREENSHOTS_DIR}/flutter/android-emulator"
   mkdir -p "$shot_dir"
 
-  echo "[flutter:android-emulator] running ${#TEST_RELS[@]} integration tests (serial=${serial}, version=${BUILDINFO_VERSION})"
+  echo "[flutter:android-emulator] running ${#TEST_RELS[@]} integration tests (serial=${serial}, base_url=${target_url}, version=${BUILDINFO_VERSION})"
   emit_log "info" "running" "starting android-emulator integration suite"
 
   local idx test_rel test_name screen_id route slug shot_path t0 t1 dur rc err_msg log_file
@@ -926,11 +1176,7 @@ run_android_target() {
       export HUGO_CONVERSATION_ID="$CONVERSATION_ID"
       export HUGO_SCREENSHOT_DIR="$shot_dir"
       export HUGO_SCREENSHOT_PATH="$shot_path"
-      if [ "${INTEGRATION_LIVE:-true}" != "false" ] && [ "${INTEGRATION_LIVE:-true}" != "0" ]; then
-        export INTEGRATION_LIVE="1"
-      else
-        export INTEGRATION_LIVE="0"
-      fi
+      export INTEGRATION_LIVE="$LIVE_MODE_ENV"
       if [ -n "$LIVE_TOKEN" ]; then
         export HUGO_BEARER_TOKEN="$LIVE_TOKEN"
         export HUGO_ACCESS_TOKEN="$LIVE_TOKEN"

@@ -117,7 +117,11 @@ set -euo pipefail
 device=""
 test_file=""
 has_version=0
-has_live=0
+live_define=""
+acct_define=""
+bot_define=""
+conv_define=""
+base_define=""
 prev=""
 for arg in "\$@"; do
   if [ "\$prev" = "-d" ]; then
@@ -125,17 +129,31 @@ for arg in "\$@"; do
   fi
   case "\$arg" in
     --dart-define=HUGO_VERSION=*) has_version=1 ;;
-    --dart-define=INTEGRATION_LIVE=true) has_live=1 ;;
+    --dart-define=INTEGRATION_LIVE=*) live_define="\${arg#--dart-define=INTEGRATION_LIVE=}" ;;
+    --dart-define=HUGO_ACCOUNT_ID=*) acct_define="\${arg#--dart-define=HUGO_ACCOUNT_ID=}" ;;
+    --dart-define=HUGO_BOT_ID=*) bot_define="\${arg#--dart-define=HUGO_BOT_ID=}" ;;
+    --dart-define=HUGO_CONVERSATION_ID=*) conv_define="\${arg#--dart-define=HUGO_CONVERSATION_ID=}" ;;
+    --dart-define=HUGO_BASE_URL=*) base_define="\${arg#--dart-define=HUGO_BASE_URL=}" ;;
     integration_test/*_test.dart) test_file="\$arg" ;;
   esac
   prev="\$arg"
 done
-echo "flutter device=\${device} test=\${test_file} version=\${has_version} live=\${has_live} hugod=\${HUGOD_BIN:-}" >>"${call_log}"
+if [ -n "\${FAKE_FLUTTER_HOLD_UNTIL_FILE:-}" ]; then
+  waited=0
+  while [ ! -f "\${FAKE_FLUTTER_HOLD_UNTIL_FILE}" ] && [ "\$waited" -lt 40 ]; do
+    sleep 0.05
+    waited=\$((waited + 1))
+  done
+  if [ -n "\${FAKE_FLUTTER_EXIT_MARKER:-}" ]; then
+    date +%s%N >"\${FAKE_FLUTTER_EXIT_MARKER}"
+  fi
+fi
+echo "flutter device=\${device} test=\${test_file} version=\${has_version} live=\${live_define} acct=\${acct_define} bot=\${bot_define} conv=\${conv_define} base=\${base_define} hugod=\${HUGOD_BIN:-}" >>"${call_log}"
 if [ -n "\${FAKE_FLUTTER_FAIL_TEST:-}" ] && [ "\$test_file" = "\${FAKE_FLUTTER_FAIL_TEST}" ]; then
   echo "simulated failure for \${test_file} with Bearer should_be_redacted_token" >&2
   exit 1
 fi
-# Desktop writes screenshot directly; Android leaves it empty so run.sh exercises adb screencap fallback.
+# Desktop writes screenshot directly unless FAKE_SKIP_DESKTOP_SHOT=1; Android exercises adb screencap fallback.
 if [ "\$device" = "linux" ] && [ -n "\${HUGO_SCREENSHOT_PATH:-}" ] && [ "\${FAKE_SKIP_DESKTOP_SHOT:-0}" != "1" ]; then
   "${bin_dir}/write-png" "\${HUGO_SCREENSHOT_PATH}"
 fi
@@ -162,6 +180,13 @@ case "\${1:-}" in
     case "\${1:-}" in
       shell)
         echo "1"
+        exit 0
+        ;;
+      reverse)
+        echo "adb reverse \${serial} \$*" >>"${call_log}"
+        if [ "\${FAKE_ADB_REVERSE_FAIL:-0}" = "1" ]; then
+          exit 1
+        fi
         exit 0
         ;;
       exec-out)
@@ -245,8 +270,103 @@ test_AC1_SeededStackRunsEveryIntegrationTestOnDesktopAndAndroid() {
   [ "$desktop_runs" -eq "$EXPECTED_TEST_COUNT" ] || fail "desktop_runs=${desktop_runs}, want ${EXPECTED_TEST_COUNT}"
   [ "$android_runs" -eq "$EXPECTED_TEST_COUNT" ] || fail "android_runs=${android_runs}, want ${EXPECTED_TEST_COUNT}"
   grep -q '^emulator -avd hugo_pixel_api35 ' "$call_log" || fail "expected cold-boot emulator launch"
+  grep -q "^adb reverse emulator-5554 reverse tcp:${MOCK_PORT} tcp:${MOCK_PORT}$" "$call_log" || fail "expected adb reverse setup for loopback target"
+  grep -q "^adb reverse emulator-5554 reverse --remove tcp:${MOCK_PORT}$" "$call_log" || fail "expected adb reverse cleanup on exit"
   grep -q '^adb emu kill emulator-5554' "$call_log" || fail "expected emulator teardown on exit"
-  grep -q 'version=1 live=1' "$call_log" || fail "expected stamped HUGO_VERSION and INTEGRATION_LIVE=true"
+  grep -q 'version=1 live=true acct=01J0000000000000000000ACME bot=01J0SEED0000000000000B0T01 conv=01J0SEED000000000000C0NV01 ' "$call_log" \
+    || fail "expected canonical seeded ULIDs, stamped HUGO_VERSION, and INTEGRATION_LIVE=true"
+
+  # Bugbot R1 checks:
+  # (a) INTEGRATION_LIVE=1 normalizes to --dart-define=INTEGRATION_LIVE=true (Dart bool.fromEnvironment),
+  #     and INTEGRATION_LIVE=0 normalizes to false.
+  local norm_log="${case_dir}/norm.log"
+  make_fake_shims "${case_dir}/norm-bin" "$norm_log"
+  INTEGRATION_LIVE=1 \
+  HUGOD_BIN="${case_dir}/norm-bin/hugod" \
+  FLUTTER_BIN="${case_dir}/norm-bin/flutter" \
+  XVFB_RUN_BIN="${case_dir}/norm-bin/xvfb-run" \
+  HUGO_BEARER_TOKEN="tok_norm" \
+    bash "$RUN_SH" --target desktop --filter login_test --base-url "$MOCK_URL" --out-dir "${case_dir}/norm-out" >/dev/null
+  grep -q 'live=true ' "$norm_log" || fail "expected INTEGRATION_LIVE=1 to pass --dart-define=INTEGRATION_LIVE=true"
+
+  : >"$norm_log"
+  INTEGRATION_LIVE=0 \
+  HUGOD_BIN="${case_dir}/norm-bin/hugod" \
+  FLUTTER_BIN="${case_dir}/norm-bin/flutter" \
+  XVFB_RUN_BIN="${case_dir}/norm-bin/xvfb-run" \
+    bash "$RUN_SH" --target desktop --filter login_test --base-url "$MOCK_URL" --out-dir "${case_dir}/norm-out-0" >/dev/null
+  grep -q 'live=false ' "$norm_log" || fail "expected INTEGRATION_LIVE=0 to pass --dart-define=INTEGRATION_LIVE=false"
+
+  # (b) Active-window desktop capture runs while flutter test is still executing (not after exit),
+  #     and headless fallback produces a valid PNG when no capture binary is installed.
+  local cap_dir="${case_dir}/capture"
+  mkdir -p "$cap_dir"
+  local cap_marker="${cap_dir}/captured.ts"
+  local exit_marker="${cap_dir}/flutter_exit.ts"
+  local cap_bin="${cap_dir}/capture-shot"
+  cat >"$cap_bin" <<CAPEOF
+#!/usr/bin/env bash
+set -euo pipefail
+"${bin_dir}/write-png" "\$1"
+if [ ! -f "${cap_marker}" ]; then
+  date +%s%N >"${cap_marker}"
+fi
+CAPEOF
+  chmod +x "$cap_bin"
+
+  HUGOD_BIN="${bin_dir}/hugod" \
+  FLUTTER_BIN="${bin_dir}/flutter" \
+  XVFB_RUN_BIN="${bin_dir}/xvfb-run" \
+  HUGO_DESKTOP_SCREENSHOT_BIN="$cap_bin" \
+  HUGO_DESKTOP_SHOT_POLL_SEC="0.05" \
+  FAKE_SKIP_DESKTOP_SHOT=1 \
+  FAKE_FLUTTER_HOLD_UNTIL_FILE="$cap_marker" \
+  FAKE_FLUTTER_EXIT_MARKER="$exit_marker" \
+  HUGO_BEARER_TOKEN="tok_cap" \
+    bash "$RUN_SH" --target desktop --filter login_test --base-url "$MOCK_URL" --out-dir "${cap_dir}/out" >/dev/null
+
+  [ -f "$cap_marker" ] || fail "expected active-window capture to fire while flutter test was running"
+  [ -f "$exit_marker" ] || fail "expected flutter exit marker"
+  [ "$(cat "$cap_marker")" -le "$(cat "$exit_marker")" ] || fail "expected desktop screenshot capture before flutter exit"
+  [ -f "${cap_dir}/out/screenshots/flutter/linux-desktop/s01-sign-in.png" ] || fail "missing active-captured desktop PNG"
+
+  # Headless fallback when flutter does not write HUGO_SCREENSHOT_PATH and no X11 capture tool exists.
+  local headless_bin="${cap_dir}/headless-path"
+  mkdir -p "$headless_bin"
+  for tool in bash python3 git date awk sed grep tr sort head tail cat mkdir rm mktemp dirname basename env uname find wc cut mv sleep curl; do
+    local tp
+    tp="$(command -v "$tool" 2>/dev/null || true)"
+    [ -n "$tp" ] && ln -sf "$tp" "${headless_bin}/${tool}"
+  done
+  PATH="$headless_bin" \
+  HUGOD_BIN="${bin_dir}/hugod" \
+  FLUTTER_BIN="${bin_dir}/flutter" \
+  XVFB_RUN_BIN="${bin_dir}/xvfb-run" \
+  FAKE_SKIP_DESKTOP_SHOT=1 \
+  HUGO_BEARER_TOKEN="tok_headless" \
+    bash "$RUN_SH" --target desktop --filter login_test --base-url "$MOCK_URL" --out-dir "${cap_dir}/headless-out" >/dev/null
+  python3 -c 'import pathlib,sys; b=pathlib.Path(sys.argv[1]).read_bytes(); assert b[:8]==b"\x89PNG\r\n\x1a\n"' \
+    "${cap_dir}/headless-out/screenshots/flutter/linux-desktop/s01-sign-in.png"
+
+  # (c) Android loopback reverse for https://hugo.localtest.me (port 443) and 10.0.2.2 fallback when adb reverse fails.
+  local rev_log="${case_dir}/rev.log"
+  make_fake_shims "${case_dir}/rev-bin" "$rev_log"
+  FLUTTER_BIN="${case_dir}/rev-bin/flutter" \
+  ADB_BIN="${case_dir}/rev-bin/adb" \
+  HUGO_FLUTTER_SKIP_STACK_CHECK=1 \
+  HUGO_BEARER_TOKEN="tok_rev" \
+    bash "$RUN_SH" --target android --filter login_test --base-url "https://hugo.localtest.me" --out-dir "${case_dir}/rev-ok" >/dev/null
+  grep -q '^adb reverse emulator-5554 reverse tcp:443 tcp:443$' "$rev_log" || fail "expected adb reverse tcp:443 for https://hugo.localtest.me"
+  grep -q 'base=https://hugo.localtest.me ' "$rev_log" || fail "expected https://hugo.localtest.me preserved when adb reverse succeeds"
+
+  : >"$rev_log"
+  FLUTTER_BIN="${case_dir}/rev-bin/flutter" \
+  ADB_BIN="${case_dir}/rev-bin/adb" \
+  FAKE_ADB_REVERSE_FAIL=1 \
+  HUGO_FLUTTER_SKIP_STACK_CHECK=1 \
+  HUGO_BEARER_TOKEN="tok_rev" \
+    bash "$RUN_SH" --target android --filter login_test --base-url "https://hugo.localtest.me" --out-dir "${case_dir}/rev-fb" >/dev/null 2>&1
+  grep -q 'base=https://10.0.2.2 ' "$rev_log" || fail "expected 10.0.2.2 fallback when adb reverse fails"
 
   # Verify secret never leaked to stdout, stderr, or results JSON.
   if grep -q 'tok_ac1_secret_never_log_me' "$stdout_log" "$stderr_log" "$results_json"; then
@@ -397,6 +517,62 @@ assert rep["passed"] is False, rep
 assert rep["summary"]["failed"] == 1, rep["summary"]
 assert "should_be_redacted_token" not in json.dumps(rep), "bearer token leaked into report.json"
 PYEOF
+
+  # Missing xvfb-run under TARGET=all must record a failing desktop prerequisite case even when Android passes.
+  local xvfb_out="${case_dir}/verification-no-xvfb"
+  local xvfb_rc=0
+  (
+    cd "$REPO_ROOT"
+    HUGOD_BIN="${bin_dir}/hugod" \
+    FLUTTER_BIN="${bin_dir}/flutter" \
+    XVFB_RUN_BIN="${case_dir}/missing-xvfb-run" \
+    ADB_BIN="${bin_dir}/adb" \
+    EMULATOR_BIN="${bin_dir}/emulator" \
+    HUGO_BEARER_TOKEN="tok_ac3_test" \
+    HUGO_BASE_URL="$MOCK_URL" \
+      make --no-print-directory verify AREA=flutter VERIFY_OUT_DIR="$xvfb_out" FLUTTER_ARGS="--filter login_test" >/dev/null 2>&1
+  ) || xvfb_rc=$?
+  [ "$xvfb_rc" -ne 0 ] || fail "expected non-zero exit when xvfb-run is missing under TARGET=all"
+  python3 - "$xvfb_out/report.json" <<'PYEOF'
+import json, sys
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+assert rep["passed"] is False, rep
+ids = [c["id"] for c in rep["cases"] if c["status"] == "fail"]
+assert "flutter:linux-desktop:xvfb" in ids, rep["cases"]
+PYEOF
+
+  # Valid empty shard (SHARD=30/30 when 26 tests exist) must exit 0 with passed=true; invalid shard (5/2) must fail.
+  local shard_out="${case_dir}/verification-empty-shard"
+  (
+    cd "$REPO_ROOT"
+    HUGOD_BIN="${bin_dir}/hugod" \
+    FLUTTER_BIN="${bin_dir}/flutter" \
+    XVFB_RUN_BIN="${bin_dir}/xvfb-run" \
+    ADB_BIN="${bin_dir}/adb" \
+    EMULATOR_BIN="${bin_dir}/emulator" \
+    HUGO_BEARER_TOKEN="tok_ac3_test" \
+    HUGO_BASE_URL="$MOCK_URL" \
+      make --no-print-directory verify AREA=flutter SHARD=30/30 VERIFY_OUT_DIR="$shard_out" >/dev/null
+  )
+  python3 - "$shard_out/report.json" <<'PYEOF'
+import json, sys
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+assert rep["passed"] is True, rep
+assert rep["summary"]["total"] == 0, rep["summary"]
+PYEOF
+
+  local bad_shard_rc=0
+  (
+    cd "$REPO_ROOT"
+    HUGOD_BIN="${bin_dir}/hugod" \
+    FLUTTER_BIN="${bin_dir}/flutter" \
+    XVFB_RUN_BIN="${bin_dir}/xvfb-run" \
+    ADB_BIN="${bin_dir}/adb" \
+    HUGO_BEARER_TOKEN="tok_ac3_test" \
+    HUGO_BASE_URL="$MOCK_URL" \
+      make --no-print-directory verify AREA=flutter SHARD=5/2 VERIFY_OUT_DIR="${case_dir}/verification-bad-shard" >/dev/null 2>&1
+  ) || bad_shard_rc=$?
+  [ "$bad_shard_rc" -ne 0 ] || fail "expected non-zero exit for invalid SHARD=5/2"
   echo "PASS: test_AC3_MakeVerifyAreaFlutterProducesReportAndScreenshots"
 }
 
