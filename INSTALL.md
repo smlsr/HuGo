@@ -65,19 +65,19 @@ HuGo has no passwords. People sign in with Google (or an enterprise IdP) through
 1. In the Google Cloud console for `hugo-517401`, create an OAuth client of type **Web application** with:
    - Authorized JavaScript origin: `https://hugoai.smldev.net`
    - Authorized redirect URI: `https://hugoai.smldev.net/api/v1/auth/sso/callback`
-2. Store its client secret in the Secret Manager secret that step 3 created (the value is read from stdin and never echoed):
+2. Populate the IAM-bound Secret Manager secret **`hugo-google-oidc-client-secret`** (`scripts/secrets/manifest.yaml` key `HUGO_GOOGLE_OIDC_CLIENT_SECRET`, which Terraform `modules/data` creates in step 5 with `roles/secretmanager.secretAccessor` granted specifically to `hugo-cloud-api` — `gke_grant_project_secret_accessor` defaults to `false`). Either export `HUGO_GOOGLE_OIDC_CLIENT_SECRET` before running step 5 (`scripts/secrets/bootstrap.sh` writes the initial version right after Terraform creates the secret shell), or add it after step 5 creates the shell (value read from stdin and never echoed):
 
    ```bash
-   gcloud secrets versions add hugo-dev-google-oidc-client-secret --data-file=- --project=hugo-517401
+   gcloud secrets versions add hugo-google-oidc-client-secret --data-file=- --project=hugo-517401
    ```
 
-3. Read back the non-secret bootstrap settings at any time:
+3. Read back the non-secret operator/CI bootstrap record at any time via `gcloud` (`hugo-dev-bootstrap-operator` is an operator/CI record only and is not read by `hugo-cloud-api`):
 
    ```bash
    gcloud secrets versions access latest --secret=hugo-dev-bootstrap-operator --project=hugo-517401
    ```
 
-   It holds the site domain, edge IP, redirect URI, JavaScript origin and the bootstrap operator e-mail from `OPERATOR_EMAIL`.
+   It holds the site domain, edge IP, redirect URI, JavaScript origin, the IAM-bound OIDC secret name (`hugo-google-oidc-client-secret`), and the bootstrap operator e-mail from `OPERATOR_EMAIL`.
 
 ## 5. Stand up the environment
 
@@ -85,7 +85,7 @@ HuGo has no passwords. People sign in with Google (or an enterprise IdP) through
 make cloud-up ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net
 ```
 
-This runs Terraform (network, GKE, Cloud SQL, Redis, buckets, Vertex AI, the edge load balancer with the certificate, the certificate map and the Cloud Armor policy `hugo-dev-edge-armor`), adopts the IP from step 3, loads secrets, deploys the latest release with Helm, seeds demo data (dev only) and runs the readiness checks. The domain is stored in Terraform state, so later `make cloud-up`, `make tf-plan` and `make tf-apply` runs keep it without `SITE_DOMAIN`. If DNS has not propagated or the Google-managed TLS certificate is still `PROVISIONING`, pass `SKIP_PUBLIC_SMOKE=1 SKIP_READY=1` so `deploy.sh` verifies in-cluster `tier-parity` via `kubectl` proxy without rolling back, then run `make ready ENV=dev` once DNS and TLS are active.
+This runs Terraform (network, GKE, Cloud SQL, Redis, buckets, Vertex AI, manifest-driven Secret Manager shells + `hugo-cloud-api` IAM grants including `hugo-google-oidc-client-secret`, and the edge load balancer with the certificate, the certificate map and the Cloud Armor policy `hugo-dev-edge-armor`), adopts the IP from step 3, loads secrets, deploys the latest release with Helm, and runs the readiness checks. Because a non-local `SITE_DOMAIN` is configured, `make cloud-up ENV=dev` defaults to `CLOUD_SEED=0` (skipping automatic `make cloud-seed ENV=dev`) so `seed/manifests/281-google-oidc-preset.yaml` (`https://hugo.localtest.me/fake/idp/google`) is not inserted or re-applied over cloud Google OIDC settings; pass `CLOUD_SEED=1` or run `make cloud-seed ENV=dev` explicitly only when you want local-fixture dev seed data. The domain is stored in Terraform state, so later `make cloud-up`, `make tf-plan` and `make tf-apply` runs keep it without `SITE_DOMAIN` (and keep skipping automatic `cloud-seed`). If DNS has not propagated or the Google-managed TLS certificate is still `PROVISIONING`, pass `SKIP_PUBLIC_SMOKE=1 SKIP_READY=1` so `deploy.sh` verifies in-cluster `tier-parity` via `kubectl` proxy without rolling back, then run `make ready ENV=dev` once DNS and TLS are active.
 
 Check it:
 
@@ -124,10 +124,13 @@ To split app, API or OTLP onto their own hostnames instead of one, add for examp
 ## 8. Operators and admins
 
 - **Platform Admin** is the `operator` role in the platform domain `*` (see [`docs/spec/AUTH-TENANCY.md`](docs/spec/AUTH-TENANCY.md) §2 and §10).
-- **Local vs. cloud sign-in:** `hugo-fakes` (`/fake/idp` and `/fake/idp/google`, where seeded personas such as `operator@hugo.test` sign in) is **local-only** (`make up` on `https://hugo.localtest.me` and local/CI harnesses) and is not deployed on GKE. On cloud `ENV=dev` (`make cloud-up`), operators sign in via **Google OIDC** through an `oidc_providers` row (`idp: google`, `provider_preset: google`, `client_id` from your Google OAuth Web client, and client secret via Secret Manager `gsm:hugo-dev-google-oidc-client-secret` from step 4 or manifest key `HUGO_GOOGLE_OIDC_CLIENT_SECRET` / `hugo-google-oidc-client-secret`), with the bootstrap operator e-mail from `OPERATOR_EMAIL` (`--operator-email`) recorded in `hugo-dev-bootstrap-operator` rather than `/fake/idp` (`operator@hugo.test`).
-- **First real admin:** `make cloud-ip OPERATOR_EMAIL=...` (or the workflow's `operator_email` input) records the bootstrap operator e-mail in `hugo-<env>-bootstrap-operator` (later runs without `OPERATOR_EMAIL`, including `make set-domain`, preserve the stored e-mail). Granting `operator` to that e-mail automatically on its first verified Google sign-in is not built yet; it is tracked as gap `G-055` in [`docs/spec/GAP-REPORT.md`](docs/spec/GAP-REPORT.md).
+- **Local vs. cloud sign-in:** `hugo-fakes` (`/fake/idp` and `/fake/idp/google`, where seeded personas such as `operator@hugo.test` sign in) is **local-only** (`make up` on `https://hugo.localtest.me` and local/CI harnesses) and is not deployed on GKE. On cloud `ENV=dev` (`make cloud-up`), operators sign in via **Google OIDC** backed by the IAM-bound Secret Manager secret **`hugo-google-oidc-client-secret`** (`scripts/secrets/manifest.yaml` key `HUGO_GOOGLE_OIDC_CLIENT_SECRET`, referenced on `oidc_providers` as `gsm:hugo-google-oidc-client-secret` via GKE Workload Identity or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` when env-injected) rather than `/fake/idp` (`operator@hugo.test`).
+- **Configure the cloud Google `oidc_providers` row** (`oidc_providers` allows at most one globally enabled provider per `idp` slug and returns `409 conflict` on duplicates):
+  - **Fresh custom-domain cluster (`CLOUD_SEED=0`, the default when `SITE_DOMAIN` is non-local):** create the provider via `POST /api/v1/oidc-providers` with `idp: "google"`, `issuer: "https://accounts.google.com"`, `client_id: "<your-google-oauth-client-id>"`, `redirect_uris: ["https://<site_domain>/api/v1/auth/sso/callback"]`, `secret_ref: "gsm:hugo-google-oidc-client-secret"` (or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET` when env-injected), and `enabled: true`.
+  - **Cluster where dev fixtures were seeded (`make cloud-seed ENV=dev` or `CLOUD_SEED=1`):** update the seeded `google` row (`01J00000000000000000000281` from `seed/manifests/281-google-oidc-preset.yaml`) in place via `PATCH /api/v1/oidc-providers/01J00000000000000000000281` with `issuer: "https://accounts.google.com"`, `client_id: "<your-google-oauth-client-id>"`, `redirect_uris: ["https://<site_domain>/api/v1/auth/sso/callback"]`, and `secret_ref: "gsm:hugo-google-oidc-client-secret"` (or `env:HUGO_GOOGLE_OIDC_CLIENT_SECRET`). Subsequent `make cloud-up ENV=dev` runs with a non-local `SITE_DOMAIN` skip automatic `cloud-seed`, so they will not overwrite the row back to `hugo.localtest.me`.
+- **First real admin:** `make cloud-ip OPERATOR_EMAIL=...` (or the workflow's `operator_email` input) records the bootstrap operator e-mail in the operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` (read via `gcloud`, not by `hugo-cloud-api`; later runs without `OPERATOR_EMAIL`, including `make set-domain`, preserve the stored e-mail). Granting `operator` to that e-mail automatically on its first verified Google sign-in is not built yet; it is tracked as gap `G-055` in [`docs/spec/GAP-REPORT.md`](docs/spec/GAP-REPORT.md).
 - **Add or remove admins:** a Platform Admin grants or revokes `operator` for another signed-in user through the Platform Admin console and API (`CAP-PLAT-ADMIN-STORE-API`); every change is authorized by Casbin and audited.
-- **Rotate the Google client secret:** create a new secret on the OAuth client, then `gcloud secrets versions add hugo-dev-google-oidc-client-secret --data-file=- --project=hugo-517401`, and disable the old version with `gcloud secrets versions disable <n> --secret=hugo-dev-google-oidc-client-secret --project=hugo-517401`.
+- **Rotate the Google client secret:** create a new secret on the OAuth client, then `gcloud secrets versions add hugo-google-oidc-client-secret --data-file=- --project=hugo-517401`, and disable the old version with `gcloud secrets versions disable <n> --secret=hugo-google-oidc-client-secret --project=hugo-517401`.
 
 ## 9. Tear down
 

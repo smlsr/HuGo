@@ -39,9 +39,9 @@ The operator-facing walkthrough is the root [`INSTALL.md`](../../INSTALL.md). Th
 
 | Step | Command | Result |
 | --- | --- | --- |
-| Reserve the IP | `make cloud-ip ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net` or GitHub Actions `edge-ip` (`gh workflow run edge-ip.yml -f env=dev -f site_domain=hugoai.smldev.net`) | `hugo-dev-edge-ip` reserved; prints `EDGE_IP=` and `DNS_RECORD=A hugoai.smldev.net <ip> 300`; ensures `hugo-dev-bootstrap-operator` and `hugo-dev-google-oidc-client-secret` in Secret Manager |
+| Reserve the IP | `make cloud-ip ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net` or GitHub Actions `edge-ip` (`gh workflow run edge-ip.yml -f env=dev -f site_domain=hugoai.smldev.net`) | `hugo-dev-edge-ip` reserved; prints `EDGE_IP=` and `DNS_RECORD=A hugoai.smldev.net <ip> 300`; ensures operator/CI record `hugo-dev-bootstrap-operator` and checks IAM-bound `hugo-google-oidc-client-secret` in Secret Manager |
 | Publish DNS | one `A` record at the DNS provider | the managed certificate is authorized by the load balancer once the name resolves |
-| Stand up | `make cloud-up ENV=dev SITE_DOMAIN=hugoai.smldev.net` | Terraform adopts the reserved IP, issues the certificate, deploys Helm with `global.siteDomain` |
+| Stand up | `make cloud-up ENV=dev SITE_DOMAIN=hugoai.smldev.net` | Terraform adopts the reserved IP, creates manifest Secret Manager shells + `hugo-cloud-api` IAM grants (`hugo-google-oidc-client-secret`), issues the certificate, deploys Helm with `global.siteDomain`, and skips automatic `cloud-seed` for non-local `SITE_DOMAIN` unless `CLOUD_SEED=1` |
 | Redeploy | `make deploy ENV=dev REL=<v> [SITE_DOMAIN=<same host>]` | URLs, CORS, loopback origin and OIDC callback re-render from the same domain; a different host exits 2 |
 | Change domain | `make set-domain ENV=dev SITE_DOMAIN=<new host> [DNS_WAIT_SEC=900]` | prints the static IP and DNS `A` record first, then applies Terraform (certificate + load balancer hosts) and Helm with `SKIP_PUBLIC_SMOKE=1` (in-cluster `tier-parity` via `kubectl` proxy so DNS/TLS provisioning never triggers rollback), then (after DNS) `make ready`; the IP does not change |
 | Tear down | `make cloud-down ENV=dev [RELEASE_EDGE_IP=1]` | keeps the static IP (and so the DNS record) unless `RELEASE_EDGE_IP=1` |

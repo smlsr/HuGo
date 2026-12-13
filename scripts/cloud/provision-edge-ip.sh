@@ -5,10 +5,12 @@
 #   1. Enables compute.googleapis.com and secretmanager.googleapis.com when not yet enabled.
 #   2. Reserves (or reads) the global external IPv4 address hugo-<env>-edge-ip that the Terraform
 #      edge module adopts (scripts/cloud/adopt-edge.sh) and the GKE Gateway serves on.
-#   3. Ensures Secret Manager secrets hugo-<env>-bootstrap-operator (non-secret bootstrap JSON:
-#      site domain, IP, sign-in method, OIDC callback, bootstrap operator e-mail — preserving any
-#      existing bootstrap_operator_email when --operator-email / OPERATOR_EMAIL is omitted) and an
-#      empty hugo-<env>-google-oidc-client-secret container for the Google OAuth client secret.
+#   3. Ensures Secret Manager secret hugo-<env>-bootstrap-operator (non-secret operator/CI bootstrap
+#      JSON read via gcloud, not by hugo-cloud-api: site domain, IP, sign-in method, OIDC callback,
+#      bootstrap operator e-mail — preserving any existing bootstrap_operator_email when
+#      --operator-email / OPERATOR_EMAIL is omitted) and checks the IAM-bound
+#      hugo-google-oidc-client-secret container (created with hugo-cloud-api secretAccessor IAM by
+#      Terraform modules/data in `make cloud-up`; never pre-created here so Terraform never hits 409).
 #      Secret values are never printed; only names and the access/add commands are.
 #   4. Prints the public IPv4 address and the exact DNS A record, and writes them to
 #      $GITHUB_STEP_SUMMARY (or --summary-file) as Markdown.
@@ -228,7 +230,7 @@ fi
 
 IP_NAME="hugo-${ENV_NAME}-edge-ip"
 BOOTSTRAP_SECRET="hugo-${ENV_NAME}-bootstrap-operator"
-OIDC_SECRET="hugo-${ENV_NAME}-google-oidc-client-secret"
+OIDC_SECRET="hugo-google-oidc-client-secret"
 BASE_URL="https://${SITE_DOMAIN}"
 CALLBACK_URL="${BASE_URL}/api/v1/auth/sso/callback"
 LABELS="app=hugo,env=${ENV_NAME},managed-by=provision-edge-ip"
@@ -379,11 +381,14 @@ PY
     log "adding a new version to ${BOOTSTRAP_SECRET}"
     mutate secrets versions add "$BOOTSTRAP_SECRET" "--data-file=${TMP_DIR}/bootstrap.json" "--project=${PROJECT_ID}"
   fi
-  ensure_secret "$OIDC_SECRET"
-  if query secrets versions list "$OIDC_SECRET" "--project=${PROJECT_ID}" '--filter=state=ENABLED' '--format=value(name)' --limit=1 | grep -q .; then
-    OIDC_STATE="set"
+  if query secrets describe "$OIDC_SECRET" "--project=${PROJECT_ID}" '--format=value(name)' >/dev/null; then
+    if query secrets versions list "$OIDC_SECRET" "--project=${PROJECT_ID}" '--filter=state=ENABLED' '--format=value(name)' --limit=1 | grep -q .; then
+      OIDC_STATE="set"
+    else
+      OIDC_STATE="missing (add it with the command below)"
+    fi
   else
-    OIDC_STATE="missing (add it with the command below)"
+    OIDC_STATE="created with hugo-cloud-api IAM access by make cloud-up (then add a version with the command below)"
   fi
 else
   OIDC_STATE="skipped (--skip-secrets)"

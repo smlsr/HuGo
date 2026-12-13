@@ -13,7 +13,8 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `edge_enable_cloud_armor`, `edge_armor_rate_limit_per_minute` (Terraform) / `edge.securityPolicyName` (Helm) | `true`, `1200`, `hugo-<env>-edge-armor` (`CR-019`) | deploy | no |
 | `RELEASE_EDGE_IP` (`make cloud-down`) | `0`: keep `hugo-<env>-edge-ip` so the published `A` record stays valid (`CR-019`) | deploy | no |
 | `DNS_WAIT_SEC` (`make set-domain`) | `0`: print `make ready ENV=<env>` instead of waiting for DNS (`CR-019`) | deploy | no |
-| `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in Secret Manager `hugo-<env>-bootstrap-operator` (`CR-019`, G-055) | deploy | no |
+| `CLOUD_SEED` (`make cloud-up ENV=dev`) | unset: auto-seeds only when `SITE_DOMAIN` is unset or `hugo.localtest.me`; `0` skips automatic `cloud-seed` (default for non-local `SITE_DOMAIN` so `281-google-oidc-preset.yaml` never overwrites cloud Google OIDC), `1` forces `cloud-seed` (`CR-019`) | deploy | no |
+| `OPERATOR_EMAIL` (`make cloud-ip`, `edge-ip.yml` input `operator_email`) | empty; stored only in operator/CI Secret Manager record `hugo-<env>-bootstrap-operator` read via `gcloud`, not by `hugo-cloud-api` (`CR-019`, G-055) | deploy | no |
 | `DATABASE_URL` | compose Postgres | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |

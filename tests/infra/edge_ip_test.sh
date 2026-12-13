@@ -25,7 +25,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 unset GCP_SA PROJECT GCP_PROJECT_ID GOOGLE_CLOUD_PROJECT CLOUDSDK_CORE_PROJECT
 unset IMPERSONATE_SA GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT
 unset NO_IMPERSONATE DEPLOY_NO_IMPERSONATE CLOUDSDK_CONFIG GOOGLE_APPLICATION_CREDENTIALS
-unset CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GCP_SERVICE_ACCOUNT OPERATOR_EMAIL SITE_DOMAIN
+unset CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GCP_SERVICE_ACCOUNT OPERATOR_EMAIL SITE_DOMAIN TF_VAR_site_domain CLOUD_SEED SKIP_SEED
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROVISION="${ROOT}/scripts/cloud/provision-edge-ip.sh"
@@ -116,8 +116,8 @@ test_AC1_provision_reserves_ip_prints_a_record_idempotently_without_secrets() {
   mkdir -p "${work}/state" "${work}/envs"
   make_fake_gcloud "${work}/bin"
   export FAKE_GCLOUD_STATE="${work}/state"
-  printf 'GOCSPX-super-secret-client-value' >"${work}/state/version-hugo-dev-google-oidc-client-secret"
-  touch "${work}/state/secret-hugo-dev-google-oidc-client-secret"
+  printf 'GOCSPX-super-secret-client-value' >"${work}/state/version-hugo-google-oidc-client-secret"
+  touch "${work}/state/secret-hugo-google-oidc-client-secret"
 
   local out summary="${work}/summary.md"
   out="$(GITHUB_STEP_SUMMARY="$summary" bash "$PROVISION" --project hugo-517401 --env dev \
@@ -135,6 +135,8 @@ test_AC1_provision_reserves_ip_prints_a_record_idempotently_without_secrets() {
   assert_contains "$calls" "compute addresses create hugo-dev-edge-ip --global --ip-version=IPV4 --description=Global external IPv4 address for the HUGO dev GKE Gateway. --project=hugo-517401" "domain-independent address description"
   assert_not_contains "$calls" "(hugoai.smldev.net)" "description must not embed site_domain"
   assert_contains "$calls" "secrets create hugo-dev-bootstrap-operator --replication-policy=automatic" "bootstrap secret create"
+  assert_not_contains "$calls" "secrets create hugo-dev-google-oidc-client-secret" "must not create un-granted env-infixed OIDC secret"
+  assert_not_contains "$calls" "secrets create hugo-google-oidc-client-secret" "must not pre-create Terraform-owned manifest OIDC secret"
 
   python3 - "${work}/state/version-hugo-dev-bootstrap-operator" <<'PY'
 import json, sys
@@ -144,6 +146,7 @@ assert doc["edge_ip"] == "34.120.10.20", doc
 assert doc["edge_ip_name"] == "hugo-dev-edge-ip", doc
 assert doc["oidc_redirect_uri"] == "https://hugoai.smldev.net/api/v1/auth/sso/callback", doc
 assert doc["oidc_javascript_origin"] == "https://hugoai.smldev.net", doc
+assert doc["google_oidc_client_secret"] == "hugo-google-oidc-client-secret", doc
 assert doc["bootstrap_operator_email"] == "owner@acme.test", doc
 assert doc["sign_in"] == "ssokit-oidc", doc
 assert not any("password" in k for k in doc), doc
@@ -152,8 +155,9 @@ PY
   local sum
   sum="$(cat "$summary")"
   assert_contains "$sum" '| `A` | `hugoai.smldev.net` | `34.120.10.20` | `300` |' "summary A-record row"
-  assert_contains "$sum" "gcloud secrets versions add hugo-dev-google-oidc-client-secret --data-file=- --project=hugo-517401" "summary secret add command"
-  assert_contains "$sum" "(\`hugo-dev-google-oidc-client-secret\`): set" "summary OIDC secret state"
+  assert_contains "$sum" "gcloud secrets versions add hugo-google-oidc-client-secret --data-file=- --project=hugo-517401" "summary IAM-bound secret add command"
+  assert_contains "$sum" "(\`hugo-google-oidc-client-secret\`): set" "summary OIDC secret state"
+  assert_not_contains "$sum" "hugo-dev-google-oidc-client-secret" "summary must never reference un-granted env-infixed secret"
   assert_not_contains "$sum" "GOCSPX-super-secret-client-value" "summary secret leak"
 
   # Second run without --operator-email: preserves existing bootstrap_operator_email and mutates nothing.
@@ -186,11 +190,14 @@ PY
   mkdir -p "$sa_state"
   export FAKE_GCLOUD_STATE="$sa_state"
   local sa_json='{"type":"service_account","project_id":"hugo-517401","client_email":"deployer@hugo-517401.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nMIIFAKEKEYMATERIAL\n-----END PRIVATE KEY-----\n"}'
-  out="$(CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="/nonexistent/caller-cred.json" GCP_SA="$sa_json" \
+  local sa_sum="${work}/sa-summary.md"
+  out="$(GITHUB_STEP_SUMMARY="$sa_sum" CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="/nonexistent/caller-cred.json" GCP_SA="$sa_json" \
     bash "$PROVISION" --env dev --site-domain hugoai.smldev.net \
     --tf-envs-dir "${work}/envs" --gcloud-bin "${work}/bin/gcloud" 2>&1)"
   assert_contains "$out" "EDGE_IP=34.120.10.20" "GCP_SA inferred project_id and reserved IP despite caller override"
   assert_not_contains "$out" "MIIFAKEKEYMATERIAL" "GCP_SA private_key must never leak"
+  assert_not_contains "$(cat "${sa_state}/calls.log")" "secrets create hugo-google-oidc-client-secret" "fresh project must not pre-create Terraform-managed hugo-google-oidc-client-secret"
+  assert_contains "$(cat "$sa_sum")" "created with hugo-cloud-api IAM access by make cloud-up" "fresh project summary explains Terraform owns hugo-google-oidc-client-secret"
   local auth_line key_path cfg_dir override_val
   auth_line="$(cat "${sa_state}/auth.log")"
   assert_contains "$auth_line" "MODE=600" "GCP_SA key file must be 0600"
@@ -442,6 +449,92 @@ PY
   local dry
   dry="$(make -C "$ROOT" --no-print-directory cloud-ip ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugo.example.org TF_ENVS_DIR="${work}/envs" DRY_RUN=1 2>&1)"
   assert_contains "$dry" "DNS_RECORD=A hugo.example.org <reserved-ip> 300" "make cloud-ip dry run"
+
+  # cloud-up custom SITE_DOMAIN auto-seed guard:
+  #   - make -n cloud-up with custom SITE_DOMAIN skips automatic cloud-seed
+  #   - custom SITE_DOMAIN (or Terraform state site_domain) skips automatic cloud-seed by default
+  #   - local/unset SITE_DOMAIN still seeds dev unless CLOUD_SEED=0; CLOUD_SEED=1 opts in; invalid exits 2
+  local cu_env="${work}/cu-envs/dev"
+  mkdir -p "${cu_env}/.terraform" "${work}/cu-bin"
+  printf 'module "edge" {\n  source = "../../modules/edge"\n}\n' >"${cu_env}/main.tf"
+  cat >"${work}/cu-bin/terraform" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"output -raw site_domain"*) printf '%s' "${FAKE_TF_SITE_DOMAIN:-}" ;;
+  *"output -json"*) printf '{"project_id":{"value":"hugo-517401"}}\n' ;;
+  *) exit 0 ;;
+esac
+EOF
+  cat >"${work}/cu-bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat >"${work}/cu-bin/bootstrap.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat >"${work}/cu-bin/child-make" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${work}/cu-make.log"
+EOF
+  chmod +x "${work}/cu-bin/terraform" "${work}/cu-bin/gcloud" "${work}/cu-bin/bootstrap.sh" "${work}/cu-bin/child-make"
+
+  run_cu() {
+    : >"${work}/cu-make.log"
+    local make_flags=()
+    if [ "${1:-}" = "-n" ]; then
+      make_flags=(-n)
+      shift
+    fi
+    env -u SITE_DOMAIN -u TF_VAR_site_domain -u CLOUD_SEED -u SKIP_SEED \
+      NO_IMPERSONATE=1 TF_SKIP_INIT=1 SKIP_KUBE=1 SKIP_READY=1 \
+      TF_ENVS_DIR="${work}/cu-envs" TF_BIN="${work}/cu-bin/terraform" \
+      GCLOUD_BIN="${work}/cu-bin/gcloud" SECRETS_BOOTSTRAP_SCRIPT="${work}/cu-bin/bootstrap.sh" \
+      "$@" make -C "$ROOT" "${make_flags[@]}" --no-print-directory cloud-up ENV=dev PROJECT=hugo-517401 \
+      MAKE="${work}/cu-bin/child-make" 2>&1
+  }
+
+  local plan_out cu_out
+  plan_out="$(run_cu -n SITE_DOMAIN=hugoai.smldev.net)"
+  assert_contains "$plan_out" "skipping automatic cloud-seed for custom SITE_DOMAIN=hugoai.smldev.net" "make -n cloud-up skips auto-seed for custom SITE_DOMAIN"
+  assert_not_contains "$(cat "${work}/cu-make.log")" "cloud-seed" "make -n cloud-up must not invoke cloud-seed for custom SITE_DOMAIN"
+
+  cu_out="$(run_cu SITE_DOMAIN=hugoai.smldev.net)"
+  assert_contains "$cu_out" "skipping automatic cloud-seed for custom SITE_DOMAIN=hugoai.smldev.net" "cloud-up skips auto-seed for custom SITE_DOMAIN"
+  assert_not_contains "$(cat "${work}/cu-make.log")" "cloud-seed" "cloud-seed must not run for custom SITE_DOMAIN by default"
+
+  cu_out="$(run_cu FAKE_TF_SITE_DOMAIN=hugoai.smldev.net)"
+  assert_contains "$cu_out" "skipping automatic cloud-seed for custom SITE_DOMAIN=hugoai.smldev.net" "cloud-up skips auto-seed when Terraform state holds custom site_domain"
+  assert_not_contains "$(cat "${work}/cu-make.log")" "cloud-seed" "cloud-seed must not clobber cloud OIDC on repeat cloud-up"
+
+  cu_out="$(run_cu)"
+  assert_contains "$(cat "${work}/cu-make.log")" "cloud-seed ENV=dev" "dev cloud-up still seeds by default when SITE_DOMAIN is unset"
+
+  cu_out="$(run_cu SITE_DOMAIN=hugo.localtest.me)"
+  assert_contains "$(cat "${work}/cu-make.log")" "cloud-seed ENV=dev" "dev cloud-up still seeds for hugo.localtest.me"
+
+  cu_out="$(run_cu CLOUD_SEED=0)"
+  assert_not_contains "$(cat "${work}/cu-make.log")" "cloud-seed" "CLOUD_SEED=0 skips cloud-seed even when SITE_DOMAIN is unset"
+
+  cu_out="$(run_cu SITE_DOMAIN=hugoai.smldev.net CLOUD_SEED=1)"
+  assert_contains "$(cat "${work}/cu-make.log")" "cloud-seed ENV=dev" "CLOUD_SEED=1 explicitly enables cloud-seed on custom SITE_DOMAIN"
+
+  local bad_seed_rc=0
+  cu_out="$(run_cu SITE_DOMAIN=hugoai.smldev.net CLOUD_SEED=maybe)" || bad_seed_rc=$?
+  [ "$bad_seed_rc" -eq 2 ] || fail "invalid CLOUD_SEED expected exit 2, got $bad_seed_rc"
+  assert_contains "$cu_out" "error: invalid CLOUD_SEED 'maybe'" "invalid CLOUD_SEED error message"
+  [ ! -s "${work}/cu-make.log" ] || fail "invalid CLOUD_SEED must fail before running sub-makes: $(cat "${work}/cu-make.log")"
+
+  # Also verify Make CLI assignment (after `make`, not only ambient env) skips auto-seed:
+  : >"${work}/cu-make.log"
+  cu_out="$(env -u SITE_DOMAIN -u TF_VAR_site_domain -u CLOUD_SEED -u SKIP_SEED \
+    NO_IMPERSONATE=1 TF_SKIP_INIT=1 SKIP_KUBE=1 SKIP_READY=1 \
+    TF_ENVS_DIR="${work}/cu-envs" TF_BIN="${work}/cu-bin/terraform" \
+    GCLOUD_BIN="${work}/cu-bin/gcloud" SECRETS_BOOTSTRAP_SCRIPT="${work}/cu-bin/bootstrap.sh" \
+    make -C "$ROOT" --no-print-directory cloud-up ENV=dev PROJECT=hugo-517401 SITE_DOMAIN=hugoai.smldev.net \
+    MAKE="${work}/cu-bin/child-make" 2>&1)"
+  assert_contains "$cu_out" "skipping automatic cloud-seed for custom SITE_DOMAIN=hugoai.smldev.net" "Make CLI SITE_DOMAIN skips auto-seed"
+  assert_not_contains "$(cat "${work}/cu-make.log")" "cloud-seed" "Make CLI SITE_DOMAIN must not invoke cloud-seed"
 
   # values.sh with a valid temporary minimal release JSON fixture (not /dev/null):
   #   1. valid --site-domain renders global.siteDomain and edge.hosts

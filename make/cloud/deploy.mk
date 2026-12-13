@@ -97,7 +97,7 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	tf_skip_init="$${TF_SKIP_INIT:-0}"; \
 	tf_plan_file="$${TF_PLAN_FILE:-}"; \
 	if [ -z "$${env_name}" ]; then \
-		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest] [SITE_DOMAIN=<host>]" >&2; \
+		echo "usage: make cloud-up ENV=<env> [PROJECT=<gcp-project-id>] [REGION=us-central1] [REL=latest] [SITE_DOMAIN=<host>] [CLOUD_SEED=0|1]" >&2; \
 		exit 2; \
 	fi; \
 	if [[ ! "$${env_name}" =~ ^[a-z0-9-]+$$ ]]; then \
@@ -108,6 +108,10 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 		echo "error: invalid REGION '$${region}'" >&2; \
 		exit 2; \
 	fi; \
+	case "$${CLOUD_SEED:-}" in \
+		""|0|1) ;; \
+		*) echo "error: invalid CLOUD_SEED '$${CLOUD_SEED}' (expected 0 or 1)" >&2; exit 2 ;; \
+	esac; \
 	env_dir="$${tf_envs_dir}/$${env_name}"; \
 	backend_file="$${env_dir}/backend.hcl"; \
 	project="$${explicit_project}"; \
@@ -263,7 +267,25 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 	deploy_extra=(); \
 	if [ "$${SKIP_PUBLIC_SMOKE:-0}" = "1" ]; then deploy_extra+=(SKIP_PUBLIC_SMOKE=1); fi; \
 	$(MAKE) --no-print-directory deploy ENV="$${env_name}" REL="$${rel_val}" TF_DIR="$${env_dir}" BIFROST_CONFIG="$${bifrost_cfg}" "$${id_vars[@]}" $${deploy_extra[@]+"$${deploy_extra[@]}"} $${scope_vars[@]+"$${scope_vars[@]}"}; \
+	effective_site_domain="$${SITE_DOMAIN:-$${TF_VAR_site_domain:-}}"; \
+	if [ -z "$${effective_site_domain}" ] && [ -f scripts/cloud/site_domain.sh ] && command -v "$${tf_bin}" >/dev/null 2>&1; then \
+		effective_site_domain="$$(bash scripts/cloud/site_domain.sh --dir "$${env_dir}" --tf-bin "$${tf_bin}" 2>/dev/null || true)"; \
+	fi; \
+	run_cloud_seed=0; \
 	if [ "$${env_name}" = "dev" ] && [ "$${SKIP_SEED:-0}" != "1" ]; then \
+		case "$${CLOUD_SEED:-}" in \
+			1) run_cloud_seed=1 ;; \
+			0) run_cloud_seed=0 ;; \
+			"") \
+				if [ -z "$${effective_site_domain}" ] || [ "$${effective_site_domain}" = "hugo.localtest.me" ]; then \
+					run_cloud_seed=1; \
+				else \
+					echo "cloud-up: skipping automatic cloud-seed for custom SITE_DOMAIN=$${effective_site_domain} (pass CLOUD_SEED=1 or run make cloud-seed ENV=dev explicitly for local-fixture dev seeds)"; \
+				fi ;; \
+			*) echo "error: invalid CLOUD_SEED '$${CLOUD_SEED}' (expected 0 or 1)" >&2; exit 2 ;; \
+		esac; \
+	fi; \
+	if [ "$${run_cloud_seed}" = "1" ]; then \
 		$(MAKE) --no-print-directory cloud-seed ENV="$${env_name}" TF_DIR="$${env_dir}" "$${id_vars[@]}" $${scope_vars[@]+"$${scope_vars[@]}"}; \
 	fi; \
 	if [ "$${SKIP_READY:-0}" != "1" ]; then \
