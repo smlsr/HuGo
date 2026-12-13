@@ -7,9 +7,17 @@
 #   3. make verify-smoke ENV=<env>
 #   4. make cloud-down ENV=<env>  (guaranteed via EXIT trap once cloud-up starts)
 #
+# Safety defaults:
+#   - Defaults to dry-run (`DRY_RUN=1`) so `make test FACET=install ENV=ci` and `make test-all`
+#     never destroy or mutate a live cloud project by accident.
+#   - Live cloud execution requires explicit opt-in via `--live` or `DRILL_LIVE=1`
+#     (overridden back to dry-run if `--dry-run` or `DRILL_DRY_RUN=1` is passed).
+#   - Live execution refuses shared/non-ephemeral environments (`prod`, `staging`, `dev`,
+#     `qa`, `uat`) unless `DRILL_ALLOW_CLOUD_DOWN=1` is also explicitly set.
+#
 # Usage:
 #   bash tests/drills/install.sh --env ci [--project <gcp-project>] [--region <region>]
-#                                [--rel <rel>] [--dry-run] [--json]
+#                                [--rel <rel>] [--live|--dry-run] [--json]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +29,14 @@ ENV_NAME="${ENV:-ci}"
 PROJECT_ID="${PROJECT:-${GCP_PROJECT_ID:-}}"
 REGION_NAME="${REGION:-${GCP_REGION:-}}"
 REL="${REL:-latest}"
-DRY_RUN="${DRILL_DRY_RUN:-0}"
+# Safe by default: dry-run unless explicitly opted into live cloud mutation.
+DRY_RUN=1
+if [ "${DRILL_LIVE:-0}" = "1" ]; then
+  DRY_RUN=0
+fi
+if [ "${DRILL_DRY_RUN:-0}" = "1" ]; then
+  DRY_RUN=1
+fi
 JSON_OUT=0
 MAKE_BIN="${INSTALL_MAKE_BIN:-make}"
 
@@ -34,9 +49,16 @@ Options:
   --project <id>      GCP project ID (required for live cloud install unless INSTALL_MAKE_BIN is mocked)
   --region <region>   Optional GCP region override
   --rel <REL>         Release selector for cloud-up (default: latest)
-  --dry-run           Validate turnkey targets, scripts, and print install plan without touching cloud
+  --dry-run           Validate turnkey targets, scripts, and print install plan without touching cloud (default)
+  --live              Opt in to live cloud execution (cloud-up -> ready -> verify-smoke -> cloud-down)
   --json              Emit machine-readable JSON summary on stdout
   -h, --help          Show this help text
+
+Environment:
+  DRILL_LIVE=1              Enable live mode (same as --live; overridden by --dry-run / DRILL_DRY_RUN=1)
+  DRILL_DRY_RUN=1           Force dry-run mode
+  DRILL_ALLOW_CLOUD_DOWN=1  Explicit override required to run live install/teardown on shared envs
+                            (prod, staging, dev, qa, uat)
 EOF
 }
 
@@ -82,6 +104,10 @@ while [ $# -gt 0 ]; do
       DRY_RUN=1
       shift
       ;;
+    --live)
+      DRY_RUN=0
+      shift
+      ;;
     --json)
       JSON_OUT=1
       shift
@@ -109,7 +135,7 @@ drill_log "info" "install" "drill.start" "starting clean-slate install drill env
 
 # Verify required turnkey targets and scripts exist in the repo.
 python3 - "$REPO_ROOT" <<'PY'
-import glob, re, sys
+import re, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -118,7 +144,7 @@ for p in [root / "Makefile"] + sorted(root.glob("make/*/*.mk")):
     if not p.is_file():
         continue
     for line in p.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*:(?!=)", line)
+        m = re.match(r"^([a-zA-Z0-9_][a-zA-Z0-9_-]*)\s*:(?!=)", line)
         if m:
             targets.add(m.group(1))
 
@@ -169,6 +195,18 @@ PY
   fi
   exit 0
 fi
+
+# Ephemeral-environment guard: refuse destructive live cloud-up/cloud-down on shared envs
+# unless the operator explicitly opts in with DRILL_ALLOW_CLOUD_DOWN=1.
+case "$ENV_NAME" in
+  prod|production|staging|dev|qa|uat)
+    if [ "${DRILL_ALLOW_CLOUD_DOWN:-0}" != "1" ]; then
+      printf 'error: refusing live install/cloud-down drill against shared environment ENV=%s; use an ephemeral env (e.g. ci or drill-*) or set DRILL_ALLOW_CLOUD_DOWN=1 explicitly\n' \
+        "$ENV_NAME" >&2
+      exit 2
+    fi
+    ;;
+esac
 
 # Guard against running live cloud-up accidentally without an installer project context.
 if [ "$MAKE_BIN" = "make" ] && [ -z "$PROJECT_ID" ] && [ ! -r "$REPO_ROOT/deploy/terraform/envs/${ENV_NAME}/backend.hcl" ]; then

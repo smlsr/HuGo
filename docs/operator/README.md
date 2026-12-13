@@ -73,7 +73,7 @@ Platform operators and Platform Admins manage live runtime settings without SSH 
 
 ## 5. Force-Update Gate (`F23`, `CR-009`)
 
-Operators can enforce minimum client versions across `macos`, `windows`, `linux`, `ios`, `android`, `web`, and `hugod` at runtime via `PUT /api/v1/admin/client-version-policies/{platform}` without rebuilding binaries. Outdated clients receive HTTP `426` (`HUGO_FORCE_UPDATE_REQUIRED`) and WS close `4426` while `/healthz`, `/api/v1/client/version-policy`, `/api/v1/auth/logout`, and `/api/v1/admin/client-version-policies/*` remain exempt. See [Runbook: Force-Update Version Gate](../runbooks/force-update-gate.md).
+Operators can enforce minimum client versions across `macos`, `windows`, `linux`, `ios`, `android`, `web`, and `hugod` at runtime via `PUT /api/v1/admin/client-version-policies/{platform}` without rebuilding binaries. Outdated clients receive HTTP `426` (`HUGO_FORCE_UPDATE_REQUIRED`) and WS close `4426` while `/healthz`, `/api/v1/healthz`, `/api/v1/client/version-policy`, `/api/v1/auth/logout`, and `/api/v1/admin/client-version-policies/*` remain exempt. See [Runbook: Force-Update Version Gate](../runbooks/force-update-gate.md).
 
 ## 6. Automated Operational & Deploy Drills
 

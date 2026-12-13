@@ -3,11 +3,15 @@
 #
 # Verifies:
 #   1. scripts/secrets/manifest.yaml parses cleanly and declares canonical HUGO secret keys
-#      (KMS_KEY_DATA, KMS_KEY_TOKENS, SESSION_SIGNING_KEY, BIFROST_ADMIN_KEY) with consumers.
-#   2. Zero-downtime dual-key overlap rotation (v1 -> v2+v1 -> rewrap DEKs -> retire v1)
-#      using AEAD envelope encryption with tenant/record AAD binding.
-#   3. Old ciphertexts remain readable during overlap and after rewrap; retired v1 fails closed.
-#   4. Zero plaintext secret material leaks to stdout, stderr, or JSON output.
+#      (KMS_KEY_DATA, KMS_KEY_TOKENS, SESSION_SIGNING_KEY, BIFROST_ADMIN_KEY) with secret_ids.
+#   2. In --mode local (default): zero-downtime dual-key overlap rotation
+#      (v1 -> v2+v1 -> rewrap DEKs -> retire v1) using AEAD envelope encryption with
+#      tenant/record AAD binding, fail-closed retirement, and zero plaintext leakage.
+#   3. In --mode cloud:
+#      - With --dry-run: validates scripts/secrets/manifest.yaml and prints rotation plan.
+#      - Without --dry-run: fails closed (exit 2) because live GCP Secret Manager / KMS
+#        rotation verification is tracked as out-of-lock follow-up G-058 (never reports
+#        dry_run=false ok=true from static manifest validation alone).
 #
 # Usage:
 #   bash scripts/drills/secret_rotation.sh [--mode local|cloud] [--manifest <path>]
@@ -99,21 +103,18 @@ drill_require_cmd python3
 drill_load_buildinfo
 drill_log "info" "secret_rotation" "drill.start" "starting secret-rotation drill mode=${MODE} env=${ENV_NAME} dry_run=${DRY_RUN}"
 
-result_json="$(python3 - "$MANIFEST_PATH" "$MODE" "$ENV_NAME" "$DRY_RUN" "$DRILL_VERSION" <<'PY'
-import hashlib
-import hmac
-import json
-import os
-import secrets
-import sys
+# Fail closed for live --mode cloud before claiming success (tracked as G-058).
+if [ "$MODE" = "cloud" ] && [ "$DRY_RUN" = "0" ]; then
+  echo "error: live --mode cloud secret rotation is not implemented (tracked as G-058); pass --mode cloud --dry-run to validate scripts/secrets/manifest.yaml or --mode local for the hermetic dual-key AEAD rotation drill" >&2
+  exit 2
+fi
+
+# Parse and validate scripts/secrets/manifest.yaml first.
+manifest_summary="$(python3 - "$MANIFEST_PATH" <<'PY'
+import json, sys
 from pathlib import Path
 
 manifest_path = Path(sys.argv[1]).resolve()
-mode = sys.argv[2]
-env_name = sys.argv[3]
-dry_run = sys.argv[4] == "1"
-version = sys.argv[5]
-
 if not manifest_path.is_file():
     raise SystemExit(f"secrets manifest not found: {manifest_path}")
 
@@ -122,7 +123,7 @@ try:
 except ModuleNotFoundError:
     yaml = None  # type: ignore
 
-keys_found = []
+key_to_secret_id: dict[str, str] = {}
 if yaml is not None:
     doc = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or not isinstance(doc.get("secrets"), list):
@@ -130,42 +131,74 @@ if yaml is not None:
     for entry in doc["secrets"]:
         if not isinstance(entry, dict) or not entry.get("key") or not entry.get("secret_id"):
             raise SystemExit(f"malformed secret entry in {manifest_path}")
-        keys_found.append(str(entry["key"]))
+        key_to_secret_id[str(entry["key"])] = str(entry["secret_id"])
 else:
+    cur_key = ""
     for line in manifest_path.read_text(encoding="utf-8").splitlines():
         s = line.strip()
         if s.startswith("- key:"):
-            keys_found.append(s.split(":", 1)[1].strip())
+            cur_key = s.split(":", 1)[1].strip().strip("\"'")
+        elif s.startswith("secret_id:") and cur_key:
+            key_to_secret_id[cur_key] = s.split(":", 1)[1].strip().strip("\"'")
+            cur_key = ""
 
 required_keys = ["KMS_KEY_DATA", "KMS_KEY_TOKENS", "SESSION_SIGNING_KEY", "BIFROST_ADMIN_KEY"]
-missing = [k for k in required_keys if k not in keys_found]
+missing = [k for k in required_keys if k not in key_to_secret_id]
 if missing:
     raise SystemExit(f"secrets manifest missing required keys: {', '.join(missing)}")
 
-if dry_run or mode == "cloud":
-    out = {
-        "drill": "secret_rotation",
-        "mode": mode,
-        "env": env_name,
-        "dry_run": dry_run,
-        "version": version,
-        "ok": True,
-        "manifest_keys_count": len(keys_found),
-        "required_keys_verified": required_keys,
-        "steps": [
-            "validate_secrets_manifest",
-            "add_new_primary_kek_version_with_overlap",
-            "verify_existing_v1_records_decrypt_during_overlap",
-            "verify_new_writes_seal_under_v2",
-            "rewrap_v1_deks_to_v2_without_reencrypting_payload",
-            "retire_v1_and_verify_fail_closed",
-            "verify_zero_plaintext_in_logs_and_output",
-        ],
-    }
-    print(json.dumps(out, indent=2))
-    sys.exit(0)
+print(json.dumps({
+    "total": len(key_to_secret_id),
+    "required": {k: key_to_secret_id[k] for k in required_keys},
+}))
+PY
+)"
 
-# Hermetic dual-key overlap envelope rotation (HMAC-SHA256-CTR + EtM AEAD with AAD binding).
+if [ "$DRY_RUN" = "1" ]; then
+  drill_log "info" "secret_rotation" "drill.dry_run" "secret-rotation dry-run validated manifest mode=${MODE} env=${ENV_NAME}"
+  if [ "$JSON_OUT" = "1" ]; then
+    python3 - "$MODE" "$ENV_NAME" "$DRILL_VERSION" "$manifest_summary" <<'PY'
+import json, sys
+mode, env, ver, raw = sys.argv[1:5]
+ms = json.loads(raw)
+print(json.dumps({
+    "drill": "secret_rotation",
+    "mode": mode,
+    "env": env,
+    "dry_run": True,
+    "version": ver,
+    "ok": True,
+    "manifest_keys_count": ms["total"],
+    "required_keys_verified": list(ms["required"].keys()),
+    "steps": [
+        "validate_secrets_manifest",
+        "add_new_primary_kek_version_with_overlap",
+        "verify_existing_v1_records_decrypt_during_overlap",
+        "verify_new_writes_seal_under_v2",
+        "rewrap_v1_deks_to_v2_without_reencrypting_payload",
+        "retire_v1_and_verify_fail_closed",
+        "verify_zero_plaintext_in_logs_and_output",
+    ],
+}, indent=2))
+PY
+  else
+    printf 'secret_rotation drill (dry-run): PASS mode=%s env=%s version=%s\n' "$MODE" "$ENV_NAME" "$DRILL_VERSION"
+  fi
+  exit 0
+fi
+
+# Live local hermetic dual-key overlap envelope rotation (HMAC-SHA256-CTR + EtM AEAD with AAD binding).
+result_json="$(python3 - "$ENV_NAME" "$DRILL_VERSION" "$manifest_summary" <<'PY'
+import hashlib
+import hmac
+import json
+import secrets
+import sys
+
+env_name, version, raw_ms = sys.argv[1:4]
+ms = json.loads(raw_ms)
+required_keys = list(ms["required"].keys())
+
 def seal_aead(key: bytes, plaintext: bytes, aad: bytes) -> bytes:
     nonce = secrets.token_bytes(16)
     stream = bytearray()
@@ -222,7 +255,6 @@ assert kv1 == "v1"
 
 # Phase 2: Dual-key overlap window (v2 primary, v1 retained for decryption).
 ring_overlap = KeyRing("v2", {"v2": kek_v2, "v1": kek_v1})
-# Existing v1 record decrypts cleanly during overlap.
 opened_dek1 = ring_overlap.unwrap(kv1, wrapped_dek1_v1, aad_rec1)
 assert open_aead(opened_dek1, ct1, aad_rec1).decode("utf-8") == sentinel_secret
 
@@ -259,12 +291,12 @@ assert wrong_aad_failed
 
 payload = json.dumps({
     "drill": "secret_rotation",
-    "mode": mode,
+    "mode": "local",
     "env": env_name,
     "dry_run": False,
     "version": version,
     "ok": True,
-    "manifest_keys_count": len(keys_found),
+    "manifest_keys_count": ms["total"],
     "required_keys_verified": required_keys,
     "overlap_decrypt_verified": True,
     "dek_rewrap_verified": True,

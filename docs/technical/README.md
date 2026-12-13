@@ -111,7 +111,7 @@ sequenceDiagram
 ## 2. Subsystems
 
 ### 2.1 Control Plane (`cmd/hugo-cloud/`, `internal/cloud/`)
-Four roles compiled into one stamped binary (`serve --role api|hub|scheduler|worker`), composed via append-only `cmd/hugo-cloud/wire.go` and `wire_<domain>.go`:
+Four roles compiled into one stamped binary (`serve --role api|hub|scheduler|worker`), composed via the single append-only composition root `cmd/hugo-cloud/wire.go`:
 - **`hugo-cloud-api`:** Chi HTTP router matching `api/openapi/hugo.v1.yaml` strictly (verified by `make openapi-routes-diff`), `internal/cloud/versiongate` (`426 HUGO_FORCE_UPDATE_REQUIRED` ahead of auth), `ssokit` OIDC/Google JIT auth (`F30`–`F32`), Casbin RBAC/ABAC (`internal/authz/enforcer`), fleet prober (`internal/cloud/fleet`, `GET /api/v1/healthz?all=true`), public platform status (`GET /api/v1/public/platform-status`), inference proxy (`INFER-PROXY`), Cloud MCP Gateway (`/api/v1/mcp/gateway`), and in-process usage metering (`internal/billing/meter`).
 - **`hugo-cloud-hub`:** Terminates `/api/v1/tunnel` (`hugo.tunnel.v1` WebSocket + Ed25519 challenge-response + yamux multiplexing), manages presence (`bot.presence`), evicts revoked devices and outdated clients (`WS 4426` on `hugo.version_policy.changed`), and receives no `DATABASE_URL`.
 - **`hugo-cloud-scheduler` & `hugo-cloud-worker`:** Claim deterministic `fire_id` triggers from Postgres (`F8`, `F25`), orchestrate multi-step routine DAGs (`internal/routines/orchestrator`), and run background reconciliation (`INFER-CREDITS`).
@@ -194,7 +194,8 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 
 | Target | Defined In | Usage & Behavior |
 | --- | --- | --- |
-| `up` | `make/stack/stack.mk`, `make/stack/fakes.mk`, `make/stack/otel.mk` | Checks Docker & port `443`, bootstraps `config/local.env` and Bifrost keys, starts the local Compose stack idempotently, and waits for all services to become healthy. |
+| `up` | `make/stack/stack.mk`, `make/stack/fakes.mk`, `make/stack/otel.mk` | Checks Docker & port `443`, bootstraps `config/local.env` and Bifrost keys, prepares `.local/otel`, starts the local Compose stack idempotently, and waits for all services to become healthy. |
+| `_otel-prepare-dir` | `make/stack/otel.mk` | Internal prerequisite of `up` that creates `$(OTEL_DIR)` (`.local/otel`) with writable permissions for the local OTel collector file exporter. |
 | `down` | `make/stack/stack.mk` | Stops and removes local Compose stack containers (`VOLUMES=1` also removes named volumes). |
 | `logs` | `make/stack/stack.mk` | Streams logs for the local stack or one service (`make logs S=hugo-cloud-api`, customize via `LOGS_FLAGS`). |
 | `bifrost-bootstrap` | `make/stack/bifrost.mk` | Idempotently bootstraps `BIFROST_ADMIN_KEY` and `BIFROST_LOCAL_DEV_VK` into `config/local.env` (`0600`, zero secret stdout). |
@@ -211,7 +212,7 @@ Every target defined across `Makefile` and `make/*/*.mk` is documented below. Ru
 | `ci-affected` | `make/ci/ci.mk` | Prints CI segments from `scripts/ci/segments.yaml` affected by changes against `origin/main`. |
 | `ci-fast` | `make/ci/ci.mk` | Runs `lint` and `unit` phases in parallel for affected CI segments (`ALL=1` runs every segment). |
 | `ci-local` | `make/ci/ci.mk`, `make/core/core.mk` | Runs `lint`, `unit`, and `contract` phases in parallel for affected CI segments (`ALL=1` runs every segment). |
-| `integration-train` | `make/ci/ci.mk` | Creates a temporary worktree from `origin/main`, merges `BRANCHES="t/ID-a ..."`, runs `make gen && make ci-local` per branch, and preserves `Ticket:` trailers. |
+| `integration-train` | `make/ci/ci.mk` | Creates a temporary worktree from `origin/main`, merges 5 to 8 approved `t/*` ticket branches (`BRANCHES="t/ID-1 ... t/ID-5"`; `scripts/ci/build-integration-train.sh` exits `2` outside 5..8 branches or if any branch does not match `t/*`), runs `make gen && CI_BASE=origin/main make ci-local` per branch (dropping any branch with a merge conflict, failed check, or missing `Ticket:` trailer rather than aborting the train; `--name`/`--worktree` are script-only flags). |
 | `test` | `make/core/core.mk`, `make/verify/testplan.mk` | Runs Go unit tests by default (`go test ./...`) or runs one named test-plan facet (`make test FACET=install ENV=ci`). |
 | `test-plan` | `make/verify/testplan.mk` | Lists all facets in `tests/plan/runner/matrix.yaml` with commands, cadence, and catalog counts. |
 | `test-all` | `make/verify/testplan.mk` | Runs every default test-plan facet in order and writes `tests/plan/results/<version>/summary.json`. |

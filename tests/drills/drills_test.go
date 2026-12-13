@@ -70,10 +70,13 @@ func runScript(t *testing.T, root, relPath string, env []string, args ...string)
 
 // TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown
 // verifies AC-1:
-// Given an empty project with only the installer service account, the install
-// drill drives `cloud-up -> ready -> verify-smoke -> cloud-down` with zero
-// manual steps, AND guarantees `cloud-down` teardown executes even when
-// `verify-smoke` fails mid-drill.
+// 1. Default invocation (`bash tests/drills/install.sh --env ci`, matching matrix facet `install`)
+//    runs safely in dry-run mode without invoking make or mutating cloud.
+// 2. Live execution (`DRILL_LIVE=1` / `--live`) refuses shared environments (`dev`, `staging`,
+//    `prod`, `production`, `qa`, `uat`) unless `DRILL_ALLOW_CLOUD_DOWN=1` is also set.
+// 3. With `DRILL_LIVE=1` on an ephemeral env (`ci`), drives `cloud-up -> ready -> verify-smoke ->
+//    cloud-down` with zero manual steps AND guarantees `cloud-down` teardown executes even when
+//    `verify-smoke` fails mid-drill.
 func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -96,7 +99,7 @@ func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t 
 		return bin, logFile
 	}
 
-	t.Run("happy_path_runs_all_four_turnkey_steps", func(t *testing.T) {
+	t.Run("default_invocation_is_safe_dry_run", func(t *testing.T) {
 		t.Parallel()
 		mockMake, logFile := writeMockMake(t, "")
 		code, stdout, stderr := runScript(
@@ -104,6 +107,55 @@ func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t 
 			root,
 			"tests/drills/install.sh",
 			[]string{"INSTALL_MAKE_BIN=" + mockMake},
+			"--env", "dev", "--json",
+		)
+		if code != 0 {
+			t.Fatalf("default install.sh exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		var res struct {
+			OK     bool `json:"ok"`
+			DryRun bool `json:"dry_run"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+			t.Fatalf("decode install.sh json: %v\nraw:\n%s", err, stdout)
+		}
+		if !res.OK || !res.DryRun {
+			t.Fatalf("expected default invocation to be dry_run=true, got %+v", res)
+		}
+		if _, err := os.Stat(logFile); err == nil {
+			t.Fatal("default install.sh must not invoke make")
+		}
+	})
+
+	t.Run("live_shared_env_dev_refused_without_allow_cloud_down", func(t *testing.T) {
+		t.Parallel()
+		mockMake, logFile := writeMockMake(t, "")
+		code, _, stderr := runScript(
+			t,
+			root,
+			"tests/drills/install.sh",
+			[]string{"INSTALL_MAKE_BIN=" + mockMake, "DRILL_LIVE=1"},
+			"--env", "dev", "--project", "hugo-shared-dev",
+		)
+		if code != 2 {
+			t.Fatalf("expected exit 2 refusing live drill against ENV=dev, got %d\nstderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(stderr, "DRILL_ALLOW_CLOUD_DOWN=1") {
+			t.Fatalf("expected error to mention DRILL_ALLOW_CLOUD_DOWN=1, got:\n%s", stderr)
+		}
+		if _, err := os.Stat(logFile); err == nil {
+			t.Fatal("refused live drill against ENV=dev must not invoke make")
+		}
+	})
+
+	t.Run("happy_path_runs_all_four_turnkey_steps", func(t *testing.T) {
+		t.Parallel()
+		mockMake, logFile := writeMockMake(t, "")
+		code, stdout, stderr := runScript(
+			t,
+			root,
+			"tests/drills/install.sh",
+			[]string{"INSTALL_MAKE_BIN=" + mockMake, "DRILL_LIVE=1"},
 			"--env", "ci", "--project", "hugo-clean-slate", "--rel", "latest", "--json",
 		)
 		if code != 0 {
@@ -145,7 +197,7 @@ func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t 
 			t,
 			root,
 			"tests/drills/install.sh",
-			[]string{"INSTALL_MAKE_BIN=" + mockMake},
+			[]string{"INSTALL_MAKE_BIN=" + mockMake, "DRILL_LIVE=1"},
 			"--env", "ci", "--project", "hugo-clean-slate",
 		)
 		if code == 0 {
@@ -166,9 +218,10 @@ func TestVERDEPLOYDRILLS_AC1_InstallDrillZeroManualStepsAndGuaranteedTeardown(t 
 // TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity
 // verifies AC-2:
 // Given one service running on another 5-part build version, GET /api/v1/healthz?all=true
-// reports allVersionMatch=false and target row versionMatch=false (DRIFT), the
+// reports allVersionMatch=false and target row status=ok + versionMatch=false (DRIFT), the
 // OTel gauge `hugo.fleet.version_match` transitions 1 -> 0 -> 1, and
-// `tests/drills/drift.sh` confirms both drift detection and clean parity restore.
+// `tests/drills/drift.sh` confirms both drift detection and clean parity restore,
+// while rejecting down-service false passes, `--service hugo-cloud-api`, and missing `--restore-cmd`.
 func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -314,6 +367,37 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 		return -1
 	}
 
+	// Guardrail checks: reject --service hugo-cloud-api and --deploy-cmd without --restore-cmd.
+	if code, _, _ := runScript(t, root, "tests/drills/drift.sh", nil, "--service", "hugo-cloud-api", "--dry-run"); code != 2 {
+		t.Fatalf("expected exit 2 for --service hugo-cloud-api, got %d", code)
+	}
+	if code, _, _ := runScript(t, root, "tests/drills/drift.sh", nil, "--api-url", apiSrv.URL, "--deploy-cmd", "true"); code != 2 {
+		t.Fatalf("expected exit 2 when --deploy-cmd is given without --restore-cmd, got %d", code)
+	}
+
+	// Guardrail check: a DOWN/unreachable service MUST NOT falsely pass as version drift!
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":         refVersion,
+			"allUp":           false,
+			"allVersionMatch": false,
+			"services": []map[string]any{
+				{"service": fleet.ServiceCloudWorker, "status": "down", "version": "unreachable", "versionMatch": false},
+			},
+		})
+	}))
+	defer downSrv.Close()
+	if code, _, stderr := runScript(
+		t, root, "tests/drills/drift.sh", nil,
+		"--api-url", downSrv.URL,
+		"--service", fleet.ServiceCloudWorker,
+		"--poll-timeout", "1",
+		"--poll-interval", "0.2",
+	); code == 0 || !strings.Contains(stderr, "not healthy") {
+		t.Fatalf("expected drift.sh to refuse down service outage as drift, code=%d stderr=%s", code, stderr)
+	}
+
 	// Execute tests/drills/drift.sh end-to-end against our real fleet.Handler server!
 	code, stdout, stderr := runScript(
 		t,
@@ -325,6 +409,8 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 		"--service", fleet.ServiceCloudWorker,
 		"--deploy-cmd", "curl -fsS -X POST "+apiSrv.URL+"/_drill/drift",
 		"--restore-cmd", "curl -fsS -X POST "+apiSrv.URL+"/_drill/restore",
+		"--poll-timeout", "10",
+		"--poll-interval", "0.2",
 		"--json",
 	)
 	if code != 0 {
@@ -332,14 +418,16 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 	}
 
 	var driftOut struct {
-		OK                   bool   `json:"ok"`
-		AllVersionMatch      bool   `json:"all_version_match"`
-		DriftedService       string `json:"drifted_service"`
-		DriftedVersion       string `json:"drifted_service_version"`
-		RestoredParity       bool   `json:"restored_parity"`
-		UIReloadTriggered    bool   `json:"ui_reload_triggered"`
-		GaugeDuringDrift     int    `json:"gauge_hugo_fleet_version_match"`
-		RestoredGauge        int    `json:"restored_gauge"`
+		OK                        bool   `json:"ok"`
+		AllVersionMatch           bool   `json:"all_version_match"`
+		DriftedService            string `json:"drifted_service"`
+		DriftedServiceStatus      string `json:"drifted_service_status"`
+		DriftedVersion            string `json:"drifted_service_version"`
+		RestoredParity            bool   `json:"restored_parity"`
+		UIReloadTriggered         bool   `json:"ui_reload_triggered"`
+		UIReloadStatus            string `json:"ui_reload_status"`
+		ExpectedGaugeDuringDrift  int    `json:"expected_gauge_during_drift"`
+		ExpectedGaugeAfterRestore int    `json:"expected_gauge_after_restore"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &driftOut); err != nil {
 		t.Fatalf("unmarshal drift.sh json: %v\nraw:\n%s", err, stdout)
@@ -347,8 +435,8 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 	if !driftOut.OK || driftOut.AllVersionMatch || !driftOut.RestoredParity || !driftOut.UIReloadTriggered {
 		t.Fatalf("unexpected drift result: %+v", driftOut)
 	}
-	if driftOut.DriftedService != fleet.ServiceCloudWorker || driftOut.DriftedVersion != driftVersion {
-		t.Fatalf("expected drifted worker=%s ver=%s, got %+v", fleet.ServiceCloudWorker, driftVersion, driftOut)
+	if driftOut.DriftedService != fleet.ServiceCloudWorker || driftOut.DriftedVersion != driftVersion || driftOut.DriftedServiceStatus != "ok" {
+		t.Fatalf("expected drifted worker=%s status=ok ver=%s, got %+v", fleet.ServiceCloudWorker, driftVersion, driftOut)
 	}
 
 	// After restore, the real OTel gauge for hugo-cloud-worker must be 1.
@@ -374,7 +462,7 @@ func TestVERDEPLOYDRILLS_AC2_SingleServiceDriftShowsDriftAndRestoresParity(t *te
 // TestVERDEPLOYDRILLS_AC3_InstallFacetAndRollbackDrillAutomaticRestore verifies
 // AC-3 + automatic rollback drill:
 // 1. Matrix facet `install` exists and invokes `tests/drills/install.sh` (which
-//    exits 0 in dry-run mode when invoked through `DRILL_DRY_RUN=1`).
+//    exits 0 safely in dry-run mode both with and without `DRILL_DRY_RUN=1`).
 // 2. `tests/drills/rollback.sh --hermetic --json` executes the REAL
 //    `scripts/deploy/deploy.sh` against a failing readiness probe and verifies
 //    automatic `helm rollback` to the previous healthy 5-part version while
@@ -392,14 +480,14 @@ func TestVERDEPLOYDRILLS_AC3_InstallFacetAndRollbackDrillAutomaticRestore(t *tes
 		t.Fatalf("tests/plan/runner/matrix.yaml must wire facet `install` to `bash tests/drills/install.sh`")
 	}
 
-	// Run tests/drills/install.sh via the matrix env convention (`DRILL_DRY_RUN=1`).
+	// Run tests/drills/install.sh exactly as matrix.yaml invokes it (no --dry-run needed for safety).
 	code, stdout, stderr := runScript(
 		t, root, "tests/drills/install.sh",
-		[]string{"DRILL_DRY_RUN=1"},
+		nil,
 		"--env", "ci",
 	)
 	if code != 0 {
-		t.Fatalf("install.sh DRILL_DRY_RUN=1 exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		t.Fatalf("install.sh --env ci exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 
 	// Run hermetic automatic rollback drill using real scripts/deploy/deploy.sh.
@@ -428,9 +516,8 @@ func TestVERDEPLOYDRILLS_AC3_InstallFacetAndRollbackDrillAutomaticRestore(t *tes
 
 // TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgrade
 // verifies AC-4 and exercises all 4 operational drills (backup-restore,
-// migration-rollback, secret-rotation, upgrade) via BOTH their shell scripts
-// AND real in-process Go subsystems (`internal/store/migrate`, `internal/vault`,
-// `internal/buildinfo`) under `-race`.
+// migration-rollback, secret-rotation, upgrade) + drill_redact hardening via
+// BOTH their shell scripts AND real in-process Go subsystems under `-race`.
 func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgrade(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -463,6 +550,50 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			}
 		})
 	}
+
+	// 1b. Verify common.sh drill_redact scrubs all sensitive formats via stdin.
+	t.Run("common_drill_redact_hardening", func(t *testing.T) {
+		t.Parallel()
+		sample := strings.Join([]string{
+			"Authorization: Bearer topsecretbearer12345",
+			"Basic dXNlcjpzZWNyZXQ=",
+			"redis://:redispass123@cache.internal:6379/0",
+			`--dsn postgres://admin:pgpass123@db.internal:5432/hugo`,
+			`--token clitoken999`,
+			`{"password": "space pass 42", "api_key": "k-secret-99"}`,
+			"sk-live1234567890abcdef",
+			"hugo_pat_secret987654321",
+			"whsec_webhooksecret12345",
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signaturepart123",
+			"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQE\n-----END PRIVATE KEY-----",
+		}, "\n")
+		cmd := exec.Command("bash", "-c", `source "$1/scripts/drills/common.sh" && drill_redact`, "_", root)
+		cmd.Stdin = strings.NewReader(sample)
+		outBytes, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("drill_redact failed: %v\n%s", err, string(outBytes))
+		}
+		out := string(outBytes)
+		leaks := []string{
+			"topsecretbearer12345",
+			"dXNlcjpzZWNyZXQ=",
+			"redispass123",
+			"pgpass123",
+			"clitoken999",
+			"space pass 42",
+			"k-secret-99",
+			"sk-live1234567890abcdef",
+			"hugo_pat_secret987654321",
+			"whsec_webhooksecret12345",
+			"signaturepart123",
+			"MIIEvQIBADANBgkqhkiG9w0BAQE",
+		}
+		for _, secret := range leaks {
+			if strings.Contains(out, secret) {
+				t.Errorf("drill_redact leaked secret %q in output:\n%s", secret, out)
+			}
+		}
+	})
 
 	// 2. Live hermetic shell drills (backup_restore, migration_rollback, secret_rotation).
 	t.Run("shell_backup_restore_sqlite", func(t *testing.T) {
@@ -507,7 +638,34 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		}
 	})
 
-	t.Run("shell_secret_rotation_local", func(t *testing.T) {
+	t.Run("shell_migration_rollback_rejects_bare_truncate_and_preserves_quoted_dashes", func(t *testing.T) {
+		t.Parallel()
+		tmpMig := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(tmpMig, "bot"), 0o755); err != nil {
+			t.Fatalf("mkdir bot: %v", err)
+		}
+		// Valid bot migration containing '--' inside a single-quoted string literal (must NOT be corrupted).
+		validBotSQL := "-- +goose Up\nCREATE TABLE bots (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'foo--bar');\nINSERT INTO bots(id, name) VALUES ('1', 'atlas--01');\n-- +goose Down\nDROP TABLE bots;\n"
+		if err := os.WriteFile(filepath.Join(tmpMig, "bot", "0001_init.sql"), []byte(validBotSQL), 0o644); err != nil {
+			t.Fatalf("write bot sql: %v", err)
+		}
+		// Safe cloud migration -> drill must pass!
+		if err := os.WriteFile(filepath.Join(tmpMig, "0001_init.sql"), []byte("-- +goose Up\nCREATE TABLE ok_tbl (id TEXT PRIMARY KEY);\n"), 0o644); err != nil {
+			t.Fatalf("write safe cloud sql: %v", err)
+		}
+		if code, stdout, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "sqlite", "--migrations-dir", tmpMig, "--json"); code != 0 {
+			t.Fatalf("expected quoted '--' migration to pass, code=%d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+		}
+		// Bare PostgreSQL TRUNCATE in Up block -> drill MUST fail closed!
+		if err := os.WriteFile(filepath.Join(tmpMig, "0002_bad.sql"), []byte("-- +goose Up\nTRUNCATE ok_tbl;\n"), 0o644); err != nil {
+			t.Fatalf("write bad cloud sql: %v", err)
+		}
+		if code, _, stderr := runScript(t, root, "scripts/drills/migration_rollback.sh", nil, "--mode", "static", "--migrations-dir", tmpMig); code == 0 || !strings.Contains(stderr, "TRUNCATE") {
+			t.Fatalf("expected bare TRUNCATE in Up migration to fail closed, code=%d stderr=%s", code, stderr)
+		}
+	})
+
+	t.Run("shell_secret_rotation_local_and_cloud_fail_closed", func(t *testing.T) {
 		t.Parallel()
 		code, stdout, stderr := runScript(t, root, "scripts/drills/secret_rotation.sh", nil, "--mode", "local", "--json")
 		if code != 0 {
@@ -527,6 +685,15 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		if !res.OK || !res.OverlapDecryptVerified || !res.DEKRewrapVerified || !res.RetiredKeyFailClosed || !res.CrossTenantAADFailClosed || res.PlaintextLeakDetected {
 			t.Fatalf("unexpected secret_rotation result: %+v", res)
 		}
+
+		// Live --mode cloud without --dry-run MUST fail closed (exit 2).
+		if cCode, _, _ := runScript(t, root, "scripts/drills/secret_rotation.sh", nil, "--mode", "cloud"); cCode != 2 {
+			t.Fatalf("expected exit 2 for unimplemented live --mode cloud secret rotation, got %d", cCode)
+		}
+		// --mode cloud --dry-run validates manifest and passes cleanly.
+		if dCode, _, dErr := runScript(t, root, "scripts/drills/secret_rotation.sh", nil, "--mode", "cloud", "--dry-run", "--json"); dCode != 0 {
+			t.Fatalf("expected --mode cloud --dry-run to exit 0, got %d\nstderr:\n%s", dCode, dErr)
+		}
 	})
 
 	// 3. In-process Go -race verification of REAL internal/store/migrate forward-only + ErrSchemaNewer guard.
@@ -535,7 +702,6 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		ctx := context.Background()
 		dbPath := filepath.Join(t.TempDir(), "bot-drill.sqlite")
 
-		// Apply full embedded bot SQLite migrations cleanly.
 		runner, err := migrate.OpenBot(ctx, dbPath)
 		if err != nil {
 			t.Fatalf("OpenBot: %v", err)
@@ -553,7 +719,6 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("close runner: %v", err)
 		}
 
-		// Simulate an older binary (only knows migration 0001) booting against the newer DB -> MUST return ErrSchemaNewer!
 		olderFS := fstest.MapFS{
 			"0001_bot_core.sql": &fstest.MapFile{
 				Data: []byte("-- +goose Up\nSELECT 1;\n"),
@@ -565,14 +730,12 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		}
 		defer func() { _ = olderRunner.Close() }()
 
-		// Only assert ErrSchemaNewer if the embedded bot schema has > 1 migration; if == 1, advance goose_db_version in a second check.
 		_, err = olderRunner.Up(ctx)
 		if res.CurrentVersion > 1 {
 			if !errors.Is(err, migrate.ErrSchemaNewer) {
 				t.Fatalf("expected migrate.ErrSchemaNewer for older binary against schema v%d, got %v", res.CurrentVersion, err)
 			}
 		} else {
-			// Insert a future schema version into a separate DB to verify ErrSchemaNewer deterministically.
 			futureFS := fstest.MapFS{
 				"0001_init.sql":   &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE t1 (id INTEGER PRIMARY KEY);\n")},
 				"0002_expand.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE t2 (id INTEGER PRIMARY KEY);\n")},
@@ -635,7 +798,6 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatal("plaintext secret leaked into sealed ciphertext or wrapped DEK")
 		}
 
-		// Overlap phase: add v2 as primary while v1 stays readable concurrently.
 		if err := ring.AddKey("v2", kek2, true); err != nil {
 			t.Fatalf("AddKey v2: %v", err)
 		}
@@ -662,7 +824,6 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("concurrent overlap read failed: %v", openErr)
 		}
 
-		// Rewrap DEK from v1 -> v2 without touching payload ciphertext.
 		wrappedV2, newVer, err := cipher.RewrapDEK(ctx, "acct_acme", "cred_api", sealedV1.KeyVersion, sealedV1.DEKWrapped)
 		if err != nil {
 			t.Fatalf("RewrapDEK: %v", err)
@@ -671,12 +832,10 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("newVer = %q, want v2", newVer)
 		}
 
-		// Cross-tenant AAD attack MUST fail closed.
 		if _, err := cipher.Open(ctx, "acct_other", "cred_api", newVer, sealedV1.Ciphertext, wrappedV2); err == nil {
 			t.Fatal("expected cross-tenant AAD unwrap failure, got nil")
 		}
 
-		// Retire v1: v2 continues decrypting; stale v1 wrapped DEK MUST fail closed.
 		if err := ring.RetireKey("v1"); err != nil {
 			t.Fatalf("RetireKey v1: %v", err)
 		}
@@ -689,7 +848,7 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		}
 	})
 
-	// 5. Verify upgrade.sh live parity check against a local mock API & Web server with 5-part stamped version headers.
+	// 5. Verify upgrade.sh live parity check + explicit --rel requirement.
 	t.Run("shell_upgrade_live_parity_check", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -749,6 +908,20 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 		}))
 		defer webSrv.Close()
 
+		// Live mode WITHOUT explicit --rel MUST fail closed (exit 2).
+		if noRelCode, _, _ := runScript(t, root, "scripts/drills/upgrade.sh", nil, "--env", "ci", "--api-url", apiSrv.URL); noRelCode != 2 {
+			t.Fatalf("expected exit 2 when live upgrade.sh omits --rel, got %d", noRelCode)
+		}
+
+		// Live mode with explicit 5-part --rel (no --local-dir) resolves directly and passes.
+		if directCode, directOut, directErr := runScript(
+			t, root, "scripts/drills/upgrade.sh", nil,
+			"--env", "ci", "--rel", fullVersion,
+			"--api-url", apiSrv.URL, "--web-url", webSrv.URL, "--json",
+		); directCode != 0 {
+			t.Fatalf("upgrade.sh with 5-part --rel exited %d\nstdout:\n%s\nstderr:\n%s", directCode, directOut, directErr)
+		}
+
 		code, stdout, stderr := runScript(
 			t, root, "scripts/drills/upgrade.sh", nil,
 			"--env", "ci", "--rel", "latest",
@@ -761,13 +934,14 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 			t.Fatalf("upgrade.sh exited %d\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 		}
 		var upRes struct {
-			OK            bool   `json:"ok"`
-			TargetVersion string `json:"target_version"`
+			OK                  bool   `json:"ok"`
+			TargetVersion       string `json:"target_version"`
+			TargetVersionSource string `json:"target_version_source"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &upRes); err != nil {
 			t.Fatalf("decode upgrade.sh json: %v\nraw:\n%s", err, stdout)
 		}
-		if !upRes.OK || upRes.TargetVersion != fullVersion {
+		if !upRes.OK || upRes.TargetVersion != fullVersion || upRes.TargetVersionSource != "local-dir" {
 			t.Fatalf("unexpected upgrade result: %+v", upRes)
 		}
 	})
@@ -777,10 +951,10 @@ func TestVERDEPLOYDRILLS_AC4_DryRunAndOperationalDrillsBackupMigrationSecretUpgr
 // AC-CR009-1 end-to-end against the REAL `internal/cloud/versiongate.Gate`:
 //   - Raises `min_supported_version` via PUT /api/v1/admin/client-version-policies/{platform}
 //   - Outdated HTTP client receives RFC 9457 426 (`HUGO_FORCE_UPDATE_REQUIRED`)
-//   - Exempt routes `/healthz` and `/api/v1/client/version-policy` stay HTTP 200
-//   - Outdated WebSocket tunnel client is closed with private close code 4426
+//   - Exempt routes `/healthz`, `/api/v1/healthz`, and `/api/v1/client/version-policy` stay HTTP 200
+//   - Outdated WebSocket tunnel client receives close code 4426 (exercised by BOTH force_update.sh --ws-url AND Go websocket.Dial)
 //   - Updated client header (`min_supported_version`) succeeds on HTTP & WS
-//   - Original policy is cleanly restored via EXIT trap in scripts/drills/force_update.sh.
+//   - Original policy is cleanly restored via force_update.sh.
 func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -811,11 +985,13 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	router.Group(func(api chi.Router) {
 		api.Use(gate.Middleware())
 
-		api.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		healthHandler := func(w http.ResponseWriter, r *http.Request) {
 			buildinfo.WriteHealthHeader(w)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
-		})
+		}
+		api.Get("/healthz", healthHandler)
+		api.Get("/api/v1/healthz", healthHandler)
 		api.Get("/api/v1/client/version-policy", func(w http.ResponseWriter, r *http.Request) {
 			plat := prodcap.Platform(r.URL.Query().Get("platform"))
 			pol, err := store.GetPolicy(r.Context(), plat)
@@ -854,6 +1030,9 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"items":[]}`))
 		})
+		api.Get("/api/v1/bots-auth", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		})
 	})
 
 	// Hub WebSocket tunnel route enforces versiongate after WS upgrade, closing with private code 4426.
@@ -878,14 +1057,19 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
-	// 1. Run scripts/drills/force_update.sh against the real versiongate server!
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/tunnel"
+
+	// 1. Run scripts/drills/force_update.sh WITH --ws-url against the real versiongate server!
 	code, stdout, stderr := runScript(
 		t, root, "tests/drills/force_update.sh", nil,
 		"--api-url", srv.URL,
+		"--ws-url", wsURL,
 		"--platform", "web",
 		"--outdated-version", "0.1.0.1.aaaaaaaaa",
 		"--min-version", "0.2.0",
 		"--protected-path", "/api/v1/bots",
+		"--poll-timeout", "5",
+		"--poll-interval", "0.2",
 		"--json",
 	)
 	if code != 0 {
@@ -893,12 +1077,17 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	}
 
 	var fuRes struct {
-		OK                    bool `json:"ok"`
-		OutdatedHTTPStatus    int  `json:"outdated_http_status"`
-		ExemptHealthzStatus   int  `json:"exempt_healthz_status"`
-		ExemptPolicyStatus    int  `json:"exempt_policy_status"`
-		UpdatedHTTPStatus     int  `json:"updated_http_status"`
-		PostRestoreHTTPStatus int  `json:"post_restore_http_status"`
+		OK                     bool `json:"ok"`
+		OutdatedHTTPStatus     int  `json:"outdated_http_status"`
+		ExemptHealthzStatus    int  `json:"exempt_healthz_status"`
+		ExemptAPIHealthzStatus int  `json:"exempt_api_healthz_status"`
+		ExemptPolicyStatus     int  `json:"exempt_policy_status"`
+		UpdatedHTTPStatus      int  `json:"updated_http_status"`
+		PostRestoreHTTPStatus  int  `json:"post_restore_http_status"`
+		WSChecked              bool `json:"ws_checked"`
+		WSOutdated             struct {
+			WSCloseCode int `json:"ws_close_code"`
+		} `json:"ws_outdated"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &fuRes); err != nil {
 		t.Fatalf("decode force_update.sh json: %v\nraw:\n%s", err, stdout)
@@ -906,11 +1095,30 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	if !fuRes.OK || fuRes.OutdatedHTTPStatus != http.StatusUpgradeRequired {
 		t.Fatalf("unexpected force_update result: %+v", fuRes)
 	}
-	if fuRes.ExemptHealthzStatus != http.StatusOK || fuRes.ExemptPolicyStatus != http.StatusOK || fuRes.UpdatedHTTPStatus != http.StatusOK || fuRes.PostRestoreHTTPStatus != http.StatusOK {
+	if fuRes.ExemptHealthzStatus != http.StatusOK || fuRes.ExemptAPIHealthzStatus != http.StatusOK || fuRes.ExemptPolicyStatus != http.StatusOK || fuRes.UpdatedHTTPStatus != http.StatusOK || fuRes.PostRestoreHTTPStatus != http.StatusOK {
 		t.Fatalf("exempt or updated checks failed: %+v", fuRes)
 	}
+	if !fuRes.WSChecked || fuRes.WSOutdated.WSCloseCode != int(versiongate.CloseCodeForceUpdate) {
+		t.Fatalf("expected force_update.sh --ws-url to observe WS close 4426, got %+v", fuRes)
+	}
 
-	// Verify EXIT trap restored baseline policy (`0.1.0`).
+	// 1b. Also verify unauthenticated 401 protected route passes when upgraded/restored (prod behavior).
+	authCode, _, authErr := runScript(
+		t, root, "tests/drills/force_update.sh", nil,
+		"--api-url", srv.URL,
+		"--platform", "web",
+		"--outdated-version", "0.1.0.1.aaaaaaaaa",
+		"--min-version", "0.2.0",
+		"--protected-path", "/api/v1/bots-auth",
+		"--poll-timeout", "5",
+		"--poll-interval", "0.2",
+		"--json",
+	)
+	if authCode != 0 {
+		t.Fatalf("force_update.sh against 401-protected prod route exited %d\nstderr:\n%s", authCode, authErr)
+	}
+
+	// Verify baseline policy (`0.1.0`) was restored cleanly.
 	restored, err := store.GetPolicy(context.Background(), prodcap.PlatformWeb)
 	if err != nil {
 		t.Fatalf("GetPolicy after restore: %v", err)
@@ -919,8 +1127,7 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		t.Fatalf("policy not restored: got min=%q want %q", restored.MinSupportedVersion, origPolicy.MinSupportedVersion)
 	}
 
-	// 2. Verify WebSocket close code 4426 (CloseCodeForceUpdate) when policy is raised,
-	//    and clean connect once updated version header is presented.
+	// 2. Also verify WebSocket close code 4426 directly in Go with coder/websocket.
 	raised := origPolicy
 	raised.MinSupportedVersion = "0.2.0"
 	raised.RecommendedVersion = "0.2.0"
@@ -934,11 +1141,9 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 	}
 	gate.NotifyPolicyUpdated(context.Background(), saved)
 
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/tunnel"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Outdated WS client must receive close code 4426 (`versiongate.CloseCodeForceUpdate`).
 	outdatedHeaders := http.Header{}
 	outdatedHeaders.Set(versiongate.HeaderClientPlatform, string(prodcap.PlatformWeb))
 	outdatedHeaders.Set(versiongate.HeaderClientVersion, "0.1.0.1.aaaaaaaaa")
@@ -952,7 +1157,6 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		t.Fatalf("outdated WS close code = %v (err=%v), want %v", gotCode, readErr, versiongate.CloseCodeForceUpdate)
 	}
 
-	// Compliant WS client (`0.2.0.1.bbbbbbbbb`) must connect cleanly and read payload.
 	goodHeaders := http.Header{}
 	goodHeaders.Set(versiongate.HeaderClientPlatform, string(prodcap.PlatformWeb))
 	goodHeaders.Set(versiongate.HeaderClientVersion, "0.2.0.1.bbbbbbbbb")
@@ -966,12 +1170,10 @@ func TestVERDEPLOYDRILLS_AC_CR009_ForceUpdate426AndWS4426Drill(t *testing.T) {
 		t.Fatalf("compliant WS read = %q err=%v, want connected", string(msg), err)
 	}
 
-	// Restore baseline policy cleanly.
 	if err := store.UpsertPolicy(context.Background(), origPolicy); err != nil {
 		t.Fatalf("restore baseline policy: %v", err)
 	}
 	gate.NotifyPolicyUpdated(context.Background(), origPolicy)
 
-	// Confirm ports.RealClock is exercised cleanly.
 	_ = ports.RealClock{}.Now()
 }

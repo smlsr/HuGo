@@ -16,13 +16,16 @@
    - Select the compromised SemVer release and click `version-revoke`.
    - Enter a clear revocation reason (recorded in `audit_events` and shown to users).
 2. **Via OpenAPI endpoint (`revokeRegistryVersion`):**
+   - Requires `registry:admin` permission (`owner`, `admin`, or platform operator; cross-tenant requests receive `404`).
+   - `{name}` accepts either `<namespace>/<plugin>` URL-encoded (`acme/acme-crm` → `acme%2Facme-crm`) or an unambiguous slug (`acme-crm`). Supports an optional `Idempotency-Key` header, accepts `{}` as a valid body, and repeated revocations return `200` preserving the original `revoked_at`:
 
 ```bash
+ENCODED_NAME="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "${PLUGIN_NAME}")"
 curl -fsS -X POST \
   -H "Authorization: Bearer ${HUGO_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"reason":"CVE remediation — upgrade to patched release"}' \
-  "${API_URL}/api/v1/registry/plugins/${PLUGIN_NAME}/versions/${PLUGIN_VERSION}/revoke"
+  "${API_URL}/api/v1/registry/plugins/${ENCODED_NAME}/versions/${PLUGIN_VERSION}/revoke"
 ```
 
 3. **Verify revocation behavior:**
@@ -39,12 +42,12 @@ hugo plugin key add --publisher "${PUBLISHER_ID}"
 ```
 
 2. Revoke all versions signed exclusively by the compromised key.
-3. Re-pack, sign, and publish clean releases with the replacement key:
+3. Re-pack and sign the release first (`hugo plugin pack` writes `<manifest.name>-<manifest.version>.hugoplugin` and its `.sig` sidecar into `--out`; manifest names contain no `/`, e.g., `acme-crm`, producing `./dist/acme-crm-1.4.1.hugoplugin`), then validate the signed archive with `--require-signature --public-key` (auto-discovers `<archive>.sig`), and finally publish the archive (requires `--key` or a configured publisher key):
 
 ```bash
-hugo plugin validate ./path/to/plugin --require-signature
-hugo plugin pack ./path/to/plugin --publisher "${PUBLISHER_ID}" --out ./dist
-hugo plugin publish ./dist/plugin.hugoplugin --publisher "${PUBLISHER_ID}"
+hugo plugin pack ./path/to/plugin --publisher "${PUBLISHER_ID}" --key "${PUBLISHER_KEY}" --out ./dist
+hugo plugin validate "./dist/${MANIFEST_NAME}-${PLUGIN_VERSION}.hugoplugin" --require-signature --public-key "${PUBLISHER_PUBKEY}"
+hugo plugin publish "./dist/${MANIFEST_NAME}-${PLUGIN_VERSION}.hugoplugin" --publisher "${PUBLISHER_ID}" --key "${PUBLISHER_KEY}"
 ```
 
 4. Confirm `S20 Activity and audit` (`/audit`) contains the immutable revocation and key-update records.

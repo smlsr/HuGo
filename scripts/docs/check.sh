@@ -4,9 +4,10 @@
 #
 # Checks:
 #   1. Every screen declared in docs/spec/SCREENS.md has a user-doc section and screenshot reference
-#      in docs/user/README.md (fails naming each missing screen).
-#   2. Every make target defined in Makefile / make/*/*.mk is documented in docs/technical/README.md
-#      (fails naming each missing target).
+#      in docs/user/README.md (fails naming each missing screen). Every Snn section (including the
+#      final S45) is bounded at the next Markdown heading (^#{1,3}\s+).
+#   2. Every make target defined in Makefile / make/*/*.mk (including leading-underscore targets)
+#      is documented in docs/technical/README.md (fails naming each missing target).
 #   3. Required doc sets exist: docs/user, docs/operator, docs/developer, docs/technical,
 #      docs/runbooks (deploy, rollback, failover, restore, rotate-keys, revoke-plugin,
 #      inference-outage, browser-mcp-byok-vpn, force-update-gate), docs/adr (001-006),
@@ -14,7 +15,8 @@
 #   4. Every relative Markdown link and heading anchor across docs/{user,operator,developer,
 #      technical,runbooks,adr}/**/*.md resolves to an existing file and heading.
 #   5. Every documented `make <target>`, `bash <scripts|tests/...>`, `hugo <subcommand>`, and
-#      `METHOD /api/v1/...` OpenAPI route exists in the live repo contracts.
+#      `METHOD /api/v1/...` OpenAPI route exists in the live repo contracts (failing closed on
+#      broken or empty OpenAPI $ref targets).
 #
 # Usage:
 #   bash scripts/docs/check.sh [--root <dir>] [--screens <path>] [--user-doc <path>]
@@ -121,9 +123,7 @@ TECH_DOC="${TECH_DOC:-$ROOT_DIR/docs/technical/README.md}"
 OPENAPI_FILE="${OPENAPI_FILE:-$ROOT_DIR/api/openapi/hugo.v1.yaml}"
 
 python3 - "$ROOT_DIR" "$SCREENS_FILE" "$USER_DOC" "$TECH_DOC" "$OPENAPI_FILE" "$JSON_OUT" <<'PY'
-import glob
 import json
-import os
 import re
 import subprocess
 import sys
@@ -135,6 +135,9 @@ user_doc_path = Path(sys.argv[3]).resolve()
 tech_doc_path = Path(sys.argv[4]).resolve()
 openapi_path = Path(sys.argv[5]).resolve()
 json_out = sys.argv[6] == "1"
+
+default_user_doc = (root / "docs" / "user" / "README.md").resolve()
+default_tech_doc = (root / "docs" / "technical" / "README.md").resolve()
 
 errors: list[str] = []
 stats: dict[str, int] = {
@@ -186,8 +189,25 @@ REQUIRED_FILES = [
     "docs/adr/006-five-part-versioning.md",
 ]
 
+OVERRIDE_MAP: dict[str, Path] = {
+    "docs/user/README.md": user_doc_path,
+    "docs/technical/README.md": tech_doc_path,
+}
+
+
+def resolve_doc_path(rel: str) -> Path:
+    return OVERRIDE_MAP.get(rel, root / rel)
+
+
+def display_path(p: Path) -> str:
+    try:
+        return str(p.resolve().relative_to(root))
+    except ValueError:
+        return str(p)
+
+
 for rel in REQUIRED_FILES:
-    p = root / rel
+    p = resolve_doc_path(rel)
     if not p.is_file() or p.stat().st_size == 0:
         errors.append(f"required documentation file missing or empty: {rel}")
 
@@ -247,30 +267,32 @@ else:
 
     stats["screens_spec"] = len(spec_screens)
     user_text = user_doc_path.read_text(encoding="utf-8")
-    # Split user doc into heading sections so we can verify screenshot reference per screen.
+    # Split user doc into heading sections so EVERY Snn section (including final S45)
+    # ends cleanly at the next Markdown heading (^#{1,3}\s+), never swallowing trailing sections.
     section_re = re.compile(r"(?m)^#{2,3}\s+(S\d{2})\b([^\n]*)$")
-    matches = list(section_re.finditer(user_text))
+    next_heading_re = re.compile(r"(?m)^#{1,3}\s+")
     user_sections: dict[str, str] = {}
-    for i, m in enumerate(matches):
+    for m in section_re.finditer(user_text):
         sid = m.group(1)
         start = m.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(user_text)
+        nxt = next_heading_re.search(user_text, m.end())
+        end = nxt.start() if nxt is not None else len(user_text)
         user_sections[sid] = user_text[start:end]
 
     # Also check Extension Popup & Global Version Footer if present in SCREENS.md
     if "## Extension Popup" in screens_text and not re.search(r"(?m)^#{2,3}\s+Extension Popup\b", user_text):
-        errors.append("missing user-doc section for screen Extension Popup in docs/user/README.md")
+        errors.append(f"missing user-doc section for screen Extension Popup in {display_path(user_doc_path)}")
     if "## Global Version Footer" in screens_text and not re.search(r"(?m)^#{2,3}\s+Global Version Footer\b", user_text):
-        errors.append("missing user-doc section for Global Version Footer in docs/user/README.md")
+        errors.append(f"missing user-doc section for Global Version Footer in {display_path(user_doc_path)}")
 
     for sid, title in spec_screens:
         if sid not in user_sections:
-            errors.append(f"missing user-doc section for screen {sid} ({title}) in {user_doc_path.name}")
+            errors.append(f"missing user-doc section for screen {sid} ({title}) in {display_path(user_doc_path)}")
             continue
         stats["screens_documented"] += 1
         body = user_sections[sid]
         if ".png" not in body or "screenshot" not in body.lower():
-            errors.append(f"screen {sid} section in {user_doc_path.name} is missing a build-versioned screenshot reference")
+            errors.append(f"screen {sid} section in {display_path(user_doc_path)} is missing a build-versioned screenshot reference")
 
 
 # 2. Make target coverage check (Makefile + make/*/*.mk -> docs/technical/README.md)
@@ -282,7 +304,7 @@ mk_files.extend(sorted(root.glob("make/*/*.mk")))
 defined_targets: set[str] = set()
 for mk in mk_files:
     for line in mk.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^([a-zA-Z0-9][a-zA-Z0-9_-]*)\s*:(?!=)", line)
+        m = re.match(r"^([a-zA-Z0-9_][a-zA-Z0-9_-]*)\s*:(?!=)", line)
         if m:
             t = m.group(1)
             if t not in ("PHONY", "DEFAULT_GOAL", "SUFFIXES"):
@@ -297,19 +319,23 @@ if not tech_doc_path.is_file():
 else:
     tech_text = tech_doc_path.read_text(encoding="utf-8")
     if "```mermaid" not in tech_text:
-        errors.append(f"technical doc {tech_doc_path.name} must contain at least one Mermaid architecture diagram")
+        errors.append(f"technical doc {display_path(tech_doc_path)} must contain at least one Mermaid architecture diagram")
     for target in sorted(defined_targets):
         # Accept table cell `target`, heading `target`, or `make target`
         pat = re.compile(rf"(?:`{re.escape(target)}`|\bmake\s+{re.escape(target)}\b)")
         if pat.search(tech_text):
             stats["make_targets_documented"] += 1
         else:
-            errors.append(f"missing technical-doc entry for make target `{target}` in {tech_doc_path.name}")
+            errors.append(f"missing technical-doc entry for make target `{target}` in {display_path(tech_doc_path)}")
 
 
 # 3. Collect live OpenAPI (METHOD, path) catalog from api/openapi/hugo.v1.yaml + paths/*.yaml
+#    Fails closed when any $ref file is missing, unresolvable, or yields zero HTTP methods.
+VALID_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 openapi_routes: dict[str, set[str]] = {}
-if openapi_path.is_file():
+if not openapi_path.is_file():
+    errors.append(f"OpenAPI spec file not found: {openapi_path}")
+else:
     try:
         import yaml  # type: ignore
     except ModuleNotFoundError:
@@ -318,34 +344,51 @@ if openapi_path.is_file():
     if yaml is not None:
         spec_obj = yaml.safe_load(openapi_path.read_text(encoding="utf-8")) or {}
         paths_map = spec_obj.get("paths") or {}
-        loaded_path_files: dict[Path, dict] = {}
+        loaded_path_files: dict[Path, object] = {}
         for route, entry in paths_map.items():
             if not isinstance(route, str):
                 continue
             methods: set[str] = set()
             if isinstance(entry, dict) and "$ref" in entry:
-                ref_file, _, ref_ptr = str(entry["$ref"]).partition("#")
-                target_file = (openapi_path.parent / ref_file).resolve()
-                if target_file not in loaded_path_files and target_file.is_file():
-                    loaded_path_files[target_file] = yaml.safe_load(target_file.read_text(encoding="utf-8")) or {}
-                doc = loaded_path_files.get(target_file, {})
-                ptr_key = ref_ptr.lstrip("/").replace("~1", "/").replace("~0", "~")
-                op_map = doc.get(ptr_key) if isinstance(doc, dict) else None
-                if isinstance(op_map, dict):
-                    for mname in op_map:
-                        if str(mname).lower() in ("get", "post", "put", "patch", "delete", "head", "options"):
-                            methods.add(str(mname).upper())
+                raw_ref = str(entry["$ref"])
+                ref_file, _, ref_ptr = raw_ref.partition("#")
+                target_file = (openapi_path.parent / ref_file).resolve() if ref_file else openapi_path
+                if not target_file.is_file():
+                    errors.append(f"broken OpenAPI $ref for route `{route}`: target file `{ref_file}` does not exist")
+                    openapi_routes[route] = methods
+                    continue
+                if target_file not in loaded_path_files:
+                    loaded_path_files[target_file] = yaml.safe_load(target_file.read_text(encoding="utf-8"))
+                doc = loaded_path_files[target_file]
+                if not isinstance(doc, dict):
+                    errors.append(f"broken OpenAPI $ref for route `{route}`: `{ref_file}` is not a YAML mapping")
+                    openapi_routes[route] = methods
+                    continue
+                op_map: object = doc
+                if ref_ptr:
+                    for seg in ref_ptr.lstrip("/").split("/"):
+                        key = seg.replace("~1", "/").replace("~0", "~")
+                        if isinstance(op_map, dict) and key in op_map:
+                            op_map = op_map[key]
+                        else:
+                            op_map = None
+                            break
+                if not isinstance(op_map, dict):
+                    errors.append(f"broken OpenAPI $ref pointer for route `{route}`: `{raw_ref}` could not be resolved")
+                    openapi_routes[route] = methods
+                    continue
+                for mname in op_map:
+                    if str(mname).lower() in VALID_HTTP_METHODS:
+                        methods.add(str(mname).upper())
             elif isinstance(entry, dict):
                 for mname in entry:
-                    if str(mname).lower() in ("get", "post", "put", "patch", "delete", "head", "options"):
+                    if str(mname).lower() in VALID_HTTP_METHODS:
                         methods.add(str(mname).upper())
+            if not methods:
+                errors.append(f"OpenAPI route `{route}` resolved zero HTTP methods in {openapi_path.name}")
             openapi_routes[route] = methods
     else:
-        # Stdlib fallback: collect path keys from hugo.v1.yaml
-        for line in openapi_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(r"^  (/api/v1/[^\s:]+):\s*$", line)
-            if m:
-                openapi_routes[m.group(1)] = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+        errors.append("PyYAML (python3-yaml) is required to parse OpenAPI $ref targets and validate HTTP methods fail-closed")
 
 
 # 4. Collect valid top-level `hugo` CLI subcommands from cmd/hugo/
@@ -366,15 +409,23 @@ valid_cli_subcommands = {
     "help",
 }
 
-# 5. Walk all managed markdown files for links, anchors, make commands, bash script refs, CLI cmds, OpenAPI refs
+# 5. Walk all managed markdown files for links, anchors, make commands, bash script refs, CLI cmds, OpenAPI refs.
+#    Honors --user-doc and --tech-doc overrides by replacing the default entries with the overridden files.
 slug_cache: dict[Path, set[str]] = {}
-md_files: list[Path] = []
+md_entries: list[tuple[Path, Path]] = []  # (actual_file_to_read, logical_file_for_relative_links)
 for d in DOC_ROOTS:
     if d.is_dir():
-        md_files.extend(sorted(d.rglob("*.md")))
+        for p in sorted(d.rglob("*.md")):
+            rp = p.resolve()
+            if rp == default_user_doc:
+                md_entries.append((user_doc_path, default_user_doc))
+            elif rp == default_tech_doc:
+                md_entries.append((tech_doc_path, default_tech_doc))
+            else:
+                md_entries.append((rp, rp))
 
 link_re = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-make_cmd_re = re.compile(r"\bmake\s+([a-zA-Z0-9][a-zA-Z0-9_-]*)\b")
+make_cmd_re = re.compile(r"\bmake\s+([a-zA-Z0-9_][a-zA-Z0-9_-]*)\b")
 bash_script_re = re.compile(r"\bbash\s+((?:scripts|tests)/[A-Za-z0-9_./-]+\.sh)\b")
 openapi_ref_re = re.compile(r"`(GET|POST|PUT|PATCH|DELETE)\s+(/api/v1/[A-Za-z0-9_{}/:-]+)(?:\?[^`]*)?`")
 
@@ -385,10 +436,12 @@ PROSE_AFTER_MAKE = {
     "them", "this", "up", "use", "your",
 }
 
-for md in md_files:
+for actual_md, logical_md in md_entries:
+    if not actual_md.is_file():
+        continue
     stats["markdown_files_checked"] += 1
-    rel_md = md.relative_to(root)
-    raw = md.read_text(encoding="utf-8")
+    rel_md = display_path(actual_md)
+    raw = actual_md.read_text(encoding="utf-8")
     no_fences = strip_code_fences(raw)
 
     # 5a. Check relative markdown links and anchors (outside code fences)
@@ -399,9 +452,15 @@ for md in md_files:
         stats["links_checked"] += 1
         target_part, _, frag = href.partition("#")
         if target_part == "":
-            target_file = md
+            target_file = actual_md
         else:
-            target_file = (md.parent / target_part).resolve()
+            resolved_target = (logical_md.parent / target_part).resolve()
+            if resolved_target == default_user_doc:
+                target_file = user_doc_path
+            elif resolved_target == default_tech_doc:
+                target_file = tech_doc_path
+            else:
+                target_file = resolved_target
         if not target_file.exists():
             errors.append(f"broken link in {rel_md}: target `{href}` does not exist")
             continue
@@ -409,7 +468,7 @@ for md in md_files:
             if target_file not in slug_cache:
                 slug_cache[target_file] = collect_heading_slugs(target_file)
             if frag.lower() not in slug_cache[target_file]:
-                errors.append(f"broken anchor in {rel_md}: `{href}` (heading `#{frag}` not found in {target_file.relative_to(root)})")
+                errors.append(f"broken anchor in {rel_md}: `{href}` (heading `#{frag}` not found in {display_path(target_file)})")
 
     # 5b. Check fenced bash blocks and inline backtick commands
     in_bash = False
@@ -473,7 +532,7 @@ for md in md_files:
                     if not (root / sp).is_file():
                         errors.append(f"missing inline script `{sp}` in {rel_md}")
 
-    # 5c. Check explicit `METHOD /api/v1/...` references against live OpenAPI spec
+    # 5c. Check explicit `METHOD /api/v1/...` references against live OpenAPI spec (fail-closed)
     if openapi_routes:
         for om in openapi_ref_re.finditer(no_fences):
             method, path = om.group(1), om.group(2)
@@ -483,19 +542,19 @@ for md in md_files:
             stats["openapi_refs_checked"] += 1
             if path not in openapi_routes:
                 errors.append(f"stale OpenAPI path in {rel_md}: `{method} {path}` not defined in {openapi_path.name}")
-            elif openapi_routes[path] and method not in openapi_routes[path]:
+            elif method not in openapi_routes[path]:
                 errors.append(f"stale OpenAPI method in {rel_md}: `{method} {path}` (defined methods: {sorted(openapi_routes[path])})")
 
 
-# 6. Overlay topic coverage checks (CR-007, CR-010, CR-012)
+# 6. Overlay topic coverage checks (CR-007, CR-010, CR-012) — honoring --user-doc / --tech-doc overrides
 def check_contains(rel: str, needles: list[str], label: str) -> None:
-    p = root / rel
+    p = resolve_doc_path(rel)
     if not p.is_file():
         return
     txt = p.read_text(encoding="utf-8")
     for n in needles:
         if n not in txt:
-            errors.append(f"{label}: `{rel}` missing required topic/token `{n}`")
+            errors.append(f"{label}: `{display_path(p)}` missing required topic/token `{n}`")
 
 
 # CR-007 Browser MCP (4 families, BYOK, VPN routing, S34)

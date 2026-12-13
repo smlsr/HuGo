@@ -61,8 +61,8 @@ func runDocsCheck(t *testing.T, root string, extraArgs ...string) (int, string, 
 
 // TestVERDOCS_AC1_EveryScreenAndMakeTargetDocumented verifies AC-1:
 // Given the docs tree, when scripts/docs/check.sh runs, every S01..S45 screen,
-// every make target, all relative links/anchors, CLI/make/bash commands, and
-// OpenAPI route references pass validation.
+// every make target (including leading-underscore targets), all relative
+// links/anchors, CLI/make/bash commands, and OpenAPI route references pass validation.
 func TestVERDOCS_AC1_EveryScreenAndMakeTargetDocumented(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -99,8 +99,8 @@ func TestVERDOCS_AC1_EveryScreenAndMakeTargetDocumented(t *testing.T) {
 // TestVERDOCS_AC2_MissingScreenOrMakeTargetFailsNamingIt verifies AC-2:
 // Given a screen added to docs/spec/SCREENS.md without a user-doc section, or a
 // missing make target in docs/technical/README.md, or a broken markdown link /
-// stale OpenAPI endpoint, scripts/docs/check.sh fails non-zero and names the
-// exact missing screen, target, link, or endpoint.
+// stale OpenAPI endpoint / unresolvable OpenAPI $ref / unbounded final screen
+// section, scripts/docs/check.sh fails non-zero and names the exact issue.
 func TestVERDOCS_AC2_MissingScreenOrMakeTargetFailsNamingIt(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -159,8 +159,9 @@ func TestVERDOCS_AC2_MissingScreenOrMakeTargetFailsNamingIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read docs/user/README.md: %v", err)
 		}
-		// Remove screenshot reference for S12 in the temporary copy.
-		mutated := strings.ReplaceAll(string(origUser), "S12-skills.png", "removed-image-ref.txt")
+		// Remove both the current-build screenshot and design-reference .png on S12.
+		mutated := strings.ReplaceAll(string(origUser), "s12-skills-<hash>.png", "removed-image-ref.txt")
+		mutated = strings.ReplaceAll(mutated, "S12-skills.png", "removed-design-ref.txt")
 		mutatedUser := filepath.Join(tmpDir, "user-README.md")
 		if err := os.WriteFile(mutatedUser, []byte(mutated), 0o644); err != nil {
 			t.Fatalf("write mutated user README: %v", err)
@@ -175,12 +176,78 @@ func TestVERDOCS_AC2_MissingScreenOrMakeTargetFailsNamingIt(t *testing.T) {
 			t.Fatalf("expected failure output to name S12, got:\n%s", combined)
 		}
 	})
+
+	t.Run("final_screen_s45_section_bounded_before_trailing_headings", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		origUser, err := os.ReadFile(filepath.Join(root, "docs", "user", "README.md"))
+		if err != nil {
+			t.Fatalf("read docs/user/README.md: %v", err)
+		}
+		mutated := strings.ReplaceAll(string(origUser), "s45-token-policies-<hash>.png", "removed-s45-ref.txt")
+		mutatedUser := filepath.Join(tmpDir, "user-README.md")
+		if err := os.WriteFile(mutatedUser, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("write mutated user README: %v", err)
+		}
+
+		code, stdout, stderr := runDocsCheck(t, root, "--user-doc", mutatedUser)
+		if code == 0 {
+			t.Fatalf("expected scripts/docs/check.sh to fail when S45 screenshot reference is missing (must not swallow trailing headings)")
+		}
+		combined := stdout + "\n" + stderr
+		if !strings.Contains(combined, "S45") {
+			t.Fatalf("expected failure output to name S45, got:\n%s", combined)
+		}
+	})
+
+	t.Run("override_user_doc_checked_for_links_and_cr012_tokens", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		origUser, err := os.ReadFile(filepath.Join(root, "docs", "user", "README.md"))
+		if err != nil {
+			t.Fatalf("read docs/user/README.md: %v", err)
+		}
+		mutated := strings.ReplaceAll(string(origUser), "billed_cost_micros", "removed_token") +
+			"\nSee [broken](./nonexistent-guide.md).\n"
+		mutatedUser := filepath.Join(tmpDir, "user-README.md")
+		if err := os.WriteFile(mutatedUser, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("write mutated user README: %v", err)
+		}
+
+		code, stdout, stderr := runDocsCheck(t, root, "--user-doc", mutatedUser)
+		if code == 0 {
+			t.Fatalf("expected scripts/docs/check.sh to fail on overridden --user-doc violations")
+		}
+		combined := stdout + "\n" + stderr
+		if !strings.Contains(combined, "billed_cost_micros") || !strings.Contains(combined, "nonexistent-guide.md") {
+			t.Fatalf("expected override check to report both missing CR-012 token and broken link, got:\n%s", combined)
+		}
+	})
+
+	t.Run("broken_openapi_ref_fails_closed", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		brokenSpec := filepath.Join(tmpDir, "broken.v1.yaml")
+		body := "openapi: 3.1.0\npaths:\n  /api/v1/broken:\n    $ref: './paths/does-not-exist.yaml#/broken'\n"
+		if err := os.WriteFile(brokenSpec, []byte(body), 0o644); err != nil {
+			t.Fatalf("write broken openapi spec: %v", err)
+		}
+
+		code, stdout, stderr := runDocsCheck(t, root, "--openapi", brokenSpec)
+		if code == 0 {
+			t.Fatalf("expected scripts/docs/check.sh to fail closed on broken OpenAPI $ref")
+		}
+		combined := stdout + "\n" + stderr
+		if !strings.Contains(combined, "broken OpenAPI $ref") {
+			t.Fatalf("expected failure output to report broken OpenAPI $ref, got:\n%s", combined)
+		}
+	})
 }
 
 // TestVERDOCS_AC3_UserGuideScreenScreenshotsFromCurrentBuildVersion verifies AC-3:
-// docs/user/README.md covers every S01..S45 screen, references a current-build
-// screenshot artifact for each screen, and preserves the dynamic build version
-// stamp without hard-coding a stale build number.
+// docs/user/README.md covers every S01..S45 screen, references the real flat
+// verification/screenshots/<slug>-<hash>.png output path produced by make verify,
+// and preserves the dynamic build version stamp without hard-coding a stale build number.
 func TestVERDOCS_AC3_UserGuideScreenScreenshotsFromCurrentBuildVersion(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -204,23 +271,24 @@ func TestVERDOCS_AC3_UserGuideScreenScreenshotsFromCurrentBuildVersion(t *testin
 	}
 
 	sectionRe := regexp.MustCompile(`(?m)^### (S\d{2})\b`)
+	nextHeadingRe := regexp.MustCompile(`(?m)^#{1,3}\s+`)
 	matches := sectionRe.FindAllStringSubmatchIndex(content, -1)
 	if len(matches) < 45 {
 		t.Fatalf("expected at least 45 Snn screen sections in docs/user/README.md, got %d", len(matches))
 	}
 
-	shotRe := regexp.MustCompile(`verification/screenshots/<version>/[^\s)` + "`" + `]+\.(png|webp|jpg)`)
+	shotRe := regexp.MustCompile(`verification/screenshots/[a-z0-9-]+-<hash>\.(png|webp|jpg)`)
 	seen := make(map[string]bool, len(matches))
-	for i, loc := range matches {
+	for _, loc := range matches {
 		sid := content[loc[2]:loc[3]]
 		seen[sid] = true
 		end := len(content)
-		if i+1 < len(matches) {
-			end = matches[i+1][0]
+		if nxt := nextHeadingRe.FindStringIndex(content[loc[1]:]); nxt != nil {
+			end = loc[1] + nxt[0]
 		}
 		block := content[loc[0]:end]
 		if !shotRe.MatchString(block) {
-			t.Errorf("screen section %s in docs/user/README.md is missing a current-build screenshot reference", sid)
+			t.Errorf("screen section %s in docs/user/README.md is missing a flat verification/screenshots/<slug>-<hash>.png reference", sid)
 		}
 	}
 	for n := 1; n <= 45; n++ {
