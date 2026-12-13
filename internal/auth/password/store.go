@@ -291,9 +291,15 @@ func (s *Store) UpsertPasswordWithAudit(
 			saved.UpdatedAt = ts
 		}
 
-		if acct != "" && hasTable(tx, s.isPostgres, "audit_events") {
-			if err := s.appendAuditTx(tx, acct, actor, uid, ts); err != nil {
-				return err
+		if acct != "" {
+			hasAudit, tableErr := hasTable(tx, s.isPostgres, "audit_events")
+			if tableErr != nil {
+				return tableErr
+			}
+			if hasAudit {
+				if err := s.appendAuditTx(tx, acct, actor, uid, ts); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -339,10 +345,14 @@ func (s *Store) loadActiveAccounts(ctx context.Context, userID string) ([]Accoun
 
 	// Fallback for pure platform operators (e.g. platform-admin@hugo.test or a
 	// cloud bootstrap admin without tenant rows) who hold an active
-	// platform_admins row or Casbin role:operator grant without a tenant
-	// membership row: bind them to the canonical `platform` account row so
-	// sessions.account_id always satisfies REFERENCES accounts(id).
-	if s.isActivePlatformAdmin(ctx, userID) {
+	// platform_admins row or Casbin role:operator grant in the platform domain
+	// without a tenant membership row: bind them to the canonical `platform`
+	// account row so sessions.account_id always satisfies REFERENCES accounts(id).
+	isOp, err := s.isActivePlatformAdmin(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isOp {
 		plat, err := s.ensurePlatformAccount(ctx)
 		if err != nil {
 			return nil, err
@@ -358,7 +368,10 @@ func (s *Store) loadActiveAccounts(ctx context.Context, userID string) ([]Accoun
 	return out, nil
 }
 
-const canonicalPlatformAccountID = "01J0000000000000000000PLAT"
+const (
+	canonicalPlatformAccountID = "01J0000000000000000000PLAT"
+	canonicalPlatformDomain    = "acct:" + canonicalPlatformAccountID
+)
 
 func (s *Store) ensurePlatformAccount(ctx context.Context) (corestore.Account, error) {
 	var plat corestore.Account
@@ -390,44 +403,61 @@ func (s *Store) ensurePlatformAccount(ctx context.Context) (corestore.Account, e
 	return plat, nil
 }
 
-func (s *Store) isActivePlatformAdmin(ctx context.Context, userID string) bool {
-	if hasTable(s.db.WithContext(ctx), s.isPostgres, "platform_admins") {
+func (s *Store) isActivePlatformAdmin(ctx context.Context, userID string) (bool, error) {
+	hasPA, err := hasTable(s.db.WithContext(ctx), s.isPostgres, "platform_admins")
+	if err != nil {
+		return false, err
+	}
+	if hasPA {
 		var cnt int64
 		if err := s.db.WithContext(ctx).
 			Table("platform_admins").
 			Where("user_id = ? AND LOWER(status) = ?", userID, "active").
-			Count(&cnt).Error; err == nil && cnt > 0 {
-			return true
+			Count(&cnt).Error; err != nil {
+			return false, fmt.Errorf("password: query platform_admins: %w", err)
+		}
+		if cnt > 0 {
+			return true, nil
 		}
 	}
-	if hasTable(s.db.WithContext(ctx), s.isPostgres, "casbin_rule") {
+	hasCasbin, err := hasTable(s.db.WithContext(ctx), s.isPostgres, "casbin_rule")
+	if err != nil {
+		return false, err
+	}
+	if hasCasbin {
 		var cnt int64
 		if err := s.db.WithContext(ctx).
 			Table("casbin_rule").
-			Where("ptype = ? AND v0 = ? AND v1 = ?", "g", "user:"+userID, "role:operator").
-			Count(&cnt).Error; err == nil && cnt > 0 {
-			return true
+			Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 IN ?",
+				"g", "user:"+userID, "role:operator",
+				[]string{"*", canonicalPlatformDomain},
+			).
+			Count(&cnt).Error; err != nil {
+			return false, fmt.Errorf("password: query casbin_rule platform operator: %w", err)
+		}
+		if cnt > 0 {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func hasTable(db *gorm.DB, isPostgres bool, name string) bool {
+func hasTable(db *gorm.DB, isPostgres bool, name string) (bool, error) {
 	if db == nil || name == "" {
-		return false
+		return false, nil
 	}
 	if isPostgres {
 		var exists bool
-		if err := db.Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error; err == nil {
-			return exists
+		if err := db.Raw("SELECT to_regclass(?) IS NOT NULL", name).Scan(&exists).Error; err != nil {
+			return false, fmt.Errorf("password: check table %s: %w", name, err)
 		}
-		return false
+		return exists, nil
 	}
 	var cnt int64
-	if err := db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name).Scan(&cnt).Error; err == nil {
-		return cnt > 0
+	if err := db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name).Scan(&cnt).Error; err != nil {
+		return false, fmt.Errorf("password: check table %s: %w", name, err)
 	}
-	return false
+	return cnt > 0, nil
 }
 
 func (s *Store) appendAuditTx(tx *gorm.DB, accountID, actor, userID string, at time.Time) error {

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,27 +64,29 @@ type EnforcerResolver func() Authorizer
 
 // HandlerConfig configures the password login and self-service password rotation handlers.
 type HandlerConfig struct {
-	DB               *gorm.DB
-	Sessions         *authweb.SessionService
-	Authorizer       Authorizer
-	EnforcerResolver EnforcerResolver
-	Clock            ports.Clock
-	Logger           *slog.Logger
-	IPRateLimiter    *RateLimiter
-	IdentRateLimiter *RateLimiter
+	DB                *gorm.DB
+	Sessions          *authweb.SessionService
+	Authorizer        Authorizer
+	EnforcerResolver  EnforcerResolver
+	Clock             ports.Clock
+	Logger            *slog.Logger
+	IPRateLimiter     *RateLimiter
+	IdentRateLimiter  *RateLimiter
+	TrustedProxyCIDRs []*net.IPNet
 }
 
 // Handler serves `POST /api/v1/auth/password/login` (`passwordLogin`) and
 // `PUT /api/v1/me/password` (`changeMyPassword`).
 type Handler struct {
-	store      *Store
-	sessions   *authweb.SessionService
-	authorizer Authorizer
-	enforcerFn EnforcerResolver
-	clock      ports.Clock
-	logger     *slog.Logger
-	ipLimiter  *RateLimiter
-	idLimiter  *RateLimiter
+	store             *Store
+	sessions          *authweb.SessionService
+	authorizer        Authorizer
+	enforcerFn        EnforcerResolver
+	clock             ports.Clock
+	logger            *slog.Logger
+	ipLimiter         *RateLimiter
+	idLimiter         *RateLimiter
+	trustedProxyCIDRs []*net.IPNet
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -109,19 +113,26 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	if ipLim == nil {
 		ipLim = NewRateLimiter(defaultIPRateLimit, defaultRateWindow, clk)
 	}
+	trusted := append([]*net.IPNet(nil), cfg.TrustedProxyCIDRs...)
+	if len(trusted) > 0 {
+		ipLim.TrustedProxyCIDRs = trusted
+	} else if len(ipLim.TrustedProxyCIDRs) > 0 {
+		trusted = append([]*net.IPNet(nil), ipLim.TrustedProxyCIDRs...)
+	}
 	idLim := cfg.IdentRateLimiter
 	if idLim == nil {
 		idLim = NewRateLimiter(defaultIdentifierRateLimit, defaultRateWindow, clk)
 	}
 	return &Handler{
-		store:      store,
-		sessions:   cfg.Sessions,
-		authorizer: cfg.Authorizer,
-		enforcerFn: cfg.EnforcerResolver,
-		clock:      clk,
-		logger:     logger,
-		ipLimiter:  ipLim,
-		idLimiter:  idLim,
+		store:             store,
+		sessions:          cfg.Sessions,
+		authorizer:        cfg.Authorizer,
+		enforcerFn:        cfg.EnforcerResolver,
+		clock:             clk,
+		logger:            logger,
+		ipLimiter:         ipLim,
+		idLimiter:         idLim,
+		trustedProxyCIDRs: trusted,
 	}, nil
 }
 
@@ -135,7 +146,7 @@ func (h *Handler) PasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := extractClientIP(r)
+	clientIP := extractClientIP(r, h.trustedProxyCIDRs)
 	ipKey := hashRateKey("ip", clientIP)
 	ipOK, ipRem := h.ipLimiter.Allow(ipKey)
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(ipRem))
@@ -633,11 +644,12 @@ func WireApp(a *app.App) {
 	}
 
 	h, err := NewHandler(HandlerConfig{
-		DB:               cs.DB(),
-		Sessions:         sessions,
-		EnforcerResolver: enforcerFn,
-		Clock:            a.Clock,
-		Logger:           a.Logger,
+		DB:                cs.DB(),
+		Sessions:          sessions,
+		EnforcerResolver:  enforcerFn,
+		Clock:             a.Clock,
+		Logger:            a.Logger,
+		TrustedProxyCIDRs: ResolveTrustedProxyCIDRs(a.Config.Env, os.LookupEnv),
 	})
 	if err != nil {
 		if a.Logger != nil {
