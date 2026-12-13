@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -546,6 +547,9 @@ type EscrowService struct {
 	clock   ports.Clock
 	tracer  trace.Tracer
 	logger  *slog.Logger
+
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
 }
 
 // NewEscrowService constructs a validated EscrowService from cfg.
@@ -568,6 +572,7 @@ func NewEscrowService(cfg EscrowConfig) (*EscrowService, error) {
 		clock:   clk,
 		tracer:  resolveTracer(cfg.Tracer, cfg.Telemetry),
 		logger:  resolveLogger(cfg.Logger, cfg.Telemetry),
+		locks:   make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -648,14 +653,26 @@ func (s *EscrowService) StoreEscrow(ctx context.Context, req StoreEscrowRequest)
 		ciphertext = sealed
 	}
 
-	if s.audit != nil {
-		if auditErr := s.audit.Record(ctx, AuditEntry{
-			Actor:   req.Actor,
-			Action:  "key_escrow.store",
-			Kind:    "credential_change",
-			Target:  canonName,
-			Outcome: "allow",
-		}); auditErr != nil {
+	mu := s.lockForKey(acct, dev.ID, provider)
+	mu.Lock()
+	defer mu.Unlock()
+
+	auditEntry := AuditEntry{
+		Actor:   req.Actor,
+		Action:  "key_escrow.store",
+		Kind:    "credential_change",
+		Target:  canonName,
+		Outcome: "allow",
+	}
+
+	if s.audit != nil && !s.canAuditInTx() {
+		if _, preErr := s.listByDevice(ctx, dev.ID); preErr != nil {
+			span.RecordError(preErr)
+			span.SetStatus(codes.Error, "list_failed")
+			s.logOutcome(ctx, acct, "", "", "escrow_list_failed")
+			return EscrowMeta{}, fmt.Errorf("placement: list device escrow rows: %w", preErr)
+		}
+		if auditErr := s.audit.Record(ctx, auditEntry); auditErr != nil {
 			span.RecordError(auditErr)
 			span.SetStatus(codes.Error, "audit_failed")
 			s.logOutcome(ctx, acct, "", "", "escrow_audit_failed")
@@ -663,35 +680,58 @@ func (s *EscrowService) StoreEscrow(ctx context.Context, req StoreEscrowRequest)
 		}
 	}
 
-	// Upsert idempotently on (account_id, device_id, name).
-	existingID := ""
-	if rows, listErr := s.listByDevice(ctx, dev.ID); listErr == nil {
-		for _, row := range rows {
-			if matchesProviderEscrowName(row.Name, provider) {
-				existingID = row.ID
-				break
+	// Atomically look up, replace, and deduplicate ALL matching
+	// (account_id, device_id, name) rows inside one transaction. Propagate
+	// lookup errors instead of inserting blind duplicates.
+	var row computersstore.KeyEscrow
+	err = s.runInTx(ctx, func(txCtx context.Context) error {
+		rows, listErr := s.listByDevice(txCtx, dev.ID)
+		if listErr != nil {
+			return fmt.Errorf("placement: list device escrow rows: %w", listErr)
+		}
+		matching := matchingEscrowRowsNewestFirst(rows, provider)
+		keepID := ""
+		if len(matching) > 0 {
+			keepID = matching[0].ID
+		} else {
+			keepID = devicesstore.NewULID(s.clock.Now().UTC())
+		}
+
+		row = computersstore.KeyEscrow{
+			ID:         keepID,
+			AccountID:  acct,
+			DeviceID:   dev.ID,
+			Name:       canonName,
+			Ciphertext: ciphertext,
+		}
+		if putErr := s.escrows.Put(txCtx, row); putErr != nil {
+			return putErr
+		}
+		if len(matching) > 1 {
+			for _, dup := range matching[1:] {
+				if dup.ID == keepID {
+					continue
+				}
+				if delErr := s.escrows.Delete(txCtx, dup.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return fmt.Errorf("placement: remove duplicate escrow row %s: %w", dup.ID, delErr)
+				}
 			}
 		}
-	}
-	if existingID == "" {
-		existingID = devicesstore.NewULID(s.clock.Now().UTC())
-	}
-
-	row := computersstore.KeyEscrow{
-		ID:         existingID,
-		AccountID:  acct,
-		DeviceID:   dev.ID,
-		Name:       canonName,
-		Ciphertext: ciphertext,
-	}
-
-	err = s.runInTx(ctx, func(txCtx context.Context) error {
-		return s.escrows.Put(txCtx, row)
+		if s.audit != nil && s.canAuditInTx() {
+			if auditErr := s.audit.Record(txCtx, auditEntry); auditErr != nil {
+				return fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
+			}
+		}
+		return nil
 	})
 	if err != nil {
+		outcome := "escrow_persist_failed"
+		if errors.Is(err, ErrAuditUnavailable) {
+			outcome = "escrow_audit_failed"
+		}
 		span.RecordError(err)
-		span.SetStatus(codes.Error, "persist_failed")
-		s.logOutcome(ctx, acct, "", "", "escrow_persist_failed")
+		span.SetStatus(codes.Error, outcome)
+		s.logOutcome(ctx, acct, "", "", outcome)
 		return EscrowMeta{}, err
 	}
 
@@ -707,9 +747,10 @@ func (s *EscrowService) StoreEscrow(ctx context.Context, req StoreEscrowRequest)
 	}, nil
 }
 
-// GetProviderEscrow retrieves the escrowed ciphertext row for (deviceID, provider)
-// in the context account, verifying the device belongs to the account and is not
-// revoked. Returns ports.ErrNotFound if not escrowed or owned by another tenant.
+// GetProviderEscrow retrieves the newest escrowed ciphertext row for
+// (deviceID, provider) in the context account, verifying the device belongs to
+// the account and is not revoked. Returns ports.ErrNotFound if not escrowed or
+// owned by another tenant.
 func (s *EscrowService) GetProviderEscrow(ctx context.Context, deviceID, provider string) (computersstore.KeyEscrow, error) {
 	if s == nil {
 		return computersstore.KeyEscrow{}, fmt.Errorf("placement: escrow service is nil: %w", ports.ErrInvalidInput)
@@ -736,10 +777,9 @@ func (s *EscrowService) GetProviderEscrow(ctx context.Context, deviceID, provide
 	if err != nil {
 		return computersstore.KeyEscrow{}, err
 	}
-	for _, row := range rows {
-		if matchesProviderEscrowName(row.Name, p) {
-			return row, nil
-		}
+	matching := matchingEscrowRowsNewestFirst(rows, p)
+	if len(matching) > 0 {
+		return matching[0], nil
 	}
 	return computersstore.KeyEscrow{}, ports.ErrNotFound
 }
@@ -767,8 +807,8 @@ func (s *EscrowService) ListEscrowForDevice(ctx context.Context, deviceID string
 	return s.listByDevice(ctx, dev.ID)
 }
 
-// RevokeEscrow deletes the escrowed key for (deviceID, provider) in the context
-// account.
+// RevokeEscrow atomically deletes ALL escrowed key rows for (deviceID, provider)
+// in the context account.
 func (s *EscrowService) RevokeEscrow(ctx context.Context, deviceID, provider, actor string) error {
 	if s == nil {
 		return fmt.Errorf("placement: escrow service is nil: %w", ports.ErrInvalidInput)
@@ -785,18 +825,16 @@ func (s *EscrowService) RevokeEscrow(ctx context.Context, deviceID, provider, ac
 	if _, err := s.devices.Get(ctx, devID); err != nil {
 		return err
 	}
-	rows, err := s.listByDevice(ctx, devID)
+
+	mu := s.lockForKey(acct, devID, p)
+	mu.Lock()
+	defer mu.Unlock()
+
+	preRows, err := s.listByDevice(ctx, devID)
 	if err != nil {
 		return err
 	}
-	var targetID string
-	for _, row := range rows {
-		if matchesProviderEscrowName(row.Name, p) {
-			targetID = row.ID
-			break
-		}
-	}
-	if targetID == "" {
+	if len(matchingEscrowRowsNewestFirst(preRows, p)) == 0 {
 		return ports.ErrNotFound
 	}
 	if s.audit != nil {
@@ -810,7 +848,23 @@ func (s *EscrowService) RevokeEscrow(ctx context.Context, deviceID, provider, ac
 			return fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
 		}
 	}
-	if err := s.escrows.Delete(ctx, targetID); err != nil {
+
+	if err := s.runInTx(ctx, func(txCtx context.Context) error {
+		rows, listErr := s.listByDevice(txCtx, devID)
+		if listErr != nil {
+			return listErr
+		}
+		matching := matchingEscrowRowsNewestFirst(rows, p)
+		if len(matching) == 0 {
+			return ports.ErrNotFound
+		}
+		for _, row := range matching {
+			if delErr := s.escrows.Delete(txCtx, row.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+				return delErr
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	s.logOutcome(ctx, acct, "", "", "escrow_revoked")
@@ -883,9 +937,9 @@ func (s *EscrowService) CheckFailoverKeys(ctx context.Context, bot botsstore.Bot
 		}
 
 		var matched *computersstore.KeyEscrow
-		for i := range rows {
-			if matchesProviderEscrowName(rows[i].Name, req.Engine) && len(rows[i].Ciphertext) > 0 {
-				cp := rows[i]
+		for _, candidate := range matchingEscrowRowsNewestFirst(rows, req.Engine) {
+			if len(candidate.Ciphertext) > 0 {
+				cp := candidate
 				matched = &cp
 				break
 			}
@@ -1116,6 +1170,46 @@ func (s *EscrowService) logOutcome(ctx context.Context, acct, botID, runID, outc
 		slog.String("run_id", runID),
 		slog.String("outcome", outcome),
 	)
+}
+
+func (s *EscrowService) canAuditInTx() bool {
+	if s.tx == nil {
+		return false
+	}
+	if cs, ok := s.tx.(*computersstore.Store); ok && cs.Dialect() == computersstore.DialectSQLite {
+		if _, isChain := s.audit.(*AuditChainRecorder); isChain {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *EscrowService) lockForKey(acct, deviceID, provider string) *sync.Mutex {
+	key := acct + "\x00" + deviceID + "\x00" + provider
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	mu, ok := s.locks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.locks[key] = mu
+	}
+	return mu
+}
+
+// matchingEscrowRowsNewestFirst filters rows for normalizedProvider and orders
+// them newest-first (descending lexicographic ULID ID) so reads and rotations
+// always prefer the latest rotated key even if duplicate rows exist.
+func matchingEscrowRowsNewestFirst(rows []computersstore.KeyEscrow, normalizedProvider string) []computersstore.KeyEscrow {
+	var matching []computersstore.KeyEscrow
+	for _, row := range rows {
+		if matchesProviderEscrowName(row.Name, normalizedProvider) {
+			matching = append(matching, row)
+		}
+	}
+	slices.SortFunc(matching, func(a, b computersstore.KeyEscrow) int {
+		return strings.Compare(b.ID, a.ID)
+	})
+	return matching
 }
 
 func matchesProviderEscrowName(storedName, normalizedProvider string) bool {

@@ -497,6 +497,9 @@ func (h *InterruptedHandler) RunBusSubscriber(ctx context.Context) error {
 	}
 	sub, err := h.bus.Subscribe(ctx, string(gen.EventTypeRunInterrupted))
 	if err != nil {
+		if errors.Is(err, errBusUnavailable) {
+			return nil
+		}
 		return err
 	}
 	defer func() { _ = sub.Unsubscribe() }()
@@ -732,14 +735,34 @@ func (h *InterruptedHandler) postRerunCard(
 ) error {
 	outcome.Action = ActionRerunCardPosted
 
-	// Check idempotency: if a rerun card already exists for this run, return it.
-	if existing, ok := h.findExistingRerunCard(ctx, run.ID); ok {
+	cardID := deterministicRerunCardID(acct, run.ID)
+
+	// Direct deterministic primary-key lookup first: if a rerun card already
+	// exists in ANY status (open, approved, denied, expired), return it without
+	// calling Put so answered cards can never be overwritten back to open.
+	existing, getErr := h.approvals.Get(ctx, cardID)
+	if getErr == nil {
 		outcome.RerunCard = &existing
 		outcome.DuplicateSuppressed = true
 		return nil
 	}
+	if !errors.Is(getErr, ports.ErrNotFound) {
+		return fmt.Errorf("placement: lookup existing rerun card: %w", getErr)
+	}
 
-	cardID := deterministicRerunCardID(acct, run.ID)
+	// Defense-in-depth: also check by (run_id, kind=rerun) in case a rerun card
+	// was created under a non-deterministic ID; propagate lookup errors rather
+	// than falling through to Put.
+	existingByRun, found, listErr := h.findExistingRerunCard(ctx, run.ID)
+	if listErr != nil {
+		return fmt.Errorf("placement: list existing rerun cards: %w", listErr)
+	}
+	if found {
+		outcome.RerunCard = &existingByRun
+		outcome.DuplicateSuppressed = true
+		return nil
+	}
+
 	summary := "Run interrupted during failover — approve to rerun from start"
 	if isRoutine {
 		summary = fmt.Sprintf("Routine %q interrupted during failover — approve to rerun from start", rtn.Name)
@@ -796,23 +819,31 @@ func (h *InterruptedHandler) postRerunCard(
 	return nil
 }
 
-func (h *InterruptedHandler) findExistingRerunCard(ctx context.Context, runID string) (approvalsstore.Approval, bool) {
-	page, err := h.approvals.List(ctx, ports.ListOpts{
-		Limit: 50,
-		Filter: map[string]string{
-			"run_id": runID,
-			"kind":   ApprovalKindRerun,
-		},
-	})
-	if err != nil {
-		return approvalsstore.Approval{}, false
-	}
-	for _, item := range page.Items {
-		if item.RunID == runID && item.Kind == ApprovalKindRerun {
-			return item, true
+func (h *InterruptedHandler) findExistingRerunCard(ctx context.Context, runID string) (approvalsstore.Approval, bool, error) {
+	cursor := ""
+	for {
+		page, err := h.approvals.List(ctx, ports.ListOpts{
+			Cursor: cursor,
+			Limit:  50,
+			Filter: map[string]string{
+				"run_id": runID,
+				"kind":   ApprovalKindRerun,
+			},
+		})
+		if err != nil {
+			return approvalsstore.Approval{}, false, err
 		}
+		for _, item := range page.Items {
+			if item.RunID == runID && item.Kind == ApprovalKindRerun {
+				return item, true, nil
+			}
+		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
 	}
-	return approvalsstore.Approval{}, false
+	return approvalsstore.Approval{}, false, nil
 }
 
 func (h *InterruptedHandler) lookupRoutineForRun(ctx context.Context, run botsstore.Run) (routinesstore.Routine, routinesstore.RoutineRun, bool) {

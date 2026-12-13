@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -304,6 +305,10 @@ type ServiceConfig struct {
 
 type idemEntry struct {
 	fingerprint string
+	completed   bool
+	pinned      bool
+	enqueued    bool
+	prevVersion int64
 	result      SetPlacementResult
 }
 
@@ -325,6 +330,9 @@ type Service struct {
 	logger       *slog.Logger
 
 	eventSeq atomic.Int64
+
+	botLocksMu sync.Mutex
+	botLocks   map[string]*sync.Mutex
 
 	idemMu   sync.Mutex
 	idemMap  map[string]idemEntry
@@ -358,6 +366,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		clock:        clk,
 		tracer:       resolveTracer(cfg.Tracer, cfg.Telemetry),
 		logger:       resolveLogger(cfg.Logger, cfg.Telemetry),
+		botLocks:     make(map[string]*sync.Mutex),
 		idemMap:      make(map[string]idemEntry),
 	}, nil
 }
@@ -497,149 +506,235 @@ func (s *Service) SetBotPlacement(ctx context.Context, req SetPlacementRequest) 
 	)
 	defer span.End()
 
+	botMu := s.lockForBot(acct, botID)
+	botMu.Lock()
+	defer botMu.Unlock()
+
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	fingerprint := placementRequestFingerprint(acct, botID, place, req.ComputerID, req.BaseVersion)
+	var (
+		entry   idemEntry
+		resumed bool
+	)
 	if idemKey != "" {
-		if prev, ok, mismatch := s.lookupIdem(acct, botID, idemKey, fingerprint); mismatch {
+		if existingEntry, ok, mismatch := s.lookupIdemEntry(acct, botID, idemKey, fingerprint); mismatch {
 			span.SetStatus(codes.Error, "idempotency_conflict")
 			s.logOutcome(ctx, acct, botID, "", "idempotency_conflict")
 			return SetPlacementResult{}, fmt.Errorf("%w: idempotency key reused with different payload", ports.ErrConflict)
 		} else if ok {
-			prev.Replayed = true
-			span.SetStatus(codes.Ok, "replayed")
-			s.logOutcome(ctx, acct, botID, "", "replayed")
-			return prev, nil
-		}
-	}
-
-	bot, err := s.bots.Get(ctx, botID)
-	if err != nil {
-		outcome := "bot_lookup_failed"
-		if errors.Is(err, ports.ErrNotFound) {
-			outcome = "bot_not_found"
-		}
-		span.RecordError(err)
-		span.SetStatus(codes.Error, outcome)
-		s.logOutcome(ctx, acct, botID, "", outcome)
-		return SetPlacementResult{}, err
-	}
-	if req.BaseVersion != nil && bot.Version != *req.BaseVersion {
-		span.SetStatus(codes.Error, "version_conflict")
-		s.logOutcome(ctx, acct, botID, "", "version_conflict")
-		return SetPlacementResult{}, fmt.Errorf("%w: expected version %d, current version %d", ports.ErrConflict, *req.BaseVersion, bot.Version)
-	}
-
-	var (
-		companionTarget *CompanionTarget
-		resolvedCompID  *string
-	)
-	existingCompID := ""
-	if bot.ComputerID != nil {
-		existingCompID = strings.TrimSpace(*bot.ComputerID)
-	}
-
-	if place.RequiresCompanion() {
-		requestedCompID := ""
-		if req.ComputerID != nil {
-			requestedCompID = strings.TrimSpace(*req.ComputerID)
-		}
-		target, valErr := s.ValidateCompanion(ctx, requestedCompID, existingCompID)
-		if valErr != nil {
-			span.RecordError(valErr)
-			span.SetStatus(codes.Error, "companion_validation_failed")
-			s.logOutcome(ctx, acct, botID, "", "companion_validation_failed")
-			return SetPlacementResult{}, valErr
-		}
-		companionTarget = &target
-		cid := target.ComputerID
-		resolvedCompID = &cid
-	} else {
-		// PlacementHost does not require a companion. If computer_id is
-		// supplied, validate account ownership and non-gone state; if supplied
-		// as empty string, detach computer_id.
-		if req.ComputerID != nil {
-			trimmed := strings.TrimSpace(*req.ComputerID)
-			if trimmed == "" {
-				resolvedCompID = nil
-			} else {
-				comp, cErr := s.computers.Get(ctx, trimmed)
-				if cErr != nil {
-					span.RecordError(cErr)
-					span.SetStatus(codes.Error, "computer_lookup_failed")
-					s.logOutcome(ctx, acct, botID, "", "computer_lookup_failed")
-					return SetPlacementResult{}, cErr
-				}
-				if strings.EqualFold(strings.TrimSpace(comp.State), "gone") {
-					err := fmt.Errorf("%w: computer %s is gone", ErrInvalidCompanion, comp.ID)
-					span.RecordError(err)
-					span.SetStatus(codes.Error, "computer_gone")
-					s.logOutcome(ctx, acct, botID, "", "computer_gone")
-					return SetPlacementResult{}, err
-				}
-				cid := comp.ID
-				resolvedCompID = &cid
+			if existingEntry.completed {
+				res := existingEntry.result
+				res.Replayed = true
+				span.SetStatus(codes.Ok, "replayed")
+				s.logOutcome(ctx, acct, botID, "", "replayed")
+				return res, nil
 			}
-		} else {
-			resolvedCompID = bot.ComputerID
+			// Resume unfinished post-DB side effects (Pin / Enqueue) from an
+			// earlier attempt with the same Idempotency-Key + payload.
+			entry = existingEntry
+			resumed = true
 		}
 	}
 
-	// Write pre-mutation fail-closed audit row before changing persisted state.
-	if s.audit != nil {
-		if auditErr := s.audit.Record(ctx, AuditEntry{
+	if !resumed {
+		bot, err := s.bots.Get(ctx, botID)
+		if err != nil {
+			outcome := "bot_lookup_failed"
+			if errors.Is(err, ports.ErrNotFound) {
+				outcome = "bot_not_found"
+			}
+			span.RecordError(err)
+			span.SetStatus(codes.Error, outcome)
+			s.logOutcome(ctx, acct, botID, "", outcome)
+			return SetPlacementResult{}, err
+		}
+		if req.BaseVersion != nil && bot.Version != *req.BaseVersion {
+			span.SetStatus(codes.Error, "version_conflict")
+			s.logOutcome(ctx, acct, botID, "", "version_conflict")
+			return SetPlacementResult{}, fmt.Errorf("%w: expected version %d, current version %d", ports.ErrConflict, *req.BaseVersion, bot.Version)
+		}
+
+		var (
+			companionTarget *CompanionTarget
+			resolvedCompID  *string
+		)
+		existingCompID := ""
+		if bot.ComputerID != nil {
+			existingCompID = strings.TrimSpace(*bot.ComputerID)
+		}
+
+		if place.RequiresCompanion() {
+			requestedCompID := ""
+			if req.ComputerID != nil {
+				requestedCompID = strings.TrimSpace(*req.ComputerID)
+			}
+			target, valErr := s.ValidateCompanion(ctx, requestedCompID, existingCompID)
+			if valErr != nil {
+				span.RecordError(valErr)
+				span.SetStatus(codes.Error, "companion_validation_failed")
+				s.logOutcome(ctx, acct, botID, "", "companion_validation_failed")
+				return SetPlacementResult{}, valErr
+			}
+			companionTarget = &target
+			cid := target.ComputerID
+			resolvedCompID = &cid
+		} else {
+			// PlacementHost does not require a companion. If computer_id is
+			// supplied, validate account ownership and non-gone state; if supplied
+			// as empty string, detach computer_id.
+			if req.ComputerID != nil {
+				trimmed := strings.TrimSpace(*req.ComputerID)
+				if trimmed == "" {
+					resolvedCompID = nil
+				} else {
+					comp, cErr := s.computers.Get(ctx, trimmed)
+					if cErr != nil {
+						span.RecordError(cErr)
+						span.SetStatus(codes.Error, "computer_lookup_failed")
+						s.logOutcome(ctx, acct, botID, "", "computer_lookup_failed")
+						return SetPlacementResult{}, cErr
+					}
+					if strings.EqualFold(strings.TrimSpace(comp.State), "gone") {
+						err := fmt.Errorf("%w: computer %s is gone", ErrInvalidCompanion, comp.ID)
+						span.RecordError(err)
+						span.SetStatus(codes.Error, "computer_gone")
+						s.logOutcome(ctx, acct, botID, "", "computer_gone")
+						return SetPlacementResult{}, err
+					}
+					cid := comp.ID
+					resolvedCompID = &cid
+				}
+			} else {
+				resolvedCompID = bot.ComputerID
+			}
+		}
+
+		prevPlace := Placement(strings.ToLower(strings.TrimSpace(bot.Placement)))
+		prevVersion := bot.Version
+		updated := bot
+		updated.Placement = string(place)
+		updated.ComputerID = resolvedCompID
+		updated.Version = prevVersion + 1
+
+		auditEntry := AuditEntry{
 			Actor:   req.Actor,
 			BotID:   bot.ID,
 			Action:  "bot.set_placement",
 			Kind:    "account_setting",
 			Target:  string(place),
 			Outcome: "allow",
-		}); auditErr != nil {
-			span.RecordError(auditErr)
-			span.SetStatus(codes.Error, "audit_failed")
-			s.logOutcome(ctx, acct, botID, "", "audit_failed")
-			return SetPlacementResult{}, fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
 		}
-	}
 
-	prevPlace := Placement(strings.ToLower(strings.TrimSpace(bot.Placement)))
-	prevVersion := bot.Version
-	updated := bot
-	updated.Placement = string(place)
-	updated.ComputerID = resolvedCompID
-	updated.Version = prevVersion + 1
-
-	err = s.runInTx(ctx, func(txCtx context.Context) error {
-		if s.versionedBot != nil {
-			if putErr := s.versionedBot.PutIfVersion(txCtx, updated, prevVersion); putErr != nil {
-				return putErr
+		if s.audit != nil && !s.canAuditInTx() {
+			// Single-connection SQLite + AuditChainRecorder cannot nest appStore.InTx
+			// inside botStore.InTx; re-verify bot version under botMu right before
+			// recording the fail-closed audit row so CAS mismatches never audit allow.
+			fresh, gErr := s.bots.Get(ctx, botID)
+			if gErr != nil {
+				return SetPlacementResult{}, gErr
 			}
+			if fresh.Version != prevVersion {
+				span.SetStatus(codes.Error, "version_conflict")
+				s.logOutcome(ctx, acct, botID, "", "version_conflict")
+				return SetPlacementResult{}, fmt.Errorf("%w: expected version %d, current version %d", ports.ErrConflict, prevVersion, fresh.Version)
+			}
+			if auditErr := s.audit.Record(ctx, auditEntry); auditErr != nil {
+				span.RecordError(auditErr)
+				span.SetStatus(codes.Error, "audit_failed")
+				s.logOutcome(ctx, acct, botID, "", "audit_failed")
+				return SetPlacementResult{}, fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
+			}
+			err = s.runInTx(ctx, func(txCtx context.Context) error {
+				if s.versionedBot != nil {
+					return s.versionedBot.PutIfVersion(txCtx, updated, prevVersion)
+				}
+				return s.bots.Put(txCtx, updated)
+			})
 		} else {
-			if putErr := s.bots.Put(txCtx, updated); putErr != nil {
-				return putErr
-			}
+			// Run CAS PutIfVersion and fail-closed audit atomically inside the same
+			// transaction: CAS conflict skips audit completely, and audit failure rolls
+			// back the bot update.
+			err = s.runInTx(ctx, func(txCtx context.Context) error {
+				if s.versionedBot != nil {
+					if putErr := s.versionedBot.PutIfVersion(txCtx, updated, prevVersion); putErr != nil {
+						return putErr
+					}
+				} else {
+					if putErr := s.bots.Put(txCtx, updated); putErr != nil {
+						return putErr
+					}
+				}
+				if s.audit != nil {
+					if auditErr := s.audit.Record(txCtx, auditEntry); auditErr != nil {
+						return fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
+					}
+				}
+				return nil
+			})
 		}
-		return nil
-	})
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "persist_failed")
-		s.logOutcome(ctx, acct, botID, "", "persist_failed")
-		return SetPlacementResult{}, err
+		if err != nil {
+			outcome := "persist_failed"
+			if errors.Is(err, ErrAuditUnavailable) {
+				outcome = "audit_failed"
+			} else if errors.Is(err, ports.ErrConflict) {
+				outcome = "version_conflict"
+			}
+			span.RecordError(err)
+			span.SetStatus(codes.Error, outcome)
+			s.logOutcome(ctx, acct, botID, "", outcome)
+			return SetPlacementResult{}, err
+		}
+
+		entry = idemEntry{
+			fingerprint: fingerprint,
+			completed:   false,
+			prevVersion: prevVersion,
+			result: SetPlacementResult{
+				Bot:           updated,
+				PreviousPlace: prevPlace,
+				Placement:     place,
+				Companion:     companionTarget,
+			},
+		}
+		if idemKey != "" {
+			s.storeIdemEntry(acct, botID, idemKey, entry)
+		}
 	}
 
-	var enqueuedCmd *ports.Command
-	if s.commands != nil {
-		targetDeviceID := s.resolveCommandTargetDevice(ctx, bot.ID, companionTarget)
+	// Step 1 (post-DB): Pin writer lease FIRST when switching to PlacementCompanion
+	// so errors are never swallowed and subsequent command routing targets the
+	// newly pinned companion device.
+	if place == PlacementCompanion && s.leaseManager != nil && entry.result.Companion != nil && entry.result.Companion.DeviceID != "" && !entry.pinned {
+		pinRes, pinErr := s.leaseManager.Pin(ctx, entry.result.Bot.ID, entry.result.Companion.DeviceID, lease.GrantOptions{
+			ComputerID: entry.result.Companion.ComputerID,
+		})
+		if pinErr != nil {
+			span.RecordError(pinErr)
+			span.SetStatus(codes.Error, "lease_pin_failed")
+			s.logOutcome(ctx, acct, botID, "", "lease_pin_failed")
+			return SetPlacementResult{}, fmt.Errorf("placement: pin companion lease: %w", pinErr)
+		}
+		entry.pinned = true
+		entry.result.LeaseTransition = &pinRes
+		if idemKey != "" {
+			s.storeIdemEntry(acct, botID, idemKey, entry)
+		}
+	}
+
+	// Step 2 (post-DB): Enqueue ordered bot.placement.set command targeting only
+	// an active, valid lease holder (or the active companion device).
+	if s.commands != nil && !entry.enqueued {
+		targetDeviceID := s.resolveCommandTargetDevice(ctx, entry.result.Bot.ID, place, entry.result.Companion)
 		if targetDeviceID != "" {
 			compIDStr := ""
-			if updated.ComputerID != nil {
-				compIDStr = *updated.ComputerID
+			if entry.result.Bot.ComputerID != nil {
+				compIDStr = *entry.result.Bot.ComputerID
 			}
 			payloadBytes, mErr := json.Marshal(SetPlacementCommandPayload{
-				BotID:      updated.ID,
-				Placement:  updated.Placement,
+				BotID:      entry.result.Bot.ID,
+				Placement:  entry.result.Bot.Placement,
 				ComputerID: compIDStr,
-				Version:    updated.Version,
+				Version:    entry.result.Bot.Version,
 			})
 			if mErr != nil {
 				span.RecordError(mErr)
@@ -650,41 +745,26 @@ func (s *Service) SetBotPlacement(ctx context.Context, req SetPlacementRequest) 
 			if enqErr != nil {
 				span.RecordError(enqErr)
 				span.SetStatus(codes.Error, "command_enqueue_failed")
+				s.logOutcome(ctx, acct, botID, "", "command_enqueue_failed")
 				return SetPlacementResult{}, fmt.Errorf("placement: enqueue %s: %w", CommandTypeSetBotPlacement, enqErr)
 			}
-			enqueuedCmd = &cmd
+			entry.result.Command = &cmd
 		}
-	}
-
-	var leaseRes *lease.GrantResult
-	if place == PlacementCompanion && s.leaseManager != nil && companionTarget != nil && companionTarget.DeviceID != "" {
-		pinRes, pinErr := s.leaseManager.Pin(ctx, updated.ID, companionTarget.DeviceID, lease.GrantOptions{
-			ComputerID: companionTarget.ComputerID,
-		})
-		if pinErr == nil {
-			leaseRes = &pinRes
-		}
+		entry.enqueued = true
 	}
 
 	if s.bus != nil {
-		s.publishConfigChanged(ctx, acct, updated, prevVersion)
+		s.publishConfigChanged(ctx, acct, entry.result.Bot, entry.prevVersion)
 	}
 
-	res := SetPlacementResult{
-		Bot:             updated,
-		PreviousPlace:   prevPlace,
-		Placement:       place,
-		Companion:       companionTarget,
-		Command:         enqueuedCmd,
-		LeaseTransition: leaseRes,
-	}
+	entry.completed = true
 	if idemKey != "" {
-		s.storeIdem(acct, botID, idemKey, fingerprint, res)
+		s.storeIdemEntry(acct, botID, idemKey, entry)
 	}
 
 	span.SetStatus(codes.Ok, "placement_updated")
 	s.logOutcome(ctx, acct, botID, "", "placement_updated")
-	return res, nil
+	return entry.result, nil
 }
 
 // ResolveFailoverTarget verifies that botID allows failover (host_with_failover)
@@ -779,6 +859,10 @@ func (s *Service) ApplySetBotPlacement(ctx context.Context, cmd ports.Command) (
 		return ports.CommandResult{Rejected: true, Reason: "invalid_placement"}, nil
 	}
 
+	botMu := s.lockForBot(acct, botID)
+	botMu.Lock()
+	defer botMu.Unlock()
+
 	existing, err := s.bots.Get(acctCtx, botID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
@@ -791,51 +875,49 @@ func (s *Service) ApplySetBotPlacement(ctx context.Context, cmd ports.Command) (
 	// Idempotent stale-version skip on command replay.
 	if payload.Version > 0 && existing.Version >= payload.Version {
 		data, _ := json.Marshal(map[string]any{
-			"bot_id":    existing.ID,
-			"placement": existing.Placement,
-			"version":   existing.Version,
-			"skipped":   true,
+			"bot_id":      existing.ID,
+			"placement":   existing.Placement,
+			"computer_id": derefStr(existing.ComputerID),
+			"version":     existing.Version,
+			"skipped":     true,
 		})
 		s.logOutcome(acctCtx, acct, botID, "", "applier_stale_version_skipped")
 		return ports.CommandResult{Rejected: false, Data: data}, nil
 	}
 
-	var compPtr *string
-	if strings.TrimSpace(payload.ComputerID) != "" {
-		cid := strings.TrimSpace(payload.ComputerID)
-		compPtr = &cid
-	} else if place == PlacementHost && payload.ComputerID == "" {
-		// Preserve existing unless explicitly detached.
-		compPtr = nil
+	// Apply the cloud-authoritative state directly to local bot storage without
+	// re-running cloud SetBotPlacement side effects (command enqueue / lease pin /
+	// bus config.changed), preserving version jumps and clearing ComputerID when
+	// payload.ComputerID is empty.
+	updated := existing
+	updated.Placement = string(place)
+	trimmedComp := strings.TrimSpace(payload.ComputerID)
+	if trimmedComp == "" {
+		updated.ComputerID = nil
+	} else {
+		updated.ComputerID = &trimmedComp
+	}
+	if payload.Version > existing.Version {
+		updated.Version = payload.Version
+	} else {
+		updated.Version = existing.Version + 1
 	}
 
-	res, err := s.SetBotPlacement(acctCtx, SetPlacementRequest{
-		BotID:      botID,
-		Placement:  place,
-		ComputerID: compPtr,
-		Actor:      "sync:command",
-	})
-	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			return ports.CommandResult{Rejected: true, Reason: "not_found"}, nil
+	if err := s.runInTx(acctCtx, func(txCtx context.Context) error {
+		if s.versionedBot != nil {
+			return s.versionedBot.PutIfVersion(txCtx, updated, existing.Version)
 		}
-		if errors.Is(err, ErrNoCompanionAvailable) {
-			return ports.CommandResult{Rejected: true, Reason: "no_companion_available"}, nil
-		}
-		if errors.Is(err, ErrInvalidCompanion) {
-			return ports.CommandResult{Rejected: true, Reason: "invalid_companion"}, nil
-		}
-		if errors.Is(err, ports.ErrInvalidInput) {
-			return ports.CommandResult{Rejected: true, Reason: "invalid_input"}, nil
-		}
+		return s.bots.Put(txCtx, updated)
+	}); err != nil {
 		return ports.CommandResult{}, err
 	}
 
+	s.logOutcome(acctCtx, acct, botID, "", "applier_applied")
 	data, _ := json.Marshal(map[string]any{
-		"bot_id":      res.Bot.ID,
-		"placement":   res.Bot.Placement,
-		"computer_id": derefStr(res.Bot.ComputerID),
-		"version":     res.Bot.Version,
+		"bot_id":      updated.ID,
+		"placement":   updated.Placement,
+		"computer_id": derefStr(updated.ComputerID),
+		"version":     updated.Version,
 	})
 	return ports.CommandResult{Rejected: false, Data: data}, nil
 }
@@ -1074,6 +1156,38 @@ func (s *placementServer) SetBotPlacement(w http.ResponseWriter, r *http.Request
 	s.handler.ServeSetBotPlacement(w, r, botId, params)
 }
 
+var errBusUnavailable = errors.New("placement: app bus unavailable")
+
+// dynamicAppBus delegates ports.Bus operations lazily to app.App.Bus so
+// WireApp registrations (which run inside app.New before a.Bus may be assigned)
+// always observe a bus installed later.
+type dynamicAppBus struct {
+	app *app.App
+}
+
+func (d *dynamicAppBus) current() ports.Bus {
+	if d == nil || d.app == nil {
+		return nil
+	}
+	return d.app.Bus
+}
+
+func (d *dynamicAppBus) Publish(ctx context.Context, topic string, payload []byte) error {
+	b := d.current()
+	if b == nil {
+		return nil
+	}
+	return b.Publish(ctx, topic, payload)
+}
+
+func (d *dynamicAppBus) Subscribe(ctx context.Context, topic string) (ports.Subscription, error) {
+	b := d.current()
+	if b == nil {
+		return nil, errBusUnavailable
+	}
+	return b.Subscribe(ctx, topic)
+}
+
 type dynamicAppAuthorizer struct {
 	app *app.App
 }
@@ -1100,7 +1214,7 @@ func (d *dynamicAppAuthorizer) Enforce(ctx context.Context, sub, dom, obj, act s
 // hugo-cloud's composition root (cmd/hugo-cloud/wire.go). Reuses core.store's
 // lazy *gorm.DB handle without eager startup database pings.
 func WireApp(a *app.App) {
-	if a == nil || !a.Config.Role.UsesPostgres() || a.Repos == nil {
+	if a == nil || (!a.Config.Role.UsesPostgres() && a.Config.Role != app.RoleHub) || a.Repos == nil {
 		return
 	}
 
@@ -1163,12 +1277,14 @@ func WireApp(a *app.App) {
 		auditRec = NewAuditChainRecorder(appStore.AuditChain())
 	}
 
+	lazyBus := &dynamicAppBus{app: a}
+
 	leaseMgr, _ := lease.NewManager(lease.Config{
 		Repo:      devStore.BotLeases,
 		Tx:        devStore.Tx,
 		Commands:  commands,
 		Devices:   devStore.Devices,
-		Bus:       a.Bus,
+		Bus:       lazyBus,
 		Clock:     a.Clock,
 		Telemetry: a.Telemetry,
 		Logger:    a.Logger,
@@ -1182,7 +1298,7 @@ func WireApp(a *app.App) {
 		LeaseManager: leaseMgr,
 		Commands:     commands,
 		Tx:           botStore,
-		Bus:          a.Bus,
+		Bus:          lazyBus,
 		Audit:        auditRec,
 		Clock:        a.Clock,
 		Telemetry:    a.Telemetry,
@@ -1227,7 +1343,7 @@ func WireApp(a *app.App) {
 			Leases:      devStore.BotLeases,
 			Commands:    commands,
 			Escrow:      escrowSvc,
-			Bus:         a.Bus,
+			Bus:         lazyBus,
 			Tx:          botStore,
 			Clock:       a.Clock,
 			Telemetry:   a.Telemetry,
@@ -1235,7 +1351,7 @@ func WireApp(a *app.App) {
 		})
 		if intErr == nil {
 			a.Repos.Register(RepoNameInterrupted, intHandler)
-			if a.Bus != nil && (a.Config.Role == app.RoleHub || a.Config.Role == app.RoleWorker) {
+			if a.Config.Role == app.RoleHub || a.Config.Role == app.RoleWorker {
 				a.AddRoleRunner(a.Config.Role, intHandler.RunBusSubscriber)
 			}
 		}
@@ -1313,16 +1429,71 @@ func (s *Service) listCompanionDevices(ctx context.Context) ([]devicesstore.Devi
 	return all, nil
 }
 
-func (s *Service) resolveCommandTargetDevice(ctx context.Context, botID string, comp *CompanionTarget) string {
+func (s *Service) resolveCommandTargetDevice(ctx context.Context, botID string, place Placement, comp *CompanionTarget) string {
+	// On PlacementCompanion, route directly to the validated active companion
+	// device (after Pin has transferred the lease).
+	if place == PlacementCompanion && comp != nil && strings.TrimSpace(comp.DeviceID) != "" {
+		return strings.TrimSpace(comp.DeviceID)
+	}
 	if s.leases != nil {
-		if l, err := s.leases.Get(ctx, botID); err == nil && strings.TrimSpace(l.DeviceID) != "" {
-			return strings.TrimSpace(l.DeviceID)
+		if l, err := s.leases.Get(ctx, botID); err == nil {
+			devID := strings.TrimSpace(l.DeviceID)
+			if devID != "" && s.isLeaseActive(ctx, l) {
+				return devID
+			}
 		}
 	}
 	if comp != nil && strings.TrimSpace(comp.DeviceID) != "" {
 		return strings.TrimSpace(comp.DeviceID)
 	}
 	return ""
+}
+
+func (s *Service) isLeaseActive(ctx context.Context, l devicesstore.BotLease) bool {
+	if l.ExpiresAt.IsZero() {
+		return false
+	}
+	// lease.Manager.Release marks released leases with ExpiresAt at Unix epoch
+	// (1970-01-01T00:00:00Z). Both released and expired leases have ExpiresAt <= now.
+	releasedEpoch := time.Unix(0, 0).UTC()
+	if l.ExpiresAt.UTC().Equal(releasedEpoch) {
+		return false
+	}
+	now := s.clock.Now().UTC()
+	if !l.ExpiresAt.UTC().After(now) {
+		return false
+	}
+	if s.devices != nil {
+		dev, err := s.devices.Get(ctx, strings.TrimSpace(l.DeviceID))
+		if err != nil || dev.RevokedAt != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) canAuditInTx() bool {
+	if s.tx == nil {
+		return false
+	}
+	if bs, ok := s.tx.(*botsstore.Store); ok && bs.Dialect() == botsstore.DialectSQLite {
+		if _, isChain := s.audit.(*AuditChainRecorder); isChain {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) lockForBot(acct, botID string) *sync.Mutex {
+	key := acct + "\x00" + botID
+	s.botLocksMu.Lock()
+	defer s.botLocksMu.Unlock()
+	mu, ok := s.botLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.botLocks[key] = mu
+	}
+	return mu
 }
 
 func (s *Service) runInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
@@ -1356,21 +1527,21 @@ func (s *Service) publishConfigChanged(ctx context.Context, acct string, bot bot
 	_ = s.bus.Publish(ctx, string(gen.EventTypeConfigChanged), payload)
 }
 
-func (s *Service) lookupIdem(acct, botID, key, fingerprint string) (SetPlacementResult, bool, bool) {
+func (s *Service) lookupIdemEntry(acct, botID, key, fingerprint string) (idemEntry, bool, bool) {
 	k := acct + "\x00" + botID + "\x00" + key
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
 	ent, ok := s.idemMap[k]
 	if !ok {
-		return SetPlacementResult{}, false, false
+		return idemEntry{}, false, false
 	}
 	if ent.fingerprint != fingerprint {
-		return SetPlacementResult{}, false, true
+		return idemEntry{}, false, true
 	}
-	return ent.result, true, false
+	return ent, true, false
 }
 
-func (s *Service) storeIdem(acct, botID, key, fingerprint string, res SetPlacementResult) {
+func (s *Service) storeIdemEntry(acct, botID, key string, entry idemEntry) {
 	k := acct + "\x00" + botID + "\x00" + key
 	s.idemMu.Lock()
 	defer s.idemMu.Unlock()
@@ -1382,10 +1553,7 @@ func (s *Service) storeIdem(acct, botID, key, fingerprint string, res SetPlaceme
 		}
 		s.idemKeys = append(s.idemKeys, k)
 	}
-	s.idemMap[k] = idemEntry{
-		fingerprint: fingerprint,
-		result:      res,
-	}
+	s.idemMap[k] = entry
 }
 
 func placementRequestFingerprint(acct, botID string, place Placement, compID *string, baseVer *int64) string {
