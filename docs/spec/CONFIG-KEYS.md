@@ -110,7 +110,10 @@ Non-secret configuration keys added to `config/local.env.example` when `CAP-BIL-
 | --- | --- | --- | --- | --- |
 | `billing.default_markup_bps` (`BILLING_DEFAULT_MARKUP_BPS`) | `0` | cloud | no | `CAP-BIL-METER` |
 | `billing.compute_heartbeat_sec` (`BILLING_COMPUTE_HEARTBEAT_SEC`) | `60` | cloud | no | `SYNC-INGEST` |
-| `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` |
+| `billing.recon_drift_pct` (`BILLING_RECON_DRIFT_PCT`) | `1.0` | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `billing.recon_interval` (`BILLING_RECON_INTERVAL`) | `24h` | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `billing.checkout_url` (`BILLING_CHECKOUT_URL`) | `""` (local/fakes double) | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
+| `bifrost.usage_url` (`BIFROST_USAGE_URL`) | `""` (or `BIFROST_URL`) | cloud | no | `INFER-CREDITS` (wired in `internal/cloud/inference/billing`) |
 
 ## Planned platform-admin, Bifrost, and clean-log keys (`CR-014`, `D-075`, `D-076`)
 

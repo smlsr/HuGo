@@ -41,8 +41,8 @@ const baseEnvelope = {
   bot_id: '01J000000000000000000000CC',
 };
 
-test('EVENT_TYPES exposes all 54 sorted AsyncAPI event types', () => {
-  assert.equal(EVENT_TYPES.length, 54);
+test('EVENT_TYPES exposes all 57 sorted AsyncAPI event types', () => {
+  assert.equal(EVENT_TYPES.length, 57);
   const sorted = [...EVENT_TYPES].sort();
   assert.deepEqual([...EVENT_TYPES], sorted);
   for (const t of EVENT_TYPES) {

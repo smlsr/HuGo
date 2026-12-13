@@ -49,6 +49,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/blobs"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferbilling "github.com/hugo-ai/hugo/internal/cloud/inference/billing"
 	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	"github.com/hugo-ai/hugo/internal/cloud/placement"
@@ -125,6 +126,7 @@ func init() {
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
 	register(policiesapi.WireApp)
+	register(inferbilling.WireApp)
 	register(runsapi.WireApp)
 	register(cloudaudit.WireApp)
 	register(approvalsapi.WireApp)
