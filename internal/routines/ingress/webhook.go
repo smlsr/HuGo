@@ -1274,7 +1274,31 @@ func (h *Handler) ReceiveWebhook(w http.ResponseWriter, r *http.Request, endpoin
 		Payload:     payloadBytes,
 	})
 	if err != nil {
-		h.logOutcome(tenantCtx, ep.AccountID, routine.BotID, "", "webhook_dispatch_error")
+		if !res.Dispatched {
+			h.logOutcome(tenantCtx, ep.AccountID, routine.BotID, "", "webhook_dispatch_error")
+			httpx.FromError(w, r.WithContext(tenantCtx), err)
+			return
+		}
+		// commands.Enqueue already durably committed the routine.fire command
+		// before a post-enqueue failure (e.g. runs.Put or publishFiredEvent).
+		// Keep the dedupe claim sealed so retries across UTC minute boundaries
+		// cannot double-dispatch.
+		fireID := res.FireID
+		if fireID == "" {
+			fireID = fire.FireID(routine.ID, trigger.ID, now, eventID)
+		}
+		completed = true
+		receipt := deliveryReceipt{
+			ID:        ep.ID,
+			RoutineID: routine.ID,
+			BotID:     routine.BotID,
+			EventID:   eventID,
+			FireID:    fireID,
+			BlobSHA:   blobInfo.SHA256,
+			CreatedAt: now,
+		}
+		h.completeDelivery(tenantCtx, ep.ID, dedupeKey, receipt)
+		h.logOutcome(tenantCtx, ep.AccountID, routine.BotID, fireID, "webhook_post_dispatch_error")
 		httpx.FromError(w, r.WithContext(tenantCtx), err)
 		return
 	}

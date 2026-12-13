@@ -216,15 +216,38 @@ func normalizeSecretRef(raw string, defaultScheme ports.SecretScheme) (string, b
 	return ref, true
 }
 
-// --- Provider Timestamp Metadata Extraction (Bugbot R2-1) ---
+// --- Provider Timestamp Metadata Extraction (Bugbot R2-1, R3-2) ---
+
+const (
+	// maxUnixSecondsYear9999 is 9999-12-31T23:59:59Z in Unix seconds.
+	maxUnixSecondsYear9999 int64 = 253_402_300_799
+	// minUnixMillisThreshold distinguishes 13+ digit Unix millisecond epochs
+	// (2001-09-09T01:46:40Z+) from standard 10-digit Unix second epochs.
+	minUnixMillisThreshold int64 = 1_000_000_000_000
+	// maxUnixMillisYear9999 is 9999-12-31T23:59:59.999Z in Unix milliseconds.
+	maxUnixMillisYear9999 int64 = 253_402_300_799_999
+)
+
+// isValidJSONTimestamp reports whether ts has a UTC year strictly within
+// [1970, 9999] so time.Time.MarshalJSON and SQL timestamptz/DATETIME writes
+// can never fail on out-of-range years.
+func isValidJSONTimestamp(ts time.Time) bool {
+	if ts.IsZero() {
+		return false
+	}
+	y := ts.UTC().Year()
+	return y >= 1970 && y <= 9999
+}
 
 // extractProviderTimestamp parses an optional provider-supplied timestamp
 // (inbound email received_at or X-Hugo-Timestamp / X-Webhook-Timestamp) for
 // preservation in event metadata and minute-bucketed fallback deduplication
 // when no delivery/message ID header exists. It is NEVER used as ScheduledAt
-// so delayed webhook/email deliveries are not falsely dropped as skipped_late.
+// so delayed webhook/email deliveries are not falsely dropped as skipped_late,
+// and it strictly enforces UTC year in [1970, 9999] so JSON marshaling never
+// fails on out-of-range timestamps.
 func extractProviderTimestamp(r *http.Request, providerTime time.Time) *time.Time {
-	if !providerTime.IsZero() {
+	if isValidJSONTimestamp(providerTime) {
 		ts := providerTime.UTC()
 		return &ts
 	}
@@ -245,13 +268,30 @@ func extractProviderTimestamp(r *http.Request, providerTime time.Time) *time.Tim
 
 func parseDeliveryTimestamp(raw string) (time.Time, bool) {
 	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return ts.UTC(), true
+		if isValidJSONTimestamp(ts) {
+			return ts.UTC(), true
+		}
+		return time.Time{}, false
 	}
 	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
-		return ts.UTC(), true
+		if isValidJSONTimestamp(ts) {
+			return ts.UTC(), true
+		}
+		return time.Time{}, false
 	}
-	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil && secs > 0 {
-		return time.Unix(secs, 0).UTC(), true
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+		var ts time.Time
+		switch {
+		case n <= maxUnixSecondsYear9999:
+			ts = time.Unix(n, 0).UTC()
+		case n >= minUnixMillisThreshold && n <= maxUnixMillisYear9999:
+			ts = time.UnixMilli(n).UTC()
+		default:
+			return time.Time{}, false
+		}
+		if isValidJSONTimestamp(ts) {
+			return ts, true
+		}
 	}
 	return time.Time{}, false
 }

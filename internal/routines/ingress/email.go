@@ -399,8 +399,32 @@ func (h *Handler) ReceiveInboundEmail(w http.ResponseWriter, r *http.Request, pa
 			Payload:     payloadBytes,
 		})
 		if fireErr != nil {
-			h.releaseDelivery(tenantCtx, m.routine.ID, routineDedupeKey)
-			h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dispatch_error")
+			if !res.Dispatched {
+				h.releaseDelivery(tenantCtx, m.routine.ID, routineDedupeKey)
+				h.logOutcome(tenantCtx, target.AccountID, target.BotID, "", "email_dispatch_error")
+				httpx.FromError(w, r.WithContext(tenantCtx), fireErr)
+				return
+			}
+			// commands.Enqueue already durably committed routine.fire for this
+			// routine before a post-enqueue failure. Seal its dedupe receipt
+			// without releasing so retries skip this routine as duplicate while
+			// still allowing any remaining matched routines to execute.
+			fireID := res.FireID
+			if fireID == "" {
+				fireID = fire.FireID(m.routine.ID, m.trigger.ID, now, eventID)
+			}
+			routineReceipt := deliveryReceipt{
+				ID:             emailID,
+				RoutineID:      m.routine.ID,
+				BotID:          target.BotID,
+				EventID:        eventID,
+				FireID:         fireID,
+				BlobSHA:        bodyBlob.SHA256,
+				AttachmentSHAs: attachmentSHAs,
+				CreatedAt:      now,
+			}
+			h.completeDelivery(tenantCtx, m.routine.ID, routineDedupeKey, routineReceipt)
+			h.logOutcome(tenantCtx, target.AccountID, target.BotID, fireID, "email_post_dispatch_error")
 			httpx.FromError(w, r.WithContext(tenantCtx), fireErr)
 			return
 		}
@@ -503,7 +527,7 @@ func (h *Handler) ensureInboundEmailRow(ctx context.Context, emailID string, tar
 	}
 
 	receivedAt := now.UTC()
-	if !verified.ReceivedAt.IsZero() {
+	if isValidJSONTimestamp(verified.ReceivedAt) {
 		receivedAt = verified.ReceivedAt.UTC()
 	}
 	fromAddr := strings.TrimSpace(verified.From)
