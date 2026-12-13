@@ -150,13 +150,130 @@ for t in all_t:
         echo "[infra-segment:unit] no non-Docker tests/infra/*_test.sh present yet"
       fi
     else
-      if [ "$shard_total" -gt 1 ]; then
-        printf '=== [infra-segment:unit shard %s/%s] running %d test(s) ===\n' "$shard_index" "$shard_total" "${#shard_tests[@]}"
+      infra_jobs="${INFRA_TEST_JOBS:-}"
+      if [ "${HUGO_CI_DOCKER_TESTS:-0}" = "1" ]; then
+        # Docker stack tests share container names and host ports; always run sequentially.
+        infra_jobs=1
+      elif [ -z "$infra_jobs" ]; then
+        avail_cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+        if ! [[ "$avail_cpus" =~ ^[1-9][0-9]*$ ]]; then
+          avail_cpus=4
+        fi
+        default_cap=3
+        if [ "$shard_total" -eq 1 ]; then
+          default_cap=4
+        fi
+        if [ "$avail_cpus" -gt "$default_cap" ]; then
+          infra_jobs="$default_cap"
+        else
+          infra_jobs="$avail_cpus"
+        fi
       fi
-      for t in "${shard_tests[@]}"; do
-        printf '=== [infra-segment:unit] %s ===\n' "$t"
-        env -u SHARD_INDEX -u SHARD_TOTAL HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t"
-      done
+      if ! [[ "$infra_jobs" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'infra-segment.sh: INFRA_TEST_JOBS must be a positive integer (got %q)\n' "$infra_jobs" >&2
+        exit 2
+      fi
+
+      if [ "$shard_total" -gt 1 ]; then
+        printf '=== [infra-segment:unit shard %s/%s] running %d test(s) (jobs=%s) ===\n' \
+          "$shard_index" "$shard_total" "${#shard_tests[@]}" "$infra_jobs"
+      elif [ "$infra_jobs" -gt 1 ] && [ "${#shard_tests[@]}" -gt 1 ]; then
+        printf '=== [infra-segment:unit] running %d test(s) in parallel (jobs=%s) ===\n' \
+          "${#shard_tests[@]}" "$infra_jobs"
+      fi
+
+      if [ "$infra_jobs" -eq 1 ] || [ "${#shard_tests[@]}" -le 1 ]; then
+        for t in "${shard_tests[@]}"; do
+          printf '=== [infra-segment:unit] %s ===\n' "$t"
+          env -u SHARD_INDEX -u SHARD_TOTAL HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t"
+        done
+      else
+        infra_logs_dir="$(mktemp -d "${TMPDIR:-/tmp}/hugo-infra-unit.XXXXXX")"
+        trap 'rm -rf "${infra_logs_dir:-}"' EXIT
+        has_cb_test=0
+        for t in "${shard_tests[@]}"; do
+          if [ "$t" = "tests/infra/cloudbuild_ci_test.sh" ]; then
+            has_cb_test=1
+            break
+          fi
+        done
+        parallel_tests=()
+        deferred_tests=()
+        for t in "${shard_tests[@]}"; do
+          # build_test.sh writes $REPO_ROOT/dist/build.json while cloudbuild_ci_test.sh tars $REPO_ROOT.
+          if [ "$has_cb_test" -eq 1 ] && [ "$t" = "tests/infra/build_test.sh" ]; then
+            deferred_tests+=("$t")
+          else
+            parallel_tests+=("$t")
+          fi
+        done
+
+        infra_pids=()
+        active_pids=()
+        for i in "${!parallel_tests[@]}"; do
+          while [ "${#active_pids[@]}" -ge "$infra_jobs" ]; do
+            next_active=()
+            for apid in "${active_pids[@]}"; do
+              if kill -0 "$apid" 2>/dev/null; then
+                next_active+=("$apid")
+              fi
+            done
+            active_pids=("${next_active[@]+"${next_active[@]}"}")
+            [ "${#active_pids[@]}" -ge "$infra_jobs" ] && sleep 0.05
+          done
+          t="${parallel_tests[$i]}"
+          (
+            env -u SHARD_INDEX -u SHARD_TOTAL GIT_OPTIONAL_LOCKS=0 HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t" > "${infra_logs_dir}/${i}.log" 2>&1
+          ) &
+          pid=$!
+          infra_pids[$i]="$pid"
+          active_pids+=("$pid")
+        done
+
+        infra_rcs=()
+        first_fail_rc=0
+        for i in "${!parallel_tests[@]}"; do
+          rc=0
+          set +e
+          wait "${infra_pids[$i]}"
+          rc=$?
+          set -e
+          infra_rcs[$i]="$rc"
+          if [ "$rc" -ne 0 ] && [ "$first_fail_rc" -eq 0 ]; then
+            first_fail_rc="$rc"
+          fi
+        done
+
+        for i in "${!parallel_tests[@]}"; do
+          t="${parallel_tests[$i]}"
+          printf '=== [infra-segment:unit] %s ===\n' "$t"
+          cat "${infra_logs_dir}/${i}.log"
+          if [ "${infra_rcs[$i]}" -ne 0 ]; then
+            printf '=== [infra-segment:unit] FAIL %s (exit %s) ===\n' "$t" "${infra_rcs[$i]}" >&2
+          fi
+        done
+
+        for t in "${deferred_tests[@]+"${deferred_tests[@]}"}"; do
+          printf '=== [infra-segment:unit] %s ===\n' "$t"
+          rc=0
+          set +e
+          env -u SHARD_INDEX -u SHARD_TOTAL GIT_OPTIONAL_LOCKS=0 HUGO_CI_SKIP_INFRA_TESTS=1 bash "$t"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            printf '=== [infra-segment:unit] FAIL %s (exit %s) ===\n' "$t" "$rc" >&2
+            if [ "$first_fail_rc" -eq 0 ]; then
+              first_fail_rc="$rc"
+            fi
+          fi
+        done
+
+        rm -rf "$infra_logs_dir"
+        trap - EXIT
+        if [ "$first_fail_rc" -ne 0 ]; then
+          exit "$first_fail_rc"
+        fi
+      fi
     fi
 
     if [ "$shard_index" -eq 1 ]; then

@@ -164,27 +164,9 @@ jobs:
           segments = json.loads(segs_json)
           run_spec = "spec" in segments
 
-          # Pack non-spec segments into <=4 combined toolchain-coherent runner lanes via scripts/ci/plan.py.
-          plan_res = subprocess.run(
-              [
-                  sys.executable,
-                  "scripts/ci/plan.py",
-                  "--segments-json",
-                  segs_json,
-                  "--max-lanes",
-                  "4",
-                  "--exclude-spec",
-              ],
-              stdout=subprocess.PIPE,
-              stderr=subprocess.PIPE,
-              text=True,
-              check=True,
-          )
-          matrix = json.loads(plan_res.stdout)
-
-          # Select CI execution backend: Google Cloud Build by default on non-fork runs unless
-          # HUGO_CI_BACKEND=github (or workflow_dispatch ci_backend=github); GitHub Actions
-          # `_segment.yml` serves strictly as fallback for fork PRs or explicit opt-out.
+          # Select CI execution backend BEFORE planning lanes: Google Cloud Build by default on
+          # non-fork runs unless HUGO_CI_BACKEND=github (or workflow_dispatch ci_backend=github);
+          # GitHub Actions `_segment.yml` serves strictly as fallback for fork PRs or explicit opt-out.
           # Keep GCP_SA strictly out of `jobs.plan` so multi-line JSON secret values never
           # populate `plan`'s masker (`{`/`}`) and cause GitHub Actions to drop `outputs.matrix`.
           requested_backend = (os.environ.get("INPUT_CI_BACKEND") or "").strip().lower()
@@ -197,6 +179,29 @@ jobs:
               ci_backend = "github"
           else:
               ci_backend = "cloudbuild"
+
+          # Cloud Build (E2_HIGHCPU_32) runs up to 16 unpacked/sharded concurrent lanes (CR-025),
+          # whereas GitHub Actions `_segment.yml` fallback packs into <=4 toolchain-coherent VMs.
+          plan_cmd = [
+              sys.executable,
+              "scripts/ci/plan.py",
+              "--segments-json",
+              segs_json,
+              "--max-lanes",
+              "16" if ci_backend == "cloudbuild" else "4",
+              "--exclude-spec",
+          ]
+          if ci_backend == "cloudbuild":
+              plan_cmd.append("--allow-infra-shards")
+
+          plan_res = subprocess.run(
+              plan_cmd,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+              check=True,
+          )
+          matrix = json.loads(plan_res.stdout)
 
           # Detect HUGO_SKIP_CI=1 signals (env/dispatch input, commit messages, PR body, or PR labels).
           skip_reasons = []
