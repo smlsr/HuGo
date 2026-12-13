@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,8 +26,16 @@ const (
 	maxHealthzBodyBytes        = 16 * 1024
 )
 
-// ValidationFailedError is returned by PutConfig when the candidate collector
-// configuration fails deterministic validation.
+var (
+	// ErrAuditUnavailable refuses every mutation when no audit store or mirror is wired.
+	ErrAuditUnavailable = errors.New("platform otel audit store unavailable")
+	// ErrCollectorWiring refuses PID-file mutations when ConfigPath is empty so
+	// entrypoint digest verification cannot be bypassed.
+	ErrCollectorWiring = errors.New("platform otel collector wiring invalid: PIDFile requires ConfigPath")
+)
+
+// ValidationFailedError is returned by PutConfig (or Reload) when the candidate
+// collector configuration fails deterministic validation.
 type ValidationFailedError struct {
 	Result ValidationResult
 }
@@ -53,6 +62,10 @@ func (e *ValidationFailedError) PrimaryPointer() string {
 		return "/project_id"
 	case p == "reload_mode":
 		return "/reload_mode"
+	case p == "summary":
+		return "/summary"
+	case p == "reason":
+		return "/reason"
 	default:
 		return "/config_text"
 	}
@@ -75,8 +88,9 @@ func (e *CollectorUnhealthyError) Error() string {
 	return fmt.Sprintf("otel collector unhealthy after %s: %s", e.Action, detail)
 }
 
-// AuditMirrorFunc mirrors platform admin audit events to the central audit sink.
-type AuditMirrorFunc func(ctx context.Context, actor, action, target string, meta map[string]any)
+// AuditMirrorFunc mirrors a platform admin audit row to the central or local
+// audit chain; a non-nil error aborts the mutation (fail closed).
+type AuditMirrorFunc func(ctx context.Context, ev platformadmin.PlatformAdminAudit) error
 
 // Config configures the Platform OTel Collector supervisor service.
 type Config struct {
@@ -91,10 +105,13 @@ type Config struct {
 	DefaultExporterMode string
 
 	// Optional test/runtime hooks overriding signal delivery and health probing.
+	// HotReloadFunc and RestartFunc must return only after the action completed.
 	HotReloadFunc   func(ctx context.Context, configPath string) error
 	RestartFunc     func(ctx context.Context, configPath string) error
 	HealthCheckFunc func(ctx context.Context) error
 
+	AckTimeout          time.Duration
+	MutationTimeout     time.Duration
 	HealthProbeTimeout  time.Duration
 	HealthProbeInterval time.Duration
 	HealthProbeAttempts int
@@ -173,6 +190,18 @@ type runtimeState struct {
 	lastError         string
 }
 
+type diskSnapshot struct {
+	bytes   []byte
+	existed bool
+}
+
+type reloadSelection struct {
+	candidate    ConfigSnapshot
+	active       platformadmin.PlatformConfigRevision
+	hasActive    bool
+	watermarkOut int64
+}
+
 // Service manages Platform OpenTelemetry Collector config persistence,
 // deterministic validation, atomic config writes, SIGHUP hot reload with
 // supervised restart fallback, and post-action /healthz verification.
@@ -182,7 +211,7 @@ type Service struct {
 	clock  ports.Clock
 	logger *slog.Logger
 
-	opMu    sync.Mutex // serializes disk write + reload/restart + rollback
+	opMu    sync.Mutex // serializes PutConfig, Reload, and Restart (always acquired before DB tx)
 	stateMu sync.RWMutex
 	state   runtimeState
 }
@@ -212,6 +241,12 @@ func NewService(cfg Config) *Service {
 		} else {
 			cfg.DefaultExporterMode = ExporterModeGoogleCloud
 		}
+	}
+	if cfg.AckTimeout <= 0 {
+		cfg.AckTimeout = defaultAckTimeout
+	}
+	if cfg.MutationTimeout <= 0 {
+		cfg.MutationTimeout = defaultMutationTimeout
 	}
 	if cfg.HealthProbeTimeout <= 0 {
 		cfg.HealthProbeTimeout = defaultHealthProbeTimeout
@@ -249,52 +284,68 @@ func NewService(cfg Config) *Service {
 	}
 }
 
-// Validate runs deterministic, pure validation without mutating any revision,
-// disk file, or collector process.
-func (s *Service) Validate(_ context.Context, input ConfigInput) ValidationResult {
-	if strings.TrimSpace(input.ProjectID) == "" && strings.EqualFold(strings.TrimSpace(input.ExporterMode), ExporterModeGoogleCloud) {
-		input.ProjectID = s.cfg.DefaultProjectID
+func (s *Service) validate(input ConfigInput) ValidationResult {
+	if strings.TrimSpace(input.ReloadMode) == "" {
+		input.ReloadMode = s.cfg.ReloadMode
+	}
+	if strings.TrimSpace(input.FallbackProjectID) == "" {
+		input.FallbackProjectID = s.cfg.DefaultProjectID
 	}
 	return ValidateConfig(input)
 }
 
-// GetConfig returns the latest persisted OTel collector config revision and
-// revision history. If no revision has been persisted yet, returns a safe
-// baseline configuration reflecting the environment defaults.
+func (s *Service) requireMutationWiring() error {
+	if s.cfg.Store == nil && s.cfg.MirrorAudit == nil {
+		return ErrAuditUnavailable
+	}
+	if s.cfg.PIDFile != "" && s.cfg.ConfigPath == "" {
+		return ErrCollectorWiring
+	}
+	return nil
+}
+
+// Validate runs deterministic, pure validation without mutating any revision,
+// disk file, or collector process.
+func (s *Service) Validate(_ context.Context, input ConfigInput) ValidationResult {
+	return s.validate(input)
+}
+
+// GetConfig returns the pending validated config (if any), otherwise the latest
+// active config revision (or baseline), along with recent revision history.
 func (s *Service) GetConfig(ctx context.Context) (ConfigSnapshot, error) {
+	sel, err := s.selectReloadCandidate(ctx)
+	if err != nil {
+		return ConfigSnapshot{}, err
+	}
 	revs, err := s.listRevisions(ctx, defaultHistoryLimit)
 	if err != nil {
 		return ConfigSnapshot{}, err
 	}
-	if len(revs) == 0 {
-		return s.baselineConfig(), nil
-	}
-	latest := revs[0]
-	return s.revisionToConfigSnapshot(latest, revs), nil
+	snap := sel.candidate
+	snap.Revisions = summarizeRevisions(revs)
+	return snap, nil
 }
 
 // PutConfig validates input deterministically and persists a new validated
 // revision in platform_config_revisions (`component = 'otel'`) with an
-// immutable platform_admin_audit row written before persistence.
-// Invalid configs fail with *ValidationFailedError without mutating state.
+// immutable platform_admin_audit row (and pre-mutation audit mirror) written
+// inside the same serialized transaction. Invalid configs fail with
+// *ValidationFailedError without mutating state.
 func (s *Service) PutConfig(ctx context.Context, actor string, input ConfigInput) (ConfigSnapshot, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	actor = normalizeActor(actor)
-	if strings.TrimSpace(input.ReloadMode) == "" {
-		input.ReloadMode = s.cfg.ReloadMode
-	}
-	res := ValidateConfig(input)
+	res := s.validate(input)
 	if !res.OK {
 		return ConfigSnapshot{}, &ValidationFailedError{Result: res}
 	}
-	if res.ExporterMode == ExporterModeGoogleCloud && res.ProjectID == "" {
-		res.ProjectID = s.cfg.DefaultProjectID
-	}
 
 	if s.cfg.Store == nil {
-		return ConfigSnapshot{}, errors.New("platform admin store is not configured")
+		return ConfigSnapshot{}, ErrAuditUnavailable
 	}
 
-	summary := strings.TrimSpace(input.Summary)
+	summary := SanitizeText(strings.TrimSpace(input.Summary))
 	if summary == "" {
 		if r := strings.TrimSpace(input.Reason); r != "" {
 			summary = SanitizeText(r)
@@ -328,16 +379,16 @@ func (s *Service) PutConfig(ctx context.Context, actor string, input ConfigInput
 		if err != nil {
 			return fmt.Errorf("append otel config audit: %w", err)
 		}
-
-		storageRef := s.cfg.ConfigPath
-		if storageRef == "" {
-			storageRef = "db://platform_config_revisions/otel"
+		if s.cfg.MirrorAudit != nil {
+			if err := s.cfg.MirrorAudit(txCtx, auditEv); err != nil {
+				return fmt.Errorf("mirror otel config audit: %w", err)
+			}
 		}
 
 		created, err = s.cfg.Store.ConfigRevisions().AppendNext(txCtx, platformadmin.PlatformConfigRevision{
 			Component:  platformadmin.ConfigComponentOtel,
 			Digest:     res.Digest,
-			StorageRef: storageRef,
+			StorageRef: s.storageRef(),
 			Summary:    summary,
 			Status:     "validated",
 			Metadata: platformadmin.JSONMap{
@@ -359,13 +410,6 @@ func (s *Service) PutConfig(ctx context.Context, actor string, input ConfigInput
 		return ConfigSnapshot{}, err
 	}
 
-	s.mirrorAudit(ctx, actor, "platform.otel.config.put", formatRevisionID(created.Revision), map[string]any{
-		"audit_id":      auditEv.ID,
-		"digest":        res.Digest,
-		"exporter_mode": res.ExporterMode,
-		"project_id":    res.ProjectID,
-	})
-
 	revs, err := s.listRevisions(ctx, defaultHistoryLimit)
 	if err != nil {
 		return ConfigSnapshot{}, err
@@ -378,12 +422,15 @@ func (s *Service) PutConfig(ctx context.Context, actor string, input ConfigInput
 // GetStatus returns the current Platform OTel Collector status including a live
 // /healthz probe (when configured), active revision metadata, and recent history.
 func (s *Service) GetStatus(ctx context.Context) (StatusSnapshot, error) {
+	active, hasActive, err := s.latestRevision(ctx, []string{"active"}, 0)
+	if err != nil {
+		return StatusSnapshot{}, err
+	}
 	revs, err := s.listRevisions(ctx, defaultHistoryLimit)
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	active, hasActive := findLatestByStatus(revs, "active")
 	var (
 		activeRevID  = "otel-r0"
 		activeRevNum int64
@@ -467,209 +514,107 @@ func (s *Service) GetStatus(ctx context.Context) (StatusSnapshot, error) {
 	}, nil
 }
 
-// Reload atomically writes the latest validated (or active) collector config to
-// disk, attempts hot reload (SIGHUP / reload hook) first, falls back to a
-// supervised restart if hot reload fails or is unsupported, and verifies
+// Reload atomically writes the latest pending validated (or active) collector
+// config to disk, attempts hot reload (SIGHUP / reload hook) first, falls back
+// to a supervised restart if hot reload fails or is unsupported, and verifies
 // post-action /healthz before reporting health: ok.
-// If /healthz remains unhealthy, Reload atomically restores the prior known-good
-// configuration, records a rolled_back/failed revision & audit row, and returns
+// If /healthz remains unhealthy, Reload atomically restores the prior on-disk
+// state (or removes a newly created file), re-applies and verifies recovery,
+// records a rolled_back/failed revision & error audit row, and returns
 // *CollectorUnhealthyError (fail closed).
 func (s *Service) Reload(ctx context.Context, actor, reason string) (StatusSnapshot, error) {
+	return s.reload(ctx, actor, reason, nil)
+}
+
+func (s *Service) reload(ctx context.Context, actor, reason string, extra platformadmin.JSONMap) (StatusSnapshot, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
 	actor = normalizeActor(actor)
 	reason = SanitizeText(strings.TrimSpace(reason))
 
-	revs, err := s.listRevisions(ctx, defaultHistoryLimit)
-	if err != nil {
+	if err := s.requireMutationWiring(); err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	priorActive, hasPriorActive := findLatestByStatus(revs, "active")
-
-	var candidate ConfigSnapshot
-	if len(revs) > 0 && revs[0].Status == "validated" {
-		candidate = s.revisionToConfigSnapshot(revs[0], revs)
-	} else if hasPriorActive {
-		candidate = s.revisionToConfigSnapshot(priorActive, revs)
-	} else {
-		candidate = s.baselineConfig()
+	sel, err := s.selectReloadCandidate(ctx)
+	if err != nil {
+		return StatusSnapshot{}, err
 	}
+	cand := sel.candidate
 
-	// Re-validate candidate deterministically before touching disk or process.
-	valRes := ValidateConfig(ConfigInput{
-		ConfigText:   candidate.ConfigText,
-		ExporterMode: candidate.ExporterMode,
-		ProjectID:    candidate.ProjectID,
-		ReloadMode:   candidate.ReloadMode,
+	// Re-validate candidate deterministically before auditing or touching disk/process.
+	valRes := s.validate(ConfigInput{
+		ConfigText:   cand.ConfigText,
+		ExporterMode: cand.ExporterMode,
+		ProjectID:    cand.ProjectID,
+		ReloadMode:   cand.ReloadMode,
 	})
 	if !valRes.OK {
 		return StatusSnapshot{}, &ValidationFailedError{Result: valRes}
 	}
 
-	reloadMode := candidate.ReloadMode
+	reloadMode := cand.ReloadMode
 	if !IsValidReloadMode(reloadMode) {
 		reloadMode = s.cfg.ReloadMode
 	}
 
-	// Record immutable audit BEFORE touching disk or signalling collector.
-	auditID, err := s.appendAudit(ctx, actor, "platform.otel.reload", candidate.Revision, platformadmin.JSONMap{
+	// Record immutable audit (+ mirror) BEFORE touching disk or signalling collector.
+	auditID, err := s.appendAudit(ctx, actor, "platform.otel.reload", cand.Revision, mergeMeta(platformadmin.JSONMap{
 		"digest":        valRes.Digest,
 		"exporter_mode": valRes.ExporterMode,
 		"project_id":    valRes.ProjectID,
 		"reload_mode":   reloadMode,
 		"reason":        reason,
-	})
+	}, extra))
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	// Snapshot prior on-disk config bytes so we can atomically roll back on failure.
-	var (
-		priorBytes     []byte
-		hasPriorOnDisk bool
-	)
-	if s.cfg.ConfigPath != "" {
-		priorBytes, hasPriorOnDisk, err = ReadConfigFile(s.cfg.ConfigPath)
-		if err != nil {
-			return StatusSnapshot{}, fmt.Errorf("read prior otel config before reload: %w", err)
-		}
-		if !hasPriorOnDisk && hasPriorActive {
-			if prevText := metaString(priorActive.Metadata, "config_text"); prevText != "" {
-				priorBytes = []byte(prevText)
-				hasPriorOnDisk = true
-			}
-		}
-		if err := WriteConfigAtomic(s.cfg.ConfigPath, []byte(candidate.ConfigText), 0o640); err != nil {
-			return StatusSnapshot{}, fmt.Errorf("atomic write otel config: %w", err)
+	// The collector may mutate from here on; detach from caller cancellation so
+	// forward verification and rollback always run to completion within MutationTimeout.
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.MutationTimeout)
+	defer cancel()
+
+	prior, err := s.snapshotDisk()
+	wroteDisk := false
+	if err == nil {
+		err = s.writeDisk(cand.ConfigText)
+		if err == nil && s.cfg.ConfigPath != "" {
+			wroteDisk = true
 		}
 	}
 
-	// Attempt hot reload first, falling back to supervised restart when unsupported/failed.
-	actionMode, restartDelta, actionErr := s.executeReloadOrRestart(ctx, reloadMode)
-
-	// Mandatory post-action /healthz verification before reporting health: ok.
-	var healthErr error
-	if actionErr == nil {
-		healthErr = s.verifyHealthzAfterAction(ctx)
-	} else {
-		healthErr = actionErr
+	var (
+		mode     string
+		restarts int64
+	)
+	if err == nil {
+		mode, restarts, err = s.applyAndVerify(mctx, reloadMode, valRes.Digest)
+	}
+	if err != nil {
+		return s.failReload(ctx, actor, auditID, sel, valRes, reloadMode, mode, restarts, prior, wroteDisk, extra, err)
 	}
 
 	now := s.clock.Now().UTC()
-
-	// If hot reload ran and post-action /healthz failed under sighup_then_restart,
-	// try one supervised restart fallback before declaring failure & rolling back.
-	if healthErr != nil && actionMode == "sighup" && reloadMode == ReloadModeSighupThenRestart && s.hasRestartMechanism() {
-		s.logger.Warn("otel collector unhealthy after SIGHUP; attempting supervised restart fallback",
-			"service", ServiceName,
-			"revision", candidate.Revision,
-		)
-		if restartErr := s.invokeRestart(ctx); restartErr == nil {
-			restartDelta++
-			actionMode = "supervised_restart"
-			healthErr = s.verifyHealthzAfterAction(ctx)
-		} else {
-			restartDelta++
-			actionMode = "supervised_restart"
-			healthErr = restartErr
-		}
-	}
-
-	if healthErr != nil {
-		// Fail closed: roll back disk config to prior known-good bytes if available.
-		rolledBack := false
-		rollbackRev := ""
-		if hasPriorActive {
-			rollbackRev = formatRevisionID(priorActive.Revision)
-		}
-		if s.cfg.ConfigPath != "" && hasPriorOnDisk {
-			if rbErr := WriteConfigAtomic(s.cfg.ConfigPath, priorBytes, 0o640); rbErr == nil {
-				rolledBack = true
-				_, _, _ = s.executeReloadOrRestart(ctx, reloadMode)
-				_ = s.verifyHealthzAfterAction(ctx)
-			}
-		} else if hasPriorActive {
-			rolledBack = true
-		}
-
-		outcome := "failed"
-		revStatus := "failed"
-		if rolledBack {
-			outcome = "rolled_back"
-			revStatus = "rolled_back"
-		}
-		sanitizedDetail := SanitizeText(healthErr.Error())
-
-		if s.cfg.Store != nil {
-			rbSummary := fmt.Sprintf("reload failed after post-action /healthz check (%s)", outcome)
-			_, _ = s.cfg.Store.ConfigRevisions().AppendNext(ctx, platformadmin.PlatformConfigRevision{
-				Component:  platformadmin.ConfigComponentOtel,
-				Digest:     valRes.Digest,
-				StorageRef: s.storageRef(),
-				Summary:    rbSummary,
-				Status:     revStatus,
-				Metadata: platformadmin.JSONMap{
-					"config_text":       candidate.ConfigText,
-					"exporter_mode":     valRes.ExporterMode,
-					"project_id":        valRes.ProjectID,
-					"reload_mode":       reloadMode,
-					"last_action":       "reload",
-					"last_action_mode":  actionMode,
-					"outcome":           outcome,
-					"rollback_revision": rollbackRev,
-					"error":             sanitizedDetail,
-					"audit_id":          auditID,
-				},
-				CreatedBy: actor,
-			})
-			_, _ = s.appendAudit(ctx, actor, "platform.otel.reload."+outcome, candidate.Revision, platformadmin.JSONMap{
-				"digest":            valRes.Digest,
-				"rollback_revision": rollbackRev,
-				"error":             sanitizedDetail,
-			})
-		}
-
-		s.stateMu.Lock()
-		s.state.lastAction = "reload"
-		s.state.lastActionMode = actionMode
-		s.state.lastActionOutcome = outcome
-		s.state.lastActionAt = &now
-		s.state.healthCheckedAt = &now
-		s.state.restartCount += restartDelta
-		s.state.rolledBack = rolledBack
-		s.state.rollbackRevision = rollbackRev
-		s.state.lastAuditID = auditID
-		s.state.lastError = sanitizedDetail
-		s.stateMu.Unlock()
-
-		return StatusSnapshot{}, &CollectorUnhealthyError{
-			Action:           "reload",
-			RolledBack:       rolledBack,
-			RollbackRevision: rollbackRev,
-			Detail:           sanitizedDetail,
-		}
-	}
-
-	// Post-action /healthz succeeded! Persist active revision row.
 	var activeRev platformadmin.PlatformConfigRevision
 	if s.cfg.Store != nil {
 		applied := now
-		activeRev, err = s.cfg.Store.ConfigRevisions().AppendNext(ctx, platformadmin.PlatformConfigRevision{
+		activeRev, err = s.cfg.Store.ConfigRevisions().AppendNext(mctx, platformadmin.PlatformConfigRevision{
 			Component:  platformadmin.ConfigComponentOtel,
 			Digest:     valRes.Digest,
 			StorageRef: s.storageRef(),
-			Summary:    fmt.Sprintf("applied %s collector config via %s", valRes.ExporterMode, actionMode),
+			Summary:    fmt.Sprintf("applied %s collector config via %s", valRes.ExporterMode, mode),
 			Status:     "active",
 			Metadata: platformadmin.JSONMap{
-				"config_text":           candidate.ConfigText,
+				"config_text":           cand.ConfigText,
 				"exporter_mode":         valRes.ExporterMode,
 				"project_id":            valRes.ProjectID,
 				"reload_mode":           reloadMode,
-				"applied_from_revision": candidate.Revision,
+				"applied_from_revision": cand.Revision,
+				"processed_through":     strconv.FormatInt(sel.watermarkOut, 10),
 				"last_action":           "reload",
-				"last_action_mode":      actionMode,
+				"last_action_mode":      mode,
 				"audit_id":              auditID,
 			},
 			CreatedBy: actor,
@@ -682,11 +627,11 @@ func (s *Service) Reload(ctx context.Context, actor, reason string) (StatusSnaps
 
 	s.stateMu.Lock()
 	s.state.lastAction = "reload"
-	s.state.lastActionMode = actionMode
+	s.state.lastActionMode = mode
 	s.state.lastActionOutcome = "ok"
 	s.state.lastActionAt = &now
 	s.state.healthCheckedAt = &now
-	s.state.restartCount += restartDelta
+	s.state.restartCount += restarts
 	s.state.rolledBack = false
 	s.state.rollbackRevision = ""
 	s.state.lastAuditID = auditID
@@ -694,21 +639,13 @@ func (s *Service) Reload(ctx context.Context, actor, reason string) (StatusSnaps
 	restartCount := s.state.restartCount
 	s.stateMu.Unlock()
 
-	s.mirrorAudit(ctx, actor, "platform.otel.reload", formatRevisionID(activeRev.Revision), map[string]any{
-		"audit_id":      auditID,
-		"mode":          actionMode,
-		"digest":        valRes.Digest,
-		"exporter_mode": valRes.ExporterMode,
-		"project_id":    valRes.ProjectID,
-	})
-
-	updatedRevs, err := s.listRevisions(ctx, defaultHistoryLimit)
+	updatedRevs, err := s.listRevisions(mctx, defaultHistoryLimit)
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	activeID := candidate.Revision
-	activeNum := candidate.RevisionNumber
+	activeID := cand.Revision
+	activeNum := cand.RevisionNumber
 	if activeRev.Revision > 0 {
 		activeID = formatRevisionID(activeRev.Revision)
 		activeNum = activeRev.Revision
@@ -724,7 +661,7 @@ func (s *Service) Reload(ctx context.Context, actor, reason string) (StatusSnaps
 		RevisionNumber:    activeNum,
 		ConfigDigest:      valRes.Digest,
 		LastAction:        "reload",
-		LastActionMode:    actionMode,
+		LastActionMode:    mode,
 		LastActionOutcome: "ok",
 		LastActionAt:      &now,
 		HealthCheckedAt:   &now,
@@ -735,22 +672,154 @@ func (s *Service) Reload(ctx context.Context, actor, reason string) (StatusSnaps
 	}, nil
 }
 
+func (s *Service) failReload(
+	parent context.Context,
+	actor, auditID string,
+	sel reloadSelection,
+	valRes ValidationResult,
+	reloadMode, actionMode string,
+	restarts int64,
+	prior diskSnapshot,
+	wroteDisk bool,
+	extra platformadmin.JSONMap,
+	cause error,
+) (StatusSnapshot, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(parent), s.cfg.MutationTimeout)
+	defer cancel()
+
+	var (
+		rolledBack bool
+		rbRestarts int64
+		rbErr      error
+	)
+	if wroteDisk {
+		rolledBack, rbRestarts, rbErr = s.rollbackDisk(rctx, prior)
+		restarts += rbRestarts
+	}
+
+	outcome := "failed"
+	if rolledBack {
+		outcome = "rolled_back"
+	}
+	rollbackRev := ""
+	if rolledBack {
+		rollbackRev = "otel-r0"
+		if sel.hasActive {
+			rollbackRev = formatRevisionID(sel.active.Revision)
+		}
+	}
+
+	detail := SanitizeText(cause.Error())
+	if rbErr != nil {
+		detail += "; rollback: " + SanitizeText(rbErr.Error())
+	}
+
+	var revErr error
+	if s.cfg.Store != nil {
+		rbSummary := fmt.Sprintf("reload failed after post-action /healthz check (%s)", outcome)
+		_, revErr = s.cfg.Store.ConfigRevisions().AppendNext(rctx, platformadmin.PlatformConfigRevision{
+			Component:  platformadmin.ConfigComponentOtel,
+			Digest:     valRes.Digest,
+			StorageRef: s.storageRef(),
+			Summary:    rbSummary,
+			Status:     outcome,
+			Metadata: platformadmin.JSONMap{
+				"config_text":           sel.candidate.ConfigText,
+				"exporter_mode":         valRes.ExporterMode,
+				"project_id":            valRes.ProjectID,
+				"reload_mode":           reloadMode,
+				"applied_from_revision": sel.candidate.Revision,
+				"processed_through":     strconv.FormatInt(sel.watermarkOut, 10),
+				"last_action":           "reload",
+				"last_action_mode":      actionMode,
+				"outcome":               outcome,
+				"rollback_revision":     rollbackRev,
+				"error":                 detail,
+				"audit_id":              auditID,
+			},
+			CreatedBy: actor,
+		})
+	}
+
+	_, audErr := s.appendAudit(rctx, actor, "platform.otel.reload."+outcome, sel.candidate.Revision, mergeMeta(platformadmin.JSONMap{
+		"digest":            valRes.Digest,
+		"rollback_revision": rollbackRev,
+		"error":             detail,
+		"audit_id":          auditID,
+	}, extra))
+
+	now := s.clock.Now().UTC()
+	s.stateMu.Lock()
+	s.state.lastAction = "reload"
+	s.state.lastActionMode = actionMode
+	s.state.lastActionOutcome = outcome
+	s.state.lastActionAt = &now
+	s.state.healthCheckedAt = &now
+	s.state.restartCount += restarts
+	s.state.rolledBack = rolledBack
+	s.state.rollbackRevision = rollbackRev
+	s.state.lastAuditID = auditID
+	s.state.lastError = detail
+	s.stateMu.Unlock()
+
+	return StatusSnapshot{}, errors.Join(
+		&CollectorUnhealthyError{
+			Action:           "reload",
+			RolledBack:       rolledBack,
+			RollbackRevision: rollbackRev,
+			Detail:           detail,
+		},
+		revErr,
+		audErr,
+	)
+}
+
+// rollbackDisk restores exactly what was on disk before the write (removing a
+// file that did not exist) and re-applies it; recovery always allows a restart.
+func (s *Service) rollbackDisk(ctx context.Context, prior diskSnapshot) (bool, int64, error) {
+	if s.cfg.ConfigPath == "" {
+		return false, 0, errors.New("no collector config path to restore")
+	}
+	expect := ""
+	if prior.existed {
+		if err := WriteConfigAtomic(s.cfg.ConfigPath, prior.bytes, 0o640); err != nil {
+			return false, 0, err
+		}
+		expect = ConfigDigest(string(prior.bytes))
+	} else if err := os.Remove(s.cfg.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, 0, err
+	}
+	_, restarts, err := s.applyAndVerify(ctx, ReloadModeSighupThenRestart, expect)
+	return err == nil, restarts, err
+}
+
 // Restart performs a supervised restart of the Platform OpenTelemetry Collector,
 // records an immutable audit event before restart, and verifies post-action
 // /healthz before reporting health: ok. Fails closed if unhealthy.
 func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnapshot, error) {
+	return s.restart(ctx, actor, reason, nil)
+}
+
+func (s *Service) restart(ctx context.Context, actor, reason string, extra platformadmin.JSONMap) (StatusSnapshot, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
 	actor = normalizeActor(actor)
 	reason = SanitizeText(strings.TrimSpace(reason))
 
+	if err := s.requireMutationWiring(); err != nil {
+		return StatusSnapshot{}, err
+	}
+
+	active, hasActive, err := s.latestRevision(ctx, []string{"active"}, 0)
+	if err != nil {
+		return StatusSnapshot{}, err
+	}
 	revs, err := s.listRevisions(ctx, defaultHistoryLimit)
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	active, hasActive := findLatestByStatus(revs, "active")
 	activeID := "otel-r0"
 	var activeNum int64
 	digest := ""
@@ -775,20 +844,25 @@ func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnap
 		projectID = base.ProjectID
 	}
 
-	auditID, err := s.appendAudit(ctx, actor, "platform.otel.restart", activeID, platformadmin.JSONMap{
+	auditID, err := s.appendAudit(ctx, actor, "platform.otel.restart", activeID, mergeMeta(platformadmin.JSONMap{
 		"digest":        digest,
 		"exporter_mode": exporterMode,
 		"project_id":    projectID,
 		"reason":        reason,
-	})
+	}, extra))
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
 
-	restartErr := s.invokeRestart(ctx)
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.MutationTimeout)
+	defer cancel()
+
+	// Restart passes expectDigest="" because the running file may legitimately be
+	// the baked base config when no runtime override has been written yet.
+	restartErr := s.invokeRestart(mctx, "")
 	var healthErr error
 	if restartErr == nil {
-		healthErr = s.verifyHealthzAfterAction(ctx)
+		healthErr = s.verifyHealthzAfterAction(mctx)
 	} else {
 		healthErr = restartErr
 	}
@@ -797,13 +871,14 @@ func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnap
 
 	if healthErr != nil {
 		sanitizedDetail := SanitizeText(healthErr.Error())
-		_, _ = s.appendAudit(ctx, actor, "platform.otel.restart.failed", activeID, platformadmin.JSONMap{
-			"error": sanitizedDetail,
-		})
+		_, audErr := s.appendAudit(mctx, actor, "platform.otel.restart.failed", activeID, mergeMeta(platformadmin.JSONMap{
+			"error":    sanitizedDetail,
+			"audit_id": auditID,
+		}, extra))
 
 		s.stateMu.Lock()
 		s.state.lastAction = "restart"
-		s.state.lastActionMode = "supervised_restart"
+		s.state.lastActionMode = actionModeRestart
 		s.state.lastActionOutcome = "failed"
 		s.state.lastActionAt = &now
 		s.state.healthCheckedAt = &now
@@ -814,15 +889,18 @@ func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnap
 		s.state.lastError = sanitizedDetail
 		s.stateMu.Unlock()
 
-		return StatusSnapshot{}, &CollectorUnhealthyError{
-			Action: "restart",
-			Detail: sanitizedDetail,
-		}
+		return StatusSnapshot{}, errors.Join(
+			&CollectorUnhealthyError{
+				Action: "restart",
+				Detail: sanitizedDetail,
+			},
+			audErr,
+		)
 	}
 
 	s.stateMu.Lock()
 	s.state.lastAction = "restart"
-	s.state.lastActionMode = "supervised_restart"
+	s.state.lastActionMode = actionModeRestart
 	s.state.lastActionOutcome = "ok"
 	s.state.lastActionAt = &now
 	s.state.healthCheckedAt = &now
@@ -834,22 +912,17 @@ func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnap
 	restartCount := s.state.restartCount
 	s.stateMu.Unlock()
 
-	s.mirrorAudit(ctx, actor, "platform.otel.restart", activeID, map[string]any{
-		"audit_id":      auditID,
-		"restart_count": restartCount,
-	})
-
 	return StatusSnapshot{
 		Service:           ServiceName,
 		Health:            "ok",
 		ExporterMode:      exporterMode,
 		ProjectID:         projectID,
-		ReloadMode:        "supervised_restart",
+		ReloadMode:        actionModeRestart,
 		ActiveRevision:    activeID,
 		RevisionNumber:    activeNum,
 		ConfigDigest:      digest,
 		LastAction:        "restart",
-		LastActionMode:    "supervised_restart",
+		LastActionMode:    actionModeRestart,
 		LastActionOutcome: "ok",
 		LastActionAt:      &now,
 		HealthCheckedAt:   &now,
@@ -860,42 +933,76 @@ func (s *Service) Restart(ctx context.Context, actor, reason string) (StatusSnap
 	}, nil
 }
 
-func (s *Service) executeReloadOrRestart(ctx context.Context, reloadMode string) (actionMode string, restartDelta int64, err error) {
-	if reloadMode == ReloadModeRestartOnly {
-		if rErr := s.invokeRestart(ctx); rErr != nil {
-			return "supervised_restart", 1, rErr
+func (s *Service) snapshotDisk() (diskSnapshot, error) {
+	if s.cfg.ConfigPath == "" {
+		return diskSnapshot{}, nil
+	}
+	b, ok, err := ReadConfigFile(s.cfg.ConfigPath)
+	if err != nil {
+		return diskSnapshot{}, fmt.Errorf("read prior otel config before reload: %w", err)
+	}
+	return diskSnapshot{bytes: b, existed: ok}, nil
+}
+
+func (s *Service) writeDisk(configText string) error {
+	if s.cfg.ConfigPath == "" {
+		return nil
+	}
+	if err := WriteConfigAtomic(s.cfg.ConfigPath, []byte(configText), 0o640); err != nil {
+		return fmt.Errorf("atomic write otel config: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) usesEntrypointProtocol() bool {
+	return s.cfg.PIDFile != "" && s.cfg.HotReloadFunc == nil && s.cfg.RestartFunc == nil
+}
+
+func (s *Service) executeReloadOrRestart(ctx context.Context, reloadMode, expectDigest string) (string, int64, error) {
+	if s.usesEntrypointProtocol() {
+		action, mode := collectorActionReload, actionModeSighup
+		if reloadMode == ReloadModeRestartOnly {
+			action, mode = collectorActionRestart, actionModeRestart
 		}
-		return "supervised_restart", 1, nil
+		ack, err := s.requestCollectorAction(ctx, action, reloadMode, expectDigest)
+		if ack.Mode != "" {
+			mode = ack.Mode
+		}
+		var restarts int64
+		if mode == actionModeRestart {
+			restarts = 1
+		}
+		return mode, restarts, err
+	}
+
+	if reloadMode == ReloadModeRestartOnly {
+		if rErr := s.invokeRestart(ctx, expectDigest); rErr != nil {
+			return actionModeRestart, 1, rErr
+		}
+		return actionModeRestart, 1, nil
 	}
 
 	hotErr := s.invokeHotReload(ctx)
 	if hotErr == nil {
-		return "sighup", 0, nil
+		return actionModeSighup, 0, nil
 	}
 	if reloadMode == ReloadModeSighupOnly {
-		return "sighup", 0, hotErr
+		return actionModeSighup, 0, hotErr
 	}
 
 	s.logger.Warn("otel hot reload failed or unsupported; falling back to supervised restart",
 		"service", ServiceName,
 		"reason", SanitizeText(hotErr.Error()),
 	)
-	if rErr := s.invokeRestart(ctx); rErr != nil {
-		return "supervised_restart", 1, rErr
+	if rErr := s.invokeRestart(ctx, expectDigest); rErr != nil {
+		return actionModeRestart, 1, rErr
 	}
-	return "supervised_restart", 1, nil
+	return actionModeRestart, 1, nil
 }
 
 func (s *Service) invokeHotReload(ctx context.Context) error {
 	if s.cfg.HotReloadFunc != nil {
 		return s.cfg.HotReloadFunc(ctx, s.cfg.ConfigPath)
-	}
-	if s.cfg.PIDFile != "" {
-		pid, err := ReadPIDFile(s.cfg.PIDFile)
-		if err != nil {
-			return err
-		}
-		return SendSIGHUP(pid)
 	}
 	if s.cfg.RestartFunc != nil {
 		return ErrReloadUnsupported
@@ -904,19 +1011,36 @@ func (s *Service) invokeHotReload(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) invokeRestart(ctx context.Context) error {
-	if s.cfg.RestartFunc != nil {
+func (s *Service) invokeRestart(ctx context.Context, expectDigest string) error {
+	switch {
+	case s.cfg.RestartFunc != nil:
 		return s.cfg.RestartFunc(ctx, s.cfg.ConfigPath)
+	case s.cfg.PIDFile != "":
+		_, err := s.requestCollectorAction(ctx, collectorActionRestart, ReloadModeRestartOnly, expectDigest)
+		return err
+	default:
+		return nil
 	}
-	if s.cfg.PIDFile != "" {
-		pid, err := ReadPIDFile(s.cfg.PIDFile)
-		if err != nil {
-			return err
+}
+
+// applyAndVerify performs one reload/restart and its post-action /healthz check;
+// under sighup_then_restart an unhealthy hot reload gets exactly one supervised restart.
+func (s *Service) applyAndVerify(ctx context.Context, reloadMode, expectDigest string) (string, int64, error) {
+	mode, restarts, err := s.executeReloadOrRestart(ctx, reloadMode, expectDigest)
+	if err == nil {
+		err = s.verifyHealthzAfterAction(ctx)
+	}
+	if err != nil && mode == actionModeSighup && reloadMode == ReloadModeSighupThenRestart && s.hasRestartMechanism() {
+		s.logger.Warn("otel collector unhealthy after SIGHUP; attempting supervised restart fallback",
+			"service", ServiceName,
+		)
+		mode = actionModeRestart
+		restarts++
+		if err = s.invokeRestart(ctx, expectDigest); err == nil {
+			err = s.verifyHealthzAfterAction(ctx)
 		}
-		return SendRestartSignal(pid)
 	}
-	// Control-plane-only mode (no external collector PID or hook wired).
-	return nil
+	return mode, restarts, err
 }
 
 func (s *Service) hasRestartMechanism() bool {
@@ -942,10 +1066,12 @@ func (s *Service) verifyHealthzAfterAction(ctx context.Context) error {
 		if time.Now().After(deadline) || attempt+1 >= s.cfg.HealthProbeAttempts {
 			break
 		}
+		timer := time.NewTimer(s.cfg.HealthProbeInterval)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(s.cfg.HealthProbeInterval):
+		case <-timer.C:
 		}
 	}
 	if lastErr == nil {
@@ -997,6 +1123,66 @@ func (s *Service) probeHealthOnce(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) latestRevision(ctx context.Context, statuses []string, afterRevision int64) (platformadmin.PlatformConfigRevision, bool, error) {
+	if s.cfg.Store == nil {
+		return platformadmin.PlatformConfigRevision{}, false, nil
+	}
+	var rows []platformadmin.PlatformConfigRevision
+	q := s.cfg.Store.TxDB(ctx).
+		Where("component = ? AND status IN ?", platformadmin.ConfigComponentOtel, statuses)
+	if afterRevision > 0 {
+		q = q.Where("revision > ?", afterRevision)
+	}
+	if err := q.Order("revision DESC").Limit(1).Find(&rows).Error; err != nil {
+		return platformadmin.PlatformConfigRevision{}, false, fmt.Errorf("lookup otel revision: %w", err)
+	}
+	if len(rows) == 0 {
+		return platformadmin.PlatformConfigRevision{}, false, nil
+	}
+	return rows[0], true, nil
+}
+
+// processedThrough returns the newest validated revision a terminal row has
+// consumed; legacy rows without the metadata key count as consumed through
+// their own revision number.
+func processedThrough(r platformadmin.PlatformConfigRevision) int64 {
+	if n, err := strconv.ParseInt(metaString(r.Metadata, "processed_through"), 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return r.Revision
+}
+
+func (s *Service) selectReloadCandidate(ctx context.Context) (reloadSelection, error) {
+	var (
+		sel       reloadSelection
+		watermark int64
+	)
+	if term, ok, err := s.latestRevision(ctx, []string{"active", "rolled_back", "failed"}, 0); err != nil {
+		return sel, err
+	} else if ok {
+		watermark = processedThrough(term)
+	}
+	pending, hasPending, err := s.latestRevision(ctx, []string{"validated"}, watermark)
+	if err != nil {
+		return sel, err
+	}
+	sel.active, sel.hasActive, err = s.latestRevision(ctx, []string{"active"}, 0)
+	if err != nil {
+		return sel, err
+	}
+	sel.watermarkOut = watermark
+	switch {
+	case hasPending:
+		sel.candidate = s.revisionToConfigSnapshot(pending, nil)
+		sel.watermarkOut = pending.Revision
+	case sel.hasActive:
+		sel.candidate = s.revisionToConfigSnapshot(sel.active, nil)
+	default:
+		sel.candidate = s.baselineConfig()
+	}
+	return sel, nil
+}
+
 func (s *Service) listRevisions(ctx context.Context, limit int) ([]platformadmin.PlatformConfigRevision, error) {
 	if s.cfg.Store == nil {
 		return nil, nil
@@ -1009,33 +1195,59 @@ func (s *Service) listRevisions(ctx context.Context, limit int) ([]platformadmin
 }
 
 func (s *Service) appendAudit(ctx context.Context, actor, action, target string, meta platformadmin.JSONMap) (string, error) {
-	if s.cfg.Store == nil {
-		return "", nil
-	}
 	outcome := "allow"
 	if strings.HasSuffix(action, ".failed") || strings.HasSuffix(action, ".rolled_back") {
 		outcome = "error"
 	}
 	reason, _ := meta["reason"].(string)
-	ev, err := s.cfg.Store.Audit().Append(ctx, platformadmin.PlatformAdminAudit{
-		Actor:        actor,
-		Action:       action,
-		ResourceType: "platform_otel",
-		ResourceID:   target,
-		Outcome:      outcome,
-		Reason:       SanitizeText(reason),
-		Metadata:     meta,
+
+	if s.cfg.Store == nil {
+		if s.cfg.MirrorAudit == nil {
+			return "", ErrAuditUnavailable
+		}
+		ev := platformadmin.PlatformAdminAudit{
+			ID:           platformadmin.NewULID(s.clock),
+			At:           s.clock.Now().UTC(),
+			Actor:        actor,
+			Action:       action,
+			ResourceType: "platform_otel",
+			ResourceID:   target,
+			Outcome:      outcome,
+			Reason:       SanitizeText(reason),
+			Metadata:     meta,
+		}
+		if err := s.cfg.MirrorAudit(ctx, ev); err != nil {
+			return "", fmt.Errorf("mirror platform otel audit (%s): %w", action, err)
+		}
+		return ev.ID, nil
+	}
+
+	var id string
+	err := s.cfg.Store.InSerializedTx(ctx, "platform_otel_audit", func(txCtx context.Context) error {
+		ev, err := s.cfg.Store.Audit().Append(txCtx, platformadmin.PlatformAdminAudit{
+			Actor:        actor,
+			Action:       action,
+			ResourceType: "platform_otel",
+			ResourceID:   target,
+			Outcome:      outcome,
+			Reason:       SanitizeText(reason),
+			Metadata:     meta,
+		})
+		if err != nil {
+			return err
+		}
+		if s.cfg.MirrorAudit != nil {
+			if err := s.cfg.MirrorAudit(txCtx, ev); err != nil {
+				return fmt.Errorf("mirror platform otel audit: %w", err)
+			}
+		}
+		id = ev.ID
+		return nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("append platform otel audit (%s): %w", action, err)
 	}
-	return ev.ID, nil
-}
-
-func (s *Service) mirrorAudit(ctx context.Context, actor, action, target string, meta map[string]any) {
-	if s.cfg.MirrorAudit != nil {
-		s.cfg.MirrorAudit(ctx, actor, action, target, meta)
-	}
+	return id, nil
 }
 
 func (s *Service) storageRef() string {
@@ -1062,7 +1274,7 @@ func (s *Service) baselineConfig() ConfigSnapshot {
 			text = DefaultCloudConfigYAML(projectID)
 		}
 	}
-	val := ValidateConfig(ConfigInput{
+	val := s.validate(ConfigInput{
 		ConfigText:   text,
 		ExporterMode: mode,
 		ProjectID:    projectID,
@@ -1122,8 +1334,8 @@ func (s *Service) revisionToConfigSnapshot(rev platformadmin.PlatformConfigRevis
 		ReloadMode:     reloadMode,
 		Digest:         rev.Digest,
 		Status:         rev.Status,
-		Summary:        rev.Summary,
-		Reason:         metaString(rev.Metadata, "reason"),
+		Summary:        SanitizeText(rev.Summary),
+		Reason:         SanitizeText(metaString(rev.Metadata, "reason")),
 		UpdatedBy:      rev.CreatedBy,
 		UpdatedAt:      &createdAt,
 		AppliedAt:      rev.AppliedAt,
@@ -1146,7 +1358,7 @@ func summarizeRevisions(revs []platformadmin.PlatformConfigRevision) []RevisionS
 			Status:         r.Status,
 			ExporterMode:   metaString(r.Metadata, "exporter_mode"),
 			ProjectID:      metaString(r.Metadata, "project_id"),
-			Summary:        r.Summary,
+			Summary:        SanitizeText(r.Summary),
 			CreatedBy:      r.CreatedBy,
 			CreatedAt:      r.CreatedAt.UTC(),
 			AppliedAt:      r.AppliedAt,
@@ -1155,13 +1367,17 @@ func summarizeRevisions(revs []platformadmin.PlatformConfigRevision) []RevisionS
 	return out
 }
 
-func findLatestByStatus(revs []platformadmin.PlatformConfigRevision, status string) (platformadmin.PlatformConfigRevision, bool) {
-	for _, r := range revs {
-		if r.Status == status {
-			return r, true
-		}
+func mergeMeta(base, extra platformadmin.JSONMap) platformadmin.JSONMap {
+	if len(extra) == 0 {
+		return base
 	}
-	return platformadmin.PlatformConfigRevision{}, false
+	if base == nil {
+		base = platformadmin.JSONMap{}
+	}
+	for k, v := range extra {
+		base[k] = v
+	}
+	return base
 }
 
 func formatRevisionID(num int64) string {

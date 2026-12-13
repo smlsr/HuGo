@@ -3351,22 +3351,8 @@ func WireApp(a *app.App) {
 				}
 			}
 			if cfg.PlatformOtel == nil {
-				var otelMirror platformotel.AuditMirrorFunc
-				if mirrorFn != nil {
-					otelMirror = func(ctx context.Context, actor, action, target string, meta map[string]any) {
-						_ = mirrorFn(ctx, platformadmin.PlatformAdminAudit{
-							Actor:        actor,
-							Action:       action,
-							ResourceType: "platform_otel",
-							ResourceID:   target,
-							Outcome:      "allow",
-							Metadata:     platformadmin.JSONMap(meta),
-						})
-					}
-				}
-				otelSvc := platformotel.NewService(platformotel.Config{
+				otelCfg := platformotel.Config{
 					Store:            paStore,
-					MirrorAudit:      otelMirror,
 					ConfigPath:       strings.TrimSpace(os.Getenv("OTEL_RUNTIME_CONFIG_PATH")),
 					PIDFile:          strings.TrimSpace(os.Getenv("OTEL_PID_FILE")),
 					HealthzURL:       strings.TrimSpace(os.Getenv("OTEL_HEALTHZ_URL")),
@@ -3374,7 +3360,11 @@ func WireApp(a *app.App) {
 					DefaultProjectID: strings.TrimSpace(os.Getenv("OTEL_GCP_PROJECT_ID")),
 					Clock:            a.Clock,
 					Logger:           a.Logger,
-				})
+				}
+				if mirrorFn != nil {
+					otelCfg.MirrorAudit = platformotel.AuditMirrorFunc(mirrorFn)
+				}
+				otelSvc := platformotel.NewService(otelCfg)
 				cfg.PlatformOtel = otelSvc
 				a.Repos.Register(RepoKeyPlatformOtelService, otelSvc)
 			}

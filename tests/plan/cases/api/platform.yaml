@@ -487,6 +487,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
     method: GET
     path: /api/v1/platform/otel/status
+    headers:
+      X-Hugo-Account: acme
     allow:
       - operator
     deny:
@@ -504,6 +506,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
     method: GET
     path: /api/v1/platform/otel/config
+    headers:
+      X-Hugo-Account: acme
     allow:
       - operator
     deny:
@@ -521,6 +525,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-2]
     method: POST
     path: /api/v1/platform/otel/validate
+    headers:
+      X-Hugo-Account: acme
     body:
       exporter_mode: googlecloud
       project_id: hugo-517401
@@ -528,6 +534,7 @@ cases:
         extensions:
           health_check:
             endpoint: 127.0.0.1:13133
+
         receivers:
           otlp:
             protocols:
@@ -535,14 +542,47 @@ cases:
                 endpoint: 0.0.0.0:4317
               http:
                 endpoint: 0.0.0.0:4318
+
+        processors:
+          memory_limiter:
+            check_interval: 1s
+            limit_percentage: 75
+            spike_limit_percentage: 15
+          batch:
+            send_batch_size: 1024
+            timeout: 5s
+
         exporters:
           googlecloud:
             project: hugo-517401
+            log:
+              default_log_name: hugo-otel
+            metric:
+              prefix: custom.googleapis.com/hugo
+          googlemanagedprometheus:
+            project: hugo-517401
+
         service:
           extensions: [health_check]
+          telemetry:
+            logs:
+              encoding: json
           pipelines:
             traces:
               receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlecloud]
+            metrics/googlecloud:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlecloud]
+            metrics/gmp:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlemanagedprometheus]
+            logs:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
               exporters: [googlecloud]
     allow:
       - operator
@@ -561,6 +601,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-3]
     method: PUT
     path: /api/v1/platform/otel/config
+    headers:
+      X-Hugo-Account: acme
     body:
       exporter_mode: googlecloud
       project_id: hugo-517401
@@ -570,6 +612,7 @@ cases:
         extensions:
           health_check:
             endpoint: 127.0.0.1:13133
+
         receivers:
           otlp:
             protocols:
@@ -577,14 +620,47 @@ cases:
                 endpoint: 0.0.0.0:4317
               http:
                 endpoint: 0.0.0.0:4318
+
+        processors:
+          memory_limiter:
+            check_interval: 1s
+            limit_percentage: 75
+            spike_limit_percentage: 15
+          batch:
+            send_batch_size: 1024
+            timeout: 5s
+
         exporters:
           googlecloud:
             project: hugo-517401
+            log:
+              default_log_name: hugo-otel
+            metric:
+              prefix: custom.googleapis.com/hugo
+          googlemanagedprometheus:
+            project: hugo-517401
+
         service:
           extensions: [health_check]
+          telemetry:
+            logs:
+              encoding: json
           pipelines:
             traces:
               receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlecloud]
+            metrics/googlecloud:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlecloud]
+            metrics/gmp:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
+              exporters: [googlemanagedprometheus]
+            logs:
+              receivers: [otlp]
+              processors: [memory_limiter, batch]
               exporters: [googlecloud]
     allow:
       - operator
@@ -603,6 +679,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-4]
     method: POST
     path: /api/v1/platform/otel/reload
+    headers:
+      X-Hugo-Account: acme
     allow:
       - operator
     deny:
@@ -620,6 +698,8 @@ cases:
     tags: [platform, CAP-PLAT-OTEL-SUPERVISOR, CR-014, AC-1, AC-4]
     method: POST
     path: /api/v1/platform/otel/restart
+    headers:
+      X-Hugo-Account: acme
     allow:
       - operator
     deny:
@@ -638,7 +718,8 @@ cases:
     method: POST
     path: /api/v1/platform/otel/validate
     persona: operator@hugo.test
-    account: acme
+    headers:
+      X-Hugo-Account: acme
     body:
       exporter_mode: googlecloud
       project_id: hugo-517401
@@ -656,7 +737,8 @@ cases:
     method: PUT
     path: /api/v1/platform/otel/config
     persona: operator@hugo.test
-    account: acme
+    headers:
+      X-Hugo-Account: acme
     body:
       exporter_mode: googlecloud
       project_id: INVALID_PROJECT!!

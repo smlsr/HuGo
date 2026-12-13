@@ -403,6 +403,24 @@ func TestAC3_OtelHTTPHandlersRBACAndZeroRoleChecks(t *testing.T) {
 	}
 }
 
+func TestAC3_OtelCrossTenantHeaderMatrix(t *testing.T) {
+	env := setupOtelHandlerTestEnv(t)
+	hdr := map[string]string{"X-Hugo-Account": "acme"}
+
+	_, opRec := env.do(http.MethodGet, "/api/v1/platform/otel/status", "operator@hugo.test", hdr, nil)
+	if opRec.Code != http.StatusOK {
+		t.Fatalf("operator with X-Hugo-Account: acme = %d, want 200: %s", opRec.Code, opRec.Body.String())
+	}
+	_, acmeRec := env.do(http.MethodGet, "/api/v1/platform/otel/status", "owner@acme.test", hdr, nil)
+	if acmeRec.Code != http.StatusForbidden {
+		t.Fatalf("owner@acme.test with X-Hugo-Account: acme = %d, want 403: %s", acmeRec.Code, acmeRec.Body.String())
+	}
+	_, globexRec := env.do(http.MethodGet, "/api/v1/platform/otel/status", "owner@globex.test", hdr, nil)
+	if globexRec.Code != http.StatusNotFound {
+		t.Fatalf("owner@globex.test with X-Hugo-Account: acme = %d, want 404: %s", globexRec.Code, globexRec.Body.String())
+	}
+}
+
 func TestAC4_OtelHTTPHandlersHealthzFailClosedAndSeedManifestIdempotency(t *testing.T) {
 	ctx := context.Background()
 	env := setupOtelHandlerTestEnv(t)

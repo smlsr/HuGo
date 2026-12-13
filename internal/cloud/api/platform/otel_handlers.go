@@ -141,6 +141,8 @@ func (h *Handler) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Requ
 		ExporterMode: derefStr(req.ExporterMode),
 		ProjectID:    derefStr(req.ProjectId),
 		ReloadMode:   derefStr(req.ReloadMode),
+		Summary:      derefStr(req.Summary),
+		Reason:       derefStr(req.Reason),
 	})
 	h.logOutcome(r.Context(), "ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, otelValidationToGen(res))
@@ -231,6 +233,11 @@ func (h *Handler) writePlatformOtelError(w http.ResponseWriter, r *http.Request,
 	if errors.As(err, &unhealthyErr) {
 		h.logOutcome(ctx, "collector_unhealthy")
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New(platformotel.SanitizeText(unhealthyErr.Error())))
+		return
+	}
+	if errors.Is(err, platformotel.ErrAuditUnavailable) || errors.Is(err, platformotel.ErrCollectorWiring) {
+		h.logOutcome(ctx, "platform_otel_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New(platformotel.SanitizeText(err.Error())))
 		return
 	}
 	h.writePlatformAdminError(w, r, err)

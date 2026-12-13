@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Acceptance tests for CAP-PLAT-OTEL-SUPERVISOR (CR-014):
-#   - AC1: Entrypoint SIGHUP hot reload, supervised restart fallback, and SIGUSR1 restart.
+#   - AC1: Entrypoint nonce req/ack protocol, active symlink switch, SIGHUP hot reload,
+#          supervised restart fallback, sighup_only failure, degraded-stays-up, and SIGUSR1 restart.
 #   - AC2: Offline Compose file-exporter parity (otel_assert.py --selftest) and zero secrets.
-#   - AC3: Managed cloud Helm defaults target GCP project hugo-517401 (helm lint + kubeconform).
+#   - AC3: Managed cloud Helm defaults target GCP project hugo-517401 + global/otel precedence (helm lint + kubeconform).
 #   - AC4: scripts/ready.d/25-otel.sh and 41-otel-cloud.sh fail closed when collector /healthz
 #          is unhealthy after reload/restart.
 set -euo pipefail
@@ -14,12 +15,14 @@ READY_LOCAL="${ROOT}/scripts/ready.d/25-otel.sh"
 READY_CLOUD="${ROOT}/scripts/ready.d/41-otel-cloud.sh"
 
 TMPDIR_BASE="$(mktemp -d)"
-MOCK_PIDS=()
+PID_REGISTRY="${TMPDIR_BASE}/pids"
+register_pid() { printf '%s\n' "$1" >> "$PID_REGISTRY"; }
 cleanup() {
-  for p in "${MOCK_PIDS[@]:-}"; do
-    kill "$p" 2>/dev/null || true
-    wait "$p" 2>/dev/null || true
-  done
+  if [ -f "$PID_REGISTRY" ]; then
+    while read -r p; do
+      [ -n "$p" ] && kill "$p" 2>/dev/null || true
+    done < "$PID_REGISTRY"
+  fi
   rm -rf "$TMPDIR_BASE"
 }
 trap cleanup EXIT
@@ -29,26 +32,36 @@ FAIL=0
 
 fail() {
   echo "FAIL: $*" >&2
-  FAIL=$((FAIL + 1))
-  return 1
+  exit 1
 }
 
 assert_contains() {
   local haystack="$1" needle="$2" label="$3"
   if ! grep -Fq -- "$needle" <<< "$haystack"; then
     fail "${label}: expected to contain '${needle}'"
-    return 1
+  fi
+}
+
+assert_eq() {
+  local got="$1" want="$2" label="$3"
+  if [ "$got" != "$want" ]; then
+    fail "${label}: got '${got}', want '${want}'"
   fi
 }
 
 run_test() {
-  local name="$1"
+  local name="$1" rc
   echo "--- RUN ${name}"
-  if "$name"; then
+  set +e
+  ( set -euo pipefail; "$name" )
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
     echo "--- PASS ${name}"
     PASS=$((PASS + 1))
   else
     echo "--- FAIL ${name}"
+    FAIL=$((FAIL + 1))
   fi
 }
 
@@ -57,6 +70,8 @@ test_AC1_entrypoint_sighup_hot_reload_and_restart_fallback() {
   mkdir -p "$work/bin" "$work/out/runtime"
   local log="${work}/events.log"
   local health_flag="${work}/health.ok"
+  local stamp="${work}/up_since"
+  local ignore_hup="${work}/ignore_hup"
   printf 'ok\n' > "$health_flag"
 
   cat > "$work/base.yaml" <<'YAML'
@@ -64,17 +79,20 @@ extensions:
   health_check:
     endpoint: 127.0.0.1:13133
 YAML
-  cat > "$work/out/runtime/collector.yaml" <<'YAML'
-extensions:
-  health_check:
-    endpoint: 127.0.0.1:13133
-# runtime override
-YAML
 
   cat > "$work/bin/mock-otelcol" <<EOF
 #!/bin/sh
 echo "START:\$\$:\$*" >> "$log"
-trap 'echo "HUP:\$\$" >> "$log"' HUP
+n=0
+printf '%s:%s' "\$\$" "\$n" > "$stamp"
+on_hup() {
+  echo "HUP:\$\$" >> "$log"
+  if [ ! -f "$ignore_hup" ]; then
+    n=\$((n + 1))
+    printf '%s:%s' "\$\$" "\$n" > "$stamp"
+  fi
+}
+trap on_hup HUP
 trap 'echo "TERM:\$\$" >> "$log"; exit 0' TERM INT
 while true; do
   sleep 1 &
@@ -95,68 +113,111 @@ EOF
   chmod +x "$work/bin/mock-healthshim"
 
   local pid_file="${work}/out/otelcol.pid"
+  local req_file="${pid_file}.req"
+  local ack_file="${pid_file}.ack"
+  local runtime_cfg="${work}/out/runtime/collector.yaml"
+  local active_link="${work}/out/.active-collector.yaml"
+
+  send_req() {
+    local nonce="$1" mode="$2"
+    printf 'nonce=%s\nmode=%s\n' "$nonce" "$mode" > "${req_file}.tmp"
+    mv -f "${req_file}.tmp" "$req_file"
+  }
+
+  await_ack() {
+    local want="$1" tries=0
+    while [ "$tries" -lt 100 ]; do
+      if [ -s "$ack_file" ] && grep -qx "nonce=${want}" "$ack_file" 2>/dev/null; then
+        return 0
+      fi
+      tries=$((tries + 1))
+      sleep 0.1
+    done
+    fail "timed out waiting for ack nonce=${want} (ack=$(cat "$ack_file" 2>/dev/null || echo missing))"
+  }
+
+  ack_field() {
+    sed -n "s/^${1}=//p" "$ack_file" | head -n 1
+  }
+
+  # 1. Start with NO runtime config file yet -> active symlink points to base.yaml.
   OTEL_OUTPUT_DIR="${work}/out" \
   OTEL_CONFIG_PATH="${work}/base.yaml" \
-  OTEL_RUNTIME_CONFIG_PATH="${work}/out/runtime/collector.yaml" \
+  OTEL_RUNTIME_CONFIG_PATH="$runtime_cfg" \
   OTEL_PID_FILE="$pid_file" \
   OTEL_CONFIG_RELOAD_MODE="sighup_then_restart" \
-  OTEL_RELOAD_GRACE_SECS="0" \
+  OTEL_RELOAD_TIMEOUT_SECS="2" \
   OTELCOL_BIN="${work}/bin/mock-otelcol" \
   HEALTHSHIM_BIN="${work}/bin/mock-healthshim" \
-  OTEL_HEALTH_CHECK_CMD="test -f '$health_flag'" \
+  OTEL_HEALTH_CHECK_CMD="test -f '$health_flag' && cat '$stamp'" \
     /bin/sh "$ENTRYPOINT" &
   local sup_pid=$!
-  MOCK_PIDS+=("$sup_pid")
+  register_pid "$sup_pid"
 
-  # Wait for PID file and initial startup.
   local i=0
-  while [ ! -s "$pid_file" ] || ! grep -q '^START:' "$log" 2>/dev/null; do
+  while [ ! -s "$pid_file" ] || [ ! -s "$stamp" ] || ! grep -q '^START:' "$log" 2>/dev/null; do
     i=$((i + 1))
-    [ "$i" -lt 40 ] || fail "entrypoint did not start mock-otelcol in time"
+    [ "$i" -lt 50 ] || fail "entrypoint did not start mock-otelcol in time"
     sleep 0.1
   done
 
-  local first_pid
-  first_pid="$(awk -F: '/^START:/{print $2; exit}' "$log")"
-  assert_contains "$(cat "$log")" "--config=${work}/out/runtime/collector.yaml" "runtime config resolution"
+  assert_eq "$(readlink "$active_link")" "${work}/base.yaml" "initial active symlink target"
+  assert_contains "$(cat "$log")" "--config=${active_link}" "collector runs via active symlink"
 
-  # 1. Healthy SIGHUP -> hot reload without restart.
+  # 2. Write runtime override and SIGHUP -> symlink switches to runtime_cfg, hot reload succeeds (START stays 1).
+  cat > "$runtime_cfg" <<'YAML'
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+# runtime override
+YAML
+  local want_digest="sha256:$(sha256sum "$runtime_cfg" | cut -d' ' -f1)"
+  send_req "aa01" "sighup_then_restart"
   kill -HUP "$sup_pid"
-  i=0
-  while ! grep -q "^HUP:${first_pid}\$" "$log"; do
-    i=$((i + 1))
-    [ "$i" -lt 40 ] || fail "mock-otelcol did not receive SIGHUP"
-    sleep 0.1
-  done
-  sleep 0.2
-  local start_count_after_hup
-  start_count_after_hup="$(grep -c '^START:' "$log")"
-  [ "$start_count_after_hup" -eq 1 ] || fail "healthy SIGHUP unexpectedly restarted otelcol (starts=${start_count_after_hup})"
+  await_ack "aa01"
+  assert_eq "$(ack_field outcome)" "ok" "aa01 outcome"
+  assert_eq "$(ack_field mode)" "sighup" "aa01 mode"
+  assert_eq "$(ack_field config)" "$runtime_cfg" "aa01 config"
+  assert_eq "$(ack_field digest)" "$want_digest" "aa01 digest"
+  assert_eq "$(readlink "$active_link")" "$runtime_cfg" "active symlink switched to runtime override"
+  assert_eq "$(grep -c '^START:' "$log")" "1" "healthy SIGHUP must not restart otelcol"
 
-  # 2. Unhealthy after SIGHUP -> fallback supervised restart while healthshim stays alive.
-  rm -f "$health_flag"
+  # 3. Ignore HUP (stamp never advances) under sighup_then_restart -> supervised restart fallback (START=2, SHIM_START=1).
+  touch "$ignore_hup"
+  send_req "aa02" "sighup_then_restart"
   kill -HUP "$sup_pid"
-  i=0
-  while [ "$(grep -c '^START:' "$log")" -lt 2 ]; do
-    i=$((i + 1))
-    [ "$i" -lt 50 ] || fail "entrypoint did not fall back to supervised restart when SIGHUP health check failed"
-    sleep 0.1
-  done
-  local shim_starts
-  shim_starts="$(grep -c '^SHIM_START:' "$log")"
-  [ "$shim_starts" -eq 1 ] || fail "healthshim should stay up across collector restart (shim_starts=${shim_starts})"
+  await_ack "aa02"
+  assert_eq "$(ack_field outcome)" "ok" "aa02 outcome"
+  assert_eq "$(ack_field mode)" "supervised_restart" "aa02 mode"
+  assert_eq "$(grep -c '^START:' "$log")" "2" "fallback restart start count"
+  assert_eq "$(grep -c '^SHIM_START:' "$log")" "1" "healthshim stays alive across collector restart"
 
-  # 3. SIGUSR1 -> explicit supervised restart spawns 3rd otelcol instance.
-  printf 'ok\n' > "$health_flag"
+  # 4. Ignore HUP under sighup_only -> fails closed without restarting (START stays 2).
+  send_req "aa03" "sighup_only"
+  kill -HUP "$sup_pid"
+  await_ack "aa03"
+  assert_eq "$(ack_field outcome)" "failed" "aa03 outcome"
+  assert_eq "$(ack_field mode)" "sighup" "aa03 mode"
+  assert_eq "$(grep -c '^START:' "$log")" "2" "sighup_only failure must not restart otelcol"
+
+  # 5. Unhealthy restart via SIGUSR1 -> acks failed, supervisor stays up in degraded state so rollback can signal it.
+  rm -f "$ignore_hup" "$health_flag"
+  send_req "aa04" "restart_only"
   kill -USR1 "$sup_pid"
-  i=0
-  while [ "$(grep -c '^START:' "$log")" -lt 3 ]; do
-    i=$((i + 1))
-    [ "$i" -lt 50 ] || fail "SIGUSR1 did not trigger supervised restart"
-    sleep 0.1
-  done
+  await_ack "aa04"
+  assert_eq "$(ack_field outcome)" "failed" "aa04 outcome"
+  assert_eq "$(ack_field action)" "restart" "aa04 action"
+  kill -0 "$sup_pid" 2>/dev/null || fail "entrypoint exited during degraded state; rollback signal would be lost"
 
-  # 4. SIGTERM -> clean shutdown and PID file cleanup.
+  # 6. Restore health and SIGUSR1 -> acks ok via supervised_restart.
+  printf 'ok\n' > "$health_flag"
+  send_req "aa05" "restart_only"
+  kill -USR1 "$sup_pid"
+  await_ack "aa05"
+  assert_eq "$(ack_field outcome)" "ok" "aa05 outcome"
+  assert_eq "$(ack_field mode)" "supervised_restart" "aa05 mode"
+
+  # 7. SIGTERM -> clean shutdown and PID file cleanup.
   kill -TERM "$sup_pid"
   wait "$sup_pid" || true
   [ ! -e "$pid_file" ] || fail "PID file was not cleaned up on shutdown"
@@ -194,6 +255,18 @@ test_AC3_helm_default_gcp_project_hugo_517401_and_kubeconform() {
   assert_contains "$rendered" '"sighup_then_restart"' "helm default reload mode"
   assert_contains "$rendered" 'project: ${env:GOOGLE_CLOUD_PROJECT:-hugo-517401}' "collector.cloud.yaml default GCP project"
   assert_contains "$rendered" 'OTEL_HEALTHZ_URL: "http://hugo-otel-collector.hugo-system.svc.cluster.local:8080/healthz"' "hugo configMap OTEL_HEALTHZ_URL"
+
+  # Precedence (F10): global.gcpProjectId overrides default when otel.gcpProjectId is empty.
+  local global_rendered
+  global_rendered="$(helm template hugo "$HELM_DIR" --set global.gcpProjectId=acme-proj-123)"
+  assert_contains "$global_rendered" 'OTEL_GCP_PROJECT_ID: "acme-proj-123"' "ConfigMap inherits global.gcpProjectId"
+  assert_contains "$global_rendered" 'value: "acme-proj-123"' "otel Deployment inherits global.gcpProjectId"
+
+  # Explicit otel.gcpProjectId overrides global.gcpProjectId.
+  local otel_override_rendered
+  otel_override_rendered="$(helm template hugo "$HELM_DIR" --set global.gcpProjectId=acme-proj-123 --set otel.gcpProjectId=otel-proj-456)"
+  assert_contains "$otel_override_rendered" 'OTEL_GCP_PROJECT_ID: "otel-proj-456"' "ConfigMap honors otel.gcpProjectId override"
+  assert_contains "$otel_override_rendered" 'value: "otel-proj-456"' "otel Deployment honors otel.gcpProjectId override"
 
   if command -v kubeconform >/dev/null 2>&1; then
     printf '%s\n' "$rendered" | kubeconform -strict -ignore-missing-schemas - >/dev/null \
@@ -243,7 +316,7 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as httpd:
     httpd.serve_forever()
 PY
   local mock_pid=$!
-  MOCK_PIDS+=("$mock_pid")
+  register_pid "$mock_pid"
 
   local i=0
   while [ ! -s "$port_file" ]; do

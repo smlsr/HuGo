@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +18,12 @@ import (
 	"testing"
 	"time"
 
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	platformotel "github.com/hugo-ai/hugo/internal/platform/otel"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/platformadmin"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 type fixedClock struct {
@@ -118,13 +123,25 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 	svc := platformotel.NewService(platformotel.Config{
 		Store:               store,
 		ConfigPath:          cfgPath,
-		HealthzURL:          healthSrv.URL + "/healthz",
 		ReloadMode:          platformotel.ReloadModeSighupThenRestart,
 		DefaultProjectID:    platformotel.DefaultProjectID,
 		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
 		HealthProbeTimeout:  500 * time.Millisecond,
 		HealthProbeInterval: 10 * time.Millisecond,
 		HealthProbeAttempts: 3,
+		HealthCheckFunc: func(_ context.Context) error {
+			b, err := os.ReadFile(cfgPath)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(b), "# causes unhealthy collector") {
+				return errors.New("collector unhealthy for broken runtime config")
+			}
+			if healthStatus.Load() != http.StatusOK {
+				return errors.New("collector healthz returned 503")
+			}
+			return nil
+		},
 		HotReloadFunc: func(_ context.Context, path string) error {
 			hotReloadCalls.Add(1)
 			if _, err := os.Stat(path); err != nil {
@@ -140,6 +157,7 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 			return nil
 		},
 	})
+	_ = healthSrv
 
 	// 1) Valid config PUT + SIGHUP hot reload succeeds and reports health: ok.
 	updatedYAML := platformotel.DefaultCloudConfigYAML("hugo-517401") + "# tuned batch window\n"
@@ -210,6 +228,8 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 	}
 
 	// 3) Unhealthy /healthz after reload -> rollback to prior known-good config + fail closed!
+	// HealthCheckFunc fails iff cfgPath contains "# causes unhealthy collector", so restoring
+	// fallbackYAML recovers collector health deterministically and marks RolledBack=true.
 	priorActiveBeforeFailure := status.ActiveRevision
 	brokenAtRuntimeYAML := platformotel.DefaultCloudConfigYAML("hugo-517401") + "# causes unhealthy collector\n"
 	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
@@ -220,8 +240,6 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutConfig broken runtime yaml failed: %v", err)
 	}
-	healthStatus.Store(http.StatusServiceUnavailable)
-	healthBody.Store(`{"service":"hugo-otel-collector","status":"down"}`)
 
 	_, err = svc.Reload(ctx, "operator@hugo.test", "reload unhealthy")
 	var unhealthyErr *platformotel.CollectorUnhealthyError
@@ -229,7 +247,7 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 		t.Fatalf("expected CollectorUnhealthyError on unhealthy /healthz, got %v", err)
 	}
 	if !unhealthyErr.RolledBack {
-		t.Fatalf("expected RolledBack=true after unhealthy /healthz, got %+v", unhealthyErr)
+		t.Fatalf("expected RolledBack=true after unhealthy /healthz recovery, got %+v", unhealthyErr)
 	}
 	// Disk must be rolled back to prior known-good fallbackYAML!
 	rolledBackDisk, err := os.ReadFile(cfgPath)
@@ -239,7 +257,7 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 	if string(rolledBackDisk) != fallbackYAML {
 		t.Fatalf("expected disk config rolled back to prior known-good config")
 	}
-	// Status must still point active_revision at priorActiveBeforeFailure and report health=unhealthy.
+	// Status must preserve active_revision at priorActiveBeforeFailure, record rolled_back, and report recovered health.
 	postFailStatus, err := svc.GetStatus(ctx)
 	if err != nil {
 		t.Fatalf("GetStatus after failure: %v", err)
@@ -247,11 +265,11 @@ func TestAC1_ValidConfigUpdateReloadHotAndRestartFallback(t *testing.T) {
 	if postFailStatus.ActiveRevision != priorActiveBeforeFailure {
 		t.Fatalf("expected active_revision preserved at %q, got %q", priorActiveBeforeFailure, postFailStatus.ActiveRevision)
 	}
-	if postFailStatus.Health == "ok" || !postFailStatus.RolledBack {
-		t.Fatalf("expected unhealthy + rolled_back status, got %+v", postFailStatus)
+	if !postFailStatus.RolledBack || postFailStatus.LastActionOutcome != "rolled_back" || postFailStatus.Health != "ok" {
+		t.Fatalf("expected recovered health=ok + rolled_back status, got %+v", postFailStatus)
 	}
 
-	// 4) Explicit Restart recovers when /healthz returns 200 ok.
+	// 4) Explicit Restart succeeds when /healthz is healthy.
 	healthStatus.Store(http.StatusOK)
 	healthBody.Store(`{"service":"hugo-otel-collector","status":"ok"}`)
 	restarted, err := svc.Restart(ctx, "operator@hugo.test", "operator restart")
@@ -516,4 +534,824 @@ func TestAC4_HealthzFailClosedAndConcurrentRaceSafety(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestAC4_ReloadRollbackFailsClosedWhenRecoveryStaysUnhealthy(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	baselineYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+	if err := os.WriteFile(cfgPath, []byte(baselineYAML), 0o640); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	// Health check stays unhealthy even after rollback restores baselineYAML.
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupThenRestart,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		RestartFunc:         func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc:     func(_ context.Context) error { return errors.New("collector dead") },
+	})
+
+	brokenYAML := baselineYAML + "# broken\n"
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   brokenYAML,
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig: %v", err)
+	}
+
+	_, err := svc.Reload(ctx, "operator@hugo.test", "reload while dead")
+	var unhealthy *platformotel.CollectorUnhealthyError
+	if !errors.As(err, &unhealthy) {
+		t.Fatalf("expected CollectorUnhealthyError, got %v", err)
+	}
+	if unhealthy.RolledBack {
+		t.Fatalf("expected RolledBack=false when recovery stays unhealthy, got %+v", unhealthy)
+	}
+	diskNow, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read disk: %v", err)
+	}
+	if string(diskNow) != baselineYAML {
+		t.Fatalf("expected disk restored to baselineYAML even when recovery failed")
+	}
+
+	revs, err := store.ConfigRevisions().ListByComponent(ctx, platformadmin.ConfigComponentOtel, 10)
+	if err != nil {
+		t.Fatalf("list revisions: %v", err)
+	}
+	if len(revs) == 0 || revs[0].Status != "failed" {
+		t.Fatalf("expected latest revision status=failed, got %+v", revs)
+	}
+	st, err := svc.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.RolledBack || st.LastActionOutcome != "failed" || st.Health == "ok" {
+		t.Fatalf("expected unhealthy failed status with RolledBack=false, got %+v", st)
+	}
+}
+
+func TestAC4_ReloadWithoutPriorConfigRemovesWrittenFile(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	// Start with NO file at cfgPath. Health check fails iff cfgPath exists.
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupThenRestart,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		RestartFunc:         func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc: func(_ context.Context) error {
+			if _, err := os.Stat(cfgPath); err == nil {
+				return errors.New("newly written config unhealthy")
+			}
+			return nil
+		},
+	})
+
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   platformotel.DefaultCloudConfigYAML("hugo-517401") + "# first write\n",
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig: %v", err)
+	}
+
+	_, err := svc.Reload(ctx, "operator@hugo.test", "reload without prior file")
+	var unhealthy *platformotel.CollectorUnhealthyError
+	if !errors.As(err, &unhealthy) {
+		t.Fatalf("expected CollectorUnhealthyError, got %v", err)
+	}
+	if !unhealthy.RolledBack {
+		t.Fatalf("expected RolledBack=true after removing newly created file & recovering, got %+v", unhealthy)
+	}
+	if _, statErr := os.Stat(cfgPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected newly written cfgPath to be removed on rollback, statErr=%v", statErr)
+	}
+}
+
+func TestAC4_ReloadFinishesRollbackAfterCallerCancel(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	baselineYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+	if err := os.WriteFile(cfgPath, []byte(baselineYAML), 0o640); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	callCtx, cancel := context.WithCancel(ctx)
+	var canceledOnce atomic.Bool
+
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		MutationTimeout:     3 * time.Second,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc: func(_ context.Context, _ string) error {
+			if canceledOnce.CompareAndSwap(false, true) {
+				cancel()
+			}
+			return nil
+		},
+		RestartFunc: func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc: func(_ context.Context) error {
+			b, err := os.ReadFile(cfgPath)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(b), "# trigger rollback after cancel") {
+				return errors.New("unhealthy candidate")
+			}
+			return nil
+		},
+	})
+
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   baselineYAML + "# trigger rollback after cancel\n",
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig: %v", err)
+	}
+
+	_, err := svc.Reload(callCtx, "operator@hugo.test", "caller cancels mid-reload")
+	var unhealthy *platformotel.CollectorUnhealthyError
+	if !errors.As(err, &unhealthy) {
+		t.Fatalf("expected CollectorUnhealthyError, got %v", err)
+	}
+	if !unhealthy.RolledBack {
+		t.Fatalf("expected rollback to finish despite caller cancel, got %+v", unhealthy)
+	}
+	diskNow, _ := os.ReadFile(cfgPath)
+	if string(diskNow) != baselineYAML {
+		t.Fatalf("disk was not restored to baselineYAML after caller cancel")
+	}
+
+	revs, err := store.ConfigRevisions().ListByComponent(ctx, platformadmin.ConfigComponentOtel, 10)
+	if err != nil {
+		t.Fatalf("list revisions: %v", err)
+	}
+	if len(revs) == 0 || revs[0].Status != "rolled_back" {
+		t.Fatalf("expected persisted rolled_back revision despite caller cancel, got %+v", revs)
+	}
+	audits, err := store.Audit().List(ctx, 20)
+	if err != nil {
+		t.Fatalf("list audits: %v", err)
+	}
+	foundRB := false
+	for _, a := range audits {
+		if a.Action == "platform.otel.reload.rolled_back" {
+			foundRB = true
+			break
+		}
+	}
+	if !foundRB {
+		t.Fatalf("expected persisted platform.otel.reload.rolled_back audit despite caller cancel")
+	}
+}
+
+func TestAC4_PutConfigDuringReloadIsAppliedNext(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	baseYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+	rev1YAML := baseYAML + "# rev1\n"
+	rev2YAML := baseYAML + "# rev2-concurrent-put\n"
+
+	reloadEntered := make(chan struct{})
+	releaseReload := make(chan struct{})
+	var firstReload atomic.Bool
+
+	svc1 := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc: func(_ context.Context, _ string) error {
+			if firstReload.CompareAndSwap(false, true) {
+				close(reloadEntered)
+				<-releaseReload
+			}
+			return nil
+		},
+		HealthCheckFunc: func(_ context.Context) error { return nil },
+	})
+	// Second Service instance on the same store simulates a second replica (cross-process).
+	svc2 := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc:     func(_ context.Context) error { return nil },
+	})
+
+	if _, err := svc1.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   rev1YAML,
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig rev1: %v", err)
+	}
+
+	// Start Reload of rev1 on svc1; while it is in flight, put rev2 via svc2 (cross-process)
+	// and also verify in-process PutConfig serializes cleanly behind opMu.
+	reloadErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc1.Reload(ctx, "operator@hugo.test", "apply rev1")
+		reloadErrCh <- err
+	}()
+
+	<-reloadEntered
+	put2, err := svc2.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   rev2YAML,
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	})
+	if err != nil {
+		t.Fatalf("cross-process PutConfig rev2 during reload: %v", err)
+	}
+	close(releaseReload)
+
+	if err := <-reloadErrCh; err != nil {
+		t.Fatalf("Reload rev1 failed: %v", err)
+	}
+
+	// rev2 (validated while rev1 was applying) MUST still be pending because rev1's active row
+	// recorded processed_through=rev1 (< rev2)!
+	cfgSnap, err := svc1.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig after concurrent put: %v", err)
+	}
+	if cfgSnap.Digest != put2.Digest {
+		t.Fatalf("expected GetConfig to return pending rev2 (digest %s), got %s (%s)", put2.Digest, cfgSnap.Digest, cfgSnap.Revision)
+	}
+
+	st2, err := svc1.Reload(ctx, "operator@hugo.test", "apply rev2")
+	if err != nil {
+		t.Fatalf("Reload rev2 failed: %v", err)
+	}
+	if st2.ConfigDigest != put2.Digest {
+		t.Fatalf("expected second Reload to apply rev2 digest %s, got %s", put2.Digest, st2.ConfigDigest)
+	}
+	diskNow, _ := os.ReadFile(cfgPath)
+	if string(diskNow) != rev2YAML {
+		t.Fatalf("expected disk to hold rev2YAML after second reload")
+	}
+}
+
+func TestAC4_ActiveRevisionSurvivesHistoryLimit(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	activeYAML := platformotel.DefaultCloudConfigYAML("hugo-517401") + "# active-rev-2\n"
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc:     func(_ context.Context) error { return nil },
+	})
+
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   activeYAML,
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig active: %v", err)
+	}
+	activeSt, err := svc.Reload(ctx, "operator@hugo.test", "activate rev2")
+	if err != nil {
+		t.Fatalf("Reload active: %v", err)
+	}
+
+	// Append 35 validated/rolled_back/failed rows so the active row falls past defaultHistoryLimit (20).
+	for i := 0; i < 35; i++ {
+		status := "validated"
+		if i%3 == 1 {
+			status = "rolled_back"
+		} else if i%3 == 2 {
+			status = "failed"
+		}
+		if _, err := store.ConfigRevisions().AppendNext(ctx, platformadmin.PlatformConfigRevision{
+			Component:  platformadmin.ConfigComponentOtel,
+			Digest:     platformotel.ConfigDigest(fmt.Sprintf("dummy-%d", i)),
+			StorageRef: cfgPath,
+			Summary:    fmt.Sprintf("history churn %d", i),
+			Status:     status,
+			Metadata: platformadmin.JSONMap{
+				"config_text":       activeYAML,
+				"exporter_mode":     platformotel.ExporterModeGoogleCloud,
+				"project_id":        "hugo-517401",
+				"processed_through": "9999",
+			},
+			CreatedBy: "operator@hugo.test",
+		}); err != nil {
+			t.Fatalf("append churn row %d: %v", i, err)
+		}
+	}
+
+	st, err := svc.GetStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if st.ActiveRevision != activeSt.ActiveRevision || st.RevisionNumber != activeSt.RevisionNumber {
+		t.Fatalf("expected GetStatus to preserve active %s (%d) past history limit, got %s (%d)",
+			activeSt.ActiveRevision, activeSt.RevisionNumber, st.ActiveRevision, st.RevisionNumber)
+	}
+	cfg, err := svc.GetConfig(ctx)
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if cfg.Revision != activeSt.ActiveRevision || cfg.Digest != activeSt.ConfigDigest {
+		t.Fatalf("expected GetConfig to return active %s past history limit, got %s", activeSt.ActiveRevision, cfg.Revision)
+	}
+}
+
+func TestAC4_MirrorFailureBlocksEveryMutation(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	baselineYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+	if err := os.WriteFile(cfgPath, []byte(baselineYAML), 0o640); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	var (
+		mirrorFail  atomic.Bool
+		reloadCalls atomic.Int32
+		restartCnt  atomic.Int32
+	)
+	mirrorFail.Store(true)
+
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HotReloadFunc: func(_ context.Context, _ string) error {
+			reloadCalls.Add(1)
+			return nil
+		},
+		RestartFunc: func(_ context.Context, _ string) error {
+			restartCnt.Add(1)
+			return nil
+		},
+		HealthCheckFunc: func(_ context.Context) error { return nil },
+		MirrorAudit: func(_ context.Context, _ platformadmin.PlatformAdminAudit) error {
+			if mirrorFail.Load() {
+				return errors.New("audit mirror down")
+			}
+			return nil
+		},
+	})
+
+	// 1) PutConfig must fail and roll back both audit and config_revisions rows.
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   baselineYAML + "# blocked by mirror\n",
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err == nil {
+		t.Fatalf("expected PutConfig to fail when mirror returns error")
+	}
+	revs, _ := store.ConfigRevisions().ListByComponent(ctx, platformadmin.ConfigComponentOtel, 10)
+	if len(revs) != 0 {
+		t.Fatalf("expected zero config revisions after mirror failure rollback, got %d", len(revs))
+	}
+	auds, _ := store.Audit().List(ctx, 10)
+	if len(auds) != 0 {
+		t.Fatalf("expected zero platform audit rows after mirror failure rollback, got %d", len(auds))
+	}
+
+	// 2) Reload must fail before touching disk or signalling collector.
+	if _, err := svc.Reload(ctx, "operator@hugo.test", "blocked reload"); err == nil {
+		t.Fatalf("expected Reload to fail when mirror returns error")
+	}
+	if reloadCalls.Load() != 0 {
+		t.Fatalf("collector hot reload must not be called when audit mirror fails")
+	}
+
+	// 3) Restart must fail before signalling collector.
+	if _, err := svc.Restart(ctx, "operator@hugo.test", "blocked restart"); err == nil {
+		t.Fatalf("expected Restart to fail when mirror returns error")
+	}
+	if restartCnt.Load() != 0 {
+		t.Fatalf("collector restart must not be called when audit mirror fails")
+	}
+}
+
+func TestAC4_FailedReloadIsMirroredWithErrorOutcome(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+
+	baselineYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+	if err := os.WriteFile(cfgPath, []byte(baselineYAML), 0o640); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		mirrored []platformadmin.PlatformAdminAudit
+	)
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		ConfigPath:          cfgPath,
+		ReloadMode:          platformotel.ReloadModeSighupOnly,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		HealthProbeTimeout:  200 * time.Millisecond,
+		HealthProbeInterval: 5 * time.Millisecond,
+		HealthProbeAttempts: 2,
+		HotReloadFunc:       func(_ context.Context, _ string) error { return nil },
+		RestartFunc:         func(_ context.Context, _ string) error { return nil },
+		HealthCheckFunc: func(_ context.Context) error {
+			b, err := os.ReadFile(cfgPath)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(b), "# force fail") {
+				return errors.New("bad config")
+			}
+			return nil
+		},
+		MirrorAudit: func(_ context.Context, ev platformadmin.PlatformAdminAudit) error {
+			mu.Lock()
+			mirrored = append(mirrored, ev)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+		ConfigText:   baselineYAML + "# force fail\n",
+		ExporterMode: platformotel.ExporterModeGoogleCloud,
+		ProjectID:    "hugo-517401",
+	}); err != nil {
+		t.Fatalf("PutConfig: %v", err)
+	}
+	_, err := svc.Reload(ctx, "operator@hugo.test", "trigger failure mirror")
+	if err == nil {
+		t.Fatalf("expected Reload to fail")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	foundFail := false
+	for _, ev := range mirrored {
+		if ev.Action == "platform.otel.reload.rolled_back" {
+			foundFail = true
+			if ev.Outcome != "error" {
+				t.Fatalf("expected mirrored failure event outcome=error, got %q", ev.Outcome)
+			}
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected mirrored platform.otel.reload.rolled_back audit event, got %+v", mirrored)
+	}
+}
+
+func TestAC2_SecretReferencesRejectPlaintextFallbacks(t *testing.T) {
+	ctx := context.Background()
+	svc := platformotel.NewService(platformotel.Config{
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+	})
+	base := platformotel.DefaultCloudConfigYAML("hugo-517401")
+
+	snippets := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "env_prefix_default_fallback",
+			yaml: strings.Replace(base, "exporters:\n",
+				"exporters:\n  otlphttp/test:\n    endpoint: https://example.com\n    headers:\n      api_key: ${env:API_TOKEN:-supersecretfallback}\n", 1),
+		},
+		{
+			name: "plain_env_default_fallback",
+			yaml: strings.Replace(base, "exporters:\n",
+				"exporters:\n  otlphttp/test:\n    endpoint: https://example.com\n    headers:\n      api_key: ${API_KEY:-fallbacksecret}\n", 1),
+		},
+		{
+			name: "bearer_with_trailing_literal",
+			yaml: strings.Replace(base, "exporters:\n",
+				"exporters:\n  otlphttp/test:\n    endpoint: https://example.com\n    headers:\n      authorization: Bearer ${TOKEN} extraliteral\n", 1),
+		},
+		{
+			name: "non_string_integer_password",
+			yaml: strings.Replace(base, "exporters:\n",
+				"exporters:\n  otlphttp/test:\n    endpoint: https://example.com\n    password: 12345678\n", 1),
+		},
+		{
+			name: "non_string_bool_api_key",
+			yaml: strings.Replace(base, "exporters:\n",
+				"exporters:\n  otlphttp/test:\n    endpoint: https://example.com\n    api_key: true\n", 1),
+		},
+	}
+
+	for _, tc := range snippets {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.yaml == base {
+				t.Fatalf("test fixture did not mutate baseline YAML")
+			}
+			res := svc.Validate(ctx, platformotel.ConfigInput{ConfigText: tc.yaml})
+			if res.OK {
+				t.Fatalf("expected %s to fail secret validation, got OK", tc.name)
+			}
+			found := false
+			for _, e := range res.Errors {
+				if e.Code == "embedded_secret_forbidden" {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected embedded_secret_forbidden error for %s, got %+v", tc.name, res.Errors)
+			}
+		})
+	}
+}
+
+func TestAC2_PutConfigRejectsSecretsInSummaryAndReason(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	var logBuf bytes.Buffer
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+		Logger:              slog.New(slog.NewJSONHandler(&logBuf, nil)),
+	})
+
+	secretTok := "ghp_1234567890abcdefghijklmnopqrstuvwx99"
+	validYAML := platformotel.DefaultCloudConfigYAML("hugo-517401")
+
+	for _, tc := range []struct {
+		name    string
+		summary string
+		reason  string
+		path    string
+		pointer string
+	}{
+		{name: "secret_in_summary", summary: "deploy with " + secretTok, path: "summary", pointer: "/summary"},
+		{name: "secret_in_reason", reason: "rotated " + secretTok, path: "reason", pointer: "/reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := svc.Validate(ctx, platformotel.ConfigInput{
+				ConfigText: validYAML,
+				Summary:    tc.summary,
+				Reason:     tc.reason,
+			})
+			if res.OK {
+				t.Fatalf("expected Validate to reject %s", tc.name)
+			}
+			if len(res.Errors) == 0 || res.Errors[0].Code != "embedded_secret_forbidden" || res.Errors[0].Path != tc.path {
+				t.Fatalf("expected embedded_secret_forbidden on %q, got %+v", tc.path, res.Errors)
+			}
+			_, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{
+				ConfigText: validYAML,
+				Summary:    tc.summary,
+				Reason:     tc.reason,
+			})
+			var valErr *platformotel.ValidationFailedError
+			if !errors.As(err, &valErr) {
+				t.Fatalf("expected ValidationFailedError, got %v", err)
+			}
+			if valErr.PrimaryPointer() != tc.pointer {
+				t.Fatalf("PrimaryPointer = %q, want %q", valErr.PrimaryPointer(), tc.pointer)
+			}
+			if strings.Contains(err.Error(), secretTok) || strings.Contains(logBuf.String(), secretTok) {
+				t.Fatalf("secret leaked in error or logs")
+			}
+		})
+	}
+}
+
+func TestAC2_ValidateAndPutResolveProjectIdentically(t *testing.T) {
+	ctx := context.Background()
+	store := openTestPlatformStore(t)
+	svc := platformotel.NewService(platformotel.Config{
+		Store:               store,
+		DefaultProjectID:    platformotel.DefaultProjectID,
+		DefaultExporterMode: platformotel.ExporterModeGoogleCloud,
+	})
+
+	// 1) Invalid literal project in YAML must fail BOTH Validate and PutConfig even when explicit ProjectID is valid!
+	invalidProjYAML := strings.Replace(platformotel.DefaultCloudConfigYAML("hugo-517401"),
+		"project: hugo-517401", "project: INVALID_UPPER_PROJECT", 1)
+	for _, explicit := range []string{"", "hugo-517401"} {
+		res := svc.Validate(ctx, platformotel.ConfigInput{ConfigText: invalidProjYAML, ProjectID: explicit})
+		if res.OK {
+			t.Fatalf("Validate accepted invalid exporter project (explicit=%q)", explicit)
+		}
+		if _, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{ConfigText: invalidProjYAML, ProjectID: explicit}); err == nil {
+			t.Fatalf("PutConfig accepted invalid exporter project (explicit=%q)", explicit)
+		}
+	}
+
+	// 2) Invalid fallback in ${env:OTEL_GCP_PROJECT_ID:-Bad!Proj} must also fail.
+	badFallbackYAML := strings.Replace(platformotel.DefaultCloudConfigYAML("hugo-517401"),
+		"project: hugo-517401", "project: ${env:OTEL_GCP_PROJECT_ID:-Bad!Proj}", 1)
+	if res := svc.Validate(ctx, platformotel.ConfigInput{ConfigText: badFallbackYAML}); res.OK {
+		t.Fatalf("Validate accepted invalid env fallback project")
+	}
+
+	// 3) Valid YAML with no explicit ProjectID resolves identically in Validate and PutConfig.
+	customYAML := platformotel.DefaultCloudConfigYAML("hugo-custom-99")
+	vRes := svc.Validate(ctx, platformotel.ConfigInput{ConfigText: customYAML})
+	if !vRes.OK || vRes.ProjectID != "hugo-custom-99" {
+		t.Fatalf("Validate got OK=%v ProjectID=%q, want hugo-custom-99", vRes.OK, vRes.ProjectID)
+	}
+	pRes, err := svc.PutConfig(ctx, "operator@hugo.test", platformotel.ConfigInput{ConfigText: customYAML})
+	if err != nil {
+		t.Fatalf("PutConfig failed: %v", err)
+	}
+	if pRes.ProjectID != vRes.ProjectID {
+		t.Fatalf("PutConfig ProjectID=%q != Validate ProjectID=%q", pRes.ProjectID, vRes.ProjectID)
+	}
+}
+
+func TestAC4_HugodAppliersRejectWithoutAuditStore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+	t.Setenv("OTEL_RUNTIME_CONFIG_PATH", cfgPath)
+	t.Setenv("OTEL_PID_FILE", "")
+	t.Setenv("OTEL_HEALTHZ_URL", "")
+
+	appliers := fakes.NewMemoryAppliers()
+	app := &botapp.App{
+		Appliers: appliers,
+		Clock:    ports.RealClock{},
+	}
+	if err := platformotel.WireHugod(app); err != nil {
+		t.Fatalf("WireHugod: %v", err)
+	}
+
+	for _, cmdType := range []string{platformotel.CommandReloadOtel, platformotel.CommandRestartOtel} {
+		res, err := appliers.Apply(ctx, ports.Command{
+			AccountID: "acct_acme",
+			DeviceID:  "dev_01",
+			CSeq:      1,
+			Type:      cmdType,
+			Payload:   []byte(`{"reason":"test no audit"}`),
+		})
+		if err != nil {
+			t.Fatalf("%s returned unexpected error %v", cmdType, err)
+		}
+		if !res.Rejected || res.Reason != "platform_otel_audit_unavailable" {
+			t.Fatalf("%s = %+v, want Rejected=true Reason=platform_otel_audit_unavailable", cmdType, res)
+		}
+	}
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config file must not be written when audit sink is unavailable, statErr=%v", err)
+	}
+}
+
+type failingBotAuditRepo struct {
+	ports.AuditEventRepo[botapp.AuditEventRecord]
+	failPut error
+}
+
+func (r *failingBotAuditRepo) Put(ctx context.Context, item botapp.AuditEventRecord) error {
+	if r.failPut != nil {
+		return r.failPut
+	}
+	return r.AuditEventRepo.Put(ctx, item)
+}
+
+func TestAC4_HugodAppliersWritePreMutationAuditWhenAuditRepoPresent(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "collector.yaml")
+	t.Setenv("OTEL_RUNTIME_CONFIG_PATH", cfgPath)
+	t.Setenv("OTEL_PID_FILE", "")
+	t.Setenv("OTEL_HEALTHZ_URL", "")
+	t.Setenv("HUGO_ENV", "local")
+
+	memRepo := fakes.NewMemoryRepo[botapp.AuditEventRecord](func(r botapp.AuditEventRecord) string { return r.ID })
+	wrapRepo := &failingBotAuditRepo{AuditEventRepo: memRepo}
+	appliers := fakes.NewMemoryAppliers()
+	app := &botapp.App{
+		Appliers: appliers,
+		Clock:    ports.RealClock{},
+		Repos: botapp.Repos{
+			AuditEvents: wrapRepo,
+		},
+	}
+	if err := platformotel.WireHugod(app); err != nil {
+		t.Fatalf("WireHugod: %v", err)
+	}
+
+	// 1) Reload command writes a hash-chained pre-mutation AuditEventRecord propagating command metadata.
+	res, err := appliers.Apply(ctx, ports.Command{
+		AccountID: "acct_acme",
+		DeviceID:  "dev_01",
+		CSeq:      7,
+		Type:      platformotel.CommandReloadOtel,
+		Payload:   []byte(`{"reason":"rotate collector"}`),
+	})
+	if err != nil || res.Rejected {
+		t.Fatalf("reload command failed: res=%+v err=%v", res, err)
+	}
+	if _, statErr := os.Stat(cfgPath); statErr != nil {
+		t.Fatalf("expected collector config written after pre-mutation audit: %v", statErr)
+	}
+
+	// 2) Restart command chains HashPrev to the previous AuditEventRecord.Hash.
+	res2, err := appliers.Apply(ctx, ports.Command{
+		AccountID: "acct_acme",
+		DeviceID:  "dev_01",
+		CSeq:      8,
+		Type:      platformotel.CommandRestartOtel,
+		Payload:   []byte(`{"reason":"scheduled restart"}`),
+	})
+	if err != nil || res2.Rejected {
+		t.Fatalf("restart command failed: res=%+v err=%v", res2, err)
+	}
+
+	acctCtx := ports.WithAccount(ctx, "acct_acme")
+	page, err := memRepo.List(acctCtx, ports.ListOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("list hugod audit events: %v", err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("expected 2 hash-chained hugod audit events, got %d: %+v", len(page.Items), page.Items)
+	}
+	first, second := page.Items[0], page.Items[1]
+	if first.Actor != "hugod:device:dev_01:cseq:7" || first.Action != "platform.otel.reload" || !strings.Contains(first.Target, "device:dev_01") {
+		t.Fatalf("unexpected first audit record: %+v", first)
+	}
+	if first.HashPrev != approvals.GenesisHash {
+		t.Fatalf("first HashPrev = %q, want genesis %q", first.HashPrev, approvals.GenesisHash)
+	}
+	if second.Actor != "hugod:device:dev_01:cseq:8" || second.Action != "platform.otel.restart" {
+		t.Fatalf("unexpected second audit record: %+v", second)
+	}
+	if second.HashPrev != first.Hash {
+		t.Fatalf("second HashPrev = %q, want first.Hash %q", second.HashPrev, first.Hash)
+	}
+
+	// 3) If AuditEvents.Put fails, command fails closed and does NOT mutate disk.
+	_ = os.Remove(cfgPath)
+	wrapRepo.failPut = errors.New("sqlite audit write failed")
+	_, err = appliers.Apply(ctx, ports.Command{
+		AccountID: "acct_acme",
+		DeviceID:  "dev_01",
+		CSeq:      9,
+		Type:      platformotel.CommandReloadOtel,
+		Payload:   []byte(`{"reason":"should fail before disk"}`),
+	})
+	if err == nil {
+		t.Fatalf("expected command error when local AuditEvents.Put fails")
+	}
+	if _, statErr := os.Stat(cfgPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("config file must not be written when local audit put fails, statErr=%v", statErr)
+	}
 }

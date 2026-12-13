@@ -47,7 +47,13 @@ const (
 
 var (
 	gcpProjectIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	envRefPattern       = regexp.MustCompile(`^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}$`)
+	// envRefPattern is used exclusively for non-secret fields (e.g. GCP project_id
+	// and exporter project placeholders) where ${env:VAR:-default} is permitted.
+	envRefPattern = regexp.MustCompile(`^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}$`)
+	// secretEnvRefPattern and bearerEnvRefPattern strictly forbid :-default
+	// fallbacks and trailing plaintext on secret-bearing values (F3).
+	secretEnvRefPattern = regexp.MustCompile(`^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$`)
+	bearerEnvRefPattern = regexp.MustCompile(`(?i)^bearer\s+\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$`)
 	secretRefPrefixes   = []string{"gsm://", "vault://", "kms://", "secret://", "env://"}
 
 	rawSecretPatterns = []*regexp.Regexp{
@@ -86,9 +92,12 @@ type ConfigInput struct {
 	ConfigText   string
 	ExporterMode string
 	ProjectID    string
-	ReloadMode   string
-	Summary      string
-	Reason       string
+	// FallbackProjectID is used only when neither ProjectID nor an exporter
+	// project is set (e.g. Service.cfg.DefaultProjectID).
+	FallbackProjectID string
+	ReloadMode        string
+	Summary           string
+	Reason            string
 }
 
 // ValidationError is a deterministic, secret-free validation finding.
@@ -233,6 +242,18 @@ func SanitizeText(s string) string {
 	return out
 }
 
+func containsRawSecret(s string) bool {
+	if strings.TrimSpace(s) == "" {
+		return false
+	}
+	for _, pat := range rawSecretPatterns {
+		if pat.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
 // ConfigDigest computes a deterministic SHA-256 digest of config text.
 func ConfigDigest(configText string) string {
 	sum := sha256.Sum256([]byte(configText))
@@ -283,19 +304,16 @@ func ValidateConfig(input ConfigInput) ValidationResult {
 		addErr("exporter_mode", "invalid_exporter_mode", "exporter_mode must be one of: googlecloud, file, otlp")
 	}
 
-	// Scan raw text for inline secret literals before parsing YAML so even
-	// malformed configs containing leaked keys fail deterministically and never echo values.
-	secretFoundInRaw := false
-	if trimmed != "" {
-		for _, pat := range rawSecretPatterns {
-			if pat.MatchString(raw) {
-				secretFoundInRaw = true
-				break
-			}
-		}
-		if secretFoundInRaw {
-			addErr("config_text", "embedded_secret_forbidden", "plaintext secrets are forbidden in OTel collector config; reference platform secrets via environment placeholders")
-		}
+	// Scan raw text, summary, and reason for inline secret literals before parsing YAML so even
+	// malformed configs or operator metadata containing leaked keys fail deterministically and never echo values.
+	if containsRawSecret(input.Summary) {
+		addErr("summary", "embedded_secret_forbidden", "summary must not contain credentials")
+	}
+	if containsRawSecret(input.Reason) {
+		addErr("reason", "embedded_secret_forbidden", "reason must not contain credentials")
+	}
+	if trimmed != "" && containsRawSecret(raw) {
+		addErr("config_text", "embedded_secret_forbidden", "plaintext secrets are forbidden in OTel collector config; reference platform secrets via environment placeholders")
 	}
 
 	var doc map[string]any
@@ -424,6 +442,37 @@ func ValidateConfig(input ConfigInput) ValidationResult {
 				}
 			}
 
+			// Validate literal (and env-fallback) GCP project values on every googlecloud* /
+			// googlemanagedprometheus* exporter even when project_id is supplied explicitly.
+			for _, expKey := range sortedKeys(exporters) {
+				base := strings.SplitN(expKey, "/", 2)[0]
+				if base != "googlecloud" && base != "googlemanagedprometheus" {
+					continue
+				}
+				m, ok := asStringMap(exporters[expKey])
+				if !ok {
+					continue
+				}
+				proj, ok := m["project"].(string)
+				if !ok {
+					continue
+				}
+				proj = strings.TrimSpace(proj)
+				if proj == "" {
+					continue
+				}
+				if !envRefPattern.MatchString(proj) {
+					if !gcpProjectIDPattern.MatchString(proj) {
+						addErr("exporters."+expKey+".project", "invalid_project_id", "exporter project must be a valid GCP project ID (6-30 lowercase letters, digits, or hyphens)")
+					}
+				} else if idx := strings.Index(proj, ":-"); idx > 0 && strings.HasSuffix(proj, "}") {
+					fallback := strings.TrimSpace(proj[idx+2 : len(proj)-1])
+					if fallback != "" && !gcpProjectIDPattern.MatchString(fallback) {
+						addErr("exporters."+expKey+".project", "invalid_project_id", "exporter project fallback must be a valid GCP project ID (6-30 lowercase letters, digits, or hyphens)")
+					}
+				}
+			}
+
 			switch detectedMode {
 			case ExporterModeGoogleCloud:
 				if !hasGCPExporter {
@@ -431,6 +480,9 @@ func ValidateConfig(input ConfigInput) ValidationResult {
 				}
 				if resolvedProject == "" {
 					resolvedProject = extractGCPProject(exporters)
+				}
+				if resolvedProject == "" {
+					resolvedProject = strings.TrimSpace(input.FallbackProjectID)
 				}
 				if resolvedProject == "" {
 					resolvedProject = DefaultProjectID
@@ -490,12 +542,19 @@ func findSecretPaths(node any, prefix string) []string {
 			}
 			val := v[k]
 			if isSensitiveKey(k) {
-				if s, ok := val.(string); ok {
-					trimmed := strings.TrimSpace(s)
+				switch sv := val.(type) {
+				case string:
+					trimmed := strings.TrimSpace(sv)
 					if trimmed != "" && !isSecretReference(trimmed) {
 						found = append(found, path)
 						continue
 					}
+				case nil, map[string]any, []any:
+					// Recurse into nested collections or ignore explicit null.
+				default:
+					// Non-string scalar (e.g. password: 12345678, api_key: true) on a sensitive key.
+					found = append(found, path)
+					continue
 				}
 			}
 			found = append(found, findSecretPaths(val, path)...)
@@ -533,13 +592,10 @@ func isSensitiveKey(key string) bool {
 }
 
 func isSecretReference(val string) bool {
-	if envRefPattern.MatchString(val) {
+	if secretEnvRefPattern.MatchString(val) || bearerEnvRefPattern.MatchString(val) {
 		return true
 	}
 	lower := strings.ToLower(val)
-	if strings.HasPrefix(lower, "bearer ${") && strings.HasSuffix(val, "}") {
-		return true
-	}
 	for _, p := range secretRefPrefixes {
 		if strings.HasPrefix(lower, p) {
 			return true
