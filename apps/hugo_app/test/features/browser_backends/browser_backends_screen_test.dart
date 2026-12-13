@@ -82,7 +82,9 @@ class _FakeBrowserApi implements BrowserApi {
     lastSubmittedSecret = createBrowserBackendRequest.secret;
     if (createBackendCompleter != null) {
       final created = await createBackendCompleter!.future;
-      backends.add(created);
+      if (!backends.any((b) => b.id == created.id)) {
+        backends.add(created);
+      }
       return _ok(created, '/api/v1/browser/backends');
     }
     final now = DateTime.utc(2026, 12, 12, 12, 0);
@@ -1048,6 +1050,116 @@ void main() {
       expect(s.isMutating, isFalse);
       expect(s.routingScopeBotId, equals('01J0000000000000000000000B'));
       expect(s.policy?.botId, equals('01J0000000000000000000000B'));
+    },
+  );
+
+  test(
+    'CAP-BRW-FL AC9 deduplicates created backend by id across concurrent load() and setRoutingScope() in createBackend and toggleDevtoolsOrgAvailability',
+    () async {
+      final now = DateTime.utc(2026, 12, 12, 12, 0);
+      final createCompleter = Completer<BrowserBackend>();
+      final api = _FakeBrowserApi(
+        initialBackends: _seededBackends()
+            .where((b) => b.kind != BrowserBackendKind.chromeDevtoolsMcp)
+            .toList(),
+      );
+      api.createBackendCompleter = createCompleter;
+
+      final container = ProviderContainer(
+        overrides: [
+          browserApiProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier =
+          container.read(browserBackendsControllerProvider.notifier);
+      await notifier.load();
+
+      // 1. createBackend(): concurrent load() + setRoutingScope() already fetches created id.
+      final createdBackend = BrowserBackend(
+        id: 'brw_concurrent_create',
+        name: 'Concurrent Stealth',
+        kind: BrowserBackendKind.browserbaseMcp,
+        tier: BrowserTier.tier3CloudStealth,
+        runsOn: BrowserRunsOn.cloud,
+        enabled: true,
+        credentialSource: BrowserCredentialSource.none,
+        hasSecret: false,
+        health: BrowserBackendHealthState.healthy,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      );
+      final createFuture = notifier.createBackend(
+        name: 'Concurrent Stealth',
+        kind: BrowserBackendKind.browserbaseMcp,
+        runsOn: BrowserRunsOn.cloud,
+      );
+
+      // Server has already persisted the backend before create response arrives.
+      api.backends.add(createdBackend);
+      await notifier.load();
+      await notifier.setRoutingScope('01J0000000000000000000000A');
+      expect(
+        container
+            .read(browserBackendsControllerProvider)
+            .backends
+            .where((b) => b.id == createdBackend.id)
+            .length,
+        equals(1),
+      );
+
+      createCompleter.complete(createdBackend.copyWith(version: 2));
+      expect(await createFuture, isTrue);
+
+      var s = container.read(browserBackendsControllerProvider);
+      final matchingCreated =
+          s.backends.where((b) => b.id == createdBackend.id).toList();
+      expect(matchingCreated.length, equals(1));
+      expect(matchingCreated.single.version, equals(2));
+      expect(s.selectedBackendId, equals(createdBackend.id));
+
+      // 2. toggleDevtoolsOrgAvailability(true) create branch: concurrent load() already fetches created id.
+      final devtoolsCompleter = Completer<BrowserBackend>();
+      api.createBackendCompleter = devtoolsCompleter;
+      final createdDevtools = BrowserBackend(
+        id: 'brw_devtools_concurrent',
+        name: 'Local Chrome DevTools MCP',
+        kind: BrowserBackendKind.chromeDevtoolsMcp,
+        tier: BrowserTier.tier2LocalPortal,
+        runsOn: BrowserRunsOn.host,
+        enabled: true,
+        credentialSource: BrowserCredentialSource.none,
+        hasSecret: false,
+        health: BrowserBackendHealthState.healthy,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final toggleFuture = notifier.toggleDevtoolsOrgAvailability();
+
+      // Server has already persisted the Chrome DevTools backend before create response arrives.
+      api.backends.add(createdDevtools);
+      await notifier.load();
+      expect(
+        container
+            .read(browserBackendsControllerProvider)
+            .backends
+            .where((b) => b.id == createdDevtools.id)
+            .length,
+        equals(1),
+      );
+
+      devtoolsCompleter.complete(createdDevtools.copyWith(version: 2));
+      await toggleFuture;
+
+      s = container.read(browserBackendsControllerProvider);
+      final matchingDevtools =
+          s.backends.where((b) => b.id == createdDevtools.id).toList();
+      expect(matchingDevtools.length, equals(1));
+      expect(matchingDevtools.single.version, equals(2));
+      expect(s.devtoolsOrgEnabled, isTrue);
     },
   );
 

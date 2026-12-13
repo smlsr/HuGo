@@ -884,9 +884,10 @@ void main() {
   );
 
   testWidgets(
-    'CAP-MDL-FL AC7 supports glob and case-insensitive local: policy matching and blocks invalid empty manual/profile emissions',
+    'CAP-MDL-FL AC7 supports Go-parity cloud/local policy glob matching and blocks invalid empty manual/profile emissions',
     (WidgetTester tester) async {
-      // 1. Glob & case-insensitive allowlist matching (mirrors selector/policy.go)
+      // 1. Strict case-sensitive canonical cloud:<provider>/<model> globs and
+      //    case-insensitive local provider globs (mirrors selector/policy.go).
       final globPolicy = EffectiveModelPolicy(
         lockMode: ModelLockMode.curated,
         allowedModes: const <ModelRoutingMode>[
@@ -895,7 +896,7 @@ void main() {
           ModelRoutingMode.manual,
         ],
         allowedCloudModels: const <String>[
-          'OpenAI/*',
+          'cloud:openai/*',
           'cloud:anthropic/claude-sonnet-4-?',
         ],
         allowedLocalProviders: const <String>[
@@ -1069,6 +1070,134 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(emitted.length, equals(1));
+    },
+  );
+
+  testWidgets(
+    'CAP-MDL-FL AC8 enforces exact Go backend parity for cloud (case-sensitive canonical cloud:) and local allowlists including blank-only patterns',
+    (WidgetTester tester) async {
+      final cloudCandidate = SelectionCandidate(
+        modelRef: 'cloud:openai/gpt-5',
+        providerScope: ModelProviderScope.cloud,
+        provider: 'openai',
+        modelId: 'gpt-5',
+        displayName: 'GPT-5 Cloud',
+        costTier: ModelCostTier.standard,
+        supportsTools: true,
+      );
+      final unprefixedCloudCandidate = SelectionCandidate(
+        modelRef: 'openai/gpt-5',
+        providerScope: ModelProviderScope.cloud,
+        provider: 'openai',
+        modelId: 'gpt-5',
+        displayName: 'GPT-5 Normalized',
+        costTier: ModelCostTier.standard,
+        supportsTools: true,
+      );
+      final localCandidate = SelectionCandidate(
+        modelRef: 'local:ollama/qwen3-32b',
+        providerScope: ModelProviderScope.local,
+        provider: 'ollama',
+        modelId: 'qwen3-32b',
+        displayName: 'Qwen3 32B Ollama',
+        costTier: ModelCostTier.economy,
+        supportsTools: true,
+      );
+
+      // Cloud allowlist: strictly case-sensitive canonical cloud:<provider>/<model>
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['cloud:openai/*']),
+        isTrue,
+      );
+      expect(
+        matchesAllowedCloudModel(
+          unprefixedCloudCandidate,
+          const <String>['cloud:openai/gpt-5'],
+        ),
+        isTrue,
+      );
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['cloud:OpenAI/*']),
+        isFalse,
+      );
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['CLOUD:openai/gpt-5']),
+        isFalse,
+      );
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['openai/*']),
+        isFalse,
+      );
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['gpt-5']),
+        isFalse,
+      );
+      // Non-empty allowlist with only blank entries must return false (fail closed).
+      expect(
+        matchesAllowedCloudModel(cloudCandidate, const <String>['   ', '']),
+        isFalse,
+      );
+
+      // Local allowlist: case-insensitive provider / local: globs, blank-only fails closed.
+      expect(
+        matchesAllowedLocalProvider(
+          localCandidate,
+          const <String>['LOCAL:Ollama/*'],
+        ),
+        isTrue,
+      );
+      expect(
+        matchesAllowedLocalProvider(localCandidate, const <String>['OLLAMA']),
+        isTrue,
+      );
+      expect(
+        matchesAllowedLocalProvider(localCandidate, const <String>['   ', '']),
+        isFalse,
+      );
+
+      // End-to-end ModelPickerSheet hides candidates under non-canonical cloud patterns
+      // and blank-only allowlists.
+      final strictCaseAndBlankPolicy = EffectiveModelPolicy(
+        lockMode: ModelLockMode.curated,
+        allowedModes: const <ModelRoutingMode>[
+          ModelRoutingMode.cloud,
+          ModelRoutingMode.manual,
+        ],
+        allowedCloudModels: const <String>[
+          'cloud:OpenAI/*',
+          'openai/*',
+          'gpt-5',
+          '   ',
+        ],
+        allowedLocalProviders: const <String>['   '],
+        allowLocalByok: true,
+        allowCustomProfileText: false,
+        maxReasoningEffort: ModelReasoningEffort.high,
+        maxCostTier: ModelCostTier.flagship,
+        appliedPolicyIds: const <String>['pol_parity'],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HugoTheme.dark(),
+          home: Scaffold(
+            body: ModelPickerSheet(
+              key: const ValueKey<String>('picker-parity-check'),
+              initialSelection: ModelSelection(
+                mode: ModelSelectionModeEnum.manual,
+                reasoningEffort: ModelSelectionReasoningEffortEnum.auto,
+              ),
+              effectivePolicy: strictCaseAndBlankPolicy,
+              profiles: const <ModelProfile>[],
+              candidates: <SelectionCandidate>[cloudCandidate, localCandidate],
+              onSelectionChanged: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('GPT-5 Cloud'), findsNothing);
+      expect(find.textContaining('Qwen3 32B Ollama'), findsNothing);
     },
   );
 

@@ -519,7 +519,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
       if (!ref.mounted || _accountGen != accountGen) return false;
       final created = resp.data;
       if (created != null) {
-        final next = <BrowserBackend>[...state.backends, created];
+        final next = _upsertBackend(state.backends, created);
         state = state.copyWith(
           status: HugoScreenStatus.ready,
           backends: next,
@@ -674,7 +674,7 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
         state = state.copyWith(
           status: HugoScreenStatus.ready,
           backends: created != null
-              ? <BrowserBackend>[...state.backends, created]
+              ? _upsertBackend(state.backends, created)
               : state.backends,
           devtoolsOrgEnabled: created?.enabled ?? true,
           statusMessage:
@@ -921,6 +921,19 @@ class BrowserBackendsController extends Notifier<BrowserBackendsState> {
     } finally {
       _endMutation(mutationId, accountGen: accountGen, scopeBound: true);
     }
+  }
+
+  static List<BrowserBackend> _upsertBackend(
+    List<BrowserBackend> existing,
+    BrowserBackend item,
+  ) {
+    final idx = existing.indexWhere((b) => b.id == item.id);
+    if (idx == -1) {
+      return <BrowserBackend>[...existing, item];
+    }
+    final next = List<BrowserBackend>.of(existing);
+    next[idx] = item;
+    return next;
   }
 
   static bool _isConflictError(Object err) =>

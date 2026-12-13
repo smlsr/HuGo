@@ -119,40 +119,59 @@ bool modelPolicyGlobMatch(String pattern, String value) {
   return pi == p.length;
 }
 
-bool _matchesAllowedCloudModel(
+/// Case-sensitive cloud model allowlist matcher mirroring
+/// `internal/inference/selector/policy.go`'s `AllowsCandidateRef` /
+/// `matchesAnyGlob(canon, policy.AllowedCloudModels, false)` and
+/// `pkg/ports/modelselect/types.go`'s `EffectiveModelPolicy.AllowsCloudModel`:
+/// matches strictly against canonical `cloud:<provider>/<model>` and returns
+/// `false` when [patterns] contains only blank entries.
+bool matchesAllowedCloudModel(
   SelectionCandidate candidate,
   List<String> patterns,
 ) {
-  final normRef = candidate.modelRef.trim().toLowerCase();
-  final strippedRef =
-      normRef.startsWith('cloud:') ? normRef.substring('cloud:'.length) : normRef;
-  final normModelId = candidate.modelId.trim().toLowerCase();
-  var hasNonEmpty = false;
-  for (final raw in patterns) {
-    final p = raw.trim().toLowerCase();
-    if (p.isEmpty) continue;
-    hasNonEmpty = true;
-    if (modelPolicyGlobMatch(p, normRef)) return true;
-    if (!p.startsWith('cloud:') &&
-        (modelPolicyGlobMatch(p, strippedRef) ||
-            modelPolicyGlobMatch(p, normModelId))) {
-      return true;
-    }
+  final trimmedRef = candidate.modelRef.trim();
+  final String canonRef;
+  if (trimmedRef.startsWith('cloud:')) {
+    canonRef = trimmedRef;
+  } else if (!trimmedRef.contains(':') && trimmedRef.contains('/')) {
+    canonRef = 'cloud:$trimmedRef';
+  } else {
+    final provider = candidate.provider.trim();
+    final modelId = candidate.modelId.trim();
+    if (provider.isEmpty || modelId.isEmpty) return false;
+    canonRef = 'cloud:$provider/$modelId';
   }
-  return !hasNonEmpty;
+  for (final raw in patterns) {
+    final p = raw.trim();
+    if (p.isEmpty) continue;
+    if (modelPolicyGlobMatch(p, canonRef)) return true;
+  }
+  return false;
 }
 
-bool _matchesAllowedLocalProvider(
+/// Case-insensitive local provider allowlist matcher mirroring
+/// `internal/inference/selector/policy.go`'s `matchesAnyLocalProviderGlob` and
+/// `pkg/ports/modelselect/types.go`'s `EffectiveModelPolicy.AllowsLocalProvider`:
+/// returns `false` when [patterns] contains only blank entries.
+bool matchesAllowedLocalProvider(
   SelectionCandidate candidate,
   List<String> patterns,
 ) {
   final normProvider = candidate.provider.trim().toLowerCase();
-  final normRef = candidate.modelRef.trim().toLowerCase();
-  var hasNonEmpty = false;
+  final trimmedRef = candidate.modelRef.trim().toLowerCase();
+  final String normRef;
+  if (trimmedRef.startsWith('local:')) {
+    normRef = trimmedRef;
+  } else if (!trimmedRef.contains(':') && trimmedRef.contains('/')) {
+    normRef = 'local:$trimmedRef';
+  } else if (normProvider.isNotEmpty && candidate.modelId.trim().isNotEmpty) {
+    normRef = 'local:$normProvider/${candidate.modelId.trim().toLowerCase()}';
+  } else {
+    normRef = trimmedRef;
+  }
   for (final raw in patterns) {
     final p = raw.trim().toLowerCase();
     if (p.isEmpty) continue;
-    hasNonEmpty = true;
     if (p.startsWith('local:')) {
       if (modelPolicyGlobMatch(p, normRef)) return true;
       var stripped = p.substring('local:'.length);
@@ -165,7 +184,7 @@ bool _matchesAllowedLocalProvider(
     }
     if (modelPolicyGlobMatch(p, normProvider)) return true;
   }
-  return !hasNonEmpty;
+  return false;
 }
 
 int _effortRank(ModelSelectionReasoningEffortEnum effort) => switch (effort) {
@@ -290,13 +309,13 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
         }
         if (allowedLocal != null &&
             allowedLocal.isNotEmpty &&
-            !_matchesAllowedLocalProvider(c, allowedLocal)) {
+            !matchesAllowedLocalProvider(c, allowedLocal)) {
           return false;
         }
       } else {
         if (allowedCloud != null &&
             allowedCloud.isNotEmpty &&
-            !_matchesAllowedCloudModel(c, allowedCloud)) {
+            !matchesAllowedCloudModel(c, allowedCloud)) {
           return false;
         }
       }
