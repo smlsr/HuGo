@@ -41,6 +41,8 @@ class _FakeRoutinesGateway implements RoutinesGateway {
   int updateCalls = 0;
   int runNowCalls = 0;
   int rotateCalls = 0;
+  Map<String, Object?>? lastUpdateBody;
+  bool webhook501 = false;
 
   @override
   Future<List<Bot>> listBots() async {
@@ -106,6 +108,7 @@ class _FakeRoutinesGateway implements RoutinesGateway {
     String? idempotencyKey,
   }) async {
     updateCalls++;
+    lastUpdateBody = Map<String, Object?>.from(body);
     final idx = routines.indexWhere((r) => r.id == routineId);
     final existing = routines[idx];
     final updated = existing.copyWith(
@@ -177,6 +180,12 @@ class _FakeRoutinesGateway implements RoutinesGateway {
 
   @override
   Future<RoutineWebhookView> getRoutineWebhook(String routineId) async {
+    if (webhook501) {
+      throw const HugoApiException(
+        message: 'Not implemented',
+        statusCode: 501,
+      );
+    }
     return RoutineWebhookView(
       endpoint: WebhookEndpoint(id: 'wh_$routineId'),
       url: 'https://hugo.localtest.me/api/v1/hooks/wh_$routineId',
@@ -190,6 +199,12 @@ class _FakeRoutinesGateway implements RoutinesGateway {
     String? idempotencyKey,
   }) async {
     rotateCalls++;
+    if (webhook501) {
+      throw const HugoApiException(
+        message: 'Not implemented',
+        statusCode: 501,
+      );
+    }
     return RoutineWebhookView(
       endpoint: WebhookEndpoint(id: 'wh_$routineId'),
       url: 'https://hugo.localtest.me/api/v1/hooks/wh_$routineId',
@@ -683,6 +698,145 @@ void main() {
           ),
           isTrue,
         );
+      },
+    );
+
+    testWidgets(
+      'FL-ROUTINES R1 regressions (#13-#15, #25-#26 + Opus traps): preserves paused state & briefing clear, handles presets/tz/annual fire times, collision-free DAG keys, stable trigger cron controllers, and 501 webhook notice',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // #14: presets, timezone offset, month/DOW names, and annual >60-day horizon.
+        final presetRoutine = Routine(
+          id: 'rtn_preset',
+          triggers: <RoutineTrigger>[
+            RoutineTrigger(
+              kind: RoutineTriggerKindEnum.schedule,
+              spec: const <String, Object?>{
+                'preset': 'last_day',
+                'hour': 9,
+                'minute': 30,
+                'tz': 'America/New_York',
+              },
+            ),
+          ],
+        );
+        final presetFires = computeNextFireTimes(
+          presetRoutine,
+          now: DateTime.utc(2026, 1, 15, 0, 0),
+        );
+        expect(presetFires.length, 3);
+        expect(presetFires[0], DateTime.utc(2026, 1, 31, 14, 30)); // EST UTC-5
+        expect(presetFires[1], DateTime.utc(2026, 2, 28, 14, 30));
+        expect(presetFires[2], DateTime.utc(2026, 3, 31, 13, 30)); // EDT UTC-4
+
+        final annualRoutine = Routine(
+          id: 'rtn_annual',
+          triggers: <RoutineTrigger>[
+            RoutineTrigger(
+              kind: RoutineTriggerKindEnum.schedule,
+              spec: const <String, Object?>{
+                'cron': 'CRON_TZ=UTC 0 8 1 JAN *',
+              },
+            ),
+          ],
+        );
+        final annualFires = computeNextFireTimes(
+          annualRoutine,
+          now: DateTime.utc(2026, 2, 1, 0, 0),
+        );
+        expect(annualFires.length, 3);
+        expect(annualFires[0], DateTime.utc(2027, 1, 1, 8, 0));
+        expect(annualFires[2], DateTime.utc(2029, 1, 1, 8, 0));
+
+        // #13 + #15 + #25 + #26 + 501 webhook trap.
+        final gw = _FakeRoutinesGateway(
+          routines: <Routine>[
+            Routine(
+              id: 'rtn_paused',
+              botId: 'bot_atlas',
+              name: 'Paused DAG',
+              instruction: 'Check metrics',
+              enabled: false,
+              version: 4,
+              workflowMode: RoutineWorkflowModeEnum.dag,
+              briefingTemplate: '# Old Briefing',
+              triggers: <RoutineTrigger>[
+                RoutineTrigger(
+                  id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                  kind: RoutineTriggerKindEnum.schedule,
+                  spec: const <String, Object?>{
+                    'preset': 'daily',
+                    'hour': 8,
+                    'cron': '0 8 * * *',
+                  },
+                ),
+                RoutineTrigger(
+                  id: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+                  kind: RoutineTriggerKindEnum.schedule,
+                  spec: const <String, Object?>{'cron': '15 17 * * MON-FRI'},
+                ),
+                RoutineTrigger(
+                  id: '01ARZ3NDEKTSV4RRFFQ69G5FAX',
+                  kind: RoutineTriggerKindEnum.webhook,
+                  spec: const <String, Object?>{},
+                ),
+              ],
+              steps: <RoutineStep>[
+                RoutineStep(stepKey: 'step_1', title: 'First', stepOrder: 1),
+                RoutineStep(stepKey: 'step_3', title: 'Sparse', stepOrder: 2),
+              ],
+            ),
+          ],
+        )..webhook501 = true;
+
+        await tester.pumpWidget(_wrapRoutines(gateway: gw));
+        await tester.pumpAndSettle();
+
+        // 501 hides rotate button and displays unavailable text.
+        expect(find.byKey(const Key('webhook-rotate')), findsNothing);
+        expect(
+          find.byKey(const Key('routine-webhooks-unavailable')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('routine-edit')));
+        await tester.pumpAndSettle();
+
+        // #25: existing cron values populate controllers, and removing row 0 keeps row 1's cron.
+        expect(find.text('15 17 * * MON-FRI'), findsOneWidget);
+        await tester.ensureVisible(find.byKey(const Key('trigger-remove-0')));
+        await tester.tap(find.byKey(const Key('trigger-remove-0')));
+        await tester.pumpAndSettle();
+        expect(find.text('15 17 * * MON-FRI'), findsOneWidget);
+
+        // #15 + #26: adding step on sparse ['step_1', 'step_3'] creates 'step_4', step_1 has no dep button.
+        expect(find.byKey(const Key('routine-step-depends-step_1')), findsNothing);
+        await tester.ensureVisible(find.byKey(const Key('routine-step-add')));
+        await tester.tap(find.byKey(const Key('routine-step-add')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('routine-dag-step-node-step_4')),
+          findsOneWidget,
+        );
+
+        // #13: clear briefing_template, save paused routine -> omits enabled, sends version & empty briefing_template.
+        await tester.enterText(
+          find.byKey(const Key('routine-briefing-template-input')),
+          '',
+        );
+        await tester.ensureVisible(find.byKey(const Key('routine-save')));
+        await tester.tap(find.byKey(const Key('routine-save')));
+        await tester.pumpAndSettle();
+
+        expect(gw.lastUpdateBody?.containsKey('enabled'), isFalse);
+        expect(gw.lastUpdateBody?['version'], 4);
+        expect(gw.lastUpdateBody?['base_version'], 4);
+        expect(gw.lastUpdateBody?['briefing_template'], '');
+        final savedTriggers =
+            gw.lastUpdateBody?['triggers'] as List<dynamic>? ?? const <dynamic>[];
+        expect((savedTriggers.first as Map)['id'], '01ARZ3NDEKTSV4RRFFQ69G5FAW');
       },
     );
   });

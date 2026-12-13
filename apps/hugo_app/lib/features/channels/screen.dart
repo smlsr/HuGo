@@ -50,8 +50,8 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
   Future<void> _submitMessage(ChannelController controller) async {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
-    await controller.sendMessage(text);
-    if (!mounted) return;
+    final sent = await controller.sendMessage(text);
+    if (!mounted || !sent) return;
     _messageController.clear();
   }
 
@@ -346,7 +346,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                       ? null
                       : () => controller.setRoutingMode(nextMode),
                 ),
-              if (isLead && state.draftBotIds.isNotEmpty) ...<Widget>[
+              if (isLead && state.activeBotIds.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 10),
                 Text(
                   'Lead bot',
@@ -360,7 +360,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                   spacing: 6,
                   runSpacing: 6,
                   children: <Widget>[
-                    for (final botId in state.draftBotIds)
+                    for (final botId in state.activeBotIds)
                       HugoChip(
                         key: Key('channel-lead-bot-$botId'),
                         label: state.botDisplayName(botId),

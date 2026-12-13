@@ -30,6 +30,7 @@ abstract final class HugoRoutes {
   static const String skills = '/skills'; // S12
   static const String plugins = '/plugins'; // S13
   static const String mcp = '/mcp'; // S14
+  static const String integrations = '/integrations'; // S37
   static const String companions = '/companions'; // S15
   static const String devices = '/devices'; // S16
   static const String models = '/models'; // S17
@@ -149,6 +150,7 @@ class HugoScreenRegistry {
     this.skillsBuilder,
     this.pluginsBuilder,
     this.mcpBuilder,
+    this.integrationsBuilder,
     this.companionsBuilder,
     this.devicesBuilder,
     this.modelsBuilder,
@@ -173,6 +175,7 @@ class HugoScreenRegistry {
   final ScreenBuilder? skillsBuilder;
   final ScreenBuilder? pluginsBuilder;
   final ScreenBuilder? mcpBuilder;
+  final ScreenBuilder? integrationsBuilder;
   final ScreenBuilder? companionsBuilder;
   final ScreenBuilder? devicesBuilder;
   final ScreenBuilder? modelsBuilder;
@@ -390,6 +393,18 @@ final hugoRouterProvider = Provider<GoRouter>((ref) {
             builder: (BuildContext context, GoRouterState state) =>
                 registry.mcpBuilder?.call(context, state) ??
                 const McpServersScreen(),
+          ),
+          GoRoute(
+            path: HugoRoutes.integrations,
+            builder: (BuildContext context, GoRouterState state) =>
+                registry.integrationsBuilder?.call(context, state) ??
+                const HugoShellPlaceholderScreen(
+                  screenKey: Key('integrations-page'),
+                  screenId: 'S37',
+                  title: 'Integrations Hub',
+                  subtitle:
+                      'Browse top connectors, discovery settings, and domain routing policies.',
+                ),
           ),
           GoRoute(
             path: HugoRoutes.companions,

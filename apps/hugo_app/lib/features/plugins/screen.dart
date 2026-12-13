@@ -135,6 +135,9 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
           if (pending != null) ...<Widget>[
             const SizedBox(height: 16),
             HugoInstallCard(
+              key: ValueKey<String>(
+                '${pending.pluginName}@${pending.version}:${pending.isUpdate}',
+              ),
               pluginName: pending.pluginName,
               version: pending.isUpdate && pending.previousVersion != null
                   ? '${pending.previousVersion} → ${pending.version}'

@@ -5,6 +5,7 @@ import 'package:hugo_ui/hugo_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/router.dart';
 import '../../app/screen_state.dart';
 import 'controller.dart';
 
@@ -37,6 +38,10 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
   final TextEditingController _draftUrlController = TextEditingController();
   final TextEditingController _draftCommandController = TextEditingController();
   final TextEditingController _domainController = TextEditingController();
+  final Map<String, TextEditingController> _envControllers =
+      <String, TextEditingController>{};
+  final Map<String, TextEditingController> _headerControllers =
+      <String, TextEditingController>{};
 
   String? _syncedDraftSignature;
   String? _syncedDomainServerId;
@@ -49,6 +54,12 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
     _draftUrlController.dispose();
     _draftCommandController.dispose();
     _domainController.dispose();
+    for (final ctrl in _envControllers.values) {
+      ctrl.dispose();
+    }
+    for (final ctrl in _headerControllers.values) {
+      ctrl.dispose();
+    }
     super.dispose();
   }
 
@@ -57,13 +68,33 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
       _syncedDraftSignature = null;
       return;
     }
-    final sig = '${draft.name}|${draft.transport}|${draft.url}|${draft.command}';
+    final envKeys = draft.envKeys ?? const <String>[];
+    final headerKeys = draft.headerKeys ?? const <String>[];
+    final sig =
+        '${draft.name}|${draft.transport}|${draft.url}|${draft.command}|${envKeys.join(',')}|${headerKeys.join(',')}';
     if (_syncedDraftSignature == sig) return;
     _syncedDraftSignature = sig;
     _draftNameController.text = draft.name;
     _draftTransportController.text = draft.transport;
     _draftUrlController.text = draft.url ?? '';
     _draftCommandController.text = draft.command ?? '';
+
+    _syncDynamicControllers(_envControllers, envKeys);
+    _syncDynamicControllers(_headerControllers, headerKeys);
+  }
+
+  void _syncDynamicControllers(
+    Map<String, TextEditingController> controllers,
+    List<String> keys,
+  ) {
+    final desired = keys.toSet();
+    final stale = controllers.keys.where((k) => !desired.contains(k)).toList();
+    for (final key in stale) {
+      controllers.remove(key)?.dispose();
+    }
+    for (final key in keys) {
+      controllers.putIfAbsent(key, TextEditingController.new);
+    }
   }
 
   void _syncDomainField(McpServer? server) {
@@ -88,10 +119,19 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
     );
     _syncDomainField(state.selectedServer);
 
+    final effectiveStatus = state.status == HugoScreenStatus.empty &&
+            (state.parsedDrafts.isNotEmpty ||
+                state.errorMessage != null ||
+                state.feedbackMessage != null ||
+                state.busyAction == 'parse' ||
+                state.busyAction == 'create')
+        ? HugoScreenStatus.ready
+        : state.status;
+
     return KeyedSubtree(
       key: const Key('mcp-page'),
       child: HugoScreenStateView(
-        status: state.status,
+        status: effectiveStatus,
         title: 'MCP servers',
         emptyMessage:
             'No MCP servers configured yet. Paste a server snippet or URL to add one.',
@@ -392,25 +432,60 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
                       controller: _draftCommandController,
                       label: 'Command (for stdio)',
                     ),
+                    for (final envKey in draft.envKeys ?? const <String>[]) ...<Widget>[
+                      const SizedBox(height: 8),
+                      HugoTextField(
+                        key: Key('mcp-draft-env-$envKey'),
+                        controller: _envControllers[envKey],
+                        label: 'Environment secret ref: $envKey',
+                        hintText: 'vault:$envKey or secret:$envKey',
+                      ),
+                    ],
+                    for (final headerKey in draft.headerKeys ?? const <String>[]) ...<Widget>[
+                      const SizedBox(height: 8),
+                      HugoTextField(
+                        key: Key('mcp-draft-header-$headerKey'),
+                        controller: _headerControllers[headerKey],
+                        label: 'HTTP header secret ref: $headerKey',
+                        hintText: 'Bearer vault:$headerKey',
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
                       children: <Widget>[
                         HugoButton(
                           key: const Key('mcp-draft-create'),
-                          label: 'Add server',
+                          label: state.parsedDrafts.length > 1
+                              ? 'Add server (${state.parsedDrafts.length} pending)'
+                              : 'Add server',
                           loading: state.busyAction == 'create',
                           onPressed: state.isBusy
                               ? null
-                              : () => controller.createFromDraft(
+                              : () {
+                                  final env = <String, String>{};
+                                  for (final k in draft.envKeys ?? const <String>[]) {
+                                    final v = _envControllers[k]?.text.trim() ?? '';
+                                    if (v.isNotEmpty) env[k] = v;
+                                  }
+                                  final headers = <String, String>{};
+                                  for (final k in draft.headerKeys ?? const <String>[]) {
+                                    final v = _headerControllers[k]?.text.trim() ?? '';
+                                    if (v.isNotEmpty) headers[k] = v;
+                                  }
+                                  controller.createFromDraft(
                                     name: _draftNameController.text,
                                     transport: _draftTransportController.text,
                                     url: _draftUrlController.text,
                                     command: _draftCommandController.text,
                                     args: draft.args ?? const <String>[],
-                                    runsOn: draft.runsOn ?? 'cloud',
+                                    runsOn: draft.runsOn,
                                     scope: draft.scope ?? 'account',
-                                  ),
+                                    env: env.isEmpty ? null : env,
+                                    headers: headers.isEmpty ? null : headers,
+                                    draftIndex: 0,
+                                  );
+                                },
                         ),
                         HugoButton(
                           label: 'Cancel',
@@ -518,15 +593,15 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: <Widget>[
-                  HugoButton(
-                    key: const Key('mcp-test'),
-                    label: 'Test connection',
-                    variant: HugoButtonVariant.secondary,
-                    loading: state.busyAction == 'test',
-                    onPressed:
-                        state.isBusy ? null : controller.testSelectedServer,
-                  ),
                   if (canWriteMcp) ...<Widget>[
+                    HugoButton(
+                      key: const Key('mcp-test'),
+                      label: 'Test connection',
+                      variant: HugoButtonVariant.secondary,
+                      loading: state.busyAction == 'test',
+                      onPressed:
+                          state.isBusy ? null : controller.testSelectedServer,
+                    ),
                     HugoButton(
                       key: const Key('mcp-signin'),
                       label: 'Sign in with OAuth',
@@ -636,76 +711,78 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        _panelCard(
-          context,
-          key: const Key('mcp-domain-routing-card'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'Integration routing & browser fallback (CR-009)',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Deny MCP for a domain to force future tasks to run through the browser instead.',
-                style: TextStyle(
-                  fontSize: tokens.typeCaptionSize,
-                  color: tokens.inkSecondary,
+        if (deriveServerDomain(server).isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          _panelCard(
+            context,
+            key: const Key('mcp-domain-routing-card'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'Integration routing & browser fallback (CR-009)',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Expanded(
-                    child: HugoTextField(
-                      key: const Key('mcp-domain-input'),
-                      controller: _domainController,
-                      label: 'Target domain',
-                      hintText: 'salesforce.com',
-                      enabled: canAdminIntegrationPolicy,
-                    ),
+                const SizedBox(height: 4),
+                Text(
+                  'Deny MCP for a domain to force future tasks to run through the browser instead.',
+                  style: TextStyle(
+                    fontSize: tokens.typeCaptionSize,
+                    color: tokens.inkSecondary,
                   ),
-                  const SizedBox(width: 10),
-                  if (canAdminIntegrationPolicy)
-                    HugoButton(
-                      key: const Key('mcp-deny-force-browser'),
-                      label: 'Deny & use browser instead',
-                      variant: HugoButtonVariant.danger,
-                      loading: state.busyAction == 'force-browser',
-                      onPressed: state.isBusy
-                          ? null
-                          : () => controller.denyAndForceBrowser(
-                                domain: _domainController.text,
-                                connectorName: server.name,
-                              ),
-                    ),
-                ],
-              ),
-              if (state.domainPolicies.isNotEmpty) ...<Widget>[
+                ),
                 const SizedBox(height: 10),
-                for (final policy in state.domainPolicies) ...<Widget>[
-                  HugoListRow(
-                    key: Key('domain-policy-${policy.domain}'),
-                    title: policy.domain,
-                    subtitle: policy.reason ?? 'Domain routing policy',
-                    trailing: HugoStatusPill(
-                      kind: policy.routingMode ==
-                              IntegrationDomainPolicyRoutingModeEnum
-                                  .forceBrowser
-                          ? HugoStatusKind.warn
-                          : HugoStatusKind.info,
-                      label: _routingModeLabel(policy.routingMode),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    Expanded(
+                      child: HugoTextField(
+                        key: const Key('mcp-domain-input'),
+                        controller: _domainController,
+                        label: 'Target domain',
+                        hintText: 'salesforce.com',
+                        enabled: canAdminIntegrationPolicy,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
+                    const SizedBox(width: 10),
+                    if (canAdminIntegrationPolicy)
+                      HugoButton(
+                        key: const Key('mcp-deny-force-browser'),
+                        label: 'Deny & use browser instead',
+                        variant: HugoButtonVariant.danger,
+                        loading: state.busyAction == 'force-browser',
+                        onPressed: state.isBusy
+                            ? null
+                            : () => controller.denyAndForceBrowser(
+                                  domain: _domainController.text,
+                                  connectorName: server.name,
+                                ),
+                      ),
+                  ],
+                ),
+                if (state.domainPolicies.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 10),
+                  for (final policy in state.domainPolicies) ...<Widget>[
+                    HugoListRow(
+                      key: Key('domain-policy-${policy.domain}'),
+                      title: policy.domain,
+                      subtitle: policy.reason ?? 'Domain routing policy',
+                      trailing: HugoStatusPill(
+                        kind: policy.routingMode ==
+                                IntegrationDomainPolicyRoutingModeEnum
+                                    .forceBrowser
+                            ? HugoStatusKind.warn
+                            : HugoStatusKind.info,
+                        label: _routingModeLabel(policy.routingMode),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
                 ],
               ],
-            ],
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
@@ -754,7 +831,7 @@ class _McpServersScreenState extends ConsumerState<McpServersScreen> {
       widget.onOpenIntegrationsHub!();
       return;
     }
-    GoRouter.maybeOf(context)?.go('/integrations');
+    GoRouter.maybeOf(context)?.go(HugoRoutes.integrations);
   }
 
   McpToolPolicyEnum _cyclePolicy(McpToolPolicyEnum current) {

@@ -473,6 +473,21 @@ class ChannelController extends Notifier<ChannelState> {
       },
     );
 
+    final isLeadRouting =
+        (state.channel?.routing ?? state.draftRouting) == 'lead';
+    String? effectiveLead;
+    if (isLeadRouting) {
+      if (state.draftLeadBotId != null &&
+          state.draftBotIds.contains(state.draftLeadBotId)) {
+        effectiveLead = state.draftLeadBotId;
+      } else if (state.channel?.leadBotId != null &&
+          state.draftBotIds.contains(state.channel!.leadBotId)) {
+        effectiveLead = state.channel!.leadBotId;
+      } else if (state.draftBotIds.isNotEmpty) {
+        effectiveLead = state.draftBotIds.first;
+      }
+    }
+
     try {
       final updated = await ref.read(channelsGatewayProvider).putChannelMembers(
             channelId,
@@ -481,6 +496,10 @@ class ChannelController extends Notifier<ChannelState> {
                 ...botEntries,
                 ...existingUsers,
               ],
+              if (state.channel?.version != null)
+                'version': state.channel!.version,
+              if (isLeadRouting && effectiveLead != null)
+                'lead_bot_id': effectiveLead,
             },
             idempotencyKey: resolveIdempotencyKey(null),
           );
@@ -489,11 +508,16 @@ class ChannelController extends Notifier<ChannelState> {
           .where((m) => m.memberKind == ChannelMemberMemberKindEnum.bot)
           .map((m) => m.memberId)
           .toList(growable: false);
+      final nextLead = updated.leadBotId ??
+          effectiveLead ??
+          (persistedBotIds.isNotEmpty ? persistedBotIds.first : null);
 
       state = state.copyWith(
         channel: updated,
         draftBotIds:
             persistedBotIds.isNotEmpty ? persistedBotIds : state.draftBotIds,
+        draftLeadBotId: nextLead,
+        clearLeadBot: nextLead == null,
         clearBusy: true,
         feedbackMessage:
             'Saved ${(persistedBotIds.isNotEmpty ? persistedBotIds : state.draftBotIds).length} bot members.',
@@ -511,11 +535,27 @@ class ChannelController extends Notifier<ChannelState> {
   Future<void> setRoutingMode(String mode, {String? leadBotId}) async {
     if (state.isBusy) return;
     final normalized = mode == 'lead' ? 'lead' : 'auto';
-    final effectiveLead = normalized == 'lead'
-        ? (leadBotId ??
-            state.draftLeadBotId ??
-            (state.draftBotIds.isNotEmpty ? state.draftBotIds.first : null))
-        : null;
+    final savedBots = state.activeBotIds;
+    String? effectiveLead;
+    if (normalized == 'lead') {
+      if (leadBotId != null && leadBotId.isNotEmpty) {
+        if (savedBots.isNotEmpty && !savedBots.contains(leadBotId)) {
+          state = state.copyWith(
+            errorMessage:
+                'Save channel members before assigning that bot as lead.',
+          );
+          return;
+        }
+        effectiveLead = leadBotId;
+      } else if (state.draftLeadBotId != null &&
+          (savedBots.isEmpty || savedBots.contains(state.draftLeadBotId))) {
+        effectiveLead = state.draftLeadBotId;
+      } else if (savedBots.isNotEmpty) {
+        effectiveLead = savedBots.first;
+      } else if (state.draftBotIds.isNotEmpty) {
+        effectiveLead = state.draftBotIds.first;
+      }
+    }
 
     if (normalized == 'lead' &&
         (effectiveLead == null || effectiveLead.isEmpty)) {
@@ -563,9 +603,9 @@ class ChannelController extends Notifier<ChannelState> {
     }
   }
 
-  Future<void> sendMessage(String rawText) async {
+  Future<bool> sendMessage(String rawText) async {
     final text = rawText.trim();
-    if (text.isEmpty || state.isBusy) return;
+    if (text.isEmpty || state.isBusy) return false;
 
     state = state.copyWith(
       busyAction: 'send',
@@ -583,7 +623,7 @@ class ChannelController extends Notifier<ChannelState> {
             },
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return;
+      if (!ref.mounted) return false;
 
       final convId = result.conversationId ?? state.channel?.conversationId;
       List<HugoChatMessage> nextMessages;
@@ -599,7 +639,7 @@ class ChannelController extends Notifier<ChannelState> {
         nextMessages = const <HugoChatMessage>[];
       }
 
-      if (!ref.mounted) return;
+      if (!ref.mounted) return false;
       if (nextMessages.isEmpty || !nextMessages.any((m) => m.text == text)) {
         final msgId =
             result.messageId ?? 'msg_${DateTime.now().microsecondsSinceEpoch}';
@@ -649,12 +689,14 @@ class ChannelController extends Notifier<ChannelState> {
         msg: 'channel message posted',
         runId: result.runId ?? '',
       );
+      return true;
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted) return false;
       state = state.copyWith(
         clearBusy: true,
         errorMessage: _formatError(err),
       );
+      return false;
     }
   }
 

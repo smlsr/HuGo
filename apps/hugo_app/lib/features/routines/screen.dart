@@ -28,13 +28,24 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
   final TextEditingController _instructionController = TextEditingController();
   final TextEditingController _briefingTemplateController =
       TextEditingController();
+  final Map<String, TextEditingController> _triggerCronControllers =
+      <String, TextEditingController>{};
 
   @override
   void dispose() {
     _nameController.dispose();
     _instructionController.dispose();
     _briefingTemplateController.dispose();
+    for (final ctrl in _triggerCronControllers.values) {
+      ctrl.dispose();
+    }
     super.dispose();
+  }
+
+  String _triggerKeyFor(RoutineTrigger trigger, int index) {
+    final id = trigger.id?.trim();
+    if (id != null && id.isNotEmpty) return id;
+    return 'row_$index';
   }
 
   void _syncEditorControllers(RoutinesState state) {
@@ -46,6 +57,25 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
     }
     if (_briefingTemplateController.text != state.draftBriefingTemplate) {
       _briefingTemplateController.text = state.draftBriefingTemplate;
+    }
+    final activeKeys = <String>{};
+    for (var i = 0; i < state.draftTriggers.length; i++) {
+      final trigger = state.draftTriggers[i];
+      final key = _triggerKeyFor(trigger, i);
+      activeKeys.add(key);
+      final cron = trigger.spec?['cron']?.toString() ?? '';
+      final existing = _triggerCronControllers[key];
+      if (existing == null) {
+        _triggerCronControllers[key] = TextEditingController(text: cron);
+      } else if (existing.text != cron) {
+        existing.text = cron;
+      }
+    }
+    final staleKeys = _triggerCronControllers.keys
+        .where((k) => !activeKeys.contains(k))
+        .toList();
+    for (final stale in staleKeys) {
+      _triggerCronControllers.remove(stale)?.dispose();
     }
   }
 
@@ -365,16 +395,17 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
                         ? null
                         : () => controller.openEditEditor(routine),
                   ),
-                  HugoButton(
-                    key: const Key('webhook-rotate'),
-                    label: 'Rotate webhook secret',
-                    variant: HugoButtonVariant.secondary,
-                    size: HugoButtonSize.sm,
-                    loading: state.busyAction == 'webhook:${routine.id}',
-                    onPressed: state.isBusy
-                        ? null
-                        : () => controller.rotateWebhook(routine),
-                  ),
+                  if (!state.webhooksUnavailableRoutineIds.contains(routine.id))
+                    HugoButton(
+                      key: const Key('webhook-rotate'),
+                      label: 'Rotate webhook secret',
+                      variant: HugoButtonVariant.secondary,
+                      size: HugoButtonSize.sm,
+                      loading: state.busyAction == 'webhook:${routine.id}',
+                      onPressed: state.isBusy
+                          ? null
+                          : () => controller.rotateWebhook(routine),
+                    ),
                 ],
                 if (isDag)
                   HugoButton(
@@ -406,7 +437,17 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
                 ],
               ),
             ],
-            if (webhook != null || showSecret) ...<Widget>[
+            if (state.webhooksUnavailableRoutineIds.contains(routine.id)) ...<Widget>[
+              const SizedBox(height: 14),
+              Text(
+                'Webhooks not available yet on this server.',
+                key: const Key('routine-webhooks-unavailable'),
+                style: TextStyle(
+                  fontSize: tokens.typeCaptionSize,
+                  color: tokens.inkMuted,
+                ),
+              ),
+            ] else if (webhook != null || showSecret) ...<Widget>[
               const SizedBox(height: 14),
               Text(
                 'Webhook endpoint',
@@ -682,7 +723,13 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
   ) {
     final tokens = context.hugoTokens;
     final kind = trigger.kind ?? RoutineTriggerKindEnum.schedule;
-    final cron = trigger.spec?['cron']?.toString() ?? '0 9 * * 1-5';
+    final triggerKey = _triggerKeyFor(trigger, index);
+    final cronController = _triggerCronControllers.putIfAbsent(
+      triggerKey,
+      () => TextEditingController(
+        text: trigger.spec?['cron']?.toString() ?? '',
+      ),
+    );
 
     return DecoratedBox(
       key: Key('trigger-row-$index'),
@@ -733,8 +780,9 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
               const SizedBox(height: 8),
               HugoTextField(
                 key: Key('trigger-cron-$index'),
+                controller: cronController,
                 label: 'Cron expression',
-                hintText: cron,
+                hintText: '0 9 * * 1-5',
                 onChanged: (value) => controller.updateTriggerCron(index, value),
               ),
             ],
@@ -836,6 +884,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
     final stepKey = step.stepKey ?? 'step_${index + 1}';
     final deps = step.dependsOn ?? const <String>[];
     final availableDeps = allSteps
+        .sublist(0, index)
         .where((s) => s.stepKey != null && s.stepKey != stepKey)
         .map((s) => s.stepKey!)
         .toList(growable: false);
@@ -876,7 +925,7 @@ class _RoutinesScreenState extends ConsumerState<RoutinesScreen> {
                     size: HugoButtonSize.sm,
                     variant: HugoButtonVariant.ghost,
                     onPressed: () {
-                      final nextDep = availableDeps.first;
+                      final nextDep = availableDeps.last;
                       final nextList = deps.contains(nextDep)
                           ? deps.where((d) => d != nextDep).toList()
                           : <String>[...deps, nextDep];

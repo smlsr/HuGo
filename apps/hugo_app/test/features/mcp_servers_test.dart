@@ -42,6 +42,9 @@ class _FakeMcpServersGateway implements McpServersGateway {
   int toggleCalls = 0;
   int forceBrowserCalls = 0;
   PutIntegrationDomainPolicyRequest? lastDomainPolicyReq;
+  Map<String, Object?>? lastCreateBody;
+  McpParseResponse? customParseResponse;
+  Future<List<McpTool>> Function(String serverId)? customListTools;
 
   @override
   Future<List<McpServer>> listServers() async {
@@ -66,6 +69,7 @@ class _FakeMcpServersGateway implements McpServersGateway {
   @override
   Future<McpParseResponse> parsePaste(String input) async {
     parseCalls++;
+    if (customParseResponse != null) return customParseResponse!;
     return McpParseResponse(
       kind: 'json',
       drafts: <McpParseDraft>[
@@ -90,12 +94,14 @@ class _FakeMcpServersGateway implements McpServersGateway {
     String? idempotencyKey,
   }) async {
     createCalls++;
+    lastCreateBody = Map<String, Object?>.from(body);
     final created = McpServer(
       id: 'mcp_new_$createCalls',
       name: (body['name'] as String?) ?? 'server',
       transport: (body['transport'] as String?) ?? 'http',
       url: body['url'] as String?,
-      runsOn: (body['runs_on'] as String?) ?? 'cloud',
+      command: body['command'] as String?,
+      runsOn: body['runs_on'] as String?,
       scope: (body['scope'] as String?) ?? 'account',
       enabled: true,
       health: 'healthy',
@@ -152,6 +158,7 @@ class _FakeMcpServersGateway implements McpServersGateway {
 
   @override
   Future<List<McpTool>> listTools(String serverId) async {
+    if (customListTools != null) return customListTools!(serverId);
     return List<McpTool>.unmodifiable(
       toolsByServer[serverId] ?? const <McpTool>[],
     );
@@ -507,6 +514,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('mcp-page')), findsOneWidget);
         expect(find.byKey(const Key('mcp-paste-add')), findsNothing);
+        expect(find.byKey(const Key('mcp-test')), findsNothing);
         expect(find.byKey(const Key('mcp-signin')), findsNothing);
         expect(find.byKey(const Key('mcp-toggle')), findsNothing);
         expect(find.byKey(const Key('mcp-tool-policy')), findsNothing);
@@ -588,6 +596,100 @@ void main() {
         await tester.pumpWidget(_wrapMcp(gateway: gw));
         await tester.pumpAndSettle();
         expect(find.text('Healthy'), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'FL-MCP-SERVERS R1 regressions (#7, #9, #10 + Opus traps): empty-state paste shows draft form, stdio omits runs_on and hides fake domain panel, multi-draft preserves second draft, and stale listTools response is ignored',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // #7 + #9: empty account paste -> draft form renders; stdio omits runs_on & keeps second draft.
+        final emptyGw = _FakeMcpServersGateway(servers: const <McpServer>[])
+          ..customParseResponse = McpParseResponse(
+            kind: 'json',
+            drafts: <McpParseDraft>[
+              McpParseDraft(
+                name: 'filesystem',
+                transport: 'stdio',
+                command: 'npx',
+                args: const <String>['-y', '@modelcontextprotocol/server-filesystem'],
+                envKeys: const <String>['FS_TOKEN'],
+              ),
+              McpParseDraft(
+                name: 'github',
+                transport: 'http',
+                url: 'https://mcp.github.com/sse',
+                runsOn: 'cloud',
+              ),
+            ],
+          );
+
+        await tester.pumpWidget(_wrapMcp(gateway: emptyGw));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('screen-state-empty')), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('mcp-paste-input')),
+          '{"mcpServers": {}}',
+        );
+        await tester.tap(find.byKey(const Key('mcp-paste-add')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('mcp-parsed-draft-form')), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('mcp-draft-env-FS_TOKEN')),
+          'vault:fs_token',
+        );
+        await tester.ensureVisible(find.byKey(const Key('mcp-draft-create')));
+        await tester.tap(find.byKey(const Key('mcp-draft-create')));
+        await tester.pumpAndSettle();
+
+        expect(emptyGw.lastCreateBody?.containsKey('runs_on'), isFalse);
+        expect(
+          emptyGw.lastCreateBody?['env'],
+          const <String, String>{'FS_TOKEN': 'vault:fs_token'},
+        );
+        // Second draft remains pending.
+        expect(find.byKey(const Key('mcp-parsed-draft-form')), findsOneWidget);
+        // Stdio server with no URL must NOT render domain routing card with fake .example.com domain.
+        expect(find.byKey(const Key('mcp-domain-routing-card')), findsNothing);
+
+        // #10: rapid server switch ignores stale listTools completion from previous server.
+        final slowA = Completer<List<McpTool>>();
+        final fastB = Completer<List<McpTool>>();
+        final raceGw = _FakeMcpServersGateway(
+          servers: <McpServer>[
+            McpServer(id: 'srv_a', name: 'alpha', transport: 'http', url: 'https://a.acme.test'),
+            McpServer(id: 'srv_b', name: 'beta', transport: 'http', url: 'https://b.acme.test'),
+          ],
+        )..customListTools = (String id) {
+            if (id == 'srv_a') return slowA.future;
+            return fastB.future;
+          };
+
+        final container = ProviderContainer(
+          overrides: [
+            mcpServersGatewayProvider.overrideWithValue(raceGw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(mcpServersControllerProvider.notifier);
+        unawaited(ctrl.selectServer('srv_a'));
+        unawaited(ctrl.selectServer('srv_b'));
+        fastB.complete(<McpTool>[McpTool(name: 'beta.tool', policy: McpToolPolicyEnum.allow)]);
+        await tester.pump();
+        slowA.complete(<McpTool>[McpTool(name: 'alpha.stale', policy: McpToolPolicyEnum.allow)]);
+        await tester.pump();
+
+        final current = container.read(mcpServersControllerProvider);
+        expect(current.selectedServerId, 'srv_b');
+        expect(current.tools.map((t) => t.name), <String>['beta.tool']);
       },
     );
   });

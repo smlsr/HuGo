@@ -40,7 +40,14 @@ class _SeededSkillsGateway implements SkillsGateway {
   ];
 
   @override
-  Future<List<Skill>> listSkills() async => List<Skill>.unmodifiable(_skills);
+  Future<List<Skill>> listSkills({String? botId}) async {
+    if (botId != null && botId.isNotEmpty) {
+      return List<Skill>.unmodifiable(
+        _skills.where((s) => s.botId == botId),
+      );
+    }
+    return List<Skill>.unmodifiable(_skills);
+  }
 
   @override
   Future<List<Bot>> listBots() async => <Bot>[

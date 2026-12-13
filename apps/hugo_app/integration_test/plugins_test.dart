@@ -110,7 +110,7 @@ void main() {
       await tester.tap(find.byKey(const Key('install-consent')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const Key('installed-plugin-acme/crm-sync')),
+        find.byKey(const Key('installed-plugin-crm-sync')),
         findsOneWidget,
       );
     },

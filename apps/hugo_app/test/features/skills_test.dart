@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hugo_api/hugo_api.dart';
 import 'package:hugo_app/app/auth_state.dart';
 import 'package:hugo_app/app/logging.dart';
+import 'package:hugo_app/app/screen_state.dart';
 import 'package:hugo_app/data/repos/repo_result.dart';
 import 'package:hugo_app/features/skills/controller.dart';
 import 'package:hugo_app/features/skills/screen.dart';
@@ -56,9 +57,15 @@ class _FakeSkillsGateway implements SkillsGateway {
   int approveScriptCalls = 0;
   int attachBotCalls = 0;
   int detachBotCalls = 0;
+  SkillCreateRequest? lastCreateReq;
+  SkillImportRequest? lastImportCommitReq;
+  SkillRollbackRequest? lastRollbackReq;
+  SkillFilePutRequest? lastPutFileReq;
+
+  final Map<String, Set<String>> attachmentsBySkill = <String, Set<String>>{};
 
   @override
-  Future<List<Skill>> listSkills() async {
+  Future<List<Skill>> listSkills({String? botId}) async {
     if (loadCompleter != null && !loadCompleter!.isCompleted) {
       await loadCompleter!.future;
     }
@@ -72,6 +79,16 @@ class _FakeSkillsGateway implements SkillsGateway {
       throw const HugoApiException(
         message: 'Skills service unavailable',
         statusCode: 500,
+      );
+    }
+    if (botId != null && botId.isNotEmpty) {
+      return List<Skill>.unmodifiable(
+        skills.where(
+          (s) =>
+              s.botId == botId ||
+              (s.id != null &&
+                  (attachmentsBySkill[s.id!]?.contains(botId) ?? false)),
+        ),
       );
     }
     return List<Skill>.unmodifiable(skills);
@@ -91,8 +108,10 @@ class _FakeSkillsGateway implements SkillsGateway {
     String? idempotencyKey,
   }) async {
     createCalls++;
+    lastCreateReq = request;
     final created = Skill(
       id: 'sk_new_$createCalls',
+      botId: request.botId,
       name: 'release-notes',
       description: 'Authored skill',
       revision: 1,
@@ -147,6 +166,7 @@ class _FakeSkillsGateway implements SkillsGateway {
     String? idempotencyKey,
   }) async {
     rollbackCalls++;
+    lastRollbackReq = request;
     final idx = skills.indexWhere((s) => s.id == skillId);
     final nextRev = (skills[idx].revision ?? 1) + 1;
     final updated = skills[idx].copyWith(revision: nextRev);
@@ -167,19 +187,36 @@ class _FakeSkillsGateway implements SkillsGateway {
         owner: 'acme',
         repo: 'skills',
         folderPath: 'sales-playbook',
+        commitSha: 'deadbeef0123456789',
         preview: true,
         scriptsUnapproved: true,
       );
     }
     importConfirmCalls++;
+    lastImportCommitReq = request;
     final imported = Skill(
       id: 'sk_imp_$importConfirmCalls',
+      botId: request.botId,
       name: 'sales-playbook',
       description: 'Imported from GitHub',
       revision: 1,
       enabled: true,
     );
     skills.insert(0, imported);
+    files[imported.id!] = <SkillFile>[
+      SkillFile(
+        skillId: imported.id,
+        revision: 1,
+        path: 'SKILL.md',
+        contentType: 'text/markdown',
+        sizeBytes: 18,
+        sha256: 'sha256_imp_md',
+      ),
+    ];
+    fileContents['${imported.id!}::SKILL.md'] = '# Imported Sales Playbook';
+    revisions[imported.id!] = <SkillRevision>[
+      SkillRevision(id: 'r_imp_1', skillId: imported.id, revision: 1),
+    ];
     return SkillImportResponse(
       id: imported.id,
       name: imported.name,
@@ -235,6 +272,7 @@ class _FakeSkillsGateway implements SkillsGateway {
     String? idempotencyKey,
   }) async {
     putFileCalls++;
+    lastPutFileReq = request;
     final idx = skills.indexWhere((s) => s.id == skillId);
     final nextRev = (skills[idx].revision ?? 1) + 1;
     final updated = skills[idx].copyWith(revision: nextRev);
@@ -748,6 +786,164 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('skills-page')), findsOneWidget);
         expect(find.text('Enabled'), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'FL-SKILLS R1 regressions (#18-#24): edits SKILL.md via putSkillFile preserving sibling files, loads SKILL.md when viewing another file, rolls back to currentRev-1, reconstructs bot attachments, clears import preview on URL change, pins commitSha, and reloads on offline->online',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gw = _FakeSkillsGateway(
+          skills: <Skill>[
+            Skill(
+              id: 'sk_multi',
+              name: 'deploy-helper',
+              revision: 3,
+              enabled: true,
+            ),
+          ],
+          bots: <Bot>[
+            Bot(id: 'bot_atlas', name: 'atlas'),
+            Bot(id: 'bot_scout', name: 'scout'),
+          ],
+          revisions: <String, List<SkillRevision>>{
+            'sk_multi': <SkillRevision>[
+              SkillRevision(id: 'r1', skillId: 'sk_multi', revision: 1),
+              SkillRevision(id: 'r2', skillId: 'sk_multi', revision: 2),
+              SkillRevision(id: 'r3', skillId: 'sk_multi', revision: 3),
+            ],
+          },
+          files: <String, List<SkillFile>>{
+            'sk_multi': <SkillFile>[
+              SkillFile(
+                skillId: 'sk_multi',
+                revision: 3,
+                path: 'scripts/check.py',
+                contentType: 'text/x-python',
+                sizeBytes: 32,
+                sha256: 'sha_script_1',
+                executable: true,
+              ),
+              SkillFile(
+                skillId: 'sk_multi',
+                revision: 3,
+                path: 'SKILL.md',
+                contentType: 'text/markdown',
+                sizeBytes: 40,
+                sha256: 'sha_md_1',
+              ),
+            ],
+          },
+          fileContents: <String, String>{
+            'sk_multi::scripts/check.py': 'print("ok")',
+            'sk_multi::SKILL.md': '---\nname: deploy-helper\n---\n# Real Body',
+          },
+        )..attachmentsBySkill['sk_multi'] = <String>{'bot_scout'};
+
+        final container = ProviderContainer(
+          overrides: [
+            skillsGatewayProvider.overrideWithValue(gw),
+            connectivityStatusProvider.overrideWith(
+              () => _FixedConnectivityController(ConnectivityStatus.online),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(skillsControllerProvider.notifier);
+        await ctrl.load();
+
+        // #21: bot attachments reconstructed from listSkills(botId: ...).
+        expect(
+          container.read(skillsControllerProvider).attachedBotsFor('sk_multi'),
+          contains('bot_scout'),
+        );
+
+        // #19 + #18: selected file is scripts/check.py, openEditEditor fetches real SKILL.md and saves via putSkillFile.
+        await ctrl.openEditEditor(gw.skills.first);
+        expect(
+          container.read(skillsControllerProvider).draftSkillMd,
+          contains('# Real Body'),
+        );
+        ctrl.setDraftSkillMd('---\nname: deploy-helper\n---\n# Updated Body');
+        await ctrl.saveSkill();
+        expect(gw.putCalls, 0);
+        expect(gw.putFileCalls, 1);
+        expect(gw.lastPutFileReq?.path, 'SKILL.md');
+        expect(
+          container
+              .read(skillsControllerProvider)
+              .selectedFiles
+              .map((f) => f.path),
+          contains('scripts/check.py'),
+        );
+
+        // #20: rollback from rev 4 targets rev 3 (currentRev - 1), NOT ascending r1!
+        final updatedSkill = container.read(skillsControllerProvider).skills.first;
+        await ctrl.rollbackToPreviousRevision(updatedSkill);
+        expect(gw.lastRollbackReq?.targetRevision, (updatedSkill.revision ?? 4) - 1);
+
+        // #21: newly authored skill defaults to account scope (botId == null).
+        ctrl.openNewEditor();
+        ctrl.setDraftSkillMd('---\nname: acct-skill\n---\n# Account');
+        await ctrl.saveSkill();
+        expect(gw.lastCreateReq?.botId, isNull);
+
+        // #22: changing importUrl clears preview; commit pins commitSha & omits botId.
+        ctrl.openImportPanel();
+        ctrl.setImportUrl('https://github.com/acme/skills-a');
+        await ctrl.previewOrCommitImport();
+        expect(container.read(skillsControllerProvider).importPreview, isNotNull);
+        ctrl.setImportUrl('https://github.com/acme/skills-b');
+        expect(container.read(skillsControllerProvider).importPreview, isNull);
+        await ctrl.previewOrCommitImport();
+        await ctrl.previewOrCommitImport();
+        expect(gw.lastImportCommitReq?.commitSha, 'deadbeef0123456789');
+        expect(gw.lastImportCommitReq?.botId, isNull);
+
+        // #24: empty -> offline -> online transitions cleanly and reloads from API.
+        final emptyGw = _FakeSkillsGateway(skills: const <Skill>[]);
+        final offlineContainer = ProviderContainer(
+          overrides: [
+            skillsGatewayProvider.overrideWithValue(emptyGw),
+          ],
+        );
+        addTearDown(offlineContainer.dispose);
+        final offlineCtrl =
+            offlineContainer.read(skillsControllerProvider.notifier);
+        await offlineCtrl.load();
+        expect(
+          offlineContainer.read(skillsControllerProvider).status,
+          HugoScreenStatus.empty,
+        );
+        offlineContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.offline);
+        expect(
+          offlineContainer.read(skillsControllerProvider).status,
+          HugoScreenStatus.offline,
+        );
+        emptyGw.skills.add(
+          Skill(id: 'sk_reloaded', name: 'reloaded', revision: 1, enabled: true),
+        );
+        offlineContainer
+            .read(connectivityStatusProvider.notifier)
+            .setStatus(ConnectivityStatus.online);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          offlineContainer.read(skillsControllerProvider).status,
+          HugoScreenStatus.ready,
+        );
+        expect(
+          offlineContainer
+              .read(skillsControllerProvider)
+              .skills
+              .map((s) => s.id),
+          contains('sk_reloaded'),
+        );
       },
     );
   });

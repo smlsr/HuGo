@@ -689,20 +689,22 @@ class _SkillsScreenState extends ConsumerState<SkillsScreen> {
                     HugoChip(
                       key: Key('skill-bot-pick-${bot.id}'),
                       label:
-                          '${bot.name ?? bot.id}${attachedBots.contains(bot.id) ? ' (attached)' : ''}',
+                          '${bot.name ?? bot.id}${skill.botId == bot.id ? ' (owner)' : (attachedBots.contains(bot.id) ? ' (attached)' : '')}',
                       selected: bot.id == targetBotId,
                       onTap: () => controller.selectAttachBot(bot.id!),
                     ),
                 if (canWrite && targetBotId.isNotEmpty)
                   HugoButton(
                     key: const Key('skill-bot-attach'),
-                    label: isSelectedBotAttached
-                        ? 'Detach from bot'
-                        : 'Attach to bot',
+                    label: skill.botId == targetBotId
+                        ? 'Owner bot'
+                        : (isSelectedBotAttached
+                            ? 'Detach from bot'
+                            : 'Attach to bot'),
                     size: HugoButtonSize.sm,
                     variant: HugoButtonVariant.secondary,
                     loading: state.busyAction == 'bot-attach:$targetBotId',
-                    onPressed: state.isBusy
+                    onPressed: (state.isBusy || skill.botId == targetBotId)
                         ? null
                         : () => controller.toggleBotAttachment(skill),
                   ),

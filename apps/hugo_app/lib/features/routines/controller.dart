@@ -51,8 +51,212 @@ class RoutineDagStage {
   final List<RoutineStep> steps;
 }
 
+const Set<String> _kSupportedPresets = <String>{
+  'hourly',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'last_day',
+  'last day',
+  'last-day',
+};
+
+const Map<String, int> _kMonthNames = <String, int>{
+  'jan': 1,
+  'feb': 2,
+  'mar': 3,
+  'apr': 4,
+  'may': 5,
+  'jun': 6,
+  'jul': 7,
+  'aug': 8,
+  'sep': 9,
+  'oct': 10,
+  'nov': 11,
+  'dec': 12,
+};
+
+const Map<String, int> _kDowNames = <String, int>{
+  'sun': 0,
+  'mon': 1,
+  'tue': 2,
+  'wed': 3,
+  'thu': 4,
+  'fri': 5,
+  'sat': 6,
+};
+
+({String? tz, String expr}) _stripCronTzPrefix(String raw) {
+  final trimmed = raw.trim();
+  final match = RegExp(r'^(?:CRON_TZ|TZ)=([^\s]+)\s+(.+)$').firstMatch(trimmed);
+  if (match == null) return (tz: null, expr: trimmed);
+  return (tz: match.group(1)?.trim(), expr: match.group(2)!.trim());
+}
+
+String _resolveScheduleTimeZone(
+  Map<String, Object?> spec, {
+  String? cronTzPrefix,
+}) {
+  final tz = spec['tz']?.toString().trim();
+  if (tz != null && tz.isNotEmpty) return tz;
+  final timezone = spec['timezone']?.toString().trim();
+  if (timezone != null && timezone.isNotEmpty) return timezone;
+  if (cronTzPrefix != null && cronTzPrefix.isNotEmpty) return cronTzPrefix;
+  return 'UTC';
+}
+
+/// Computes the UTC offset for [tzName] at the given wall-clock date/time.
+///
+/// Supports `UTC`, fixed offsets (`+05:30`, `UTC-4`, `GMT+09:00`), and common
+/// IANA zones with standard US/EU/AU DST rules. Unknown zones fall back to UTC.
+Duration _timeZoneOffsetForWallClock(String tzName, DateTime wallClockUtc) {
+  final normalized = tzName.trim();
+  if (normalized.isEmpty) return Duration.zero;
+  final upper = normalized.toUpperCase();
+  if (upper == 'UTC' || upper == 'ETC/UTC' || upper == 'GMT' || upper == 'Z') {
+    return Duration.zero;
+  }
+
+  final fixedMatch =
+      RegExp(r'^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$').firstMatch(upper);
+  if (fixedMatch != null) {
+    final sign = fixedMatch.group(1) == '-' ? -1 : 1;
+    final hours = int.tryParse(fixedMatch.group(2)!) ?? 0;
+    final mins = int.tryParse(fixedMatch.group(3) ?? '0') ?? 0;
+    return Duration(minutes: sign * (hours * 60 + mins));
+  }
+
+  bool isUsDst(DateTime dt) {
+    if (dt.month < 3 || dt.month > 11) return false;
+    if (dt.month > 3 && dt.month < 11) return true;
+    // 2nd Sunday in March at 02:00 through 1st Sunday in November at 02:00.
+    int nthSunday(int year, int month, int nth) {
+      final first = DateTime.utc(year, month, 1);
+      final firstSun = 1 + ((DateTime.sunday - first.weekday) % 7);
+      return firstSun + (nth - 1) * 7;
+    }
+
+    if (dt.month == 3) {
+      final startDay = nthSunday(dt.year, 3, 2);
+      return dt.day > startDay || (dt.day == startDay && dt.hour >= 2);
+    }
+    final endDay = nthSunday(dt.year, 11, 1);
+    return dt.day < endDay || (dt.day == endDay && dt.hour < 2);
+  }
+
+  bool isEuDst(DateTime dt) {
+    if (dt.month < 3 || dt.month > 10) return false;
+    if (dt.month > 3 && dt.month < 10) return true;
+    int lastSunday(int year, int month) {
+      final last = DateTime.utc(year, month + 1, 0);
+      final delta = (last.weekday - DateTime.sunday) % 7;
+      return last.day - delta;
+    }
+
+    if (dt.month == 3) {
+      final startDay = lastSunday(dt.year, 3);
+      return dt.day > startDay || (dt.day == startDay && dt.hour >= 1);
+    }
+    final endDay = lastSunday(dt.year, 10);
+    return dt.day < endDay || (dt.day == endDay && dt.hour < 1);
+  }
+
+  switch (normalized) {
+    case 'America/New_York':
+    case 'US/Eastern':
+      return Duration(hours: isUsDst(wallClockUtc) ? -4 : -5);
+    case 'America/Chicago':
+    case 'US/Central':
+      return Duration(hours: isUsDst(wallClockUtc) ? -5 : -6);
+    case 'America/Denver':
+    case 'US/Mountain':
+      return Duration(hours: isUsDst(wallClockUtc) ? -6 : -7);
+    case 'America/Los_Angeles':
+    case 'US/Pacific':
+      return Duration(hours: isUsDst(wallClockUtc) ? -7 : -8);
+    case 'America/Phoenix':
+      return const Duration(hours: -7);
+    case 'Europe/London':
+      return Duration(hours: isEuDst(wallClockUtc) ? 1 : 0);
+    case 'Europe/Berlin':
+    case 'Europe/Paris':
+    case 'Europe/Amsterdam':
+    case 'Europe/Madrid':
+      return Duration(hours: isEuDst(wallClockUtc) ? 2 : 1);
+    case 'Asia/Tokyo':
+      return const Duration(hours: 9);
+    case 'Asia/Singapore':
+    case 'Asia/Shanghai':
+      return const Duration(hours: 8);
+    case 'Asia/Kolkata':
+      return const Duration(hours: 5, minutes: 30);
+    case 'Australia/Sydney':
+      // Approximate standard +10 / AEDT +11 (Oct..Apr).
+      final isAuDst = wallClockUtc.month >= 10 || wallClockUtc.month <= 3;
+      return Duration(hours: isAuDst ? 11 : 10);
+    default:
+      return Duration.zero;
+  }
+}
+
+int _daysInMonth(int year, int month) => DateTime.utc(year, month + 1, 0).day;
+
+int _intFromSpec(Object? raw, {required int fallback, required int min, required int max}) {
+  if (raw == null) return fallback;
+  final parsed = raw is int ? raw : int.tryParse(raw.toString().trim());
+  if (parsed == null || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
+
+/// Validates a schedule trigger `spec` client-side because the routines API
+/// currently accepts schedule specs without validating cron/preset syntax.
+/// Returns an error message when invalid, or `null` when valid.
+String? validateScheduleTriggerSpec(Map<String, Object?>? spec) {
+  if (spec == null || spec.isEmpty) {
+    return 'Schedule trigger requires a cron expression or preset.';
+  }
+  final preset = spec['preset']?.toString().trim().toLowerCase() ?? '';
+  if (preset.isNotEmpty) {
+    if (!_kSupportedPresets.contains(preset)) {
+      return 'Unsupported schedule preset "$preset".';
+    }
+    return null;
+  }
+  final rawCron = spec['cron']?.toString().trim() ?? '';
+  if (rawCron.isEmpty) {
+    return 'Schedule trigger requires a cron expression.';
+  }
+  final stripped = _stripCronTzPrefix(rawCron).expr;
+  if (stripped.startsWith('@')) {
+    final alias = stripped.substring(1).toLowerCase();
+    if (!_kSupportedPresets.contains(alias)) {
+      return 'Unsupported cron macro "$stripped".';
+    }
+    return null;
+  }
+  final parts = stripped.split(RegExp(r'\s+'));
+  if (parts.length != 5) {
+    return 'Cron expression must have 5 fields (min hour dom month dow).';
+  }
+  final minutes = _parseCronField(parts[0], 0, 59);
+  final hours = _parseCronField(parts[1], 0, 23);
+  final doms = _parseCronField(parts[2], 1, 31);
+  final months = _parseCronField(parts[3], 1, 12, names: _kMonthNames);
+  final dows = _parseCronDowField(parts[4]);
+  if (minutes.isEmpty ||
+      hours.isEmpty ||
+      doms.isEmpty ||
+      months.isEmpty ||
+      dows.isEmpty) {
+    return 'Invalid cron expression "$rawCron".';
+  }
+  return null;
+}
+
 /// Computes the next [count] scheduled UTC fire times for [routine] from its
-/// first `schedule` trigger (5-field cron `min hour dom month dow`).
+/// first `schedule` trigger (supporting both backend presets and 5-field cron
+/// expressions with optional `tz`/`timezone`/`CRON_TZ=` and month/DOW names).
 List<DateTime> computeNextFireTimes(
   Routine routine, {
   DateTime? now,
@@ -66,8 +270,83 @@ List<DateTime> computeNextFireTimes(
       break;
     }
   }
-  final cronExpr = scheduleTrigger?.spec?['cron']?.toString().trim();
-  if (cronExpr == null || cronExpr.isEmpty) {
+  final spec = scheduleTrigger?.spec;
+  if (spec == null || spec.isEmpty) {
+    return const <DateTime>[];
+  }
+
+  final rawPreset = spec['preset']?.toString().trim().toLowerCase() ?? '';
+  String? effectivePreset = rawPreset.isNotEmpty ? rawPreset : null;
+  final rawCron = spec['cron']?.toString().trim() ?? '';
+  final stripped = _stripCronTzPrefix(rawCron);
+  var cronExpr = stripped.expr;
+
+  if (effectivePreset == null && cronExpr.startsWith('@')) {
+    effectivePreset = cronExpr.substring(1).toLowerCase();
+  }
+
+  final tzName = _resolveScheduleTimeZone(spec, cronTzPrefix: stripped.tz);
+  final baseUtc = (now ?? DateTime.now()).toUtc();
+
+  // Compute starting wall-clock minute in the trigger's timezone.
+  final approxStartOffset = _timeZoneOffsetForWallClock(tzName, baseUtc);
+  final startLocal = baseUtc.add(approxStartOffset);
+  var cursor = DateTime.utc(
+    startLocal.year,
+    startLocal.month,
+    startLocal.day,
+    startLocal.hour,
+    startLocal.minute,
+  ).add(const Duration(minutes: 1));
+
+  final results = <DateTime>[];
+
+  // Backend rule: non-empty preset wins over cron.
+  if (effectivePreset != null) {
+    if (!_kSupportedPresets.contains(effectivePreset)) {
+      return const <DateTime>[];
+    }
+    final hour = _intFromSpec(spec['hour'], fallback: 0, min: 0, max: 23);
+    final minute = _intFromSpec(spec['minute'], fallback: 0, min: 0, max: 59);
+
+    if (effectivePreset == 'last_day' ||
+        effectivePreset == 'last day' ||
+        effectivePreset == 'last-day') {
+      var year = cursor.year;
+      var month = cursor.month;
+      for (var i = 0; i < 60 && results.length < count; i++) {
+        final lastDay = _daysInMonth(year, month);
+        final wall = DateTime.utc(year, month, lastDay, hour, minute);
+        final utc = wall.subtract(_timeZoneOffsetForWallClock(tzName, wall));
+        if (utc.isAfter(baseUtc)) {
+          results.add(utc);
+        }
+        month += 1;
+        if (month > 12) {
+          month = 1;
+          year += 1;
+        }
+      }
+      return List<DateTime>.unmodifiable(results);
+    }
+
+    switch (effectivePreset) {
+      case 'hourly':
+        cronExpr = '$minute * * * *';
+      case 'daily':
+        cronExpr = '$minute $hour * * *';
+      case 'weekdays':
+        cronExpr = '$minute $hour * * 1-5';
+      case 'weekly':
+        cronExpr = '$minute $hour * * 0';
+      case 'monthly':
+        cronExpr = '$minute $hour 1 * *';
+      default:
+        return const <DateTime>[];
+    }
+  }
+
+  if (cronExpr.isEmpty) {
     return const <DateTime>[];
   }
 
@@ -79,7 +358,7 @@ List<DateTime> computeNextFireTimes(
   final minutes = _parseCronField(parts[0], 0, 59);
   final hours = _parseCronField(parts[1], 0, 23);
   final daysOfMonth = _parseCronField(parts[2], 1, 31);
-  final months = _parseCronField(parts[3], 1, 12);
+  final months = _parseCronField(parts[3], 1, 12, names: _kMonthNames);
   final daysOfWeek = _parseCronDowField(parts[4]);
 
   if (minutes.isEmpty ||
@@ -90,21 +369,12 @@ List<DateTime> computeNextFireTimes(
     return const <DateTime>[];
   }
 
-  final base = (now ?? DateTime.now()).toUtc();
-  var cursor = DateTime.utc(
-    base.year,
-    base.month,
-    base.day,
-    base.hour,
-    base.minute,
-  ).add(const Duration(minutes: 1));
-
-  final results = <DateTime>[];
   final domWildcard = parts[2].trim() == '*';
   final dowWildcard = parts[4].trim() == '*';
 
-  // Walk up to 60 days ahead in minute/day jumps so computation stays <1ms.
-  final limit = cursor.add(const Duration(days: 60));
+  // Walk up to 4 years ahead with month/day/hour jumps so annual and leap-day
+  // schedules always produce 3 fire times in <1ms.
+  final limit = cursor.add(const Duration(days: 366 * 4 + 32));
   while (results.length < count && cursor.isBefore(limit)) {
     if (!months.contains(cursor.month)) {
       cursor = DateTime.utc(cursor.year, cursor.month + 1, 1, 0, 0);
@@ -138,14 +408,18 @@ List<DateTime> computeNextFireTimes(
       cursor = cursor.add(const Duration(minutes: 1));
       continue;
     }
-    results.add(cursor);
+    final utcCandidate =
+        cursor.subtract(_timeZoneOffsetForWallClock(tzName, cursor));
+    if (utcCandidate.isAfter(baseUtc)) {
+      results.add(utcCandidate);
+    }
     cursor = cursor.add(const Duration(minutes: 1));
   }
   return List<DateTime>.unmodifiable(results);
 }
 
 Set<int> _parseCronDowField(String field) {
-  final raw = _parseCronField(field, 0, 7);
+  final raw = _parseCronField(field, 0, 7, names: _kDowNames);
   final normalized = <int>{};
   for (final val in raw) {
     normalized.add(val == 7 ? 0 : val);
@@ -153,14 +427,28 @@ Set<int> _parseCronDowField(String field) {
   return normalized;
 }
 
-Set<int> _parseCronField(String field, int min, int max) {
+int? _parseCronAtom(String atom, Map<String, int>? names) {
+  final lower = atom.trim().toLowerCase();
+  if (lower.isEmpty) return null;
+  final parsed = int.tryParse(lower);
+  if (parsed != null) return parsed;
+  return names?[lower];
+}
+
+Set<int> _parseCronField(
+  String field,
+  int min,
+  int max, {
+  Map<String, int>? names,
+}) {
   final out = <int>{};
   for (final token in field.split(',')) {
     final trimmed = token.trim();
     if (trimmed.isEmpty) continue;
     final stepSplit = trimmed.split('/');
-    final step = stepSplit.length == 2 ? (int.tryParse(stepSplit[1]) ?? 1) : 1;
-    if (step <= 0) continue;
+    if (stepSplit.length > 2) continue;
+    final step = stepSplit.length == 2 ? int.tryParse(stepSplit[1]) : 1;
+    if (step == null || step <= 0) continue;
     final rangePart = stepSplit[0];
     if (rangePart == '*') {
       for (var v = min; v <= max; v += step) {
@@ -170,16 +458,24 @@ Set<int> _parseCronField(String field, int min, int max) {
     }
     final bounds = rangePart.split('-');
     if (bounds.length == 2) {
-      final start = int.tryParse(bounds[0]);
-      final end = int.tryParse(bounds[1]);
-      if (start == null || end == null) continue;
-      for (var v = start.clamp(min, max); v <= end.clamp(min, max); v += step) {
+      final start = _parseCronAtom(bounds[0], names);
+      final end = _parseCronAtom(bounds[1], names);
+      if (start == null || end == null || start < min || end > max || start > end) {
+        continue;
+      }
+      for (var v = start; v <= end; v += step) {
         out.add(v);
       }
-    } else {
-      final single = int.tryParse(rangePart);
+    } else if (bounds.length == 1) {
+      final single = _parseCronAtom(rangePart, names);
       if (single != null && single >= min && single <= max) {
-        out.add(single);
+        if (stepSplit.length == 2) {
+          for (var v = single; v <= max; v += step) {
+            out.add(v);
+          }
+        } else {
+          out.add(single);
+        }
       }
     }
   }
@@ -457,14 +753,14 @@ class ApiRoutinesGateway implements RoutinesGateway {
         : '${this.endpoint.baseUri.origin}/api/v1/hooks/$endpointId';
     final sigHeader =
         json['signature_header']?.toString() ?? 'X-Hugo-Signature';
-    final rawSecret = json['secret']?.toString() ??
-        resp.headers.value('x-hugo-webhook-secret') ??
-        resp.extra['webhook_secret']?.toString();
+    final rawSecret = json['secret']?.toString();
     return RoutineWebhookView(
       endpoint: endpoint,
       url: resolvedUrl,
       signatureHeader: sigHeader,
-      oneTimeSecret: rotated ? rawSecret : null,
+      oneTimeSecret: (rotated && rawSecret != null && rawSecret.isNotEmpty)
+          ? rawSecret
+          : null,
     );
   }
 }
@@ -489,6 +785,7 @@ class RoutinesState {
     this.stepRunsByFireId = const <String, RoutineRunStepsPage>{},
     this.selectedFireId,
     this.webhooksByRoutineId = const <String, RoutineWebhookView>{},
+    this.webhooksUnavailableRoutineIds = const <String>{},
     this.oneTimeSecret,
     this.oneTimeSecretRoutineId,
     this.editorOpen = false,
@@ -515,6 +812,7 @@ class RoutinesState {
   final Map<String, RoutineRunStepsPage> stepRunsByFireId;
   final String? selectedFireId;
   final Map<String, RoutineWebhookView> webhooksByRoutineId;
+  final Set<String> webhooksUnavailableRoutineIds;
   final String? oneTimeSecret;
   final String? oneTimeSecretRoutineId;
   final bool editorOpen;
@@ -582,6 +880,7 @@ class RoutinesState {
     String? selectedFireId,
     bool clearSelectedFire = false,
     Map<String, RoutineWebhookView>? webhooksByRoutineId,
+    Set<String>? webhooksUnavailableRoutineIds,
     String? oneTimeSecret,
     String? oneTimeSecretRoutineId,
     bool clearOneTimeSecret = false,
@@ -616,6 +915,8 @@ class RoutinesState {
       selectedFireId:
           clearSelectedFire ? null : (selectedFireId ?? this.selectedFireId),
       webhooksByRoutineId: webhooksByRoutineId ?? this.webhooksByRoutineId,
+      webhooksUnavailableRoutineIds:
+          webhooksUnavailableRoutineIds ?? this.webhooksUnavailableRoutineIds,
       oneTimeSecret: clearOneTimeSecret
           ? null
           : (oneTimeSecret ?? this.oneTimeSecret),
@@ -645,9 +946,27 @@ class RoutinesState {
   }
 }
 
+const String _kDraftTriggerIdPrefix = 'draft_trg_';
+
 /// Riverpod controller backing `S11` Routines (`FL-ROUTINES`).
 class RoutinesController extends Notifier<RoutinesState> {
   final Random _random = Random.secure();
+  int _nextDraftTriggerSeq = 0;
+
+  RoutineTrigger _withStableDraftId(RoutineTrigger trigger) {
+    if (trigger.id != null && trigger.id!.isNotEmpty) return trigger;
+    _nextDraftTriggerSeq += 1;
+    return trigger.copyWith(id: '$_kDraftTriggerIdPrefix$_nextDraftTriggerSeq');
+  }
+
+  Map<String, Object?> _serializeTriggerForApi(RoutineTrigger trigger) {
+    final json = Map<String, Object?>.from(trigger.toJson());
+    final rawId = json['id']?.toString() ?? '';
+    if (rawId.isEmpty || rawId.startsWith(_kDraftTriggerIdPrefix)) {
+      json.remove('id');
+    }
+    return json;
+  }
 
   @override
   RoutinesState build() {
@@ -816,9 +1135,23 @@ class RoutinesController extends Notifier<RoutinesState> {
           final nextHooks =
               Map<String, RoutineWebhookView>.from(state.webhooksByRoutineId)
                 ..[routineId] = webhook;
-          state = state.copyWith(webhooksByRoutineId: nextHooks);
-        } catch (_) {
-          // Webhook endpoint may not exist yet for newly created routines.
+          final nextUnavailable =
+              Set<String>.from(state.webhooksUnavailableRoutineIds)
+                ..remove(routineId);
+          state = state.copyWith(
+            webhooksByRoutineId: nextHooks,
+            webhooksUnavailableRoutineIds: nextUnavailable,
+          );
+        } catch (err) {
+          if (!ref.mounted) return;
+          if (err is HugoApiException && err.statusCode == 501) {
+            final nextUnavailable =
+                Set<String>.from(state.webhooksUnavailableRoutineIds)
+                  ..add(routineId);
+            state = state.copyWith(
+              webhooksUnavailableRoutineIds: nextUnavailable,
+            );
+          }
         }
       }
 
@@ -856,12 +1189,14 @@ class RoutinesController extends Notifier<RoutinesState> {
       draftName: '',
       draftInstruction: '',
       draftTriggers: <RoutineTrigger>[
-        RoutineTrigger(
-          kind: RoutineTriggerKindEnum.schedule,
-          spec: const <String, Object?>{
-            'cron': '0 9 * * 1-5',
-            'tz': 'America/New_York',
-          },
+        _withStableDraftId(
+          RoutineTrigger(
+            kind: RoutineTriggerKindEnum.schedule,
+            spec: const <String, Object?>{
+              'cron': '0 9 * * 1-5',
+              'tz': 'America/New_York',
+            },
+          ),
         ),
       ],
       draftWorkflowMode: RoutineWorkflowModeEnum.single,
@@ -880,9 +1215,9 @@ class RoutinesController extends Notifier<RoutinesState> {
       editingRoutineId: routine.id,
       draftName: routine.name ?? '',
       draftInstruction: routine.instruction ?? '',
-      draftTriggers: List<RoutineTrigger>.from(
-        routine.triggers ?? const <RoutineTrigger>[],
-      ),
+      draftTriggers: (routine.triggers ?? const <RoutineTrigger>[])
+          .map(_withStableDraftId)
+          .toList(growable: false),
       draftWorkflowMode:
           routine.workflowMode ?? RoutineWorkflowModeEnum.single,
       draftSteps: List<RoutineStep>.from(
@@ -926,7 +1261,7 @@ class RoutinesController extends Notifier<RoutinesState> {
             ? const <String, Object?>{'header': 'X-Hugo-Signature'}
             : const <String, Object?>{};
     final updated = List<RoutineTrigger>.from(state.draftTriggers)
-      ..add(RoutineTrigger(kind: kind, spec: spec));
+      ..add(_withStableDraftId(RoutineTrigger(kind: kind, spec: spec)));
     state = state.copyWith(draftTriggers: updated);
     _log('routine_trigger_added', msg: 'added routine trigger row');
   }
@@ -951,7 +1286,11 @@ class RoutinesController extends Notifier<RoutinesState> {
     final updated = List<RoutineTrigger>.from(state.draftTriggers);
     final spec = Map<String, Object?>.from(
       updated[index].spec ?? const <String, Object?>{},
-    )..['cron'] = cron;
+    )
+      ..remove('preset')
+      ..remove('hour')
+      ..remove('minute')
+      ..['cron'] = cron;
     updated[index] = updated[index].copyWith(spec: spec);
     state = state.copyWith(draftTriggers: updated);
   }
@@ -987,7 +1326,25 @@ class RoutinesController extends Notifier<RoutinesState> {
   }
 
   void addDagStep({String? title, List<String> dependsOn = const <String>[]}) {
-    final nextNum = state.draftSteps.length + 1;
+    final existingKeys = <String>{};
+    var maxNum = state.draftSteps.length;
+    for (final step in state.draftSteps) {
+      final rawKey = step.stepKey?.trim();
+      if (rawKey != null && rawKey.isNotEmpty) {
+        existingKeys.add(rawKey);
+        final match = RegExp(r'^step_(\d+)$').firstMatch(rawKey);
+        if (match != null) {
+          final parsed = int.tryParse(match.group(1)!);
+          if (parsed != null && parsed > maxNum) {
+            maxNum = parsed;
+          }
+        }
+      }
+    }
+    var nextNum = maxNum + 1;
+    while (existingKeys.contains('step_$nextNum')) {
+      nextNum += 1;
+    }
     final key = 'step_$nextNum';
     final updated = List<RoutineStep>.from(state.draftSteps)
       ..add(
@@ -996,7 +1353,7 @@ class RoutinesController extends Notifier<RoutinesState> {
           title: (title != null && title.trim().isNotEmpty)
               ? title.trim()
               : 'Step $nextNum',
-          stepOrder: nextNum,
+          stepOrder: state.draftSteps.length + 1,
           dependsOn: List<String>.unmodifiable(dependsOn),
           onFailure: RoutineStepOnFailureEnum.continue_,
         ),
@@ -1081,32 +1438,53 @@ class RoutinesController extends Notifier<RoutinesState> {
       return;
     }
 
+    for (final trigger in state.draftTriggers) {
+      if (trigger.kind == RoutineTriggerKindEnum.schedule) {
+        final specError = validateScheduleTriggerSpec(trigger.spec);
+        if (specError != null) {
+          state = state.copyWith(errorMessage: specError);
+          return;
+        }
+      }
+    }
+
     state = state.copyWith(
       busyAction: 'save',
       clearError: true,
       clearFeedback: true,
     );
 
+    final editingId = state.editingRoutineId;
+    final isEditing = editingId != null && editingId.isNotEmpty;
+    final existing = isEditing
+        ? state.routines.cast<Routine?>().firstWhere(
+              (r) => r?.id == editingId,
+              orElse: () => null,
+            )
+        : null;
+
     final body = <String, Object?>{
       'name': name,
       'instruction': state.draftInstruction.trim(),
-      'enabled': true,
+      if (!isEditing) 'enabled': true,
+      if (isEditing && existing?.version != null) ...<String, Object?>{
+        'version': existing!.version,
+        'base_version': existing.version,
+      },
       'workflow_mode': state.draftWorkflowMode.value,
-      'triggers': state.draftTriggers.map((t) => t.toJson()).toList(),
+      'triggers': state.draftTriggers.map(_serializeTriggerForApi).toList(),
       if (state.draftWorkflowMode == RoutineWorkflowModeEnum.dag) ...<String, Object?>{
         'steps': state.draftSteps.map((s) => s.toJson()).toList(),
-        if (state.draftBriefingTemplate.trim().isNotEmpty)
-          'briefing_template': state.draftBriefingTemplate.trim(),
+        'briefing_template': state.draftBriefingTemplate.trim(),
       },
     };
 
     try {
       final gateway = ref.read(routinesGatewayProvider);
       final Routine saved;
-      if (state.editingRoutineId != null &&
-          state.editingRoutineId!.isNotEmpty) {
+      if (isEditing) {
         saved = await gateway.updateRoutine(
-          state.editingRoutineId!,
+          editingId,
           body,
           idempotencyKey: resolveIdempotencyKey(null),
         );
@@ -1280,14 +1658,18 @@ class RoutinesController extends Notifier<RoutinesState> {
       final nextHooks =
           Map<String, RoutineWebhookView>.from(state.webhooksByRoutineId)
             ..[routine.id!] = rotated;
+      final secret = rotated.oneTimeSecret?.trim();
+      final hasSecret = secret != null && secret.isNotEmpty;
 
       state = state.copyWith(
         webhooksByRoutineId: nextHooks,
-        oneTimeSecret: rotated.oneTimeSecret ?? 'Secret rotated (shown once)',
-        oneTimeSecretRoutineId: routine.id,
+        oneTimeSecret: hasSecret ? secret : null,
+        oneTimeSecretRoutineId: hasSecret ? routine.id : null,
+        clearOneTimeSecret: !hasSecret,
         clearBusy: true,
-        feedbackMessage:
-            'Webhook secret rotated. Copy it now — it will not be shown again.',
+        feedbackMessage: hasSecret
+            ? 'Webhook secret rotated. Copy it now — it will not be shown again.'
+            : 'Webhook rotated, but the server did not return a one-time secret.',
       );
       // Never log the rotated secret value.
       _log(
@@ -1297,9 +1679,18 @@ class RoutinesController extends Notifier<RoutinesState> {
       );
     } catch (err) {
       if (!ref.mounted) return;
+      final isNotImplemented =
+          err is HugoApiException && err.statusCode == 501;
+      final nextUnavailable = isNotImplemented
+          ? (Set<String>.from(state.webhooksUnavailableRoutineIds)
+            ..add(routine.id!))
+          : state.webhooksUnavailableRoutineIds;
       state = state.copyWith(
+        webhooksUnavailableRoutineIds: nextUnavailable,
         clearBusy: true,
-        errorMessage: _formatError(err),
+        errorMessage: isNotImplemented
+            ? 'Webhooks are not available yet on this server.'
+            : _formatError(err),
       );
       _log(
         'routine_webhook_rotate_failed',

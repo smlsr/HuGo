@@ -32,6 +32,10 @@ class _FakePluginsGateway implements PluginsGateway {
   int updateCalls = 0;
   int uninstallCalls = 0;
   String? lastSearchQuery;
+  Map<String, Object?>? lastInstallBody;
+  Map<String, Object?>? lastUpdateBody;
+  String? lastRegistryLookupName;
+  bool failInstall = false;
 
   @override
   Future<List<PluginInstall>> listInstalledPlugins() async {
@@ -64,12 +68,19 @@ class _FakePluginsGateway implements PluginsGateway {
     String? idempotencyKey,
   }) async {
     installCalls++;
+    lastInstallBody = Map<String, Object?>.from(body);
+    if (failInstall) {
+      throw const HugoApiException(
+        message: 'Install rejected by server',
+        statusCode: 422,
+      );
+    }
     final item = PluginInstall(
       name: body['name'] as String?,
       version: body['version'] as String?,
       digest: body['digest'] as String?,
       publisher: body['publisher'] as String?,
-      signatureOk: true,
+      signatureOk: body['signature_ok'] as bool? ?? true,
       consent: body['consent'],
     );
     installed.insert(0, item);
@@ -83,7 +94,10 @@ class _FakePluginsGateway implements PluginsGateway {
     String? idempotencyKey,
   }) async {
     updateCalls++;
-    final idx = installed.indexWhere((p) => p.name == name);
+    lastUpdateBody = Map<String, Object?>.from(body);
+    final idx = installed.indexWhere(
+      (p) => normalizePluginSlug(p.name ?? '') == normalizePluginSlug(name),
+    );
     final updated = installed[idx].copyWith(
       version: body['version'] as String?,
       digest: body['digest'] as String?,
@@ -96,7 +110,9 @@ class _FakePluginsGateway implements PluginsGateway {
   @override
   Future<void> uninstallPlugin(String name, {String? idempotencyKey}) async {
     uninstallCalls++;
-    installed.removeWhere((p) => p.name == name);
+    installed.removeWhere(
+      (p) => normalizePluginSlug(p.name ?? '') == normalizePluginSlug(name),
+    );
   }
 
   @override
@@ -121,6 +137,7 @@ class _FakePluginsGateway implements PluginsGateway {
 
   @override
   Future<RegistryPlugin> getRegistryPlugin(String name) async {
+    lastRegistryLookupName = name;
     return registry.firstWhere((p) => p.name == name);
   }
 
@@ -237,8 +254,15 @@ void main() {
         await tester.tap(find.byKey(const Key('install-consent')));
         await tester.pumpAndSettle();
         expect(gateway.installCalls, 1);
+        expect(gateway.lastInstallBody?['name'], 'crm-sync');
+        expect(gateway.lastInstallBody?['signature_ok'], isTrue);
+        final consent =
+            gateway.lastInstallBody?['consent'] as Map<String, Object?>?;
+        expect(consent?['granted'], isTrue);
+        expect(consent?['action_kinds'], <String>['crm.read']);
+        expect(consent?['sites'], <String>['crm.acme.test']);
         expect(
-          find.byKey(const Key('installed-plugin-acme/crm-sync')),
+          find.byKey(const Key('installed-plugin-crm-sync')),
           findsOneWidget,
         );
         expect(logger.records.any((r) => r.event == kPluginsLogEvent), isTrue);
@@ -418,7 +442,7 @@ void main() {
         await tester.tap(find.byKey(const Key('install-consent')));
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const Key('installed-plugin-acme/verify-pack')),
+          find.byKey(const Key('installed-plugin-verify-pack')),
           findsOneWidget,
         );
 
@@ -426,7 +450,7 @@ void main() {
         await tester.tap(find.byKey(const Key('plugin-remove')));
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const Key('installed-plugin-acme/verify-pack')),
+          find.byKey(const Key('installed-plugin-verify-pack')),
           findsNothing,
         );
       },
@@ -450,6 +474,112 @@ void main() {
         await tester.pumpWidget(_wrapPlugins(gateway: gw));
         await tester.pumpAndSettle();
         expect(find.text('Signed'), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'FL-PLUGINS R1 regressions (#1-#5): bare slug update lookup, snake_case consent diff, failed install keeps card un-installed, and zero-match search keeps search bar visible',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // #2 + #3: bare installed slug looks up publisher/slug and reads top-level snake_case consent.
+        final updateGw = _FakePluginsGateway(
+          installed: <PluginInstall>[
+            PluginInstall(
+              name: 'crm-sync',
+              version: '1.0.0',
+              publisher: 'acme',
+              digest: 'sha256:crm100',
+              signatureOk: true,
+              consent: const <String, Object?>{
+                'granted': true,
+                'digest': 'sha256:crm100',
+                'action_kinds': <String>['crm.read'],
+                'stdio_servers': <String>['crm-cli'],
+              },
+            ),
+          ],
+          registry: <RegistryPlugin>[
+            RegistryPlugin(
+              name: 'acme/crm-sync',
+              namespace: 'acme',
+              version: '2.0.0',
+              latestVersion: '2.0.0',
+              verified: true,
+              digest: 'sha256:crm200',
+              permissions: const <String, Object?>{
+                'actionKinds': <String>['crm.read', 'crm.write'],
+                'stdioServers': <Map<String, Object?>>[
+                  <String, Object?>{'name': 'crm-cli', 'command': 'crm'},
+                ],
+                'skillScripts': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'skill': 'sync',
+                    'script': 'run.py',
+                    'sha256': 'abcdef0123456789',
+                  },
+                ],
+              },
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(_wrapPlugins(gateway: updateGw));
+        await tester.pumpAndSettle();
+
+        // Installed pill matches acme/crm-sync <-> crm-sync.
+        expect(find.text('Installed'), findsAtLeastNWidgets(1));
+
+        await tester.tap(find.byKey(const Key('plugin-update')));
+        await tester.pumpAndSettle();
+        expect(updateGw.lastRegistryLookupName, 'acme/crm-sync');
+        expect(find.text('stdio:crm-cli'), findsOneWidget);
+        expect(find.text('script:sync/run.py@abcdef012345'), findsOneWidget);
+        expect(find.text('New'), findsNWidgets(2));
+
+        await tester.tap(find.byKey(const Key('install-consent')));
+        await tester.pumpAndSettle();
+        final updatePerms =
+            updateGw.lastUpdateBody?['permissions'] as Map<String, Object?>?;
+        expect(updatePerms?['action_kinds'], <String>['crm.read', 'crm.write']);
+        expect(updatePerms?['stdio_servers'], <String>['crm-cli']);
+
+        // #4 + #5: failed install does NOT flip card to Installed; zero-match search keeps search bar visible.
+        final emptyGw = _FakePluginsGateway(
+          registry: <RegistryPlugin>[
+            RegistryPlugin(
+              name: 'acme/alpha',
+              namespace: 'acme',
+              version: '1.0.0',
+              latestVersion: '1.0.0',
+              verified: true,
+              digest: 'sha256:alpha100',
+              permissions: const <String, Object?>{
+                'actionKinds': <String>['read'],
+              },
+            ),
+          ],
+        )..failInstall = true;
+
+        await tester.pumpWidget(_wrapPlugins(gateway: emptyGw));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('plugin-install')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('install-consent')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('install-card')), findsOneWidget);
+        expect(find.text('Consent required'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('registry-search-input')),
+          'zzz-no-matches',
+        );
+        await tester.tap(find.byKey(const Key('registry-search')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('registry-search-input')), findsOneWidget);
+        expect(find.byKey(const Key('screen-state-empty')), findsNothing);
       },
     );
   });

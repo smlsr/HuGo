@@ -160,8 +160,77 @@ final pluginsGatewayProvider = Provider<PluginsGateway>(
   (ref) => ApiPluginsGateway(api: ref.watch(hugoApiProvider)),
 );
 
+/// Normalizes a plugin name from `<namespace>/<slug>` (registry format) to bare
+/// `<slug>` (installed plugin format validated by `bundle.ValidateName`).
+String normalizePluginSlug(String rawName) {
+  final trimmed = rawName.trim();
+  final slash = trimmed.lastIndexOf('/');
+  if (slash >= 0 && slash + 1 < trimmed.length) {
+    return trimmed.substring(slash + 1);
+  }
+  return trimmed;
+}
+
+/// Builds the canonical backend snake_case permission snapshot expected by
+/// `POST /api/v1/plugins/install` and `POST /api/v1/plugins/{name}/update`
+/// (`sites`, `action_kinds`, `stdio_servers`, `secrets`, `skill_scripts`).
+Map<String, Object?> buildSnakeCasePermissionSnapshot(Object? rawPermissions) {
+  if (rawPermissions is! Map) return const <String, Object?>{};
+  final map = Map<String, Object?>.from(rawPermissions);
+  final snapshot = <String, Object?>{};
+
+  List<String> stringList(Object? raw) {
+    if (raw is! List) return const <String>[];
+    return raw
+        .map((e) {
+          if (e is Map) {
+            return (e['name'] ?? e['label'] ?? '').toString().trim();
+          }
+          return e.toString().trim();
+        })
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  final sites = stringList(map['sites']);
+  if (sites.isNotEmpty) snapshot['sites'] = sites;
+
+  final actionKinds = stringList(map['action_kinds'] ?? map['actionKinds']);
+  if (actionKinds.isNotEmpty) snapshot['action_kinds'] = actionKinds;
+
+  final stdioServers = stringList(map['stdio_servers'] ?? map['stdioServers']);
+  if (stdioServers.isNotEmpty) snapshot['stdio_servers'] = stdioServers;
+
+  final secrets = stringList(map['secrets']);
+  if (secrets.isNotEmpty) snapshot['secrets'] = secrets;
+
+  final rawScripts = map['skill_scripts'] ?? map['skillScripts'];
+  if (rawScripts is List) {
+    final normalizedScripts = <Map<String, Object?>>[];
+    for (final entry in rawScripts) {
+      if (entry is Map) {
+        final sha = (entry['sha256'] ?? '').toString().trim();
+        if (sha.isEmpty) continue;
+        normalizedScripts.add(<String, Object?>{
+          if (entry['skill'] != null) 'skill': entry['skill'].toString().trim(),
+          if (entry['script'] != null)
+            'script': entry['script'].toString().trim(),
+          'sha256': sha,
+        });
+      }
+    }
+    if (normalizedScripts.isNotEmpty) {
+      snapshot['skill_scripts'] = normalizedScripts;
+    }
+  }
+
+  return snapshot;
+}
+
 /// Extracts human-readable [HugoPluginPermission] rows from a plugin's
-/// `permissions` payload (and optionally flags permissions not in [baseline]).
+/// `permissions` or persisted `consent` payload (supporting both snake_case
+/// backend keys and camelCase registry keys, and flagging escalated entries not
+/// present in [baselineNames]).
 List<HugoPluginPermission> extractPluginPermissions(
   Object? rawPermissions, {
   Set<String> baselineNames = const <String>{},
@@ -170,14 +239,16 @@ List<HugoPluginPermission> extractPluginPermissions(
   final out = <HugoPluginPermission>[];
   final map = Map<String, Object?>.from(rawPermissions);
 
-  final actions = map['actionKinds'];
+  final actions = map['action_kinds'] ?? map['actionKinds'];
   if (actions is List) {
     for (final act in actions) {
-      final name = 'action:${act.toString()}';
+      final value = act.toString().trim();
+      if (value.isEmpty) continue;
+      final name = 'action:$value';
       out.add(
         HugoPluginPermission(
           name: name,
-          description: 'Allows plugin tools to perform "$act" actions.',
+          description: 'Allows plugin tools to perform "$value" actions.',
           isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
         ),
       );
@@ -187,11 +258,13 @@ List<HugoPluginPermission> extractPluginPermissions(
   final sites = map['sites'];
   if (sites is List) {
     for (final site in sites) {
-      final name = 'site:${site.toString()}';
+      final value = site.toString().trim();
+      if (value.isEmpty) continue;
+      final name = 'site:$value';
       out.add(
         HugoPluginPermission(
           name: name,
-          description: 'Network or browser access to $site.',
+          description: 'Network or browser access to $value.',
           isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
         ),
       );
@@ -202,8 +275,10 @@ List<HugoPluginPermission> extractPluginPermissions(
   if (secrets is List) {
     for (final secret in secrets) {
       if (secret is Map) {
-        final key = (secret['name'] ?? secret['label'] ?? 'secret').toString();
-        final label = (secret['label'] ?? key).toString();
+        final key = (secret['name'] ?? secret['label'] ?? 'secret')
+            .toString()
+            .trim();
+        final label = (secret['label'] ?? key).toString().trim();
         final name = 'secret:$key';
         out.add(
           HugoPluginPermission(
@@ -213,11 +288,13 @@ List<HugoPluginPermission> extractPluginPermissions(
           ),
         );
       } else {
-        final name = 'secret:${secret.toString()}';
+        final value = secret.toString().trim();
+        if (value.isEmpty) continue;
+        final name = 'secret:$value';
         out.add(
           HugoPluginPermission(
             name: name,
-            description: 'Requests configured secret.',
+            description: 'Requests configured secret "$value".',
             isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
           ),
         );
@@ -225,14 +302,44 @@ List<HugoPluginPermission> extractPluginPermissions(
     }
   }
 
-  final stdio = map['stdioServers'];
+  final stdio = map['stdio_servers'] ?? map['stdioServers'];
   if (stdio is List) {
     for (final srv in stdio) {
-      final name = 'stdio:${srv.toString()}';
+      final value = (srv is Map
+              ? (srv['name'] ?? srv['label'] ?? '')
+              : srv)
+          .toString()
+          .trim();
+      if (value.isEmpty) continue;
+      final name = 'stdio:$value';
       out.add(
         HugoPluginPermission(
           name: name,
-          description: 'Launches local stdio MCP server "$srv".',
+          description: 'Launches local stdio MCP server "$value".',
+          isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
+        ),
+      );
+    }
+  }
+
+  final scripts = map['skill_scripts'] ?? map['skillScripts'];
+  if (scripts is List) {
+    for (final entry in scripts) {
+      if (entry is! Map) continue;
+      final skill = (entry['skill'] ?? '').toString().trim();
+      final script = (entry['script'] ?? '').toString().trim();
+      final sha = (entry['sha256'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase()
+          .replaceFirst('sha256:', '');
+      if (sha.isEmpty) continue;
+      final shortSha = sha.length > 12 ? sha.substring(0, 12) : sha;
+      final name = 'script:$skill/$script@$shortSha';
+      out.add(
+        HugoPluginPermission(
+          name: name,
+          description: 'Executes skill script $skill/$script@$shortSha.',
           isNew: baselineNames.isNotEmpty && !baselineNames.contains(name),
         ),
       );
@@ -245,14 +352,14 @@ List<HugoPluginPermission> extractPluginPermissions(
 Set<String> extractConsentedPermissionNames(Object? consentPayload) {
   if (consentPayload is! Map) return const <String>{};
   final map = Map<String, Object?>.from(consentPayload);
+  final topLevel = extractPluginPermissions(map).map((p) => p.name).toSet();
   final rawPerms = map['permissions'];
   if (rawPerms is Map) {
-    return extractPluginPermissions(rawPerms).map((p) => p.name).toSet();
+    topLevel.addAll(extractPluginPermissions(rawPerms).map((p) => p.name));
+  } else if (rawPerms is List) {
+    topLevel.addAll(rawPerms.map((e) => e.toString()));
   }
-  if (rawPerms is List) {
-    return rawPerms.map((e) => e.toString()).toSet();
-  }
-  return const <String>{};
+  return topLevel;
 }
 
 /// Pending consent card data for install or update (`S13`).
@@ -268,6 +375,7 @@ class PendingPluginConsent {
     this.isUpdate = false,
     this.previousVersion,
     this.signature,
+    this.signatureOk = true,
   });
 
   final String pluginName;
@@ -279,6 +387,7 @@ class PendingPluginConsent {
   final bool isUpdate;
   final String? previousVersion;
   final String? signature;
+  final bool signatureOk;
 }
 
 /// Immutable view state for `S13` Plugins and registry (`FL-PLUGINS`).
@@ -306,12 +415,19 @@ class PluginsState {
 
   bool get isBusy => busyAction != null;
 
-  bool isInstalled(String pluginName) =>
-      installed.any((p) => p.name == pluginName);
+  bool isInstalled(String pluginName) {
+    final target = normalizePluginSlug(pluginName);
+    return installed.any(
+      (p) => p.name != null && normalizePluginSlug(p.name!) == target,
+    );
+  }
 
   PluginInstall? findInstalled(String pluginName) {
+    final target = normalizePluginSlug(pluginName);
     for (final item in installed) {
-      if (item.name == pluginName) return item;
+      if (item.name != null && normalizePluginSlug(item.name!) == target) {
+        return item;
+      }
     }
     return null;
   }
@@ -396,7 +512,8 @@ class PluginsController extends Notifier<PluginsState> {
 
       final installed = results[0] as List<PluginInstall>;
       final registry = results[1] as List<RegistryPlugin>;
-      final isEmpty = installed.isEmpty && registry.isEmpty;
+      final isEmpty =
+          installed.isEmpty && registry.isEmpty && state.searchQuery.trim().isEmpty;
 
       final nextStatus = connectivity == ConnectivityStatus.offline
           ? HugoScreenStatus.offline
@@ -440,7 +557,9 @@ class PluginsController extends Notifier<PluginsState> {
           await ref.read(pluginsGatewayProvider).searchRegistry(query: query);
       if (!ref.mounted) return;
       state = state.copyWith(
-        status: (state.installed.isEmpty && results.isEmpty)
+        status: (state.installed.isEmpty &&
+                results.isEmpty &&
+                query.trim().isEmpty)
             ? HugoScreenStatus.empty
             : HugoScreenStatus.ready,
         registryResults: results,
@@ -475,33 +594,69 @@ class PluginsController extends Notifier<PluginsState> {
       final detail = await ref.read(pluginsGatewayProvider).getRegistryPlugin(name);
       if (!ref.mounted) return;
 
-      final targetVersion = detail.latestVersion ??
-          detail.version ??
-          plugin.latestVersion ??
-          plugin.version ??
-          '1.0.0';
+      final targetVersion = (detail.latestVersion ??
+              detail.version ??
+              plugin.latestVersion ??
+              plugin.version ??
+              '')
+          .trim();
+      if (targetVersion.isEmpty) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage: 'Plugin $name has no installable version metadata.',
+        );
+        return;
+      }
       RegistryVersionSummary? summary;
+      var targetRevoked = false;
       for (final ver in detail.versions ?? const <RegistryVersionSummary>[]) {
-        if (!ver.revoked && ver.version == targetVersion) {
-          summary = ver;
+        if (ver.version == targetVersion) {
+          if (ver.revoked) {
+            targetRevoked = true;
+          } else {
+            summary = ver;
+          }
           break;
         }
+      }
+      if (targetRevoked || detail.revoked == true) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage:
+              'Version $targetVersion of $name has been revoked and cannot be installed.',
+        );
+        return;
       }
       final rawPerms =
           summary?.permissions ?? detail.permissions ?? plugin.permissions;
       final permissions = extractPluginPermissions(rawPerms);
-      final digest = summary?.digest ?? detail.digest ?? plugin.digest ?? '';
+      final digest =
+          (summary?.digest ?? detail.digest ?? plugin.digest ?? '').trim();
+      if (digest.isEmpty) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage:
+              'Plugin $name v$targetVersion is missing a verifiable bundle digest.',
+        );
+        return;
+      }
+      final sig = summary?.signature ?? detail.signature ?? plugin.signature;
+      final sigOk =
+          detail.verified == true ||
+          plugin.verified == true ||
+          (sig != null && sig.trim().isNotEmpty);
 
       state = state.copyWith(
         pendingConsent: PendingPluginConsent(
-          pluginName: name,
+          pluginName: normalizePluginSlug(name),
           version: targetVersion,
           publisher: detail.namespace ?? plugin.namespace ?? 'registry',
           digest: digest,
           permissions: permissions,
           rawPermissions: rawPerms,
           isUpdate: false,
-          signature: summary?.signature ?? detail.signature ?? plugin.signature,
+          signature: sig,
+          signatureOk: sigOk,
         ),
         clearBusy: true,
       );
@@ -515,6 +670,29 @@ class PluginsController extends Notifier<PluginsState> {
     }
   }
 
+  Future<RegistryPlugin> _fetchRegistryDetailForInstalled(
+    PluginsGateway gateway,
+    PluginInstall installed,
+  ) async {
+    final name = installed.name ?? '';
+    final slug = normalizePluginSlug(name);
+    final publisher = installed.publisher?.trim() ?? '';
+    if (!name.contains('/') && publisher.isNotEmpty) {
+      try {
+        return await gateway.getRegistryPlugin('$publisher/$slug');
+      } catch (_) {
+        // Fall back to matching registry result or bare name.
+      }
+    }
+    for (final candidate in state.registryResults) {
+      if (candidate.name != null &&
+          normalizePluginSlug(candidate.name!) == slug) {
+        return gateway.getRegistryPlugin(candidate.name!);
+      }
+    }
+    return gateway.getRegistryPlugin(name);
+  }
+
   Future<void> openUpdateCard(PluginInstall installed) async {
     final name = installed.name;
     if (name == null || name.isEmpty || state.isBusy) return;
@@ -526,17 +704,47 @@ class PluginsController extends Notifier<PluginsState> {
     );
     try {
       final gateway = ref.read(pluginsGatewayProvider);
-      final detail = await gateway.getRegistryPlugin(name);
+      final detail = await _fetchRegistryDetailForInstalled(gateway, installed);
       if (!ref.mounted) return;
 
       final targetVersion =
-          detail.latestVersion ?? detail.version ?? installed.version ?? '1.0.0';
+          (detail.latestVersion ?? detail.version ?? '').trim();
+      if (targetVersion.isEmpty) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage: 'No update version metadata available for $name.',
+        );
+        return;
+      }
       RegistryVersionSummary? summary;
+      var targetRevoked = false;
       for (final ver in detail.versions ?? const <RegistryVersionSummary>[]) {
-        if (!ver.revoked && ver.version == targetVersion) {
-          summary = ver;
+        if (ver.version == targetVersion) {
+          if (ver.revoked) {
+            targetRevoked = true;
+          } else {
+            summary = ver;
+          }
           break;
         }
+      }
+      if (targetRevoked || detail.revoked == true) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage:
+              'Version $targetVersion of $name has been revoked and cannot be installed.',
+        );
+        return;
+      }
+
+      final digest = (summary?.digest ?? detail.digest ?? '').trim();
+      if (digest.isEmpty) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage:
+              'Update $name v$targetVersion is missing a verifiable bundle digest.',
+        );
+        return;
       }
 
       final baseline = extractConsentedPermissionNames(installed.consent);
@@ -545,18 +753,24 @@ class PluginsController extends Notifier<PluginsState> {
         rawPerms,
         baselineNames: baseline,
       );
+      final sig = summary?.signature ?? detail.signature;
+      final sigOk =
+          detail.verified == true ||
+          installed.signatureOk == true ||
+          (sig != null && sig.trim().isNotEmpty);
 
       state = state.copyWith(
         pendingConsent: PendingPluginConsent(
-          pluginName: name,
+          pluginName: normalizePluginSlug(name),
           version: targetVersion,
           publisher: detail.namespace ?? installed.publisher ?? 'registry',
-          digest: summary?.digest ?? detail.digest ?? installed.digest ?? '',
+          digest: digest,
           permissions: diffPermissions,
           rawPermissions: rawPerms,
           isUpdate: true,
           previousVersion: installed.version,
-          signature: summary?.signature ?? detail.signature,
+          signature: sig,
+          signatureOk: sigOk,
         ),
         clearBusy: true,
       );
@@ -583,25 +797,29 @@ class PluginsController extends Notifier<PluginsState> {
       clearError: true,
       clearFeedback: true,
     );
+    final installName = normalizePluginSlug(pending.pluginName);
+    final permSnapshot = buildSnakeCasePermissionSnapshot(pending.rawPermissions);
+    final consentPayload = <String, Object?>{
+      'granted': true,
+      'digest': pending.digest,
+      ...permSnapshot,
+    };
     final payload = <String, Object?>{
-      'name': pending.pluginName,
+      'name': installName,
       'version': pending.version,
       'digest': pending.digest,
       'publisher': pending.publisher,
+      'signature_ok': pending.signatureOk,
       if (pending.signature != null) 'signature': pending.signature,
-      'consent': <String, Object?>{
-        'digest': pending.digest,
-        'approved': true,
-        if (pending.rawPermissions != null)
-          'permissions': pending.rawPermissions,
-      },
+      if (pending.isUpdate) 'permissions': permSnapshot,
+      'consent': consentPayload,
     };
 
     try {
       final gateway = ref.read(pluginsGatewayProvider);
       final PluginInstall result = pending.isUpdate
           ? await gateway.updatePlugin(
-              pending.pluginName,
+              installName,
               payload,
               idempotencyKey: resolveIdempotencyKey(null),
             )
@@ -611,10 +829,11 @@ class PluginsController extends Notifier<PluginsState> {
             );
       if (!ref.mounted) return;
 
+      final resultSlug = normalizePluginSlug(result.name ?? installName);
       final nextInstalled = <PluginInstall>[];
       var replaced = false;
       for (final item in state.installed) {
-        if (item.name == result.name) {
+        if (item.name != null && normalizePluginSlug(item.name!) == resultSlug) {
           nextInstalled.add(result);
           replaced = true;
         } else {
@@ -631,19 +850,21 @@ class PluginsController extends Notifier<PluginsState> {
         clearPendingConsent: true,
         clearBusy: true,
         feedbackMessage: pending.isUpdate
-            ? 'Updated ${pending.pluginName} to v${pending.version}.'
-            : 'Installed ${pending.pluginName} v${pending.version}.',
+            ? 'Updated $installName to v${pending.version}.'
+            : 'Installed $installName v${pending.version}.',
       );
       _log(
         pending.isUpdate ? 'plugin_updated' : 'plugin_installed',
         msg: pending.isUpdate ? 'plugin updated' : 'plugin installed',
       );
     } catch (err) {
-      if (!ref.mounted) return;
-      state = state.copyWith(
-        clearBusy: true,
-        errorMessage: _formatError(err),
-      );
+      if (ref.mounted) {
+        state = state.copyWith(
+          clearBusy: true,
+          errorMessage: _formatError(err),
+        );
+      }
+      rethrow;
     }
   }
 
@@ -658,16 +879,19 @@ class PluginsController extends Notifier<PluginsState> {
     );
     try {
       await ref.read(pluginsGatewayProvider).uninstallPlugin(
-            name,
+            normalizePluginSlug(name),
             idempotencyKey: resolveIdempotencyKey(null),
           );
       if (!ref.mounted) return;
 
+      final targetSlug = normalizePluginSlug(name);
       final remaining = state.installed
-          .where((p) => p.name != name)
+          .where((p) => p.name == null || normalizePluginSlug(p.name!) != targetSlug)
           .toList(growable: false);
       state = state.copyWith(
-        status: (remaining.isEmpty && state.registryResults.isEmpty)
+        status: (remaining.isEmpty &&
+                state.registryResults.isEmpty &&
+                state.searchQuery.trim().isEmpty)
             ? HugoScreenStatus.empty
             : HugoScreenStatus.ready,
         installed: remaining,

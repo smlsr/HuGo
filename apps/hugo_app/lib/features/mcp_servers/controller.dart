@@ -238,8 +238,10 @@ final mcpServersGatewayProvider = Provider<McpServersGateway>(
   (ref) => ApiMcpServersGateway(api: ref.watch(hugoApiProvider)),
 );
 
-/// Extracts a normalized domain host from an MCP server's URL (or falls back
-/// to the server name when stdio-only).
+/// Extracts a normalized domain host from an MCP server's URL.
+///
+/// Returns an empty string for stdio-only or non-URL servers so the UI never
+/// fabricates fake `<name>.example.com` domain policies.
 String deriveServerDomain(McpServer? server) {
   final rawUrl = server?.url?.trim() ?? '';
   if (rawUrl.isNotEmpty) {
@@ -248,9 +250,7 @@ String deriveServerDomain(McpServer? server) {
       return parsed.host.toLowerCase();
     }
   }
-  final name = server?.name?.trim().toLowerCase() ?? '';
-  if (name.contains('.')) return name;
-  return name.isNotEmpty ? '$name.example.com' : '';
+  return '';
 }
 
 /// Immutable view state for `S14` MCP servers (`FL-MCP-SERVERS`).
@@ -338,6 +338,35 @@ class McpServersState {
           : (feedbackMessage ?? this.feedbackMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
+  }
+}
+
+/// Validates an optional backend `runs_on` placement (`host`, `bot`,
+/// `computer`, `cloud`, `gateway`) for an MCP server [transport].
+///
+/// Returns `null` when [requestedRunsOn] is omitted or incompatible with
+/// [transport] (for example `'cloud'` or `'local'` on `stdio`) so the field is
+/// omitted from the create payload and the server applies its canonical default
+/// (`host` for `stdio`, `cloud` for HTTP/SSE).
+String? resolveMcpRunsOn(String transport, String? requestedRunsOn) {
+  final normalizedTransport = transport.trim().toLowerCase();
+  final requested = requestedRunsOn?.trim().toLowerCase() ?? '';
+  if (requested.isEmpty) return null;
+  if (normalizedTransport == 'stdio') {
+    if (requested == 'host' || requested == 'computer') {
+      return requested;
+    }
+    return null;
+  }
+  switch (requested) {
+    case 'cloud':
+    case 'gateway':
+    case 'host':
+    case 'bot':
+    case 'computer':
+      return requested;
+    default:
+      return null;
   }
 }
 
@@ -436,6 +465,7 @@ class McpServersController extends Notifier<McpServersState> {
   Future<void> selectServer(String serverId) async {
     state = state.copyWith(
       selectedServerId: serverId,
+      tools: const <McpTool>[],
       clearTestResult: true,
       clearOAuthStart: true,
       clearFeedback: true,
@@ -444,10 +474,10 @@ class McpServersController extends Notifier<McpServersState> {
     try {
       final tools =
           await ref.read(mcpServersGatewayProvider).listTools(serverId);
-      if (!ref.mounted) return;
+      if (!ref.mounted || state.selectedServerId != serverId) return;
       state = state.copyWith(tools: tools);
     } catch (err) {
-      if (!ref.mounted) return;
+      if (!ref.mounted || state.selectedServerId != serverId) return;
       state = state.copyWith(
         tools: const <McpTool>[],
         errorMessage: _formatError(err),
@@ -475,6 +505,10 @@ class McpServersController extends Notifier<McpServersState> {
       final parsed = await ref.read(mcpServersGatewayProvider).parsePaste(trimmed);
       if (!ref.mounted) return;
       state = state.copyWith(
+        status: (parsed.drafts.isNotEmpty &&
+                state.status == HugoScreenStatus.empty)
+            ? HugoScreenStatus.ready
+            : state.status,
         parsedDrafts: parsed.drafts,
         parsedKind: parsed.kind,
         clearBusy: true,
@@ -493,7 +527,13 @@ class McpServersController extends Notifier<McpServersState> {
   }
 
   void clearParsedDrafts() {
-    state = state.copyWith(clearParsedDrafts: true);
+    state = state.copyWith(
+      status: state.servers.isEmpty && state.status == HugoScreenStatus.ready
+          ? HugoScreenStatus.empty
+          : state.status,
+      clearParsedDrafts: true,
+      clearError: true,
+    );
   }
 
   Future<void> createFromDraft({
@@ -502,8 +542,13 @@ class McpServersController extends Notifier<McpServersState> {
     String? url,
     String? command,
     List<String> args = const <String>[],
-    String runsOn = 'cloud',
+    String? runsOn,
     String scope = 'account',
+    Map<String, String>? env,
+    Map<String, String>? headers,
+    Map<String, Object?>? oauth,
+    String? domain,
+    int draftIndex = 0,
   }) async {
     if (name.trim().isEmpty || state.isBusy) return;
 
@@ -512,16 +557,26 @@ class McpServersController extends Notifier<McpServersState> {
       clearError: true,
       clearFeedback: true,
     );
+    final normalizedTransport =
+        transport.trim().isEmpty ? 'http' : transport.trim().toLowerCase();
+    final effectiveRunsOn = resolveMcpRunsOn(normalizedTransport, runsOn);
+    final trimmedUrl = url?.trim();
+    final trimmedCommand = command?.trim();
+
     final payload = <String, Object?>{
       'name': name.trim(),
-      'transport': transport.trim().isEmpty ? 'http' : transport.trim(),
-      'runs_on': runsOn,
-      'scope': scope,
+      'transport': normalizedTransport,
+      'runs_on': ?effectiveRunsOn,
+      'scope': scope.trim().isEmpty ? 'account' : scope.trim(),
       'enabled': true,
-      if (url != null && url.trim().isNotEmpty) 'url': url.trim(),
-      if (command != null && command.trim().isNotEmpty)
-        'command': command.trim(),
+      if (trimmedUrl != null && trimmedUrl.isNotEmpty) 'url': trimmedUrl,
+      if (trimmedCommand != null && trimmedCommand.isNotEmpty)
+        'command': trimmedCommand,
       if (args.isNotEmpty) 'args': args,
+      if (env != null && env.isNotEmpty) 'env': env,
+      if (headers != null && headers.isNotEmpty) 'headers': headers,
+      if (oauth != null && oauth.isNotEmpty) 'oauth': oauth,
+      if (domain != null && domain.trim().isNotEmpty) 'domain': domain.trim(),
     };
 
     try {
@@ -531,14 +586,23 @@ class McpServersController extends Notifier<McpServersState> {
           );
       if (!ref.mounted) return;
       final next = <McpServer>[created, ...state.servers];
+      final remainingDrafts = List<McpParseDraft>.from(state.parsedDrafts);
+      if (draftIndex >= 0 && draftIndex < remainingDrafts.length) {
+        remainingDrafts.removeAt(draftIndex);
+      } else if (remainingDrafts.isNotEmpty) {
+        remainingDrafts.removeAt(0);
+      }
       state = state.copyWith(
         status: HugoScreenStatus.ready,
         servers: List<McpServer>.unmodifiable(next),
         selectedServerId: created.id,
         tools: const <McpTool>[],
-        clearParsedDrafts: true,
+        parsedDrafts: List<McpParseDraft>.unmodifiable(remainingDrafts),
+        clearParsedDrafts: remainingDrafts.isEmpty,
         clearBusy: true,
-        feedbackMessage: 'Added MCP server "${created.name ?? name}".',
+        feedbackMessage: remainingDrafts.isEmpty
+            ? 'Added MCP server "${created.name ?? name}".'
+            : 'Added MCP server "${created.name ?? name}". ${remainingDrafts.length} draft(s) remaining.',
       );
       _log('mcp_server_created', msg: 'mcp server created from paste draft');
     } catch (err) {

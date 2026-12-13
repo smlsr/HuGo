@@ -145,6 +145,13 @@ void main() {
       await tester.tap(find.byKey(const Key('mcp-deny-force-browser')));
       await tester.pumpAndSettle();
       expect(find.text('Force browser'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('mcp-open-integrations-hub')),
+      );
+      await tester.tap(find.byKey(const Key('mcp-open-integrations-hub')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('integrations-page')), findsOneWidget);
     },
   );
 }

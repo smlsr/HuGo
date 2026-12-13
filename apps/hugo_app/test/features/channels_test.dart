@@ -59,6 +59,8 @@ class _FakeChannelsGateway implements ChannelsGateway {
   int routingCalls = 0;
   Map<String, Object?>? lastSendBody;
   Map<String, Object?>? lastUpdateBody;
+  Map<String, Object?>? lastMembersBody;
+  bool failSend = false;
 
   @override
   Future<Channel> getChannel(String channelId) async {
@@ -106,6 +108,7 @@ class _FakeChannelsGateway implements ChannelsGateway {
     String? idempotencyKey,
   }) async {
     membersCalls++;
+    lastMembersBody = Map<String, Object?>.from(body);
     final raw = (body['members'] as List<dynamic>? ?? const <dynamic>[])
         .whereType<Map>()
         .map(
@@ -119,6 +122,7 @@ class _FakeChannelsGateway implements ChannelsGateway {
         .toList(growable: false);
     channel = channel.copyWith(
       members: raw,
+      leadBotId: (body['lead_bot_id'] as String?) ?? channel.leadBotId,
       version: (channel.version ?? 1) + 1,
     );
     return channel;
@@ -132,6 +136,12 @@ class _FakeChannelsGateway implements ChannelsGateway {
   }) async {
     sendCalls++;
     lastSendBody = body;
+    if (failSend) {
+      throw const HugoApiException(
+        message: 'Channel send rejected',
+        statusCode: 500,
+      );
+    }
     return channel.copyWith(
       queued: false,
       messageId: 'msg_ch_$sendCalls',
@@ -372,6 +382,67 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Routing: Auto'), findsOneWidget);
         expect(find.text('2 bots'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'FL-CHANNELS R1 regressions (#11-#12): putChannelMembers sends version and valid lead_bot_id, lead picker hides unsaved bots, and failed send preserves composer text',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gw = _FakeChannelsGateway(
+          channel: Channel(
+            id: 'ch_ops',
+            name: '#ops-warroom',
+            routing: 'lead',
+            leadBotId: 'bot_atlas',
+            version: 7,
+            conversationId: 'conv_ops',
+            members: <ChannelMember>[
+              ChannelMember(
+                memberKind: ChannelMemberMemberKindEnum.bot,
+                memberId: 'bot_atlas',
+              ),
+              ChannelMember(
+                memberKind: ChannelMemberMemberKindEnum.bot,
+                memberId: 'bot_scout',
+              ),
+            ],
+          ),
+        )..failSend = true;
+
+        await tester.pumpWidget(_wrapChannel(gateway: gw));
+        await tester.pumpAndSettle();
+
+        // #12: failed send must preserve composer text.
+        await tester.enterText(
+          find.byKey(const Key('channel-message-input')),
+          'Keep this draft on error',
+        );
+        await tester.tap(find.byKey(const Key('channel-send')));
+        await tester.pumpAndSettle();
+        expect(find.text('Keep this draft on error'), findsOneWidget);
+
+        // #11: toggling unsaved bot_scribe does NOT expose it as lead until saved.
+        await tester.ensureVisible(
+          find.byKey(const Key('channel-member-bot-bot_scribe')),
+        );
+        await tester.tap(find.byKey(const Key('channel-member-bot-bot_scribe')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('channel-lead-bot-bot_scribe')), findsNothing);
+
+        // Removing current lead (bot_atlas) and saving sends version + replacement lead_bot_id.
+        await tester.ensureVisible(
+          find.byKey(const Key('channel-member-bot-bot_atlas')),
+        );
+        await tester.tap(find.byKey(const Key('channel-member-bot-bot_atlas')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('channel-members-save')));
+        await tester.pumpAndSettle();
+
+        expect(gw.lastMembersBody?['version'], 7);
+        expect(gw.lastMembersBody?['lead_bot_id'], 'bot_scout');
       },
     );
   });
