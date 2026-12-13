@@ -447,26 +447,24 @@ function readValidCachedAuthMode(
       return null;
     }
     const authMode = storedPersona.mode;
+    if (authMode === 'password-login') {
+      // `SessionService.RotateRefresh` enforces single-use `hugo_refresh`
+      // rotation with account-wide replay revocation (`ErrRefreshReplay`), so
+      // password-login storage states are never reused across calls.
+      return null;
+    }
     if (
       authMode !== 'oidc-sso' &&
-      authMode !== 'password-login' &&
       authMode !== 'oidc-id-token-exchange' &&
       authMode !== 'fake-idp-pkce-dev-token' &&
       authMode !== 'dev-token'
     ) {
       return requestedMode === 'dev-token' ? null : 'fake-idp-pkce-dev-token';
     }
-    if (
-      requestedMode === 'dev-token' &&
-      authMode !== 'dev-token' &&
-      authMode !== 'password-login'
-    ) {
+    if (requestedMode === 'dev-token' && authMode !== 'dev-token') {
       return null;
     }
-    if (
-      requestedMode === 'fake-idp' &&
-      (authMode === 'dev-token' || authMode === 'password-login')
-    ) {
+    if (requestedMode === 'fake-idp' && authMode === 'dev-token') {
       return null;
     }
     return authMode;
@@ -496,6 +494,18 @@ export function readStoredSessionToken(
     const token = lsToken || cookieToken || '';
     if (!token) {
       return null;
+    }
+    const jwtParts = token.split('.');
+    if (jwtParts.length === 3 && jwtParts[1]) {
+      try {
+        const claims = decodeJwtSegment<{ exp?: number }>(jwtParts[1]);
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (typeof claims.exp === 'number' && claims.exp <= nowSec + 30) {
+          return null;
+        }
+      } catch {
+        // Non-JSON payload; treat token as opaque.
+      }
     }
     const mode: AuthFlowMode | null =
       rawMode === 'oidc-sso' ||
@@ -576,9 +586,12 @@ export async function attachBearerAuthRoute(
 
 /**
  * Attaches `attachBearerAuthRoute` when a persona storage state carries a
- * `dev-token` or token-exchange session. Cookie-backed `oidc-sso` and
- * `password-login` storage states carry a real `HttpOnly` `hugo_refresh`
- * cookie and authenticate natively without route interception.
+ * bearer session token (`dev-token`, `password-login` with an inline access
+ * token, or token-exchange). For `password-login`, reusing the short-lived
+ * server-issued `access_token` in `newPersonaContext` avoids consuming the
+ * single-use `HttpOnly` `hugo_refresh` cookie while raw
+ * `browser.newContext({ storageState })` contexts can still authenticate
+ * natively via that isolated `hugo_refresh` cookie.
  *
  * NOTE: Neither the Go API nor the React SPA reads `hugo_session` cookies or
  * `localStorage['hugo.auth.session']`. In `dev-token` mode, always open
@@ -591,7 +604,7 @@ export async function attachDevTokenAuthRoute(
   storageStatePath: string,
 ): Promise<string | null> {
   const stored = readStoredSessionToken(storageStatePath, baseURL);
-  if (!stored || stored.mode === 'oidc-sso' || stored.mode === 'password-login') {
+  if (!stored || stored.mode === 'oidc-sso') {
     return null;
   }
   await attachBearerAuthRoute(context, baseURL, stored.token);
@@ -849,6 +862,17 @@ async function ensureDevTokenStorageState(
         },
       );
       if (loginResp.status() === 200) {
+        const loginBody = (await loginResp.json().catch(() => null)) as {
+          access_token?: string;
+          accessToken?: string;
+          token?: string;
+        } | null;
+        const accessToken =
+          loginBody?.access_token?.trim() ||
+          loginBody?.accessToken?.trim() ||
+          loginBody?.token?.trim() ||
+          '';
+
         // Seed localStorage on a static same-origin endpoint (`/healthz`) so the
         // React SPA does not fire an in-flight `POST /api/v1/auth/refresh` that
         // races with `storageState()` and rotates `hugo_refresh` after capture.
@@ -866,11 +890,25 @@ async function ensureDevTokenStorageState(
           `${parsedBase.origin}/api/v1/auth/refresh`,
         ]);
         const refreshCookie = cookies.find((c) => c.name === 'hugo_refresh');
-        const defaultExp = Math.floor(Date.now() / 1000) + 15 * 60;
-        const expiresSec =
-          refreshCookie && refreshCookie.expires > Math.floor(Date.now() / 1000) + 60
+        const nowSec = Math.floor(Date.now() / 1000);
+        const defaultExp = nowSec + 15 * 60;
+        let expiresSec =
+          refreshCookie && refreshCookie.expires > nowSec + 60
             ? Math.floor(refreshCookie.expires)
             : defaultExp;
+        if (accessToken) {
+          const jwtParts = accessToken.split('.');
+          if (jwtParts.length === 3 && jwtParts[1]) {
+            try {
+              const claims = decodeJwtSegment<{ exp?: number }>(jwtParts[1]);
+              if (typeof claims.exp === 'number' && claims.exp > nowSec + 60) {
+                expiresSec = Math.min(expiresSec, Math.floor(claims.exp));
+              }
+            } catch {
+              // Ignore non-JWT access token format and keep refresh cookie expiry.
+            }
+          }
+        }
         const personaMeta: StoredPersonaMeta = {
           sub: persona.sub,
           email: persona.email,
@@ -883,17 +921,27 @@ async function ensureDevTokenStorageState(
           mode: 'password-login',
         };
         await page.evaluate(
-          ({ meta }) => {
+          ({ session, meta }) => {
+            if (session) {
+              window.localStorage.setItem('hugo.auth.session', session);
+            }
             window.localStorage.setItem('hugo.auth.persona', JSON.stringify(meta));
             window.localStorage.setItem('hugo.auth.mode', meta.mode);
           },
-          { meta: personaMeta },
+          { session: accessToken, meta: personaMeta },
+        );
+        // Write each password-login session to an isolated per-call storageState
+        // file so sequential tests and parallel workers never share or replay a
+        // single-use rotating `hugo_refresh` cookie (`ErrRefreshReplay`).
+        const isolatedStatePath = path.join(
+          path.dirname(statePath),
+          `${persona.slug}.pw-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`,
         );
         const state = await pwContext.storageState();
-        writeFileAtomically(statePath, JSON.stringify(state, null, 2));
+        writeFileAtomically(isolatedStatePath, JSON.stringify(state, null, 2));
         return {
           persona,
-          storageStatePath: statePath,
+          storageStatePath: isolatedStatePath,
           mode: 'password-login',
           authMode: 'password-login',
           reused: false,
@@ -980,8 +1028,10 @@ export async function ensurePersonaStorageState(
   const idpSlug =
     options.idp?.trim() || process.env.HUGO_FAKE_IDP_SLUG?.trim() || DEFAULT_FAKE_IDP_SLUG;
   const requestedMode = options.authMode ?? resolveAuthMode();
+  const hasPasswordCreds =
+    requestedMode !== 'fake-idp' && resolvePasswordLoginCredentials(persona) !== null;
 
-  if (!options.forceRefresh) {
+  if (!options.forceRefresh && !hasPasswordCreds) {
     const cachedAuthMode = readValidCachedAuthMode(statePath, persona, origin, requestedMode);
     if (cachedAuthMode) {
       return {
