@@ -28,13 +28,27 @@ class PlatformSecretMetadata {
 
      this.provider,
 
+     this.service,
+
+     this.secretRef,
+
      this.fingerprint,
 
      this.version,
 
+     this.kmsKeyVersion,
+
      this.rotatedAt,
 
+     this.revokedAt,
+
+     this.createdAt,
+
+     this.updatedAt,
+
      this.health,
+
+     this.auditId,
   });
 
   @JsonKey(
@@ -61,6 +75,7 @@ class PlatformSecretMetadata {
 
 
 
+      /// Always `platform_managed`; tenant/user BYOK keys live exclusively in tenant-scoped `credentials`.
   @JsonKey(
     
     name: r'plane',
@@ -85,6 +100,33 @@ class PlatformSecretMetadata {
 
 
 
+      /// Target platform service consumer (e.g. `bifrost`, `otel-collector`, `hugo-cloud`).
+  @JsonKey(
+    
+    name: r'service',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? service;
+
+
+
+      /// Non-sensitive external secret manager reference when reference-backed (never plaintext).
+  @JsonKey(
+    
+    name: r'secret_ref',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? secretRef;
+
+
+
+      /// One-way SHA-256 metadata fingerprint (`sha256:<hex>`).
   @JsonKey(
     
     name: r'fingerprint',
@@ -97,6 +139,7 @@ class PlatformSecretMetadata {
 
 
 
+      /// Active monotonic version number string or `revoked`.
   @JsonKey(
     
     name: r'version',
@@ -106,6 +149,19 @@ class PlatformSecretMetadata {
 
 
   final String? version;
+
+
+
+      /// KMS KEK version that wrapped the per-secret DEK.
+  @JsonKey(
+    
+    name: r'kms_key_version',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? kmsKeyVersion;
 
 
 
@@ -123,6 +179,43 @@ class PlatformSecretMetadata {
 
   @JsonKey(
     
+    name: r'revoked_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? revokedAt;
+
+
+
+  @JsonKey(
+    
+    name: r'created_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? createdAt;
+
+
+
+  @JsonKey(
+    
+    name: r'updated_at',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final DateTime? updatedAt;
+
+
+
+      /// Secret readiness status (`ok`, `pending_ref`, `revoked`).
+  @JsonKey(
+    
     name: r'health',
     required: false,
     includeIfNull: false,
@@ -130,6 +223,19 @@ class PlatformSecretMetadata {
 
 
   final String? health;
+
+
+
+      /// Immutable platform admin audit row identifier for the latest mutation.
+  @JsonKey(
+    
+    name: r'audit_id',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? auditId;
 
 
 
@@ -141,10 +247,17 @@ class PlatformSecretMetadata {
       other.name == name &&
       other.plane == plane &&
       other.provider == provider &&
+      other.service == service &&
+      other.secretRef == secretRef &&
       other.fingerprint == fingerprint &&
       other.version == version &&
+      other.kmsKeyVersion == kmsKeyVersion &&
       other.rotatedAt == rotatedAt &&
-      other.health == health;
+      other.revokedAt == revokedAt &&
+      other.createdAt == createdAt &&
+      other.updatedAt == updatedAt &&
+      other.health == health &&
+      other.auditId == auditId;
 
     @override
     int get hashCode =>
@@ -152,10 +265,17 @@ class PlatformSecretMetadata {
         name.hashCode +
         plane.hashCode +
         provider.hashCode +
+        service.hashCode +
+        secretRef.hashCode +
         fingerprint.hashCode +
         version.hashCode +
+        kmsKeyVersion.hashCode +
         rotatedAt.hashCode +
-        health.hashCode;
+        revokedAt.hashCode +
+        createdAt.hashCode +
+        updatedAt.hashCode +
+        health.hashCode +
+        auditId.hashCode;
 
   factory PlatformSecretMetadata.fromJson(Map<String, dynamic> json) => _$PlatformSecretMetadataFromJson(json);
 

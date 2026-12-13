@@ -99,9 +99,14 @@ Class | Method | HTTP request | Description
 [*AuthApi*](doc/AuthApi.md) | [**ssoStart**](doc/AuthApi.md#ssostart) | **GET** /api/v1/auth/sso/start | Sso start
 [*AuthApi*](doc/AuthApi.md) | [**startAppAuthHandoff**](doc/AuthApi.md#startappauthhandoff) | **POST** /api/v1/auth/app/handoffs | Start web-login app auth handoff
 [*BillingApi*](doc/BillingApi.md) | [**createCheckout**](doc/BillingApi.md#createcheckout) | **POST** /api/v1/billing/checkout | Create checkout
+[*BillingApi*](doc/BillingApi.md) | [**exportUsage**](doc/BillingApi.md#exportusage) | **GET** /api/v1/billing/usage/export | Export usage ledger (CSV or JSON)
 [*BillingApi*](doc/BillingApi.md) | [**getBalance**](doc/BillingApi.md#getbalance) | **GET** /api/v1/billing/balance | Get balance
+[*BillingApi*](doc/BillingApi.md) | [**getBillingBudget**](doc/BillingApi.md#getbillingbudget) | **GET** /api/v1/billing/budget | Get monthly HUGO Cloud spend budget
+[*BillingApi*](doc/BillingApi.md) | [**getUsageSummary**](doc/BillingApi.md#getusagesummary) | **GET** /api/v1/billing/usage/summary | Grouped usage and cost summary
 [*BillingApi*](doc/BillingApi.md) | [**listInvoices**](doc/BillingApi.md#listinvoices) | **GET** /api/v1/billing/invoices | List invoices
+[*BillingApi*](doc/BillingApi.md) | [**listPriceList**](doc/BillingApi.md#listpricelist) | **GET** /api/v1/billing/price-list | List effective HUGO Cloud rate card
 [*BillingApi*](doc/BillingApi.md) | [**listUsage**](doc/BillingApi.md#listusage) | **GET** /api/v1/billing/usage | List usage
+[*BillingApi*](doc/BillingApi.md) | [**putBillingBudget**](doc/BillingApi.md#putbillingbudget) | **PUT** /api/v1/billing/budget | Create or update monthly HUGO Cloud spend budget
 [*BillingApi*](doc/BillingApi.md) | [**receiveBillingWebhook**](doc/BillingApi.md#receivebillingwebhook) | **POST** /api/v1/billing/webhook | Receive billing webhook
 [*BlobsApi*](doc/BlobsApi.md) | [**createBlobUpload**](doc/BlobsApi.md#createblobupload) | **POST** /api/v1/blobs/uploads | Create blob upload
 [*BlobsApi*](doc/BlobsApi.md) | [**getBlob**](doc/BlobsApi.md#getblob) | **GET** /api/v1/blobs/{sha} | Get blob
@@ -116,6 +121,18 @@ Class | Method | HTTP request | Description
 [*BotsApi*](doc/BotsApi.md) | [**putBotInstructions**](doc/BotsApi.md#putbotinstructions) | **PUT** /api/v1/bots/{botId}/instructions | Put bot instructions
 [*BotsApi*](doc/BotsApi.md) | [**setBotPlacement**](doc/BotsApi.md#setbotplacement) | **PUT** /api/v1/bots/{botId}/placement | Set bot placement
 [*BotsApi*](doc/BotsApi.md) | [**updateBot**](doc/BotsApi.md#updatebot) | **PATCH** /api/v1/bots/{botId} | Update bot
+[*BrowserApi*](doc/BrowserApi.md) | [**createBrowserBackend**](doc/BrowserApi.md#createbrowserbackend) | **POST** /api/v1/browser/backends | Create browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBotBrowserRouting**](doc/BrowserApi.md#deletebotbrowserrouting) | **DELETE** /api/v1/bots/{botId}/browser-routing | Delete per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBrowserBackend**](doc/BrowserApi.md#deletebrowserbackend) | **DELETE** /api/v1/browser/backends/{backendId} | Delete browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getBotBrowserRouting**](doc/BrowserApi.md#getbotbrowserrouting) | **GET** /api/v1/bots/{botId}/browser-routing | Get per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**getBrowserBackend**](doc/BrowserApi.md#getbrowserbackend) | **GET** /api/v1/browser/backends/{backendId} | Get browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getOrgBrowserRouting**](doc/BrowserApi.md#getorgbrowserrouting) | **GET** /api/v1/browser/routing | Get organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**listBrowserBackends**](doc/BrowserApi.md#listbrowserbackends) | **GET** /api/v1/browser/backends | List browser backends
+[*BrowserApi*](doc/BrowserApi.md) | [**previewBrowserRouting**](doc/BrowserApi.md#previewbrowserrouting) | **POST** /api/v1/browser/routing/preview | Preview browser routing decision for a URL
+[*BrowserApi*](doc/BrowserApi.md) | [**putBotBrowserRouting**](doc/BrowserApi.md#putbotbrowserrouting) | **PUT** /api/v1/bots/{botId}/browser-routing | Upsert per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**putOrgBrowserRouting**](doc/BrowserApi.md#putorgbrowserrouting) | **PUT** /api/v1/browser/routing | Upsert organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**testBrowserBackend**](doc/BrowserApi.md#testbrowserbackend) | **POST** /api/v1/browser/backends/{backendId}/test | Test browser backend health
+[*BrowserApi*](doc/BrowserApi.md) | [**updateBrowserBackend**](doc/BrowserApi.md#updatebrowserbackend) | **PATCH** /api/v1/browser/backends/{backendId} | Update browser backend
 [*ChannelsApi*](doc/ChannelsApi.md) | [**createChannel**](doc/ChannelsApi.md#createchannel) | **POST** /api/v1/channels | Create channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**getChannel**](doc/ChannelsApi.md#getchannel) | **GET** /api/v1/channels/{channelId} | Get channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**listChannels**](doc/ChannelsApi.md#listchannels) | **GET** /api/v1/channels | List channels
@@ -166,7 +183,9 @@ Class | Method | HTTP request | Description
 [*InferenceApi*](doc/InferenceApi.md) | [**createChatCompletion**](doc/InferenceApi.md#createchatcompletion) | **POST** /api/v1/inference/chat/completions | Create chat completion
 [*InferenceApi*](doc/InferenceApi.md) | [**createEmbedding**](doc/InferenceApi.md#createembedding) | **POST** /api/v1/inference/embeddings | Create embedding
 [*InferenceApi*](doc/InferenceApi.md) | [**createResponse**](doc/InferenceApi.md#createresponse) | **POST** /api/v1/inference/responses | Create response
+[*InferenceApi*](doc/InferenceApi.md) | [**evictStagedSelection**](doc/InferenceApi.md#evictstagedselection) | **DELETE** /api/v1/inference/selections/{selectionId} | Immediately evict a staged prompt for a selection receipt
 [*InferenceApi*](doc/InferenceApi.md) | [**listInferenceModels**](doc/InferenceApi.md#listinferencemodels) | **GET** /api/v1/inference/models | List inference models
+[*InferenceApi*](doc/InferenceApi.md) | [**selectInferenceModel**](doc/InferenceApi.md#selectinferencemodel) | **POST** /api/v1/inference/select | Pre-flight model selection and staging for inference clients (F22 Step 1)
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**approveKnowledgeProposal**](doc/KnowledgeApi.md#approveknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/approve | Approve a proposed knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**deleteKnowledgeEntry**](doc/KnowledgeApi.md#deleteknowledgeentry) | **DELETE** /api/v1/knowledge/{entryId} | Delete a knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**getKnowledgeEntry**](doc/KnowledgeApi.md#getknowledgeentry) | **GET** /api/v1/knowledge/{entryId} | Get a knowledge entry
@@ -208,6 +227,19 @@ Class | Method | HTTP request | Description
 [*MemoryApi*](doc/MemoryApi.md) | [**readMemoryFile**](doc/MemoryApi.md#readmemoryfile) | **GET** /api/v1/bots/{botId}/memory/file | Read memory file
 [*MemoryApi*](doc/MemoryApi.md) | [**undoMemoryChange**](doc/MemoryApi.md#undomemorychange) | **POST** /api/v1/bots/{botId}/memory/undo | Undo memory change
 [*MemoryApi*](doc/MemoryApi.md) | [**writeMemoryFile**](doc/MemoryApi.md#writememoryfile) | **PUT** /api/v1/bots/{botId}/memory/file | Write memory file
+[*ModelsApi*](doc/ModelsApi.md) | [**createConversationRun**](doc/ModelsApi.md#createconversationrun) | **POST** /api/v1/bots/{botId}/conversations/{conversationId}/runs | Create a conversation run from a staged selection or inline prompt (F22 Step 2A)
+[*ModelsApi*](doc/ModelsApi.md) | [**createModelProfile**](doc/ModelsApi.md#createmodelprofile) | **POST** /api/v1/model-profiles | Create a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**deleteAccountModelPolicyOverride**](doc/ModelsApi.md#deleteaccountmodelpolicyoverride) | **DELETE** /api/v1/model-policy/overrides/{overrideId} | Delete a scoped model policy override
+[*ModelsApi*](doc/ModelsApi.md) | [**deleteModelProfile**](doc/ModelsApi.md#deletemodelprofile) | **DELETE** /api/v1/model-profiles/{profileId} | Delete a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**getAccountModelPolicy**](doc/ModelsApi.md#getaccountmodelpolicy) | **GET** /api/v1/model-policy | Get account model governance policy and overrides
+[*ModelsApi*](doc/ModelsApi.md) | [**getEffectiveModelPolicy**](doc/ModelsApi.md#geteffectivemodelpolicy) | **GET** /api/v1/model-policy/effective | Resolve effective model governance policy
+[*ModelsApi*](doc/ModelsApi.md) | [**getModelProfile**](doc/ModelsApi.md#getmodelprofile) | **GET** /api/v1/model-profiles/{profileId} | Get a model profile
+[*ModelsApi*](doc/ModelsApi.md) | [**listModelProfiles**](doc/ModelsApi.md#listmodelprofiles) | **GET** /api/v1/model-profiles | List visible model profiles
+[*ModelsApi*](doc/ModelsApi.md) | [**listSelectableModels**](doc/ModelsApi.md#listselectablemodels) | **GET** /api/v1/models/catalog | List permitted cloud and local selectable models
+[*ModelsApi*](doc/ModelsApi.md) | [**putAccountModelPolicy**](doc/ModelsApi.md#putaccountmodelpolicy) | **PUT** /api/v1/model-policy | Upsert account model governance policy or override
+[*ModelsApi*](doc/ModelsApi.md) | [**selectRunModel**](doc/ModelsApi.md#selectrunmodel) | **POST** /api/v1/bots/{botId}/runs/select | Pre-flight model selection and prompt staging for a bot run (F22 Step 1)
+[*ModelsApi*](doc/ModelsApi.md) | [**testModelProfile**](doc/ModelsApi.md#testmodelprofile) | **POST** /api/v1/model-profiles:test | Dry-run a model profile against a sample prompt
+[*ModelsApi*](doc/ModelsApi.md) | [**updateModelProfile**](doc/ModelsApi.md#updatemodelprofile) | **PATCH** /api/v1/model-profiles/{profileId} | Update a model profile
 [*NotificationsApi*](doc/NotificationsApi.md) | [**getNotification**](doc/NotificationsApi.md#getnotification) | **GET** /api/v1/notifications/{notificationId} | Get notification and per-endpoint delivery status
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotificationEndpoints**](doc/NotificationsApi.md#listnotificationendpoints) | **GET** /api/v1/notifications/endpoints | List notification-eligible human endpoints
 [*NotificationsApi*](doc/NotificationsApi.md) | [**listNotifications**](doc/NotificationsApi.md#listnotifications) | **GET** /api/v1/notifications | List notifications for caller in active account
@@ -340,6 +372,8 @@ Class | Method | HTTP request | Description
 ## Documentation For Models
 
  - [Account](doc/Account.md)
+ - [AccountModelPolicy](doc/AccountModelPolicy.md)
+ - [AccountModelPolicyBundle](doc/AccountModelPolicyBundle.md)
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
@@ -359,13 +393,33 @@ Class | Method | HTTP request | Description
  - [AssignmentParty](doc/AssignmentParty.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
+ - [Balance](doc/Balance.md)
+ - [BillingBudgetResponse](doc/BillingBudgetResponse.md)
+ - [BillingWebhookResult](doc/BillingWebhookResult.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [BotGrant](doc/BotGrant.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
+ - [BrowserBackend](doc/BrowserBackend.md)
+ - [BrowserBackendHealthState](doc/BrowserBackendHealthState.md)
+ - [BrowserBackendKind](doc/BrowserBackendKind.md)
+ - [BrowserBackendTestResult](doc/BrowserBackendTestResult.md)
+ - [BrowserCredentialSource](doc/BrowserCredentialSource.md)
+ - [BrowserOfflineFallback](doc/BrowserOfflineFallback.md)
+ - [BrowserRoutingMode](doc/BrowserRoutingMode.md)
+ - [BrowserRoutingPolicy](doc/BrowserRoutingPolicy.md)
+ - [BrowserRoutingPreviewRequest](doc/BrowserRoutingPreviewRequest.md)
+ - [BrowserRoutingPreviewResponse](doc/BrowserRoutingPreviewResponse.md)
+ - [BrowserRoutingRule](doc/BrowserRoutingRule.md)
+ - [BrowserRunsOn](doc/BrowserRunsOn.md)
+ - [BrowserScreenshotMode](doc/BrowserScreenshotMode.md)
+ - [BrowserTier](doc/BrowserTier.md)
  - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
  - [ChannelMember](doc/ChannelMember.md)
+ - [CheckoutRequest](doc/CheckoutRequest.md)
+ - [CheckoutSession](doc/CheckoutSession.md)
+ - [ChooseAccountRequest](doc/ChooseAccountRequest.md)
  - [ChooserAccount](doc/ChooserAccount.md)
  - [ChooserChallenge](doc/ChooserChallenge.md)
  - [ClearLocalCacheRequest](doc/ClearLocalCacheRequest.md)
@@ -383,7 +437,12 @@ Class | Method | HTTP request | Description
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
+ - [CreateBrowserBackendRequest](doc/CreateBrowserBackendRequest.md)
+ - [CreateConversationRunRequest](doc/CreateConversationRunRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [CreateModelProfileRequest](doc/CreateModelProfileRequest.md)
+ - [CreatePlatformAdminRequest](doc/CreatePlatformAdminRequest.md)
+ - [CreatePlatformSecretRequest](doc/CreatePlatformSecretRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
  - [CredentialList](doc/CredentialList.md)
@@ -394,10 +453,16 @@ Class | Method | HTTP request | Description
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
  - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
+ - [EffectiveModelPolicy](doc/EffectiveModelPolicy.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
  - [EntitlementUsage](doc/EntitlementUsage.md)
  - [Entitlements](doc/Entitlements.md)
+ - [Event](doc/Event.md)
+ - [EventStreamErrorFrame](doc/EventStreamErrorFrame.md)
+ - [EventStreamSubscribeFrame](doc/EventStreamSubscribeFrame.md)
+ - [EventStreamSubscribedFrame](doc/EventStreamSubscribedFrame.md)
+ - [EventStreamUnsubscribeFrame](doc/EventStreamUnsubscribeFrame.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
@@ -408,6 +473,7 @@ Class | Method | HTTP request | Description
  - [IntegrationDiscoverResponse](doc/IntegrationDiscoverResponse.md)
  - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
  - [IntegrationTemplate](doc/IntegrationTemplate.md)
+ - [Invoice](doc/Invoice.md)
  - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
  - [KnowledgeEntry](doc/KnowledgeEntry.md)
  - [KnowledgeEntryList](doc/KnowledgeEntryList.md)
@@ -422,6 +488,7 @@ Class | Method | HTTP request | Description
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
+ - [ListBrowserBackends200Response](doc/ListBrowserBackends200Response.md)
  - [ListChannels200Response](doc/ListChannels200Response.md)
  - [ListComputerFiles200Response](doc/ListComputerFiles200Response.md)
  - [ListComputerProcesses200Response](doc/ListComputerProcesses200Response.md)
@@ -431,6 +498,7 @@ Class | Method | HTTP request | Description
  - [ListDomainPolicies200Response](doc/ListDomainPolicies200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListInvoices200Response](doc/ListInvoices200Response.md)
  - [ListKnownDirectory200Response](doc/ListKnownDirectory200Response.md)
  - [ListMFASitePolicies200Response](doc/ListMFASitePolicies200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
@@ -439,10 +507,9 @@ Class | Method | HTTP request | Description
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
  - [ListMemoryJournal200Response](doc/ListMemoryJournal200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
- - [ListPlatformAdmins200Response](doc/ListPlatformAdmins200Response.md)
  - [ListPlatformBifrostProviders200Response](doc/ListPlatformBifrostProviders200Response.md)
- - [ListPlatformSecrets200Response](doc/ListPlatformSecrets200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
+ - [ListPriceList200Response](doc/ListPriceList200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
@@ -450,6 +517,8 @@ Class | Method | HTTP request | Description
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListTop20Integrations200Response](doc/ListTop20Integrations200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [LoginRequest](doc/LoginRequest.md)
+ - [LogoutRequest](doc/LogoutRequest.md)
  - [MFASitePolicy](doc/MFASitePolicy.md)
  - [MFASitePolicyInput](doc/MFASitePolicyInput.md)
  - [McpGateway](doc/McpGateway.md)
@@ -466,6 +535,16 @@ Class | Method | HTTP request | Description
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MemoryJournalEntry](doc/MemoryJournalEntry.md)
+ - [ModelComplexity](doc/ModelComplexity.md)
+ - [ModelCostTier](doc/ModelCostTier.md)
+ - [ModelDecisionSource](doc/ModelDecisionSource.md)
+ - [ModelLockMode](doc/ModelLockMode.md)
+ - [ModelProfile](doc/ModelProfile.md)
+ - [ModelProfileList](doc/ModelProfileList.md)
+ - [ModelProfileScope](doc/ModelProfileScope.md)
+ - [ModelProviderScope](doc/ModelProviderScope.md)
+ - [ModelReasoningEffort](doc/ModelReasoningEffort.md)
+ - [ModelRoutingMode](doc/ModelRoutingMode.md)
  - [ModelSelection](doc/ModelSelection.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [NotificationDelivery](doc/NotificationDelivery.md)
@@ -488,6 +567,7 @@ Class | Method | HTTP request | Description
  - [PermissionPair](doc/PermissionPair.md)
  - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
  - [Plan](doc/Plan.md)
+ - [PlatformAdminListResponse](doc/PlatformAdminListResponse.md)
  - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
  - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
@@ -496,6 +576,7 @@ Class | Method | HTTP request | Description
  - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
  - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
  - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
+ - [PlatformSecretListResponse](doc/PlatformSecretListResponse.md)
  - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PlatformTokenPolicy](doc/PlatformTokenPolicy.md)
  - [PlatformTokenPolicyList](doc/PlatformTokenPolicyList.md)
@@ -511,6 +592,7 @@ Class | Method | HTTP request | Description
  - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PromoteKnowledgeEntryRequest](doc/PromoteKnowledgeEntryRequest.md)
+ - [PromptHints](doc/PromptHints.md)
  - [PublicAuthProvider](doc/PublicAuthProvider.md)
  - [PublicAuthProviderList](doc/PublicAuthProviderList.md)
  - [PublicChangelogEntry](doc/PublicChangelogEntry.md)
@@ -530,6 +612,9 @@ Class | Method | HTTP request | Description
  - [PublicServiceStatus](doc/PublicServiceStatus.md)
  - [PublisherKeyInfo](doc/PublisherKeyInfo.md)
  - [PushToken](doc/PushToken.md)
+ - [PutAccountModelPolicyRequest](doc/PutAccountModelPolicyRequest.md)
+ - [PutBillingBudgetRequest](doc/PutBillingBudgetRequest.md)
+ - [PutBrowserRoutingRequest](doc/PutBrowserRoutingRequest.md)
  - [PutClientVersionPolicyRequest](doc/PutClientVersionPolicyRequest.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
@@ -537,6 +622,7 @@ Class | Method | HTTP request | Description
  - [PutKnowledgeEntryRequest](doc/PutKnowledgeEntryRequest.md)
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPlatformMaintenanceRequest](doc/PutPlatformMaintenanceRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
@@ -556,13 +642,16 @@ Class | Method | HTTP request | Description
  - [RegistryVersionSummary](doc/RegistryVersionSummary.md)
  - [RejectKnowledgeProposalRequest](doc/RejectKnowledgeProposalRequest.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
+ - [RevokePlatformSecretRequest](doc/RevokePlatformSecretRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
+ - [RotatePlatformSecretRequest](doc/RotatePlatformSecretRequest.md)
  - [Routine](doc/Routine.md)
  - [RoutineRunStepsPage](doc/RoutineRunStepsPage.md)
  - [RoutineStep](doc/RoutineStep.md)
  - [RoutineStepRun](doc/RoutineStepRun.md)
  - [RoutineTrigger](doc/RoutineTrigger.md)
  - [Run](doc/Run.md)
+ - [RunMessageBlock](doc/RunMessageBlock.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
@@ -580,6 +669,11 @@ Class | Method | HTTP request | Description
  - [ScimUserCreateRequest](doc/ScimUserCreateRequest.md)
  - [ScimUserListResponse](doc/ScimUserListResponse.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [SelectDecision](doc/SelectDecision.md)
+ - [SelectInferenceModelRequest](doc/SelectInferenceModelRequest.md)
+ - [SelectRunModelRequest](doc/SelectRunModelRequest.md)
+ - [SelectableModelCatalog](doc/SelectableModelCatalog.md)
+ - [SelectionCandidate](doc/SelectionCandidate.md)
  - [SendNotificationRequest](doc/SendNotificationRequest.md)
  - [Session](doc/Session.md)
  - [SignInCancelInput](doc/SignInCancelInput.md)
@@ -616,13 +710,21 @@ Class | Method | HTTP request | Description
  - [StorageTier](doc/StorageTier.md)
  - [TeachDraft](doc/TeachDraft.md)
  - [TeachSession](doc/TeachSession.md)
+ - [TestModelProfileRequest](doc/TestModelProfileRequest.md)
  - [TokenClass](doc/TokenClass.md)
  - [TokenPolicy](doc/TokenPolicy.md)
  - [TokenPolicyList](doc/TokenPolicyList.md)
  - [TokenPolicyPutRequest](doc/TokenPolicyPutRequest.md)
  - [Tunnel](doc/Tunnel.md)
  - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
+ - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
+ - [UpdateModelProfileRequest](doc/UpdateModelProfileRequest.md)
+ - [UpdatePlatformAdminRequest](doc/UpdatePlatformAdminRequest.md)
+ - [UsageBudget](doc/UsageBudget.md)
+ - [UsageExport](doc/UsageExport.md)
+ - [UsageSummary](doc/UsageSummary.md)
+ - [UsageSummaryGroup](doc/UsageSummaryGroup.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [UserProfile](doc/UserProfile.md)
  - [UserProfileUpdateRequest](doc/UserProfileUpdateRequest.md)

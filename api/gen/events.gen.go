@@ -51,10 +51,14 @@ const (
 	EventTypeMcpServerHealth          EventType = "mcp.server.health"
 	EventTypeMemoryChanged            EventType = "memory.changed"
 	EventTypeMessageCreated           EventType = "message.created"
+	EventTypeModelPolicyChanged       EventType = "model.policy.changed"
+	EventTypeModelProfileChanged      EventType = "model.profile.changed"
+	EventTypeModelSelectionResolved   EventType = "model.selection.resolved"
 	EventTypePluginInstalled          EventType = "plugin.installed"
 	EventTypePluginRevoked            EventType = "plugin.revoked"
 	EventTypeQuestionAnswered         EventType = "question.answered"
 	EventTypeQuestionAsked            EventType = "question.asked"
+	EventTypeResearchBundleUpdated    EventType = "research.bundle.updated"
 	EventTypeRoutineFired             EventType = "routine.fired"
 	EventTypeRoutinePaused            EventType = "routine.paused"
 	EventTypeRoutineRunFinished       EventType = "routine.run.finished"
@@ -75,6 +79,9 @@ const (
 	EventTypeTeachStopped             EventType = "teach.stopped"
 	EventTypeToolFinished             EventType = "tool.finished"
 	EventTypeToolStarted              EventType = "tool.started"
+	EventTypeUsageBudgetExceeded      EventType = "usage.budget.exceeded"
+	EventTypeUsageBudgetThreshold     EventType = "usage.budget.threshold"
+	EventTypeUsageReconciled          EventType = "usage.reconciled"
 	EventTypeUsageRecorded            EventType = "usage.recorded"
 )
 
@@ -521,6 +528,58 @@ type MessageCreatedEvent struct {
 // Type returns the canonical AsyncAPI event type string for MessageCreatedEvent.
 func (MessageCreatedEvent) Type() string { return "message.created" }
 
+// ModelPolicyChangedEvent represents the "model.policy.changed" event. Emitted by cloud when an account model governance policy or override changes.
+type ModelPolicyChangedEvent struct {
+	PolicyID               string  `json:"policy_id"`
+	LockMode               string  `json:"lock_mode"`
+	Version                int64   `json:"version"`
+	AllowCustomProfileText *bool   `json:"allow_custom_profile_text,omitempty"`
+	AllowLocalByok         *bool   `json:"allow_local_byok,omitempty"`
+	BotID                  *string `json:"bot_id,omitempty"`
+	LockedProfileID        *string `json:"locked_profile_id,omitempty"`
+	MaxCostTier            string  `json:"max_cost_tier,omitempty"`
+	MaxReasoningEffort     string  `json:"max_reasoning_effort,omitempty"`
+	Op                     string  `json:"op,omitempty"`
+	RoleName               *string `json:"role_name,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelPolicyChangedEvent.
+func (ModelPolicyChangedEvent) Type() string { return "model.policy.changed" }
+
+// ModelProfileChangedEvent represents the "model.profile.changed" event. Emitted by cloud when a natural-language model profile is created, updated, or deleted.
+type ModelProfileChangedEvent struct {
+	ProfileID   string  `json:"profile_id"`
+	Scope       string  `json:"scope"`
+	Version     int64   `json:"version"`
+	Op          string  `json:"op"`
+	BotID       *string `json:"bot_id,omitempty"`
+	LockedByOrg *bool   `json:"locked_by_org,omitempty"`
+	OwnerUserID *string `json:"owner_user_id,omitempty"`
+	Slug        string  `json:"slug,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelProfileChangedEvent.
+func (ModelProfileChangedEvent) Type() string { return "model.profile.changed" }
+
+// ModelSelectionResolvedEvent represents the "model.selection.resolved" event. Emitted by cloud or bot when Step 1 select or turn start resolves a cloud or local model.
+type ModelSelectionResolvedEvent struct {
+	SelectionID     string  `json:"selection_id"`
+	ConversationID  string  `json:"conversation_id"`
+	BotID           string  `json:"bot_id"`
+	ModeRequested   string  `json:"mode_requested"`
+	ResolvedTarget  string  `json:"resolved_target"`
+	ProviderScope   string  `json:"provider_scope"`
+	ReasoningEffort string  `json:"reasoning_effort"`
+	DecisionSource  string  `json:"decision_source"`
+	Complexity      *string `json:"complexity,omitempty"`
+	ProfileID       *string `json:"profile_id,omitempty"`
+	RouterLatencyMs *int32  `json:"router_latency_ms,omitempty"`
+	Staged          *bool   `json:"staged,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelSelectionResolvedEvent.
+func (ModelSelectionResolvedEvent) Type() string { return "model.selection.resolved" }
+
 // PluginInstalledEvent represents the "plugin.installed" event. Emitted by bot or cloud when a plugin is installed.
 type PluginInstalledEvent struct {
 	Name        string `json:"name"`
@@ -568,6 +627,25 @@ type QuestionAskedEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for QuestionAskedEvent.
 func (QuestionAskedEvent) Type() string { return "question.asked" }
+
+// ResearchBundleUpdatedEvent represents the "research.bundle.updated" event. Emitted by bot or cloud as a Special Research Mode Gatherer bundle decomposes, gathers sources, cross-checks contradictions, compiles deliverables, or fails.
+type ResearchBundleUpdatedEvent struct {
+	BundleID            string `json:"bundle_id"`
+	Status              string `json:"status"`
+	SourcesCount        int32  `json:"sources_count"`
+	NotesCount          int32  `json:"notes_count"`
+	SubQuestionsDone    int32  `json:"sub_questions_done"`
+	SubQuestionsTotal   int32  `json:"sub_questions_total"`
+	ArtifactFormat      string `json:"artifact_format"`
+	ArtifactBlobSHA     string `json:"artifact_blob_sha,omitempty"`
+	ContradictionsCount *int32 `json:"contradictions_count,omitempty"`
+	Error               string `json:"error,omitempty"`
+	StorageTier         string `json:"storage_tier,omitempty"`
+	Title               string `json:"title,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ResearchBundleUpdatedEvent.
+func (ResearchBundleUpdatedEvent) Type() string { return "research.bundle.updated" }
 
 // RoutineFiredEvent represents the "routine.fired" event. Emitted by cloud or bot when a routine fires.
 type RoutineFiredEvent struct {
@@ -820,16 +898,81 @@ type ToolStartedEvent struct {
 // Type returns the canonical AsyncAPI event type string for ToolStartedEvent.
 func (ToolStartedEvent) Type() string { return "tool.started" }
 
+// UsageBudgetExceededEvent represents the "usage.budget.exceeded" event. Emitted when monthly HUGO Cloud spend reaches or exceeds monthly_limit_micros.
+type UsageBudgetExceededEvent struct {
+	BudgetID        string `json:"budget_id"`
+	Period          string `json:"period"`
+	SpendMicros     int64  `json:"spend_micros"`
+	LimitMicros     int64  `json:"limit_micros"`
+	HardStopEnabled bool   `json:"hard_stop_enabled"`
+	BotID           string `json:"bot_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageBudgetExceededEvent.
+func (UsageBudgetExceededEvent) Type() string { return "usage.budget.exceeded" }
+
+// UsageBudgetThresholdEvent represents the "usage.budget.threshold" event. Emitted once per billing period when monthly HUGO Cloud spend first crosses alert_threshold_pct.
+type UsageBudgetThresholdEvent struct {
+	BudgetID     string `json:"budget_id"`
+	Period       string `json:"period"`
+	SpendMicros  int64  `json:"spend_micros"`
+	LimitMicros  int64  `json:"limit_micros"`
+	ThresholdPct int64  `json:"threshold_pct"`
+	BotID        string `json:"bot_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageBudgetThresholdEvent.
+func (UsageBudgetThresholdEvent) Type() string { return "usage.budget.threshold" }
+
+// UsageReconciledEvent represents the "usage.reconciled" event. Emitted when nightly billing reconciliation completes for an account and resource kind.
+type UsageReconciledEvent struct {
+	Period         string `json:"period"`
+	Kind           string `json:"kind"`
+	LedgerMicros   int64  `json:"ledger_micros"`
+	UpstreamMicros int64  `json:"upstream_micros"`
+	DriftBps       int64  `json:"drift_bps"`
+	AlertRaised    bool   `json:"alert_raised"`
+}
+
+// Type returns the canonical AsyncAPI event type string for UsageReconciledEvent.
+func (UsageReconciledEvent) Type() string { return "usage.reconciled" }
+
 // UsageRecordedEvent represents the "usage.recorded" event. Emitted by cloud when a usage ledger entry settles.
 type UsageRecordedEvent struct {
-	AccountID    string `json:"account_id"`
-	Model        string `json:"model"`
-	InputTokens  int64  `json:"input_tokens"`
-	OutputTokens int64  `json:"output_tokens"`
-	CostMicros   int64  `json:"cost_micros"`
-	Kind         string `json:"kind,omitempty"`
-	LedgerID     string `json:"ledger_id,omitempty"`
-	Seconds      *int64 `json:"seconds,omitempty"`
+	AccountID                   string `json:"account_id"`
+	Model                       string `json:"model"`
+	InputTokens                 int64  `json:"input_tokens"`
+	OutputTokens                int64  `json:"output_tokens"`
+	CostMicros                  int64  `json:"cost_micros"`
+	BilledCostMicros            *int64 `json:"billed_cost_micros,omitempty"`
+	BotID                       string `json:"bot_id,omitempty"`
+	Bytes                       *int64 `json:"bytes,omitempty"`
+	CacheReadTokens             *int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens            *int64 `json:"cache_write_tokens,omitempty"`
+	CallKind                    string `json:"call_kind,omitempty"`
+	ConversationID              string `json:"conversation_id,omitempty"`
+	EmbeddingTokens             *int64 `json:"embedding_tokens,omitempty"`
+	EstimatedProviderCostMicros *int64 `json:"estimated_provider_cost_micros,omitempty"`
+	HostedBy                    string `json:"hosted_by,omitempty"`
+	IdempotencyKey              string `json:"idempotency_key,omitempty"`
+	Kind                        string `json:"kind,omitempty"`
+	LatencyMs                   *int64 `json:"latency_ms,omitempty"`
+	LedgerID                    string `json:"ledger_id,omitempty"`
+	ModelRef                    string `json:"model_ref,omitempty"`
+	Outcome                     string `json:"outcome,omitempty"`
+	Provider                    string `json:"provider,omitempty"`
+	ProviderCostMicros          *int64 `json:"provider_cost_micros,omitempty"`
+	RateCardVersion             string `json:"rate_card_version,omitempty"`
+	ReasoningTokens             *int64 `json:"reasoning_tokens,omitempty"`
+	RootRunID                   string `json:"root_run_id,omitempty"`
+	RunID                       string `json:"run_id,omitempty"`
+	Seconds                     *int64 `json:"seconds,omitempty"`
+	SelectionID                 string `json:"selection_id,omitempty"`
+	Sku                         string `json:"sku,omitempty"`
+	StepIndex                   *int64 `json:"step_index,omitempty"`
+	ToolCallID                  string `json:"tool_call_id,omitempty"`
+	TotalTokens                 *int64 `json:"total_tokens,omitempty"`
+	UncachedInputTokens         *int64 `json:"uncached_input_tokens,omitempty"`
 }
 
 // Type returns the canonical AsyncAPI event type string for UsageRecordedEvent.
@@ -864,10 +1007,14 @@ var eventTypeOrder = []string{
 	"mcp.server.health",
 	"memory.changed",
 	"message.created",
+	"model.policy.changed",
+	"model.profile.changed",
+	"model.selection.resolved",
 	"plugin.installed",
 	"plugin.revoked",
 	"question.answered",
 	"question.asked",
+	"research.bundle.updated",
 	"routine.fired",
 	"routine.paused",
 	"routine.run.finished",
@@ -888,6 +1035,9 @@ var eventTypeOrder = []string{
 	"teach.stopped",
 	"tool.finished",
 	"tool.started",
+	"usage.budget.exceeded",
+	"usage.budget.threshold",
+	"usage.reconciled",
 	"usage.recorded",
 }
 
@@ -920,10 +1070,14 @@ var eventRegistry = map[string]func() HugoEvent{
 	"mcp.server.health":          func() HugoEvent { return &McpServerHealthEvent{} },
 	"memory.changed":             func() HugoEvent { return &MemoryChangedEvent{} },
 	"message.created":            func() HugoEvent { return &MessageCreatedEvent{} },
+	"model.policy.changed":       func() HugoEvent { return &ModelPolicyChangedEvent{} },
+	"model.profile.changed":      func() HugoEvent { return &ModelProfileChangedEvent{} },
+	"model.selection.resolved":   func() HugoEvent { return &ModelSelectionResolvedEvent{} },
 	"plugin.installed":           func() HugoEvent { return &PluginInstalledEvent{} },
 	"plugin.revoked":             func() HugoEvent { return &PluginRevokedEvent{} },
 	"question.answered":          func() HugoEvent { return &QuestionAnsweredEvent{} },
 	"question.asked":             func() HugoEvent { return &QuestionAskedEvent{} },
+	"research.bundle.updated":    func() HugoEvent { return &ResearchBundleUpdatedEvent{} },
 	"routine.fired":              func() HugoEvent { return &RoutineFiredEvent{} },
 	"routine.paused":             func() HugoEvent { return &RoutinePausedEvent{} },
 	"routine.run.finished":       func() HugoEvent { return &RoutineRunFinishedEvent{} },
@@ -944,6 +1098,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"teach.stopped":              func() HugoEvent { return &TeachStoppedEvent{} },
 	"tool.finished":              func() HugoEvent { return &ToolFinishedEvent{} },
 	"tool.started":               func() HugoEvent { return &ToolStartedEvent{} },
+	"usage.budget.exceeded":      func() HugoEvent { return &UsageBudgetExceededEvent{} },
+	"usage.budget.threshold":     func() HugoEvent { return &UsageBudgetThresholdEvent{} },
+	"usage.reconciled":           func() HugoEvent { return &UsageReconciledEvent{} },
 	"usage.recorded":             func() HugoEvent { return &UsageRecordedEvent{} },
 }
 

@@ -212,6 +212,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
   },
   {
+    id: 'portal-token-policies',
+    screenId: 'S45',
+    label: 'Token Policies',
+    to: '/portal/token-policies',
+    testId: 'nav-portal-token-policies',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
+  },
+  {
     id: 'portal-publisher',
     screenId: 'S28',
     label: 'Publisher',
@@ -413,6 +422,14 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     requiredPermissions: [{ obj: 'self', act: 'read' }],
   },
   {
+    id: 'S44',
+    path: '/settings/profile',
+    title: 'User Profile & Active Tokens',
+    description: 'Edit profile metadata, inspect linked OIDC auth methods, revoke active tokens, and answer re-auth prompts.',
+    testId: 'screen-settings-profile',
+    requiredPermissions: [{ obj: 'self', act: 'read' }],
+  },
+  {
     id: 'S23',
     path: '/portal/billing',
     title: 'Billing and usage',
@@ -477,19 +494,11 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     requiredPermissions: [{ obj: 'device', act: 'write' }],
   },
   {
-    id: 'S44',
-    path: '/settings/profile',
-    title: 'User Profile, Linked Auth & Active Tokens',
-    description: 'Manage personal profile metadata, linked OIDC/Google auth methods, active tokens, and companion re-auth requests.',
-    testId: 'screen-profile',
-    requiredPermissions: [{ obj: 'self', act: 'read' }],
-  },
-  {
     id: 'S45',
     path: '/portal/token-policies',
-    title: 'Token Lifetime Policies & Re-Auth Governance',
-    description: 'Configure per-token-class access TTL, max lifetime, idle expiry, and re-auth grace windows within platform bounds.',
-    testId: 'screen-token-policies',
+    title: 'Token & Expiry Policies',
+    description: 'Configure per-class token lifetimes within platform bounds.',
+    testId: 'screen-portal-token-policies',
     requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
   },
 ] as const;

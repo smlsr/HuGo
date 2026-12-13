@@ -1,0 +1,82 @@
+# Contract cases for API-EVENTS (openEventStream WebSocket handshake, allow/deny matrix, cross-tenant 404, cursor replay, and live fan-out).
+cases:
+  - id: events:openEventStream
+    name: openEventStream persona matrix (allow, deny, cross-tenant 404)
+    operationId: openEventStream
+    area: events
+    tags:
+      - events
+      - API-EVENTS
+    method: GET
+    path: /api/v1/events
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+      - approver
+    deny:
+      - operator
+      - anonymous
+    cross_tenant: '404'
+
+  - id: events:openEventStream:plainHttpRejected
+    name: openEventStream rejects plain HTTP GET without WebSocket upgrade with 400
+    operationId: openEventStream
+    area: events
+    tags:
+      - events
+      - API-EVENTS
+      - negative
+    method: GET
+    path: /api/v1/events
+    persona: owner@acme.test
+    account: acme
+    expected_status: 400
+    expected_json:
+      code: invalid_request
+
+  - id: events:openEventStream:crossTenantBotQuery
+    name: openEventStream rejects cross-tenant bot_id query parameter with 404
+    operationId: openEventStream
+    area: events
+    tags:
+      - events
+      - API-EVENTS
+      - security
+    method: GET
+    path: /api/v1/events?bot_id=01J00000000000000000000021
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
+
+  - id: events:openEventStream:cursorReplayAndLive
+    name: openEventStream replays device_events after cursor and streams live bus, bot.presence, and computer.state frames
+    operationId: openEventStream
+    area: events
+    tags:
+      - events
+      - API-EVENTS
+      - websocket
+    method: GET
+    path: /api/v1/events
+    persona: owner@acme.test
+    account: acme
+    expected_status: 101
+
+  - id: events:openEventStream:crossTenantSubscribeFrame
+    name: openEventStream returns not_found error frame on cross-tenant bot subscribe and keeps socket open
+    operationId: openEventStream
+    area: events
+    tags:
+      - events
+      - API-EVENTS
+      - websocket
+      - security
+    method: GET
+    path: /api/v1/events
+    persona: owner@acme.test
+    account: acme
+    expected_status: 101

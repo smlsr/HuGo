@@ -1,0 +1,47 @@
+# Deterministic fake Google/Gmail OIDC user directory for non-prod verification
+# (CAP-AUTH-GMAIL-JIT, docs/spec/AUTH-TENANCY.md §9.3, docs/spec/FIXTURES.md).
+default_audience: hugo-web-google
+
+users:
+  # Existing seeded verified user (binds Google (issuer, sub) to acme without duplicating account).
+  - sub: google-sub-owner-acme
+    email: owner@acme.test
+    email_verified: true
+    name: Acme Owner
+    picture: https://hugo.localtest.me/fake/idp/google/avatars/owner-acme.png
+    locale: en-US
+    hd: acme.test
+
+  # Net-new verified Gmail persona (triggers atomic JIT user + personal free workspace creation).
+  - sub: google-sub-newgoogle-001
+    email: newgoogle@gmail.test
+    email_verified: true
+    name: New Google User
+    picture: https://hugo.localtest.me/fake/idp/google/avatars/newgoogle.png
+    locale: en-US
+
+  # Unverified Gmail persona (must always be refused with canonical 401 invalid_credentials).
+  - sub: google-sub-unverified-001
+    email: unverified@gmail.test
+    email_verified: false
+    name: Unverified Gmail User
+    picture: https://hugo.localtest.me/fake/idp/google/avatars/unverified.png
+    locale: en-US
+
+  # Disallowed-domain persona for allowed_email_domains refusal testing.
+  - sub: google-sub-disallowed-001
+    email: disallowed@blocked.test
+    email_verified: true
+    name: Blocked Domain User
+    picture: https://hugo.localtest.me/fake/idp/google/avatars/blocked.png
+    locale: en-GB
+    hd: blocked.test
+
+  # Multi-account verified persona for account chooser testing.
+  - sub: google-sub-multi-acme
+    email: multi@acme.test
+    email_verified: true
+    name: Multi Workspace User
+    picture: https://hugo.localtest.me/fake/idp/google/avatars/multi.png
+    locale: en-US
+    hd: acme.test
