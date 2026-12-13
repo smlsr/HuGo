@@ -16,6 +16,7 @@ import 'package:hugo_api/src/model/bot_skill_attachment.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/channel_member.dart';
+import 'package:hugo_api/src/model/choose_account_request.dart';
 import 'package:hugo_api/src/model/chooser_account.dart';
 import 'package:hugo_api/src/model/chooser_challenge.dart';
 import 'package:hugo_api/src/model/computer.dart';
@@ -71,6 +72,8 @@ import 'package:hugo_api/src/model/list_skill_files200_response.dart';
 import 'package:hugo_api/src/model/list_skill_revisions200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
+import 'package:hugo_api/src/model/login_request.dart';
+import 'package:hugo_api/src/model/logout_request.dart';
 import 'package:hugo_api/src/model/mfa_site_policy.dart';
 import 'package:hugo_api/src/model/mfa_site_policy_input.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
@@ -215,6 +218,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ChannelMember':
           return ChannelMember.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ChooseAccountRequest':
+          return ChooseAccountRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ChooserAccount':
           return ChooserAccount.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ChooserChallenge':
@@ -331,6 +336,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListSkills200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListUsage200Response':
           return ListUsage200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'LoginRequest':
+          return LoginRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'LogoutRequest':
+          return LogoutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MFASitePolicy':
           return MFASitePolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MFASitePolicyInput':

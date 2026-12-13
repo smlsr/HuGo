@@ -821,6 +821,54 @@ components:
         refresh_token:
           type: string
           description: Opaque rotating refresh token issued by a prior login or refresh response.
+    LoginRequest:
+      type: object
+      description: "Request payload for `POST /api/v1/auth/login`. Supports OIDC `id_token` exchange (`auth_type: sso`) and local/CI/dev test token exchange (`auth_type: test`)."
+      additionalProperties: true
+      properties:
+        auth_type:
+          type: string
+          enum:
+            - sso
+            - test
+          description: Authentication mode (`sso` for OIDC `id_token` exchange; `test` for `hugo dev token` exchange in `local`, `ci`, and `dev` only).
+        idp:
+          type: string
+          description: Configured OIDC identity provider slug (required when `auth_type` is `sso`, e.g. `fake`, `okta`, `entra`).
+        id_token:
+          type: string
+          description: OIDC ID token issued by the identity provider (required when `auth_type` is `sso`).
+        nonce:
+          type: string
+          description: Optional OIDC nonce bound to the `id_token` when `auth_type` is `sso`.
+        token:
+          type: string
+          description: Test session JWT minted by `hugo dev token` (required when `auth_type` is `test`; accepted in `local`, `ci`, and `dev` only).
+    ChooseAccountRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/choose-account`. Consumes a signed 5-minute chooser ticket and issues a session for the selected account.
+      additionalProperties: true
+      properties:
+        chooser_ticket:
+          type: string
+          description: Signed 5-minute EdDSA chooser ticket returned by `login` or `ssoCallback`. When omitted, falls back to the `hugo_chooser` HttpOnly cookie.
+        account_id:
+          type: string
+          description: Target tenant account ULID or slug listed in the signed chooser ticket.
+    LogoutRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/logout`. Revokes the caller's session row (and optional refresh token or all sessions in the active account) and publishes `session.revoked`.
+      additionalProperties: true
+      properties:
+        refresh_token:
+          type: string
+          description: Optional opaque refresh token to revoke (falls back to the `hugo_refresh` HttpOnly cookie and the authenticated session `sid`).
+        session_id:
+          type: string
+          description: Optional session ULID to revoke (defaults to the caller's active session `sid`).
+        all_sessions:
+          type: boolean
+          description: When true, revokes every active session for the authenticated user in the active account.
     OidcProvider:
       type: object
       description: Projection of table `oidc_providers` (secret and tenant columns never returned).
