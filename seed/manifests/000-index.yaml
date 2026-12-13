@@ -15,6 +15,7 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 #   270-279  CR-014     (reserved for platform-admin, platform-secrets, platform-observability)
 #   280-289  CR-017     (reserved for auth-token-policies, google-oidc-preset, user-profiles, notification-endpoints)
+#   290-299  CR-018     (reserved for prompt-overrides, message-boards, agent-dms-peer, kv-calendar, attachments-transfers)
 version: 1
 manifests:
   - file: 010-plans.yaml

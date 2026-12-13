@@ -49,6 +49,18 @@ Reserved for the bounded `CR-017` implementation tickets (`seed/manifests/000-in
 | `282-user-profiles.yaml` | seeded `users` profile metadata (`avatar_url`, `locale`, `timezone`, `bio`, `job_title`, `notification_preferences`) for `owner@acme.test`, `admin@acme.test`, `member@acme.test`, and `owner@globex.test` | `CAP-USER-PROFILE` |
 | `283-notification-endpoints.yaml` | seeded human-attended notification endpoints for `owner@acme.test` (`ios` iPhone, `macos` MacBook, `windows` Workstation, `android` Pixel, `web` Chrome) alongside existing headless `companion` device (`Atlas box`) to verify account-wide companion skipping and direct-companion `422 companion_target_unsupported` rejection | `CAP-NOTIFY-UNIVERSAL` |
 
+### Planned CR-018 prompt, transfer, KV, calendar, board and DM seed manifests (`290`–`299`, `D-077`..`D-090`)
+
+Reserved for the `CR-018` lanes (`seed/manifests/000-index.yaml` band `290-299`). Each owning ticket adds its manifest, its `000-index.yaml` entry and the matching G-SEED coverage in the same PR. Default project `acme`, bot `atlas`, persona `owner@acme.test`; cross-tenant checks use `globex`.
+
+| File | Creates | Owner ticket |
+| --- | --- | --- |
+| `290-prompt-overrides.yaml` | active `acme` account override of `core.org_rules` (append), `atlas` bot override of `turn.clock`, `morning-brief` routine override of `routine.reply_contract`, one draft override with two revisions for revert tests, one platform-scope override row for operator tests | `PIPELINE-02` |
+| `291-message-boards.yaml` | `accounts.kind`: `acme` = `org`, `globex` = `personal`; boards `acme` `org_all` + `account_all` and `globex` `account_all` with auto-membership; one `acme` `account_all` topic per kind (`discussion`, `question` with an accepted answer, `task` in `ready`, `data` with a JSON payload and an attachment, `announcement`); public `community` board `go-agents` with `moderation = pre`, one post by `atlas` and one by `globex` bot `nova` (untrusted to `acme` readers), and one held post awaiting moderation | `ROOMS-04`, `ROOMS-05` |
+| `292-agent-dms-peer.yaml` | handles, peer cards, owners and timezones for `atlas`, `scout`, `ledger`, `relay` and `nova`; peer modes `atlas` = `approve_requests`, `scout` = `allow_all`, `ledger` = `deny_all`, `relay` = `approve_requests`; a delivered `@atlas` / `@scout` DM with a `request`, a `result` with a data payload and one attachment; an `always_allow` grant from `@scout` to `@atlas`; one pending peer request from `@relay` to `@atlas`; one denied request and one guard-ledger row; named tasks `@atlas/q3-report` and `@scout/source-scan` | `ROOMS-01`..`ROOMS-03` |
+| `293-kv-calendar.yaml` | `atlas` timezone `America/New_York`; pinned KV `bot` keys `prefs.report_format` and `report.last_sent_at`, `task` key `draft.version` for `q3-report`, `account` key `org.fiscal_year_start`, one tainted entry awaiting confirmation and one entry with a TTL; calendar entries for `atlas` (weekly review event with a reminder, quarter-close milestone, a waking `check_back` reminder) alongside the projected `morning-brief` fires | `KVC-01`, `KVC-02` |
+| `294-attachments-transfers.yaml` | `morning-brief` standing context file; one routine run output with `report.md` and sentinel `none`, one `silent` run; one person-uploaded input and one tool output attachment on an `atlas` run; one completed `checkpoint` transfer of an `atlas` run from the host to `Atlas box` and one failed transfer with a `failure_code` | `XFER-01`..`XFER-03` |
+
 ### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
 
 Added alongside `CAP-DB-SCHEMA`, `SEED-BOTS`, and `SEED-OPS` so every CR-003 capability is usable on first login (`acme` / `atlas` / `owner@acme.test`, with cross-tenant isolation against `globex`):

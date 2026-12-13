@@ -70,6 +70,24 @@ All nine CR-012 usage and billing instruments (`hugo.usage.events`, `hugo.usage.
 
 Structured `slog` usage log event (`usage.recorded`, emitted in-process by `hugo-cloud` and `hugod` via `internal/billing/meter`): includes `ts`, `level`, `msg`, `service`, `version`, `commit`, `trace_id`, `span_id`, `account_id`, `bot_id`, `conversation_id`, `run_id`, `root_run_id`, `user_id`, `kind`, `call_kind`, `provider`, `model`, `model_ref`, `sku`, `hosted_by`, `credential_source`, `input_tokens`, `uncached_input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `reasoning_tokens`, `total_tokens`, `unit_kind`, `quantity`, `latency_ms`, `outcome`, `provider_cost_micros`, `billed_cost_micros`, `estimated_provider_cost_micros`, and `idempotency_key` — never prompt text, tool arguments, credentials, or email addresses.
 
+## Planned CR-018 pipeline, transfer, KV, calendar, board and DM telemetry (`D-077`..`D-090`)
+
+Each owning ticket moves its rows into the instrument catalog above when it emits them, so the catalog stays 1:1 with code. Attributes never carry ids, handles, addresses, slot text, KV keys or values, or message content.
+
+- `hugo.pipeline.stage.duration` (histogram, ms; `stage` = `admit` .. `learn`, `outcome` = `PipelineOutcome`) — `PIPELINE-03`.
+- `hugo.pipeline.side_calls` (counter; `caller` = `autoreview`, `router`, `engagement`, `precheck`, `compaction`, `learning`, `selector`, `outcome`) — `PIPELINE-05`.
+- `hugo.prompt.pack.bytes` (histogram, By; `placement`) and `hugo.prompt.overrides.active` (gauge; `scope_kind`) — `PIPELINE-04`, `PIPELINE-02`.
+- `hugo.run.sentinels` (counter; `sentinel` = `none`, `silent`, `needs_input`, `failure`, `origin`) — `PIPELINE-05`.
+- `hugo.transfer.events` (counter; `mode`, `status`) and `hugo.transfer.duration` (histogram, s; `mode`) — `XFER-02`.
+- `hugo.attachments.bytes` (counter, By; `direction`, `source`) — `XFER-01`.
+- `hugo.kv.ops` (counter; `op` = `get`, `set`, `delete`, `list`, `expire`, `outcome` = `ok`, `conflict`, `too_large`, `denied`) — `KVC-01`.
+- `hugo.calendar.wakes` (counter; `kind`, `late` = true or false) — `KVC-02`.
+- `hugo.peer.deliveries` (counter; `channel` = `direct_message`, `board`, `assignment`, `outcome` = `delivered`, `held`, `refused`) and `hugo.peer.requests.decided` (counter; `decision`) — `ROOMS-02`.
+- `hugo.peer.guard.tripped` (counter; `guard`) — `ROOMS-02`.
+- `hugo.board.posts` (counter; `tier`, `kind`, `delivery`) — `ROOMS-04`.
+
+Spans: `pipeline.<stage>`, `prompt.render`, `transfer.<phase>`, `peer.admit`, `board.post`. Log events: `pipeline.stage`, `prompt.override.activated`, `transfer.state`, `peer.decision`, `peer.guard` (ids allowed in logs, never content or secrets).
+
 ## Spans
 
 One trace per run: spans per model call, tool call, policy decision, MCP call, provider API call, tunnel forward. Trace context crosses the tunnel, the box RPC and Bifrost.

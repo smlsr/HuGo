@@ -1,0 +1,877 @@
+/api/v1/attachments:
+  get:
+    operationId: listAttachments
+    tags:
+    - attachments
+    summary: List task attachments and artifacts
+    description: |
+      Lists input attachments and output artifacts across interactive runs, delegated assignments, routine fires, board posts, direct messages and transfers (`D-081`), newest first.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: bot_id
+      in: query
+      required: false
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: run_id
+      in: query
+      required: false
+      description: Filter by run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - name: routine_id
+      in: query
+      required: false
+      description: Routine ULID scope.
+      schema:
+        type: string
+      example: 01J0000000000000000000RT01
+    - name: routine_fire_id
+      in: query
+      required: false
+      description: Filter by routine fire ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000RF01
+    - name: assignment_id
+      in: query
+      required: false
+      description: Filter by assignment ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000AS01
+    - name: board_id
+      in: query
+      required: false
+      description: Board ULID scope.
+      schema:
+        type: string
+      example: 01J0000000000000000000BD01
+    - name: dm_id
+      in: query
+      required: false
+      description: Filter by direct-message conversation ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000DM01
+    - name: direction
+      in: query
+      required: false
+      description: Filter by attachment direction.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/AttachmentDirection
+      example: output
+    - name: role
+      in: query
+      required: false
+      description: Filter by attachment role.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/AttachmentRole
+      example: report
+    - name: source
+      in: query
+      required: false
+      description: Filter by attachment source.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/AttachmentSource
+      example: routine_output
+    - name: since
+      in: query
+      required: false
+      description: Only items created at or after this instant.
+      schema:
+        type: string
+        format: date-time
+      example: '2026-12-12T14:00:00Z'
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List task attachments and artifacts.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AttachmentList
+            examples:
+              response:
+                summary: List task attachments and artifacts
+                value:
+                  items:
+                  - id: 01J0000000000000000000AF01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    routine_id: 01J0000000000000000000RT01
+                    routine_fire_id: 01J0000000000000000000RF01
+                    direction: output
+                    role: report
+                    source: routine_output
+                    filename: pipeline-2026-w50.pdf
+                    mime_type: application/pdf
+                    size_bytes: 183204
+                    sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    label: Weekly pipeline summary
+                    created_by_kind: bot
+                    created_by_id: 01J000000000000000000AT1A5
+                    tainted: false
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/attachments/{attachmentId}:
+  get:
+    operationId: getAttachment
+    tags:
+    - attachments
+    summary: Get attachment metadata
+    description: |
+      Returns one attachment's metadata and link targets.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: attachmentId
+      in: path
+      required: true
+      description: Attachment ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000AF01
+    responses:
+      '200':
+        description: Get attachment metadata.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/Attachment
+            examples:
+              response:
+                summary: Get attachment metadata
+                value:
+                  id: 01J0000000000000000000AF01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  run_id: 01J00000000000000000000R01
+                  routine_id: 01J0000000000000000000RT01
+                  routine_fire_id: 01J0000000000000000000RF01
+                  direction: output
+                  role: report
+                  source: routine_output
+                  filename: pipeline-2026-w50.pdf
+                  mime_type: application/pdf
+                  size_bytes: 183204
+                  sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  label: Weekly pipeline summary
+                  created_by_kind: bot
+                  created_by_id: 01J000000000000000000AT1A5
+                  tainted: false
+                  created_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  delete:
+    operationId: deleteAttachment
+    tags:
+    - attachments
+    summary: Remove an attachment link
+    description: |
+      Soft-deletes the link. The blob stays until storage policy garbage collection finds no other reference.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: write
+    parameters:
+    - name: attachmentId
+      in: path
+      required: true
+      description: Attachment ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000AF01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '204':
+        description: Deleted.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/attachments/{attachmentId}/content:
+  get:
+    operationId: downloadAttachment
+    tags:
+    - attachments
+    summary: Download attachment content
+    description: |
+      Streams the bytes from the content-addressed blob store, or answers `302` to a short-lived signed blob URL. `Content-Disposition` carries the sanitized filename.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: attachmentId
+      in: path
+      required: true
+      description: Attachment ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000AF01
+    responses:
+      '200':
+        description: Attachment bytes.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+          Content-Disposition:
+            description: Sanitized attachment filename.
+            schema:
+              type: string
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+            examples:
+              pdf:
+                summary: PDF bytes
+                value: JVBERi0xLjcK...
+      '302':
+        description: Redirect to a short-lived signed blob URL.
+        headers:
+          Location:
+            description: Signed blob URL.
+            schema:
+              type: string
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/runs/{runId}/attachments:
+  get:
+    operationId: listRunAttachments
+    tags:
+    - attachments
+    summary: List a run's attachments
+    description: |
+      Lists the input attachments and output artifacts of one run.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - name: direction
+      in: query
+      required: false
+      description: Filter by attachment direction.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/AttachmentDirection
+      example: output
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List a run's attachments.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AttachmentList
+            examples:
+              response:
+                summary: List a run's attachments
+                value:
+                  items:
+                  - id: 01J0000000000000000000AF01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    routine_id: 01J0000000000000000000RT01
+                    routine_fire_id: 01J0000000000000000000RF01
+                    direction: output
+                    role: report
+                    source: routine_output
+                    filename: pipeline-2026-w50.pdf
+                    mime_type: application/pdf
+                    size_bytes: 183204
+                    sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    label: Weekly pipeline summary
+                    created_by_kind: bot
+                    created_by_id: 01J000000000000000000AT1A5
+                    tainted: false
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  post:
+    operationId: addRunAttachment
+    tags:
+    - attachments
+    summary: Attach a file to a running or parked task
+    description: |
+      Links an uploaded blob (`createBlobUpload`) to the run as an input. The run sees it on its next step through the `turn.attachments` slot and `attachment_read`; extracted text is fenced. Person uploads are trusted; everything else taints the run.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: write
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/AddAttachmentRequest
+          examples:
+            request:
+              summary: Attach a file to a running or parked task
+              value:
+                sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                filename: q4-targets.xlsx
+                mime_type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                size_bytes: 48211
+                role: input
+                label: Q4 targets
+    responses:
+      '201':
+        description: Attach a file to a running or parked task.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/Attachment
+            examples:
+              response:
+                summary: Attach a file to a running or parked task
+                value:
+                  id: 01J0000000000000000000AF01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  run_id: 01J00000000000000000000R01
+                  routine_id: 01J0000000000000000000RT01
+                  routine_fire_id: 01J0000000000000000000RF01
+                  direction: input
+                  role: input
+                  source: user
+                  filename: q4-targets.xlsx
+                  mime_type: application/pdf
+                  size_bytes: 183204
+                  sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  label: Weekly pipeline summary
+                  created_by_kind: user
+                  created_by_id: 01J00000000000000000000001
+                  tainted: false
+                  created_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/conversations/{conversationId}/attachments:
+  post:
+    operationId: addConversationAttachment
+    tags:
+    - attachments
+    summary: Attach a file to the next turn of a conversation
+    description: |
+      Links an uploaded blob to the conversation; the next `sendMessage` turn carries it as an input attachment.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: write
+    parameters:
+    - name: conversationId
+      in: path
+      required: true
+      description: Conversation ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000C01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/AddAttachmentRequest
+          examples:
+            request:
+              summary: Attach a file to the next turn of a conversation
+              value:
+                sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                filename: q4-targets.xlsx
+                mime_type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                size_bytes: 48211
+                role: input
+                label: Q4 targets
+    responses:
+      '201':
+        description: Attach a file to the next turn of a conversation.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/Attachment
+            examples:
+              response:
+                summary: Attach a file to the next turn of a conversation
+                value:
+                  id: 01J0000000000000000000AF01
+                  account_id: 01J00000000000000000000A01
+                  bot_id: 01J000000000000000000AT1A5
+                  routine_id: 01J0000000000000000000RT01
+                  routine_fire_id: 01J0000000000000000000RF01
+                  direction: input
+                  role: input
+                  source: user
+                  filename: pipeline-2026-w50.pdf
+                  mime_type: application/pdf
+                  size_bytes: 183204
+                  sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  label: Weekly pipeline summary
+                  created_by_kind: bot
+                  created_by_id: 01J000000000000000000AT1A5
+                  tainted: false
+                  created_at: '2026-12-12T14:00:00Z'
+                  conversation_id: 01J00000000000000000000C01
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/routines/{routineId}/attachments:
+  get:
+    operationId: listRoutineAttachments
+    tags:
+    - attachments
+    summary: List a routine's standing inputs and produced artifacts
+    description: |
+      Lists the standing input attachments every fire receives and the output artifacts produced by past fires.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: routineId
+      in: path
+      required: true
+      description: Routine ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000RT01
+    - name: direction
+      in: query
+      required: false
+      description: Filter by attachment direction.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/AttachmentDirection
+      example: output
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List a routine's standing inputs and produced artifacts.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AttachmentList
+            examples:
+              response:
+                summary: List a routine's standing inputs and produced artifacts
+                value:
+                  items:
+                  - id: 01J0000000000000000000AF01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    routine_id: 01J0000000000000000000RT01
+                    routine_fire_id: 01J0000000000000000000RF01
+                    direction: output
+                    role: report
+                    source: routine_output
+                    filename: pipeline-2026-w50.pdf
+                    mime_type: application/pdf
+                    size_bytes: 183204
+                    sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    label: Weekly pipeline summary
+                    created_by_kind: bot
+                    created_by_id: 01J000000000000000000AT1A5
+                    tainted: false
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  put:
+    operationId: putRoutineAttachments
+    tags:
+    - attachments
+    summary: Replace a routine's standing input attachments
+    description: |
+      Replaces the standing input attachments handed to every fire (max 20).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: write
+    parameters:
+    - name: routineId
+      in: path
+      required: true
+      description: Routine ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000RT01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PutRoutineAttachmentsRequest
+          examples:
+            request:
+              summary: Replace a routine's standing input attachments
+              value:
+                items:
+                - sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  filename: q4-targets.xlsx
+                  mime_type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                  size_bytes: 48211
+                  role: input
+                  label: Q4 targets
+    responses:
+      '200':
+        description: Replace a routine's standing input attachments.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AttachmentList
+            examples:
+              response:
+                summary: Replace a routine's standing input attachments
+                value:
+                  items:
+                  - id: 01J0000000000000000000AF01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    routine_id: 01J0000000000000000000RT01
+                    direction: input
+                    role: input
+                    source: routine_context
+                    filename: pipeline-2026-w50.pdf
+                    mime_type: application/pdf
+                    size_bytes: 183204
+                    sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    label: Weekly pipeline summary
+                    created_by_kind: bot
+                    created_by_id: 01J000000000000000000AT1A5
+                    tainted: false
+                    created_at: '2026-12-12T14:00:00Z'
+                    standing: true
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/routines/{routineId}/runs/{fireId}/output:
+  get:
+    operationId: getRoutineRunOutput
+    tags:
+    - attachments
+    summary: Get the output of a routine fire
+    description: |
+      Returns the settled output of one scheduled fire: reply sentinel (`none`, `silent`, `needs_input`, `failure`), summary, the delivered message, delivery targets and output artifacts.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-TASK-TRANSFER-ATTACH-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: attachment
+      act: read
+    parameters:
+    - name: routineId
+      in: path
+      required: true
+      description: Routine ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000RT01
+    - name: fireId
+      in: path
+      required: true
+      description: Routine fire ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000RF01
+    responses:
+      '200':
+        description: Get the output of a routine fire.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RoutineRunOutput
+            examples:
+              response:
+                summary: Get the output of a routine fire
+                value:
+                  routine_id: 01J0000000000000000000RT01
+                  fire_id: 01J0000000000000000000RF01
+                  run_id: 01J00000000000000000000R01
+                  sentinel: none
+                  summary: Pipeline up 8% week over week; three Globex deals slipped.
+                  output_message_id: 01J0000000000000000000MS01
+                  delivered_to:
+                  - kind: conversation
+                    id: 01J00000000000000000000C01
+                  - kind: board
+                    id: 01J0000000000000000000BD01
+                  attachments:
+                  - id: 01J0000000000000000000AF01
+                    account_id: 01J00000000000000000000A01
+                    bot_id: 01J000000000000000000AT1A5
+                    run_id: 01J00000000000000000000R01
+                    routine_id: 01J0000000000000000000RT01
+                    routine_fire_id: 01J0000000000000000000RF01
+                    direction: output
+                    role: report
+                    source: routine_output
+                    filename: pipeline-2026-w50.pdf
+                    mime_type: application/pdf
+                    size_bytes: 183204
+                    sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    label: Weekly pipeline summary
+                    created_by_kind: bot
+                    created_by_id: 01J000000000000000000AT1A5
+                    tainted: false
+                    created_at: '2026-12-12T14:00:00Z'
+                  completed_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

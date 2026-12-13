@@ -1,4 +1,10 @@
 import 'package:hugo_api/src/model/account.dart';
+import 'package:hugo_api/src/model/add_attachment_request.dart';
+import 'package:hugo_api/src/model/address_directory.dart';
+import 'package:hugo_api/src/model/address_directory_entry.dart';
+import 'package:hugo_api/src/model/address_kind.dart';
+import 'package:hugo_api/src/model/address_resolution.dart';
+import 'package:hugo_api/src/model/agent_endpoint.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/api_key_created.dart';
 import 'package:hugo_api/src/model/api_key_list.dart';
@@ -16,12 +22,67 @@ import 'package:hugo_api/src/model/assignment.dart';
 import 'package:hugo_api/src/model/assignment_board_columns.dart';
 import 'package:hugo_api/src/model/assignment_list_response.dart';
 import 'package:hugo_api/src/model/assignment_party.dart';
+import 'package:hugo_api/src/model/attachment.dart';
+import 'package:hugo_api/src/model/attachment_direction.dart';
+import 'package:hugo_api/src/model/attachment_list.dart';
+import 'package:hugo_api/src/model/attachment_role.dart';
+import 'package:hugo_api/src/model/attachment_source.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/blob.dart';
+import 'package:hugo_api/src/model/board.dart';
+import 'package:hugo_api/src/model/board_author_kind.dart';
+import 'package:hugo_api/src/model/board_bot_access.dart';
+import 'package:hugo_api/src/model/board_bot_wake.dart';
+import 'package:hugo_api/src/model/board_create_request.dart';
+import 'package:hugo_api/src/model/board_guards.dart';
+import 'package:hugo_api/src/model/board_join_request.dart';
+import 'package:hugo_api/src/model/board_list.dart';
+import 'package:hugo_api/src/model/board_member.dart';
+import 'package:hugo_api/src/model/board_member_kind.dart';
+import 'package:hugo_api/src/model/board_member_list.dart';
+import 'package:hugo_api/src/model/board_member_mode.dart';
+import 'package:hugo_api/src/model/board_moderation.dart';
+import 'package:hugo_api/src/model/board_moderation_action.dart';
+import 'package:hugo_api/src/model/board_notify_level.dart';
+import 'package:hugo_api/src/model/board_post.dart';
+import 'package:hugo_api/src/model/board_post_create_request.dart';
+import 'package:hugo_api/src/model/board_post_delivery.dart';
+import 'package:hugo_api/src/model/board_post_list.dart';
+import 'package:hugo_api/src/model/board_post_moderate_request.dart';
+import 'package:hugo_api/src/model/board_post_moderation_action.dart';
+import 'package:hugo_api/src/model/board_posting.dart';
+import 'package:hugo_api/src/model/board_subscription_put_request.dart';
+import 'package:hugo_api/src/model/board_tier.dart';
+import 'package:hugo_api/src/model/board_topic.dart';
+import 'package:hugo_api/src/model/board_topic_create_request.dart';
+import 'package:hugo_api/src/model/board_topic_kind.dart';
+import 'package:hugo_api/src/model/board_topic_list.dart';
+import 'package:hugo_api/src/model/board_topic_moderate_request.dart';
+import 'package:hugo_api/src/model/board_topic_state.dart';
+import 'package:hugo_api/src/model/board_topic_update_request.dart';
+import 'package:hugo_api/src/model/board_update_request.dart';
+import 'package:hugo_api/src/model/board_visibility.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/bot_grant.dart';
+import 'package:hugo_api/src/model/bot_identity.dart';
+import 'package:hugo_api/src/model/bot_identity_put_request.dart';
+import 'package:hugo_api/src/model/bot_owner_put_request.dart';
+import 'package:hugo_api/src/model/bot_peer_policy.dart';
+import 'package:hugo_api/src/model/bot_peer_policy_put_request.dart';
 import 'package:hugo_api/src/model/bot_skill_attachment.dart';
+import 'package:hugo_api/src/model/bot_task.dart';
+import 'package:hugo_api/src/model/bot_task_kind.dart';
+import 'package:hugo_api/src/model/bot_task_list.dart';
+import 'package:hugo_api/src/model/calendar_cancel_request.dart';
+import 'package:hugo_api/src/model/calendar_event.dart';
+import 'package:hugo_api/src/model/calendar_event_create_request.dart';
+import 'package:hugo_api/src/model/calendar_event_kind.dart';
+import 'package:hugo_api/src/model/calendar_event_list.dart';
+import 'package:hugo_api/src/model/calendar_event_source.dart';
+import 'package:hugo_api/src/model/calendar_event_status.dart';
+import 'package:hugo_api/src/model/calendar_event_update_request.dart';
+import 'package:hugo_api/src/model/calendar_now.dart';
 import 'package:hugo_api/src/model/cancel_assignment_request.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/channel_member.dart';
@@ -43,15 +104,29 @@ import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/create_run_transfer_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
 import 'package:hugo_api/src/model/credential_kind.dart';
 import 'package:hugo_api/src/model/credential_list.dart';
 import 'package:hugo_api/src/model/credential_scope.dart';
+import 'package:hugo_api/src/model/delivery_target.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/device_link_approve_request.dart';
 import 'package:hugo_api/src/model/device_link_approve_response.dart';
 import 'package:hugo_api/src/model/device_link_poll_response.dart';
 import 'package:hugo_api/src/model/device_link_start_response.dart';
+import 'package:hugo_api/src/model/direct_message.dart';
+import 'package:hugo_api/src/model/direct_message_close_request.dart';
+import 'package:hugo_api/src/model/direct_message_entry.dart';
+import 'package:hugo_api/src/model/direct_message_entry_list.dart';
+import 'package:hugo_api/src/model/direct_message_intent.dart';
+import 'package:hugo_api/src/model/direct_message_list.dart';
+import 'package:hugo_api/src/model/direct_message_open_request.dart';
+import 'package:hugo_api/src/model/direct_message_open_response.dart';
+import 'package:hugo_api/src/model/direct_message_reply.dart';
+import 'package:hugo_api/src/model/direct_message_send_request.dart';
+import 'package:hugo_api/src/model/direct_message_send_response.dart';
+import 'package:hugo_api/src/model/direct_message_status.dart';
 import 'package:hugo_api/src/model/discovered_integration.dart';
 import 'package:hugo_api/src/model/entitlement_limits.dart';
 import 'package:hugo_api/src/model/entitlement_override_entry.dart';
@@ -76,6 +151,13 @@ import 'package:hugo_api/src/model/knowledge_revision_list.dart';
 import 'package:hugo_api/src/model/knowledge_status.dart';
 import 'package:hugo_api/src/model/known_connector_directory_entry.dart';
 import 'package:hugo_api/src/model/known_directory_entry.dart';
+import 'package:hugo_api/src/model/kv_bot_namespace.dart';
+import 'package:hugo_api/src/model/kv_entry.dart';
+import 'package:hugo_api/src/model/kv_entry_list.dart';
+import 'package:hugo_api/src/model/kv_namespace.dart';
+import 'package:hugo_api/src/model/kv_provenance.dart';
+import 'package:hugo_api/src/model/kv_put_request.dart';
+import 'package:hugo_api/src/model/kv_value_type.dart';
 import 'package:hugo_api/src/model/linked_auth_method.dart';
 import 'package:hugo_api/src/model/linked_auth_method_list.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
@@ -144,8 +226,20 @@ import 'package:hugo_api/src/model/oidc_provider_preset.dart';
 import 'package:hugo_api/src/model/oidc_provider_test_result.dart';
 import 'package:hugo_api/src/model/oidc_provider_update_request.dart';
 import 'package:hugo_api/src/model/open_tunnel426_response.dart';
+import 'package:hugo_api/src/model/peer_delivery.dart';
+import 'package:hugo_api/src/model/peer_grant.dart';
+import 'package:hugo_api/src/model/peer_grant_status.dart';
+import 'package:hugo_api/src/model/peer_inbound_mode.dart';
+import 'package:hugo_api/src/model/peer_request.dart';
+import 'package:hugo_api/src/model/peer_request_channel.dart';
+import 'package:hugo_api/src/model/peer_request_decision.dart';
+import 'package:hugo_api/src/model/peer_request_decision_request.dart';
+import 'package:hugo_api/src/model/peer_request_list.dart';
+import 'package:hugo_api/src/model/peer_request_status.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/pin_storage_object_request.dart';
+import 'package:hugo_api/src/model/pipeline_outcome.dart';
+import 'package:hugo_api/src/model/pipeline_stage_trace.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/platform_admin_record.dart';
 import 'package:hugo_api/src/model/platform_bifrost_config.dart';
@@ -170,6 +264,31 @@ import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/price_list_entry.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/promote_knowledge_entry_request.dart';
+import 'package:hugo_api/src/model/prompt_block.dart';
+import 'package:hugo_api/src/model/prompt_effective_slot.dart';
+import 'package:hugo_api/src/model/prompt_layer.dart';
+import 'package:hugo_api/src/model/prompt_merge_mode.dart';
+import 'package:hugo_api/src/model/prompt_model_role.dart';
+import 'package:hugo_api/src/model/prompt_override.dart';
+import 'package:hugo_api/src/model/prompt_override_create_request.dart';
+import 'package:hugo_api/src/model/prompt_override_list.dart';
+import 'package:hugo_api/src/model/prompt_override_revert_request.dart';
+import 'package:hugo_api/src/model/prompt_override_revision.dart';
+import 'package:hugo_api/src/model/prompt_override_revision_list.dart';
+import 'package:hugo_api/src/model/prompt_override_status.dart';
+import 'package:hugo_api/src/model/prompt_override_update_request.dart';
+import 'package:hugo_api/src/model/prompt_placement.dart';
+import 'package:hugo_api/src/model/prompt_preview_request.dart';
+import 'package:hugo_api/src/model/prompt_preview_response.dart';
+import 'package:hugo_api/src/model/prompt_scenario.dart';
+import 'package:hugo_api/src/model/prompt_scope_kind.dart';
+import 'package:hugo_api/src/model/prompt_side_call_trace.dart';
+import 'package:hugo_api/src/model/prompt_slot.dart';
+import 'package:hugo_api/src/model/prompt_slot_group.dart';
+import 'package:hugo_api/src/model/prompt_slot_list.dart';
+import 'package:hugo_api/src/model/prompt_slot_var.dart';
+import 'package:hugo_api/src/model/prompt_stage.dart';
+import 'package:hugo_api/src/model/prompt_var_trust.dart';
 import 'package:hugo_api/src/model/public_auth_provider.dart';
 import 'package:hugo_api/src/model/public_auth_provider_list.dart';
 import 'package:hugo_api/src/model/public_changelog_entry.dart';
@@ -197,6 +316,7 @@ import 'package:hugo_api/src/model/put_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/put_known_directory_entry_request.dart';
 import 'package:hugo_api/src/model/put_plan_request.dart';
 import 'package:hugo_api/src/model/put_price_list_entry_request.dart';
+import 'package:hugo_api/src/model/put_routine_attachments_request.dart';
 import 'package:hugo_api/src/model/put_storage_policy_request.dart';
 import 'package:hugo_api/src/model/reauth_decision.dart';
 import 'package:hugo_api/src/model/reauth_request.dart';
@@ -214,14 +334,24 @@ import 'package:hugo_api/src/model/registry_listing.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/registry_version_summary.dart';
 import 'package:hugo_api/src/model/reject_knowledge_proposal_request.dart';
+import 'package:hugo_api/src/model/reply_sentinel.dart';
 import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
+import 'package:hugo_api/src/model/routine_run_output.dart';
 import 'package:hugo_api/src/model/routine_run_steps_page.dart';
 import 'package:hugo_api/src/model/routine_step.dart';
 import 'package:hugo_api/src/model/routine_step_run.dart';
 import 'package:hugo_api/src/model/routine_trigger.dart';
 import 'package:hugo_api/src/model/run.dart';
+import 'package:hugo_api/src/model/run_prompt_pack.dart';
+import 'package:hugo_api/src/model/run_task_name_put_request.dart';
+import 'package:hugo_api/src/model/run_transfer.dart';
+import 'package:hugo_api/src/model/run_transfer_batch.dart';
+import 'package:hugo_api/src/model/run_transfer_list.dart';
+import 'package:hugo_api/src/model/run_transfer_mode.dart';
+import 'package:hugo_api/src/model/run_transfer_placement.dart';
+import 'package:hugo_api/src/model/run_transfer_status.dart';
 import 'package:hugo_api/src/model/run_usage_bucket.dart';
 import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:hugo_api/src/model/run_usage_receipt.dart';
@@ -279,6 +409,7 @@ import 'package:hugo_api/src/model/token_class.dart';
 import 'package:hugo_api/src/model/token_policy.dart';
 import 'package:hugo_api/src/model/token_policy_list.dart';
 import 'package:hugo_api/src/model/token_policy_put_request.dart';
+import 'package:hugo_api/src/model/transfer_bot_tasks_request.dart';
 import 'package:hugo_api/src/model/tunnel.dart';
 import 'package:hugo_api/src/model/undo_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
@@ -322,6 +453,25 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           break;
         case 'Account':
           return Account.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AddAttachmentRequest':
+          return AddAttachmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AddressDirectory':
+          return AddressDirectory.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AddressDirectoryEntry':
+          return AddressDirectoryEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AddressKind':
+          if (value is AddressKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return AddressKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown AddressKind value: $value'),
+          ) as ReturnType;
+        case 'AddressResolution':
+          return AddressResolution.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AgentEndpoint':
+          return AgentEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ApiKey':
           return ApiKey.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ApiKeyCreated':
@@ -370,18 +520,282 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return AssignmentListResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AssignmentParty':
           return AssignmentParty.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Attachment':
+          return Attachment.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AttachmentDirection':
+          if (value is AttachmentDirection) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return AttachmentDirection.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown AttachmentDirection value: $value'),
+          ) as ReturnType;
+        case 'AttachmentList':
+          return AttachmentList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AttachmentRole':
+          if (value is AttachmentRole) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return AttachmentRole.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown AttachmentRole value: $value'),
+          ) as ReturnType;
+        case 'AttachmentSource':
+          if (value is AttachmentSource) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return AttachmentSource.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown AttachmentSource value: $value'),
+          ) as ReturnType;
         case 'AuditEvent':
           return AuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AuditEventExport':
           return AuditEventExport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Blob':
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Board':
+          return Board.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardAuthorKind':
+          if (value is BoardAuthorKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardAuthorKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardAuthorKind value: $value'),
+          ) as ReturnType;
+        case 'BoardBotAccess':
+          if (value is BoardBotAccess) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardBotAccess.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardBotAccess value: $value'),
+          ) as ReturnType;
+        case 'BoardBotWake':
+          if (value is BoardBotWake) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardBotWake.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardBotWake value: $value'),
+          ) as ReturnType;
+        case 'BoardCreateRequest':
+          return BoardCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardGuards':
+          return BoardGuards.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardJoinRequest':
+          return BoardJoinRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardList':
+          return BoardList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardMember':
+          return BoardMember.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardMemberKind':
+          if (value is BoardMemberKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardMemberKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardMemberKind value: $value'),
+          ) as ReturnType;
+        case 'BoardMemberList':
+          return BoardMemberList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardMemberMode':
+          if (value is BoardMemberMode) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardMemberMode.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardMemberMode value: $value'),
+          ) as ReturnType;
+        case 'BoardModeration':
+          if (value is BoardModeration) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardModeration.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardModeration value: $value'),
+          ) as ReturnType;
+        case 'BoardModerationAction':
+          if (value is BoardModerationAction) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardModerationAction.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardModerationAction value: $value'),
+          ) as ReturnType;
+        case 'BoardNotifyLevel':
+          if (value is BoardNotifyLevel) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardNotifyLevel.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardNotifyLevel value: $value'),
+          ) as ReturnType;
+        case 'BoardPost':
+          return BoardPost.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardPostCreateRequest':
+          return BoardPostCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardPostDelivery':
+          if (value is BoardPostDelivery) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardPostDelivery.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardPostDelivery value: $value'),
+          ) as ReturnType;
+        case 'BoardPostList':
+          return BoardPostList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardPostModerateRequest':
+          return BoardPostModerateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardPostModerationAction':
+          if (value is BoardPostModerationAction) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardPostModerationAction.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardPostModerationAction value: $value'),
+          ) as ReturnType;
+        case 'BoardPosting':
+          if (value is BoardPosting) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardPosting.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardPosting value: $value'),
+          ) as ReturnType;
+        case 'BoardSubscriptionPutRequest':
+          return BoardSubscriptionPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardTier':
+          if (value is BoardTier) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardTier.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardTier value: $value'),
+          ) as ReturnType;
+        case 'BoardTopic':
+          return BoardTopic.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardTopicCreateRequest':
+          return BoardTopicCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardTopicKind':
+          if (value is BoardTopicKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardTopicKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardTopicKind value: $value'),
+          ) as ReturnType;
+        case 'BoardTopicList':
+          return BoardTopicList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardTopicModerateRequest':
+          return BoardTopicModerateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardTopicState':
+          if (value is BoardTopicState) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardTopicState.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardTopicState value: $value'),
+          ) as ReturnType;
+        case 'BoardTopicUpdateRequest':
+          return BoardTopicUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardUpdateRequest':
+          return BoardUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BoardVisibility':
+          if (value is BoardVisibility) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BoardVisibility.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BoardVisibility value: $value'),
+          ) as ReturnType;
         case 'Bot':
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BotGrant':
           return BotGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotIdentity':
+          return BotIdentity.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotIdentityPutRequest':
+          return BotIdentityPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotOwnerPutRequest':
+          return BotOwnerPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotPeerPolicy':
+          return BotPeerPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotPeerPolicyPutRequest':
+          return BotPeerPolicyPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'BotSkillAttachment':
           return BotSkillAttachment.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotTask':
+          return BotTask.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'BotTaskKind':
+          if (value is BotTaskKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return BotTaskKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown BotTaskKind value: $value'),
+          ) as ReturnType;
+        case 'BotTaskList':
+          return BotTaskList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarCancelRequest':
+          return CalendarCancelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarEvent':
+          return CalendarEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarEventCreateRequest':
+          return CalendarEventCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarEventKind':
+          if (value is CalendarEventKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CalendarEventKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CalendarEventKind value: $value'),
+          ) as ReturnType;
+        case 'CalendarEventList':
+          return CalendarEventList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarEventSource':
+          if (value is CalendarEventSource) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CalendarEventSource.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CalendarEventSource value: $value'),
+          ) as ReturnType;
+        case 'CalendarEventStatus':
+          if (value is CalendarEventStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return CalendarEventStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown CalendarEventStatus value: $value'),
+          ) as ReturnType;
+        case 'CalendarEventUpdateRequest':
+          return CalendarEventUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CalendarNow':
+          return CalendarNow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CancelAssignmentRequest':
           return CancelAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
@@ -431,6 +845,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateCredentialRequest':
           return CreateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateRunTransferRequest':
+          return CreateRunTransferRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Credential':
           return Credential.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CredentialKind':
@@ -453,6 +869,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
             (e) => e.value == raw || e.name == raw,
             orElse: () => throw FormatException('Unknown CredentialScope value: $value'),
           ) as ReturnType;
+        case 'DeliveryTarget':
+          return DeliveryTarget.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'DeviceLinkApproveRequest':
@@ -463,6 +881,51 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return DeviceLinkPollResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'DeviceLinkStartResponse':
           return DeviceLinkStartResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessage':
+          return DirectMessage.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageCloseRequest':
+          return DirectMessageCloseRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageEntry':
+          return DirectMessageEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageEntryList':
+          return DirectMessageEntryList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageIntent':
+          if (value is DirectMessageIntent) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return DirectMessageIntent.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown DirectMessageIntent value: $value'),
+          ) as ReturnType;
+        case 'DirectMessageList':
+          return DirectMessageList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageOpenRequest':
+          return DirectMessageOpenRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageOpenResponse':
+          return DirectMessageOpenResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageReply':
+          if (value is DirectMessageReply) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return DirectMessageReply.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown DirectMessageReply value: $value'),
+          ) as ReturnType;
+        case 'DirectMessageSendRequest':
+          return DirectMessageSendRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageSendResponse':
+          return DirectMessageSendResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DirectMessageStatus':
+          if (value is DirectMessageStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return DirectMessageStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown DirectMessageStatus value: $value'),
+          ) as ReturnType;
         case 'DiscoveredIntegration':
           return DiscoveredIntegration.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'EntitlementLimits':
@@ -493,6 +956,48 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return IntegrationDomainPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'IntegrationTemplate':
           return IntegrationTemplate.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KVBotNamespace':
+          if (value is KVBotNamespace) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return KVBotNamespace.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown KVBotNamespace value: $value'),
+          ) as ReturnType;
+        case 'KVEntry':
+          return KVEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KVEntryList':
+          return KVEntryList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KVNamespace':
+          if (value is KVNamespace) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return KVNamespace.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown KVNamespace value: $value'),
+          ) as ReturnType;
+        case 'KVProvenance':
+          if (value is KVProvenance) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return KVProvenance.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown KVProvenance value: $value'),
+          ) as ReturnType;
+        case 'KVPutRequest':
+          return KVPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KVValueType':
+          if (value is KVValueType) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return KVValueType.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown KVValueType value: $value'),
+          ) as ReturnType;
         case 'KillComputerProcessRequest':
           return KillComputerProcessRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'KnowledgeEntry':
@@ -696,10 +1201,83 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return OidcProviderUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OpenTunnel426Response':
           return OpenTunnel426Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PeerDelivery':
+          if (value is PeerDelivery) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerDelivery.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerDelivery value: $value'),
+          ) as ReturnType;
+        case 'PeerGrant':
+          return PeerGrant.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PeerGrantStatus':
+          if (value is PeerGrantStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerGrantStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerGrantStatus value: $value'),
+          ) as ReturnType;
+        case 'PeerInboundMode':
+          if (value is PeerInboundMode) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerInboundMode.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerInboundMode value: $value'),
+          ) as ReturnType;
+        case 'PeerRequest':
+          return PeerRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PeerRequestChannel':
+          if (value is PeerRequestChannel) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerRequestChannel.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerRequestChannel value: $value'),
+          ) as ReturnType;
+        case 'PeerRequestDecision':
+          if (value is PeerRequestDecision) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerRequestDecision.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerRequestDecision value: $value'),
+          ) as ReturnType;
+        case 'PeerRequestDecisionRequest':
+          return PeerRequestDecisionRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PeerRequestList':
+          return PeerRequestList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PeerRequestStatus':
+          if (value is PeerRequestStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PeerRequestStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PeerRequestStatus value: $value'),
+          ) as ReturnType;
         case 'PermissionPair':
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PinStorageObjectRequest':
           return PinStorageObjectRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PipelineOutcome':
+          if (value is PipelineOutcome) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PipelineOutcome.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PipelineOutcome value: $value'),
+          ) as ReturnType;
+        case 'PipelineStageTrace':
+          return PipelineStageTrace.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
           return Plan.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PlatformAdminRecord':
@@ -748,6 +1326,119 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PromoteKnowledgeEntryRequest':
           return PromoteKnowledgeEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptBlock':
+          return PromptBlock.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptEffectiveSlot':
+          return PromptEffectiveSlot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptLayer':
+          return PromptLayer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptMergeMode':
+          if (value is PromptMergeMode) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptMergeMode.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptMergeMode value: $value'),
+          ) as ReturnType;
+        case 'PromptModelRole':
+          if (value is PromptModelRole) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptModelRole.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptModelRole value: $value'),
+          ) as ReturnType;
+        case 'PromptOverride':
+          return PromptOverride.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideCreateRequest':
+          return PromptOverrideCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideList':
+          return PromptOverrideList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideRevertRequest':
+          return PromptOverrideRevertRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideRevision':
+          return PromptOverrideRevision.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideRevisionList':
+          return PromptOverrideRevisionList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptOverrideStatus':
+          if (value is PromptOverrideStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptOverrideStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptOverrideStatus value: $value'),
+          ) as ReturnType;
+        case 'PromptOverrideUpdateRequest':
+          return PromptOverrideUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptPlacement':
+          if (value is PromptPlacement) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptPlacement.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptPlacement value: $value'),
+          ) as ReturnType;
+        case 'PromptPreviewRequest':
+          return PromptPreviewRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptPreviewResponse':
+          return PromptPreviewResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptScenario':
+          if (value is PromptScenario) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptScenario.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptScenario value: $value'),
+          ) as ReturnType;
+        case 'PromptScopeKind':
+          if (value is PromptScopeKind) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptScopeKind.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptScopeKind value: $value'),
+          ) as ReturnType;
+        case 'PromptSideCallTrace':
+          return PromptSideCallTrace.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptSlot':
+          return PromptSlot.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptSlotGroup':
+          if (value is PromptSlotGroup) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptSlotGroup.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptSlotGroup value: $value'),
+          ) as ReturnType;
+        case 'PromptSlotList':
+          return PromptSlotList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptSlotVar':
+          return PromptSlotVar.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptStage':
+          if (value is PromptStage) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptStage.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptStage value: $value'),
+          ) as ReturnType;
+        case 'PromptVarTrust':
+          if (value is PromptVarTrust) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return PromptVarTrust.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown PromptVarTrust value: $value'),
+          ) as ReturnType;
         case 'PublicAuthProvider':
           return PublicAuthProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PublicAuthProviderList':
@@ -830,6 +1521,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PutPlanRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutPriceListEntryRequest':
           return PutPriceListEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutRoutineAttachmentsRequest':
+          return PutRoutineAttachmentsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutStoragePolicyRequest':
           return PutStoragePolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ReauthDecision':
@@ -885,12 +1578,23 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RegistryVersionSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RejectKnowledgeProposalRequest':
           return RejectKnowledgeProposalRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ReplySentinel':
+          if (value is ReplySentinel) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return ReplySentinel.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown ReplySentinel value: $value'),
+          ) as ReturnType;
         case 'RestartComputerBrowserRequest':
           return RestartComputerBrowserRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RotateCredentialRequest':
           return RotateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RoutineRunOutput':
+          return RoutineRunOutput.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RoutineRunStepsPage':
           return RoutineRunStepsPage.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RoutineStep':
@@ -901,6 +1605,43 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RoutineTrigger.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunPromptPack':
+          return RunPromptPack.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunTaskNamePutRequest':
+          return RunTaskNamePutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunTransfer':
+          return RunTransfer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunTransferBatch':
+          return RunTransferBatch.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunTransferList':
+          return RunTransferList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunTransferMode':
+          if (value is RunTransferMode) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return RunTransferMode.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown RunTransferMode value: $value'),
+          ) as ReturnType;
+        case 'RunTransferPlacement':
+          if (value is RunTransferPlacement) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return RunTransferPlacement.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown RunTransferPlacement value: $value'),
+          ) as ReturnType;
+        case 'RunTransferStatus':
+          if (value is RunTransferStatus) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return RunTransferStatus.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown RunTransferStatus value: $value'),
+          ) as ReturnType;
         case 'RunUsageBucket':
           return RunUsageBucket.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RunUsageItem':
@@ -1036,6 +1777,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TokenPolicyList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TokenPolicyPutRequest':
           return TokenPolicyPutRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TransferBotTasksRequest':
+          return TransferBotTasksRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Tunnel':
           return Tunnel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UndoKnowledgeEntryRequest':

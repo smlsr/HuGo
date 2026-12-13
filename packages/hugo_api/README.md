@@ -72,6 +72,12 @@ Class | Method | HTTP request | Description
 [*AccountsApi*](doc/AccountsApi.md) | [**removeMember**](doc/AccountsApi.md#removemember) | **DELETE** /api/v1/accounts/{accountId}/members/{userId} | Remove member
 [*AccountsApi*](doc/AccountsApi.md) | [**updateAccount**](doc/AccountsApi.md#updateaccount) | **PATCH** /api/v1/accounts/{accountId} | Update account
 [*AccountsApi*](doc/AccountsApi.md) | [**updateMemberRole**](doc/AccountsApi.md#updatememberrole) | **PATCH** /api/v1/accounts/{accountId}/members/{userId} | Update member role
+[*AddressesApi*](doc/AddressesApi.md) | [**listAddressDirectory**](doc/AddressesApi.md#listaddressdirectory) | **GET** /api/v1/addresses | List the agent address directory
+[*AddressesApi*](doc/AddressesApi.md) | [**listBotTasks**](doc/AddressesApi.md#listbottasks) | **GET** /api/v1/bots/{botId}/tasks | List a bot&#39;s named tasks
+[*AddressesApi*](doc/AddressesApi.md) | [**putBotIdentity**](doc/AddressesApi.md#putbotidentity) | **PUT** /api/v1/bots/{botId}/identity | Set a bot&#39;s handle, peer card and timezone
+[*AddressesApi*](doc/AddressesApi.md) | [**resolveAddress**](doc/AddressesApi.md#resolveaddress) | **GET** /api/v1/addresses/resolve | Resolve an agent address
+[*AddressesApi*](doc/AddressesApi.md) | [**setBotOwner**](doc/AddressesApi.md#setbotowner) | **PUT** /api/v1/bots/{botId}/owner | Set a bot&#39;s owning member
+[*AddressesApi*](doc/AddressesApi.md) | [**setRunTaskName**](doc/AddressesApi.md#setruntaskname) | **PUT** /api/v1/runs/{runId}/task-name | Name a run as a task
 [*ApikeysApi*](doc/ApikeysApi.md) | [**createApiKey**](doc/ApikeysApi.md#createapikey) | **POST** /api/v1/api-keys | Create api key
 [*ApikeysApi*](doc/ApikeysApi.md) | [**listApiKeys**](doc/ApikeysApi.md#listapikeys) | **GET** /api/v1/api-keys | List api keys
 [*ApikeysApi*](doc/ApikeysApi.md) | [**revokeApiKey**](doc/ApikeysApi.md#revokeapikey) | **DELETE** /api/v1/api-keys/{keyId} | Revoke api key
@@ -82,6 +88,16 @@ Class | Method | HTTP request | Description
 [*AssignmentsApi*](doc/AssignmentsApi.md) | [**createAssignment**](doc/AssignmentsApi.md#createassignment) | **POST** /api/v1/assignments | Create assignment
 [*AssignmentsApi*](doc/AssignmentsApi.md) | [**getAssignment**](doc/AssignmentsApi.md#getassignment) | **GET** /api/v1/assignments/{id} | Get assignment
 [*AssignmentsApi*](doc/AssignmentsApi.md) | [**listAssignments**](doc/AssignmentsApi.md#listassignments) | **GET** /api/v1/assignments | List assignments
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**addConversationAttachment**](doc/AttachmentsApi.md#addconversationattachment) | **POST** /api/v1/conversations/{conversationId}/attachments | Attach a file to the next turn of a conversation
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**addRunAttachment**](doc/AttachmentsApi.md#addrunattachment) | **POST** /api/v1/runs/{runId}/attachments | Attach a file to a running or parked task
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**deleteAttachment**](doc/AttachmentsApi.md#deleteattachment) | **DELETE** /api/v1/attachments/{attachmentId} | Remove an attachment link
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**downloadAttachment**](doc/AttachmentsApi.md#downloadattachment) | **GET** /api/v1/attachments/{attachmentId}/content | Download attachment content
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**getAttachment**](doc/AttachmentsApi.md#getattachment) | **GET** /api/v1/attachments/{attachmentId} | Get attachment metadata
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**getRoutineRunOutput**](doc/AttachmentsApi.md#getroutinerunoutput) | **GET** /api/v1/routines/{routineId}/runs/{fireId}/output | Get the output of a routine fire
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**listAttachments**](doc/AttachmentsApi.md#listattachments) | **GET** /api/v1/attachments | List task attachments and artifacts
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**listRoutineAttachments**](doc/AttachmentsApi.md#listroutineattachments) | **GET** /api/v1/routines/{routineId}/attachments | List a routine&#39;s standing inputs and produced artifacts
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**listRunAttachments**](doc/AttachmentsApi.md#listrunattachments) | **GET** /api/v1/runs/{runId}/attachments | List a run&#39;s attachments
+[*AttachmentsApi*](doc/AttachmentsApi.md) | [**putRoutineAttachments**](doc/AttachmentsApi.md#putroutineattachments) | **PUT** /api/v1/routines/{routineId}/attachments | Replace a routine&#39;s standing input attachments
 [*AuditApi*](doc/AuditApi.md) | [**exportAuditEvents**](doc/AuditApi.md#exportauditevents) | **GET** /api/v1/audit/export | Export audit events
 [*AuditApi*](doc/AuditApi.md) | [**listAuditEvents**](doc/AuditApi.md#listauditevents) | **GET** /api/v1/audit/events | List audit events
 [*AuthApi*](doc/AuthApi.md) | [**approveReauthRequest**](doc/AuthApi.md#approvereauthrequest) | **POST** /api/v1/auth/reauth/requests/{requestId}/approve | Approve or deny companion/subagent re-auth request
@@ -105,6 +121,22 @@ Class | Method | HTTP request | Description
 [*BillingApi*](doc/BillingApi.md) | [**receiveBillingWebhook**](doc/BillingApi.md#receivebillingwebhook) | **POST** /api/v1/billing/webhook | Receive billing webhook
 [*BlobsApi*](doc/BlobsApi.md) | [**createBlobUpload**](doc/BlobsApi.md#createblobupload) | **POST** /api/v1/blobs/uploads | Create blob upload
 [*BlobsApi*](doc/BlobsApi.md) | [**getBlob**](doc/BlobsApi.md#getblob) | **GET** /api/v1/blobs/{sha} | Get blob
+[*BoardsApi*](doc/BoardsApi.md) | [**createBoard**](doc/BoardsApi.md#createboard) | **POST** /api/v1/boards | Create a community message board
+[*BoardsApi*](doc/BoardsApi.md) | [**createBoardPost**](doc/BoardsApi.md#createboardpost) | **POST** /api/v1/boards/{boardId}/topics/{topicId}/posts | Reply in a board topic
+[*BoardsApi*](doc/BoardsApi.md) | [**createBoardTopic**](doc/BoardsApi.md#createboardtopic) | **POST** /api/v1/boards/{boardId}/topics | Open a board topic
+[*BoardsApi*](doc/BoardsApi.md) | [**getBoard**](doc/BoardsApi.md#getboard) | **GET** /api/v1/boards/{boardId} | Get a message board
+[*BoardsApi*](doc/BoardsApi.md) | [**getBoardTopic**](doc/BoardsApi.md#getboardtopic) | **GET** /api/v1/boards/{boardId}/topics/{topicId} | Get a board topic
+[*BoardsApi*](doc/BoardsApi.md) | [**joinBoard**](doc/BoardsApi.md#joinboard) | **POST** /api/v1/boards/{boardId}/members | Join a board
+[*BoardsApi*](doc/BoardsApi.md) | [**leaveBoard**](doc/BoardsApi.md#leaveboard) | **DELETE** /api/v1/boards/{boardId}/members/{memberKind}/{memberId} | Leave a board
+[*BoardsApi*](doc/BoardsApi.md) | [**listBoardMembers**](doc/BoardsApi.md#listboardmembers) | **GET** /api/v1/boards/{boardId}/members | List board members
+[*BoardsApi*](doc/BoardsApi.md) | [**listBoardPosts**](doc/BoardsApi.md#listboardposts) | **GET** /api/v1/boards/{boardId}/topics/{topicId}/posts | List posts in a topic
+[*BoardsApi*](doc/BoardsApi.md) | [**listBoardTopics**](doc/BoardsApi.md#listboardtopics) | **GET** /api/v1/boards/{boardId}/topics | List board topics
+[*BoardsApi*](doc/BoardsApi.md) | [**listBoards**](doc/BoardsApi.md#listboards) | **GET** /api/v1/boards | List message boards
+[*BoardsApi*](doc/BoardsApi.md) | [**moderateBoardPost**](doc/BoardsApi.md#moderateboardpost) | **POST** /api/v1/boards/{boardId}/posts/{postId}/moderate | Moderate a board post
+[*BoardsApi*](doc/BoardsApi.md) | [**moderateBoardTopic**](doc/BoardsApi.md#moderateboardtopic) | **POST** /api/v1/boards/{boardId}/topics/{topicId}/moderate | Moderate a board topic
+[*BoardsApi*](doc/BoardsApi.md) | [**putBoardSubscription**](doc/BoardsApi.md#putboardsubscription) | **PUT** /api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription | Set a board subscription
+[*BoardsApi*](doc/BoardsApi.md) | [**updateBoard**](doc/BoardsApi.md#updateboard) | **PATCH** /api/v1/boards/{boardId} | Update a message board
+[*BoardsApi*](doc/BoardsApi.md) | [**updateBoardTopic**](doc/BoardsApi.md#updateboardtopic) | **PATCH** /api/v1/boards/{boardId}/topics/{topicId} | Update a board topic
 [*BotsApi*](doc/BotsApi.md) | [**createBot**](doc/BotsApi.md#createbot) | **POST** /api/v1/bots | Create bot
 [*BotsApi*](doc/BotsApi.md) | [**deleteBot**](doc/BotsApi.md#deletebot) | **DELETE** /api/v1/bots/{botId} | Delete bot
 [*BotsApi*](doc/BotsApi.md) | [**exportBot**](doc/BotsApi.md#exportbot) | **POST** /api/v1/bots/{botId}/export | Export bot
@@ -116,6 +148,12 @@ Class | Method | HTTP request | Description
 [*BotsApi*](doc/BotsApi.md) | [**putBotInstructions**](doc/BotsApi.md#putbotinstructions) | **PUT** /api/v1/bots/{botId}/instructions | Put bot instructions
 [*BotsApi*](doc/BotsApi.md) | [**setBotPlacement**](doc/BotsApi.md#setbotplacement) | **PUT** /api/v1/bots/{botId}/placement | Set bot placement
 [*BotsApi*](doc/BotsApi.md) | [**updateBot**](doc/BotsApi.md#updatebot) | **PATCH** /api/v1/bots/{botId} | Update bot
+[*CalendarApi*](doc/CalendarApi.md) | [**cancelCalendarEvent**](doc/CalendarApi.md#cancelcalendarevent) | **POST** /api/v1/calendar/events/{eventId}/cancel | Cancel a calendar entry
+[*CalendarApi*](doc/CalendarApi.md) | [**createCalendarEvent**](doc/CalendarApi.md#createcalendarevent) | **POST** /api/v1/calendar/events | Create a calendar entry
+[*CalendarApi*](doc/CalendarApi.md) | [**getCalendarEvent**](doc/CalendarApi.md#getcalendarevent) | **GET** /api/v1/calendar/events/{eventId} | Get a calendar entry
+[*CalendarApi*](doc/CalendarApi.md) | [**getCalendarNow**](doc/CalendarApi.md#getcalendarnow) | **GET** /api/v1/calendar/now | Get the current date, time and upcoming agenda
+[*CalendarApi*](doc/CalendarApi.md) | [**listCalendarEvents**](doc/CalendarApi.md#listcalendarevents) | **GET** /api/v1/calendar/events | List the calendar timeline
+[*CalendarApi*](doc/CalendarApi.md) | [**updateCalendarEvent**](doc/CalendarApi.md#updatecalendarevent) | **PATCH** /api/v1/calendar/events/{eventId} | Update a calendar entry
 [*ChannelsApi*](doc/ChannelsApi.md) | [**createChannel**](doc/ChannelsApi.md#createchannel) | **POST** /api/v1/channels | Create channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**getChannel**](doc/ChannelsApi.md#getchannel) | **GET** /api/v1/channels/{channelId} | Get channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**listChannels**](doc/ChannelsApi.md#listchannels) | **GET** /api/v1/channels | List channels
@@ -155,6 +193,17 @@ Class | Method | HTTP request | Description
 [*DevicesApi*](doc/DevicesApi.md) | [**pollDeviceLink**](doc/DevicesApi.md#polldevicelink) | **POST** /api/v1/devices/link/poll | Poll device link
 [*DevicesApi*](doc/DevicesApi.md) | [**revokeDevice**](doc/DevicesApi.md#revokedevice) | **POST** /api/v1/devices/{deviceId}/revoke | Revoke device
 [*DevicesApi*](doc/DevicesApi.md) | [**startDeviceLink**](doc/DevicesApi.md#startdevicelink) | **POST** /api/v1/devices/link/start | Start device link
+[*DmsApi*](doc/DmsApi.md) | [**closeDirectMessage**](doc/DmsApi.md#closedirectmessage) | **POST** /api/v1/dms/{dmId}/close | Close a DM
+[*DmsApi*](doc/DmsApi.md) | [**decidePeerRequest**](doc/DmsApi.md#decidepeerrequest) | **POST** /api/v1/peer-requests/{requestId}/decision | Allow, deny or block an inbound peer request
+[*DmsApi*](doc/DmsApi.md) | [**getBotPeerPolicy**](doc/DmsApi.md#getbotpeerpolicy) | **GET** /api/v1/bots/{botId}/peer-policy | Get a bot&#39;s inbound peer communication policy
+[*DmsApi*](doc/DmsApi.md) | [**getDirectMessage**](doc/DmsApi.md#getdirectmessage) | **GET** /api/v1/dms/{dmId} | Get a direct-message conversation
+[*DmsApi*](doc/DmsApi.md) | [**listBotDirectMessages**](doc/DmsApi.md#listbotdirectmessages) | **GET** /api/v1/bots/{botId}/dms | List a bot&#39;s direct-message conversations
+[*DmsApi*](doc/DmsApi.md) | [**listDirectMessageMessages**](doc/DmsApi.md#listdirectmessagemessages) | **GET** /api/v1/dms/{dmId}/messages | List messages in a DM
+[*DmsApi*](doc/DmsApi.md) | [**listPeerRequests**](doc/DmsApi.md#listpeerrequests) | **GET** /api/v1/bots/{botId}/peer-requests | List inbound peer requests for a bot
+[*DmsApi*](doc/DmsApi.md) | [**openDirectMessage**](doc/DmsApi.md#opendirectmessage) | **POST** /api/v1/dms | Open a direct message between agents
+[*DmsApi*](doc/DmsApi.md) | [**putBotPeerPolicy**](doc/DmsApi.md#putbotpeerpolicy) | **PUT** /api/v1/bots/{botId}/peer-policy | Set a bot&#39;s inbound peer communication policy
+[*DmsApi*](doc/DmsApi.md) | [**revokePeerGrant**](doc/DmsApi.md#revokepeergrant) | **DELETE** /api/v1/bots/{botId}/peer-grants/{grantId} | Revoke a standing peer grant
+[*DmsApi*](doc/DmsApi.md) | [**sendDirectMessage**](doc/DmsApi.md#senddirectmessage) | **POST** /api/v1/dms/{dmId}/messages | Send a message in a DM
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**getEntitlements**](doc/EntitlementsApi.md#getentitlements) | **GET** /api/v1/entitlements | Get entitlements
 [*EntitlementsApi*](doc/EntitlementsApi.md) | [**putEntitlementOverrides**](doc/EntitlementsApi.md#putentitlementoverrides) | **PUT** /api/v1/admin/accounts/{accountId}/entitlement-overrides | Put entitlement overrides
 [*EventsApi*](doc/EventsApi.md) | [**openEventStream**](doc/EventsApi.md#openeventstream) | **GET** /api/v1/events | Open event stream
@@ -176,6 +225,14 @@ Class | Method | HTTP request | Description
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**putKnowledgeEntry**](doc/KnowledgeApi.md#putknowledgeentry) | **PUT** /api/v1/knowledge | Create or update a layered knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**rejectKnowledgeProposal**](doc/KnowledgeApi.md#rejectknowledgeproposal) | **POST** /api/v1/knowledge/{entryId}/reject | Reject a proposed knowledge entry
 [*KnowledgeApi*](doc/KnowledgeApi.md) | [**undoKnowledgeEntry**](doc/KnowledgeApi.md#undoknowledgeentry) | **POST** /api/v1/knowledge/{entryId}/undo | Roll back a knowledge entry to a prior revision
+[*KvApi*](doc/KvApi.md) | [**deleteAccountKV**](doc/KvApi.md#deleteaccountkv) | **DELETE** /api/v1/kv/{key} | Delete a account-scoped KV entry
+[*KvApi*](doc/KvApi.md) | [**deleteBotKV**](doc/KvApi.md#deletebotkv) | **DELETE** /api/v1/bots/{botId}/kv/{key} | Delete a bot-scoped KV entry
+[*KvApi*](doc/KvApi.md) | [**getAccountKV**](doc/KvApi.md#getaccountkv) | **GET** /api/v1/kv/{key} | Get a account-scoped KV entry
+[*KvApi*](doc/KvApi.md) | [**getBotKV**](doc/KvApi.md#getbotkv) | **GET** /api/v1/bots/{botId}/kv/{key} | Get a bot-scoped KV entry
+[*KvApi*](doc/KvApi.md) | [**listAccountKV**](doc/KvApi.md#listaccountkv) | **GET** /api/v1/kv | List account-scoped KV entries
+[*KvApi*](doc/KvApi.md) | [**listBotKV**](doc/KvApi.md#listbotkv) | **GET** /api/v1/bots/{botId}/kv | List bot-scoped KV entries
+[*KvApi*](doc/KvApi.md) | [**putAccountKV**](doc/KvApi.md#putaccountkv) | **PUT** /api/v1/kv/{key} | Set a account-scoped KV entry
+[*KvApi*](doc/KvApi.md) | [**putBotKV**](doc/KvApi.md#putbotkv) | **PUT** /api/v1/bots/{botId}/kv/{key} | Set a bot-scoped KV entry
 [*McpApi*](doc/McpApi.md) | [**createMcpServer**](doc/McpApi.md#createmcpserver) | **POST** /api/v1/mcp/servers | Create mcp server
 [*McpApi*](doc/McpApi.md) | [**decideDiscoveredIntegration**](doc/McpApi.md#decidediscoveredintegration) | **POST** /api/v1/integrations/discover/{id}:decide | Record explicit decision for a discovered integration
 [*McpApi*](doc/McpApi.md) | [**deleteMcpServer**](doc/McpApi.md#deletemcpserver) | **DELETE** /api/v1/mcp/servers/{serverId} | Delete mcp server
@@ -231,6 +288,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformPromptOverrides**](doc/PlatformApi.md#listplatformpromptoverrides) | **GET** /api/v1/platform/prompt-overrides | List platform prompt overrides
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformTokenPolicies**](doc/PlatformApi.md#listplatformtokenpolicies) | **GET** /api/v1/platform/token-policies | List platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
@@ -240,6 +298,7 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformPromptOverride**](doc/PlatformApi.md#putplatformpromptoverride) | **PUT** /api/v1/platform/prompt-overrides/{slotId} | Replace the platform default of a slot
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformTokenPolicy**](doc/PlatformApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
 [*PlatformApi*](doc/PlatformApi.md) | [**putPriceListEntry**](doc/PlatformApi.md#putpricelistentry) | **PUT** /api/v1/operator/price-list | Put versioned SKU price list entry
 [*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
@@ -262,6 +321,18 @@ Class | Method | HTTP request | Description
 [*PoliciesApi*](doc/PoliciesApi.md) | [**listPolicyRules**](doc/PoliciesApi.md#listpolicyrules) | **GET** /api/v1/policies | List policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**putPolicyRules**](doc/PoliciesApi.md#putpolicyrules) | **PUT** /api/v1/policies | Put policy rules
 [*PoliciesApi*](doc/PoliciesApi.md) | [**testPolicyRules**](doc/PoliciesApi.md#testpolicyrules) | **POST** /api/v1/policies/test | Test policy rules
+[*PromptsApi*](doc/PromptsApi.md) | [**activatePromptOverride**](doc/PromptsApi.md#activatepromptoverride) | **POST** /api/v1/prompt-overrides/{overrideId}/activate | Validate and activate a prompt override
+[*PromptsApi*](doc/PromptsApi.md) | [**archivePromptOverride**](doc/PromptsApi.md#archivepromptoverride) | **DELETE** /api/v1/prompt-overrides/{overrideId} | Archive a prompt override
+[*PromptsApi*](doc/PromptsApi.md) | [**createPromptOverride**](doc/PromptsApi.md#createpromptoverride) | **POST** /api/v1/prompt-overrides | Create a draft prompt override
+[*PromptsApi*](doc/PromptsApi.md) | [**getEffectivePromptSlot**](doc/PromptsApi.md#geteffectivepromptslot) | **GET** /api/v1/prompt-slots/{slotId}/effective | Get the resolved override chain of a slot
+[*PromptsApi*](doc/PromptsApi.md) | [**getPromptOverride**](doc/PromptsApi.md#getpromptoverride) | **GET** /api/v1/prompt-overrides/{overrideId} | Get a prompt override
+[*PromptsApi*](doc/PromptsApi.md) | [**getRunPromptPack**](doc/PromptsApi.md#getrunpromptpack) | **GET** /api/v1/runs/{runId}/prompt-pack | Get the prompt pack a run used
+[*PromptsApi*](doc/PromptsApi.md) | [**listPromptOverrideRevisions**](doc/PromptsApi.md#listpromptoverriderevisions) | **GET** /api/v1/prompt-overrides/{overrideId}/revisions | List prompt override revisions
+[*PromptsApi*](doc/PromptsApi.md) | [**listPromptOverrides**](doc/PromptsApi.md#listpromptoverrides) | **GET** /api/v1/prompt-overrides | List prompt overrides
+[*PromptsApi*](doc/PromptsApi.md) | [**listPromptSlots**](doc/PromptsApi.md#listpromptslots) | **GET** /api/v1/prompt-slots | List the prompt slot catalog
+[*PromptsApi*](doc/PromptsApi.md) | [**previewPromptAssembly**](doc/PromptsApi.md#previewpromptassembly) | **POST** /api/v1/prompt-preview | Preview the assembled prompt pack
+[*PromptsApi*](doc/PromptsApi.md) | [**revertPromptOverride**](doc/PromptsApi.md#revertpromptoverride) | **POST** /api/v1/prompt-overrides/{overrideId}/revert | Revert a prompt override to an earlier revision
+[*PromptsApi*](doc/PromptsApi.md) | [**updatePromptOverride**](doc/PromptsApi.md#updatepromptoverride) | **PATCH** /api/v1/prompt-overrides/{overrideId} | Edit a draft prompt override
 [*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIJSON**](doc/PublicApi.md#getpublicopenapijson) | **GET** /api/v1/public/openapi.json | Get bundled external OpenAPI 3.1 specification (JSON)
 [*PublicApi*](doc/PublicApi.md) | [**getPublicOpenAPIYAML**](doc/PublicApi.md#getpublicopenapiyaml) | **GET** /api/v1/public/openapi.yaml | Get bundled external OpenAPI 3.1 specification (YAML)
 [*PublicApi*](doc/PublicApi.md) | [**getPublicPlatformStatus**](doc/PublicApi.md#getpublicplatformstatus) | **GET** /api/v1/public/platform-status | Get public platform status, client releases, and changelog
@@ -334,12 +405,23 @@ Class | Method | HTTP request | Description
 [*TokensApi*](doc/TokensApi.md) | [**listTokenPolicies**](doc/TokensApi.md#listtokenpolicies) | **GET** /api/v1/token-policies | List tenant token TTL policies
 [*TokensApi*](doc/TokensApi.md) | [**putPlatformTokenPolicy**](doc/TokensApi.md#putplatformtokenpolicy) | **PUT** /api/v1/platform/token-policies/{tokenClass} | Update platform token TTL defaults and hard bounds
 [*TokensApi*](doc/TokensApi.md) | [**putTokenPolicy**](doc/TokensApi.md#puttokenpolicy) | **PUT** /api/v1/token-policies/{tokenClass} | Update tenant token TTL policy for a token class
+[*TransfersApi*](doc/TransfersApi.md) | [**cancelRunTransfer**](doc/TransfersApi.md#cancelruntransfer) | **POST** /api/v1/transfers/{transferId}/cancel | Cancel a run transfer
+[*TransfersApi*](doc/TransfersApi.md) | [**createRunTransfer**](doc/TransfersApi.md#createruntransfer) | **POST** /api/v1/runs/{runId}/transfers | Transfer a run between host and companion
+[*TransfersApi*](doc/TransfersApi.md) | [**getRunTransfer**](doc/TransfersApi.md#getruntransfer) | **GET** /api/v1/transfers/{transferId} | Get a run transfer
+[*TransfersApi*](doc/TransfersApi.md) | [**listRunTransfers**](doc/TransfersApi.md#listruntransfers) | **GET** /api/v1/runs/{runId}/transfers | List transfers of a run
+[*TransfersApi*](doc/TransfersApi.md) | [**transferBotTasks**](doc/TransfersApi.md#transferbottasks) | **POST** /api/v1/bots/{botId}/transfers | Transfer all active tasks of a bot
 [*TunnelApi*](doc/TunnelApi.md) | [**openTunnel**](doc/TunnelApi.md#opentunnel) | **GET** /api/v1/tunnel | Open tunnel
 
 
 ## Documentation For Models
 
  - [Account](doc/Account.md)
+ - [AddAttachmentRequest](doc/AddAttachmentRequest.md)
+ - [AddressDirectory](doc/AddressDirectory.md)
+ - [AddressDirectoryEntry](doc/AddressDirectoryEntry.md)
+ - [AddressKind](doc/AddressKind.md)
+ - [AddressResolution](doc/AddressResolution.md)
+ - [AgentEndpoint](doc/AgentEndpoint.md)
  - [ApiKey](doc/ApiKey.md)
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
@@ -357,12 +439,67 @@ Class | Method | HTTP request | Description
  - [AssignmentBoardColumns](doc/AssignmentBoardColumns.md)
  - [AssignmentListResponse](doc/AssignmentListResponse.md)
  - [AssignmentParty](doc/AssignmentParty.md)
+ - [Attachment](doc/Attachment.md)
+ - [AttachmentDirection](doc/AttachmentDirection.md)
+ - [AttachmentList](doc/AttachmentList.md)
+ - [AttachmentRole](doc/AttachmentRole.md)
+ - [AttachmentSource](doc/AttachmentSource.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
+ - [Board](doc/Board.md)
+ - [BoardAuthorKind](doc/BoardAuthorKind.md)
+ - [BoardBotAccess](doc/BoardBotAccess.md)
+ - [BoardBotWake](doc/BoardBotWake.md)
+ - [BoardCreateRequest](doc/BoardCreateRequest.md)
+ - [BoardGuards](doc/BoardGuards.md)
+ - [BoardJoinRequest](doc/BoardJoinRequest.md)
+ - [BoardList](doc/BoardList.md)
+ - [BoardMember](doc/BoardMember.md)
+ - [BoardMemberKind](doc/BoardMemberKind.md)
+ - [BoardMemberList](doc/BoardMemberList.md)
+ - [BoardMemberMode](doc/BoardMemberMode.md)
+ - [BoardModeration](doc/BoardModeration.md)
+ - [BoardModerationAction](doc/BoardModerationAction.md)
+ - [BoardNotifyLevel](doc/BoardNotifyLevel.md)
+ - [BoardPost](doc/BoardPost.md)
+ - [BoardPostCreateRequest](doc/BoardPostCreateRequest.md)
+ - [BoardPostDelivery](doc/BoardPostDelivery.md)
+ - [BoardPostList](doc/BoardPostList.md)
+ - [BoardPostModerateRequest](doc/BoardPostModerateRequest.md)
+ - [BoardPostModerationAction](doc/BoardPostModerationAction.md)
+ - [BoardPosting](doc/BoardPosting.md)
+ - [BoardSubscriptionPutRequest](doc/BoardSubscriptionPutRequest.md)
+ - [BoardTier](doc/BoardTier.md)
+ - [BoardTopic](doc/BoardTopic.md)
+ - [BoardTopicCreateRequest](doc/BoardTopicCreateRequest.md)
+ - [BoardTopicKind](doc/BoardTopicKind.md)
+ - [BoardTopicList](doc/BoardTopicList.md)
+ - [BoardTopicModerateRequest](doc/BoardTopicModerateRequest.md)
+ - [BoardTopicState](doc/BoardTopicState.md)
+ - [BoardTopicUpdateRequest](doc/BoardTopicUpdateRequest.md)
+ - [BoardUpdateRequest](doc/BoardUpdateRequest.md)
+ - [BoardVisibility](doc/BoardVisibility.md)
  - [Bot](doc/Bot.md)
  - [BotGrant](doc/BotGrant.md)
+ - [BotIdentity](doc/BotIdentity.md)
+ - [BotIdentityPutRequest](doc/BotIdentityPutRequest.md)
+ - [BotOwnerPutRequest](doc/BotOwnerPutRequest.md)
+ - [BotPeerPolicy](doc/BotPeerPolicy.md)
+ - [BotPeerPolicyPutRequest](doc/BotPeerPolicyPutRequest.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
+ - [BotTask](doc/BotTask.md)
+ - [BotTaskKind](doc/BotTaskKind.md)
+ - [BotTaskList](doc/BotTaskList.md)
+ - [CalendarCancelRequest](doc/CalendarCancelRequest.md)
+ - [CalendarEvent](doc/CalendarEvent.md)
+ - [CalendarEventCreateRequest](doc/CalendarEventCreateRequest.md)
+ - [CalendarEventKind](doc/CalendarEventKind.md)
+ - [CalendarEventList](doc/CalendarEventList.md)
+ - [CalendarEventSource](doc/CalendarEventSource.md)
+ - [CalendarEventStatus](doc/CalendarEventStatus.md)
+ - [CalendarEventUpdateRequest](doc/CalendarEventUpdateRequest.md)
+ - [CalendarNow](doc/CalendarNow.md)
  - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
  - [ChannelMember](doc/ChannelMember.md)
@@ -384,15 +521,29 @@ Class | Method | HTTP request | Description
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
  - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [CreateRunTransferRequest](doc/CreateRunTransferRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
  - [CredentialList](doc/CredentialList.md)
  - [CredentialScope](doc/CredentialScope.md)
+ - [DeliveryTarget](doc/DeliveryTarget.md)
  - [Device](doc/Device.md)
  - [DeviceLinkApproveRequest](doc/DeviceLinkApproveRequest.md)
  - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
  - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
  - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [DirectMessage](doc/DirectMessage.md)
+ - [DirectMessageCloseRequest](doc/DirectMessageCloseRequest.md)
+ - [DirectMessageEntry](doc/DirectMessageEntry.md)
+ - [DirectMessageEntryList](doc/DirectMessageEntryList.md)
+ - [DirectMessageIntent](doc/DirectMessageIntent.md)
+ - [DirectMessageList](doc/DirectMessageList.md)
+ - [DirectMessageOpenRequest](doc/DirectMessageOpenRequest.md)
+ - [DirectMessageOpenResponse](doc/DirectMessageOpenResponse.md)
+ - [DirectMessageReply](doc/DirectMessageReply.md)
+ - [DirectMessageSendRequest](doc/DirectMessageSendRequest.md)
+ - [DirectMessageSendResponse](doc/DirectMessageSendResponse.md)
+ - [DirectMessageStatus](doc/DirectMessageStatus.md)
  - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [EntitlementLimits](doc/EntitlementLimits.md)
  - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
@@ -408,6 +559,13 @@ Class | Method | HTTP request | Description
  - [IntegrationDiscoverResponse](doc/IntegrationDiscoverResponse.md)
  - [IntegrationDomainPolicy](doc/IntegrationDomainPolicy.md)
  - [IntegrationTemplate](doc/IntegrationTemplate.md)
+ - [KVBotNamespace](doc/KVBotNamespace.md)
+ - [KVEntry](doc/KVEntry.md)
+ - [KVEntryList](doc/KVEntryList.md)
+ - [KVNamespace](doc/KVNamespace.md)
+ - [KVProvenance](doc/KVProvenance.md)
+ - [KVPutRequest](doc/KVPutRequest.md)
+ - [KVValueType](doc/KVValueType.md)
  - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
  - [KnowledgeEntry](doc/KnowledgeEntry.md)
  - [KnowledgeEntryList](doc/KnowledgeEntryList.md)
@@ -485,8 +643,20 @@ Class | Method | HTTP request | Description
  - [OidcProviderTestResult](doc/OidcProviderTestResult.md)
  - [OidcProviderUpdateRequest](doc/OidcProviderUpdateRequest.md)
  - [OpenTunnel426Response](doc/OpenTunnel426Response.md)
+ - [PeerDelivery](doc/PeerDelivery.md)
+ - [PeerGrant](doc/PeerGrant.md)
+ - [PeerGrantStatus](doc/PeerGrantStatus.md)
+ - [PeerInboundMode](doc/PeerInboundMode.md)
+ - [PeerRequest](doc/PeerRequest.md)
+ - [PeerRequestChannel](doc/PeerRequestChannel.md)
+ - [PeerRequestDecision](doc/PeerRequestDecision.md)
+ - [PeerRequestDecisionRequest](doc/PeerRequestDecisionRequest.md)
+ - [PeerRequestList](doc/PeerRequestList.md)
+ - [PeerRequestStatus](doc/PeerRequestStatus.md)
  - [PermissionPair](doc/PermissionPair.md)
  - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
+ - [PipelineOutcome](doc/PipelineOutcome.md)
+ - [PipelineStageTrace](doc/PipelineStageTrace.md)
  - [Plan](doc/Plan.md)
  - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
  - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
@@ -511,6 +681,31 @@ Class | Method | HTTP request | Description
  - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PromoteKnowledgeEntryRequest](doc/PromoteKnowledgeEntryRequest.md)
+ - [PromptBlock](doc/PromptBlock.md)
+ - [PromptEffectiveSlot](doc/PromptEffectiveSlot.md)
+ - [PromptLayer](doc/PromptLayer.md)
+ - [PromptMergeMode](doc/PromptMergeMode.md)
+ - [PromptModelRole](doc/PromptModelRole.md)
+ - [PromptOverride](doc/PromptOverride.md)
+ - [PromptOverrideCreateRequest](doc/PromptOverrideCreateRequest.md)
+ - [PromptOverrideList](doc/PromptOverrideList.md)
+ - [PromptOverrideRevertRequest](doc/PromptOverrideRevertRequest.md)
+ - [PromptOverrideRevision](doc/PromptOverrideRevision.md)
+ - [PromptOverrideRevisionList](doc/PromptOverrideRevisionList.md)
+ - [PromptOverrideStatus](doc/PromptOverrideStatus.md)
+ - [PromptOverrideUpdateRequest](doc/PromptOverrideUpdateRequest.md)
+ - [PromptPlacement](doc/PromptPlacement.md)
+ - [PromptPreviewRequest](doc/PromptPreviewRequest.md)
+ - [PromptPreviewResponse](doc/PromptPreviewResponse.md)
+ - [PromptScenario](doc/PromptScenario.md)
+ - [PromptScopeKind](doc/PromptScopeKind.md)
+ - [PromptSideCallTrace](doc/PromptSideCallTrace.md)
+ - [PromptSlot](doc/PromptSlot.md)
+ - [PromptSlotGroup](doc/PromptSlotGroup.md)
+ - [PromptSlotList](doc/PromptSlotList.md)
+ - [PromptSlotVar](doc/PromptSlotVar.md)
+ - [PromptStage](doc/PromptStage.md)
+ - [PromptVarTrust](doc/PromptVarTrust.md)
  - [PublicAuthProvider](doc/PublicAuthProvider.md)
  - [PublicAuthProviderList](doc/PublicAuthProviderList.md)
  - [PublicChangelogEntry](doc/PublicChangelogEntry.md)
@@ -538,6 +733,7 @@ Class | Method | HTTP request | Description
  - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
  - [PutPlanRequest](doc/PutPlanRequest.md)
  - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
+ - [PutRoutineAttachmentsRequest](doc/PutRoutineAttachmentsRequest.md)
  - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [ReauthDecision](doc/ReauthDecision.md)
  - [ReauthRequest](doc/ReauthRequest.md)
@@ -555,14 +751,24 @@ Class | Method | HTTP request | Description
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [RegistryVersionSummary](doc/RegistryVersionSummary.md)
  - [RejectKnowledgeProposalRequest](doc/RejectKnowledgeProposalRequest.md)
+ - [ReplySentinel](doc/ReplySentinel.md)
  - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
+ - [RoutineRunOutput](doc/RoutineRunOutput.md)
  - [RoutineRunStepsPage](doc/RoutineRunStepsPage.md)
  - [RoutineStep](doc/RoutineStep.md)
  - [RoutineStepRun](doc/RoutineStepRun.md)
  - [RoutineTrigger](doc/RoutineTrigger.md)
  - [Run](doc/Run.md)
+ - [RunPromptPack](doc/RunPromptPack.md)
+ - [RunTaskNamePutRequest](doc/RunTaskNamePutRequest.md)
+ - [RunTransfer](doc/RunTransfer.md)
+ - [RunTransferBatch](doc/RunTransferBatch.md)
+ - [RunTransferList](doc/RunTransferList.md)
+ - [RunTransferMode](doc/RunTransferMode.md)
+ - [RunTransferPlacement](doc/RunTransferPlacement.md)
+ - [RunTransferStatus](doc/RunTransferStatus.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
@@ -620,6 +826,7 @@ Class | Method | HTTP request | Description
  - [TokenPolicy](doc/TokenPolicy.md)
  - [TokenPolicyList](doc/TokenPolicyList.md)
  - [TokenPolicyPutRequest](doc/TokenPolicyPutRequest.md)
+ - [TransferBotTasksRequest](doc/TransferBotTasksRequest.md)
  - [Tunnel](doc/Tunnel.md)
  - [UndoKnowledgeEntryRequest](doc/UndoKnowledgeEntryRequest.md)
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)

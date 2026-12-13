@@ -5319,6 +5319,1190 @@ export interface paths {
         patch: operations["scimPatchGroup"];
         trace?: never;
     };
+    "/api/v1/prompt-slots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the prompt slot catalog
+         * @description Returns the code-defined prompt slot catalog (`docs/spec/PROMPTS.md`, `D-077`): for each slot its pipeline stage, group, placement (`system_stable`, `system_volatile`, `user_prefix`, `user_suffix`, `side_system`, `side_user`), order, model role, the levels allowed to override it, whether it is locked, its whitelisted variables with trust (untrusted variables can only render through `{{fence}}`), the strict JSON output schema of side-call slots, and the shipped default template.
+         */
+        get: operations["listPromptSlots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-slots/{slotId}/effective": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the resolved override chain of a slot
+         * @description Resolves one slot for a run context (platform -> account -> bot -> channel|board -> routine -> task) and returns each layer with its mode and version plus the merged template (unrendered).
+         */
+        get: operations["getEffectivePromptSlot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List prompt overrides
+         * @description Lists the account's prompt overrides across levels (platform rows through the platform API).
+         */
+        get: operations["listPromptOverrides"];
+        put?: never;
+        /**
+         * Create a draft prompt override
+         * @description Creates a `draft` override for one slot at one level. `account`-level drafts and appends to locked slots also need `prompt:admin` (second enforcer check). Templates are Go `text/template` with `missingkey=error`, the allowlisted function map and only the slot's variables; unknown variables, raw untrusted variables, secrets, `replace`/`disable` on locked slots, and renders over the slot's `max_bytes` fail with `422 validation_failed`.
+         */
+        post: operations["createPromptOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-overrides/{overrideId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a prompt override
+         * @description Returns one override.
+         */
+        get: operations["getPromptOverride"];
+        put?: never;
+        post?: never;
+        /**
+         * Archive a prompt override
+         * @description Archives the override; the slot falls back to the layers above it.
+         */
+        delete: operations["archivePromptOverride"];
+        options?: never;
+        head?: never;
+        /**
+         * Edit a draft prompt override
+         * @description Edits a `draft` override (active overrides change only through a new draft and activate).
+         */
+        patch: operations["updatePromptOverride"];
+        trace?: never;
+    };
+    "/api/v1/prompt-overrides/{overrideId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate and activate a prompt override
+         * @description Re-validates the draft, writes the audit row first, then activates it (one active override per scope and slot), bumps the version, writes an immutable revision and emits `prompt.override.changed` (synced to `hugod`).
+         */
+        post: operations["activatePromptOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-overrides/{overrideId}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List prompt override revisions
+         * @description Lists the immutable revisions of an override, newest first.
+         */
+        get: operations["listPromptOverrideRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-overrides/{overrideId}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revert a prompt override to an earlier revision
+         * @description Activates a copy of an earlier revision as a new version.
+         */
+        post: operations["revertPromptOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/prompt-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview the assembled prompt pack
+         * @description Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
+         */
+        post: operations["previewPromptAssembly"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{runId}/prompt-pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the prompt pack a run used
+         * @description Returns the redacted prompt pack as sent: per-slot layers, versions, checksums and sizes (from `prompt_renders`, re-rendered at the pinned versions on request), pipeline stage outcomes and side-call outcomes (`ok`, `skipped`, `fallback`, `repaired`, `failed`, `circuit_open`, `budget_exhausted`). `runs.prompt_pack_sha` identifies the pack.
+         */
+        get: operations["getRunPromptPack"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/prompt-overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List platform prompt overrides
+         * @description Platform Admin view of platform-level overrides for every slot.
+         */
+        get: operations["listPlatformPromptOverrides"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/prompt-overrides/{slotId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace the platform default of a slot
+         * @description Platform Admin creates and activates a new platform-level version of one slot (including locked slots). Every account inherits it unless a lower level overrides an unlocked slot.
+         */
+        put: operations["putPlatformPromptOverride"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{runId}/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List transfers of a run
+         * @description Lists the transfer history of a run, newest first.
+         */
+        get: operations["listRunTransfers"];
+        put?: never;
+        /**
+         * Transfer a run between host and companion
+         * @description Starts a voluntary host <-> companion transfer of one run (`D-080`): the source finishes the current tool call, parks the run (`transferring`), uploads the park snapshot, workspace manifest, attachments and KV snapshot as content-addressed blobs; the cloud grants the bot lease to the target with `fence + 1`; the target resumes with the pinned prompt pack (`prompt_pack_sha`) and pinned models. One transfer in flight per run; refused (`409`) while an approval card is open. Browser profiles never move.
+         */
+        post: operations["createRunTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transfer all active tasks of a bot
+         * @description Moves the bot lease and every active or parked run of the bot to the target in one batch. `pin_placement` also pins the bot's placement.
+         */
+        post: operations["transferBotTasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transfers/{transferId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a run transfer
+         * @description Returns one transfer with phase, fences, byte counts and failure code.
+         */
+        get: operations["getRunTransfer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transfers/{transferId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a run transfer
+         * @description Cancels a transfer before the lease is granted; the source resumes the run in place.
+         */
+        post: operations["cancelRunTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List task attachments and artifacts
+         * @description Lists input attachments and output artifacts across interactive runs, delegated assignments, routine fires, board posts, direct messages and transfers (`D-081`), newest first.
+         */
+        get: operations["listAttachments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attachments/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get attachment metadata
+         * @description Returns one attachment's metadata and link targets.
+         */
+        get: operations["getAttachment"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove an attachment link
+         * @description Soft-deletes the link. The blob stays until storage policy garbage collection finds no other reference.
+         */
+        delete: operations["deleteAttachment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/attachments/{attachmentId}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download attachment content
+         * @description Streams the bytes from the content-addressed blob store, or answers `302` to a short-lived signed blob URL. `Content-Disposition` carries the sanitized filename.
+         */
+        get: operations["downloadAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{runId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a run's attachments
+         * @description Lists the input attachments and output artifacts of one run.
+         */
+        get: operations["listRunAttachments"];
+        put?: never;
+        /**
+         * Attach a file to a running or parked task
+         * @description Links an uploaded blob (`createBlobUpload`) to the run as an input. The run sees it on its next step through the `turn.attachments` slot and `attachment_read`; extracted text is fenced. Person uploads are trusted; everything else taints the run.
+         */
+        post: operations["addRunAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversationId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach a file to the next turn of a conversation
+         * @description Links an uploaded blob to the conversation; the next `sendMessage` turn carries it as an input attachment.
+         */
+        post: operations["addConversationAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routines/{routineId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a routine's standing inputs and produced artifacts
+         * @description Lists the standing input attachments every fire receives and the output artifacts produced by past fires.
+         */
+        get: operations["listRoutineAttachments"];
+        /**
+         * Replace a routine's standing input attachments
+         * @description Replaces the standing input attachments handed to every fire (max 20).
+         */
+        put: operations["putRoutineAttachments"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routines/{routineId}/runs/{fireId}/output": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the output of a routine fire
+         * @description Returns the settled output of one scheduled fire: reply sentinel (`none`, `silent`, `needs_input`, `failure`), summary, the delivered message, delivery targets and output artifacts.
+         */
+        get: operations["getRoutineRunOutput"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/kv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List bot-scoped KV entries
+         * @description Lists key-value entries in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace (`D-082`). Expired TTL entries are hidden unless `include_expired`.
+         */
+        get: operations["listBotKV"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/kv/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a bot-scoped KV entry
+         * @description Reads one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. Expired entries answer `404`.
+         */
+        get: operations["getBotKV"];
+        /**
+         * Set a bot-scoped KV entry
+         * @description Creates or replaces one entry in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
+         */
+        put: operations["putBotKV"];
+        post?: never;
+        /**
+         * Delete a bot-scoped KV entry
+         * @description Deletes one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace.
+         */
+        delete: operations["deleteBotKV"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List account-scoped KV entries
+         * @description Lists key-value entries in the account-wide shared namespace every bot in the account can read (`D-082`). Expired TTL entries are hidden unless `include_expired`.
+         */
+        get: operations["listAccountKV"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kv/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a account-scoped KV entry
+         * @description Reads one entry from the account-wide shared namespace every bot in the account can read. Expired entries answer `404`.
+         */
+        get: operations["getAccountKV"];
+        /**
+         * Set a account-scoped KV entry
+         * @description Creates or replaces one entry in the account-wide shared namespace every bot in the account can read. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
+         */
+        put: operations["putAccountKV"];
+        post?: never;
+        /**
+         * Delete a account-scoped KV entry
+         * @description Deletes one entry from the account-wide shared namespace every bot in the account can read.
+         */
+        delete: operations["deleteAccountKV"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the current date, time and upcoming agenda
+         * @description Returns the facts the `turn.clock` and `turn.calendar` slots inject (`D-079`): now, resolved timezone and its source, UTC offset, local date and time, day of week, ISO week, business-day flags and the upcoming agenda (native entries plus projected routine fires, check-backs and assignment deadlines).
+         */
+        get: operations["getCalendarNow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the calendar timeline
+         * @description Lists native entries and (by default) projected items in a window, recurrences expanded, optionally for one bot.
+         */
+        get: operations["listCalendarEvents"];
+        put?: never;
+        /**
+         * Create a calendar entry
+         * @description Creates a native `event`, `milestone`, `deadline`, `reminder` or `block`. `wake: true` creates a `once` routine trigger so the bot is woken at `starts_at` (the `check_back` tool is `calendar_create(kind=reminder, wake=true)`).
+         */
+        post: operations["createCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/events/{eventId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a calendar entry
+         * @description Returns one native calendar entry.
+         */
+        get: operations["getCalendarEvent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a calendar entry
+         * @description Updates a native entry with optimistic concurrency. Projected and mirrored entries are read-only (`409`).
+         */
+        patch: operations["updateCalendarEvent"];
+        trace?: never;
+    };
+    "/api/v1/calendar/events/{eventId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a calendar entry
+         * @description Cancels a native entry, its future occurrences, pending reminders and its wake trigger.
+         */
+        post: operations["cancelCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a bot's handle, peer card and timezone
+         * @description Sets the bot's handle (`^[a-z][a-z0-9-]{1,31}$`, unique per account, case-insensitive; `409 handle_taken`), its one-line peer card ("how other bots see it", max 280 characters, shown in every directory) and its IANA timezone (first link of the bot timezone chain) (`D-084`).
+         */
+        put: operations["putBotIdentity"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a bot's owning member
+         * @description Assigns or clears the account member who owns the bot. The owner's `account_all` board includes the bot and only the owner (or `bot:admin`) changes its inbound peer mode.
+         */
+        put: operations["setBotOwner"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a bot's named tasks
+         * @description Lists the bot's named tasks (`@bot/task-slug`) from named runs, routines and assignments.
+         */
+        get: operations["listBotTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{runId}/task-name": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Name a run as a task
+         * @description Gives a run an addressable task name and slug (unique per bot among active tasks).
+         */
+        put: operations["setRunTaskName"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addresses/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve an agent address
+         * @description Resolves `@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle[/task-slug]`. Cross-account addresses resolve only for bots that share a `public` community board with the caller's account; everything else answers `404`.
+         */
+        get: operations["resolveAddress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the agent address directory
+         * @description Lists addressable bots and named tasks in the account with each bot's peer card and inbound mode (the source of the `ctx.directory` slot, capped at 8000 characters).
+         */
+        get: operations["listAddressDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/peer-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a bot's inbound peer communication policy
+         * @description Returns the owner-set inbound mode (`allow_all`, `approve_requests` (default), `deny_all`), inbound rate limit and standing peer grants (`D-086`).
+         */
+        get: operations["getBotPeerPolicy"];
+        /**
+         * Set a bot's inbound peer communication policy
+         * @description Sets the inbound mode and rate limit. Needs `bot:write` and, as a second enforcer check, `bot:admin` unless the caller is the bot's `owner_user_id`. No bot tool exposes this setting, so untrusted text can never change it.
+         */
+        put: operations["putBotPeerPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/peer-grants/{grantId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a standing peer grant
+         * @description Revokes an `approved` or `blocked` grant; the next message from that peer is evaluated against the inbound mode again. Same ownership rule as `putBotPeerPolicy`.
+         */
+        delete: operations["revokePeerGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/peer-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List inbound peer requests for a bot
+         * @description Lists inbound agent communication held under `approve_requests` (DM first contact, board mention wakes, delegation and `message_bot`).
+         */
+        get: operations["listPeerRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/peer-requests/{requestId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Allow, deny or block an inbound peer request
+         * @description Answers a held request: `allow_once` delivers this message only, `always_allow` also writes an `approved` grant for the sender, `deny` drops it (a resend may reopen it once per 24 h with `request_version + 1`), `block` writes a `blocked` grant and refuses further sends silently. Answering the linked approval card has the same effect. Only a person can decide; peer, page or tool text can never answer it.
+         */
+        post: operations["decidePeerRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bots/{botId}/dms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a bot's direct-message conversations
+         * @description Lists 1:1 `direct_message` conversations where the bot or one of its named tasks is a party (`D-085`).
+         */
+        get: operations["listBotDirectMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a direct message between agents
+         * @description Opens (or reuses: one DM per unordered pair of endpoints) the conversation between two addresses and sends the first message (`request`, `question`, `result`, `status`, `fyi`; text up to 8000 characters, longer content as an attachment). The recipient bot's inbound mode decides delivery (`D-086`): `allow_all` delivers at once as tainted peer input; `approve_requests` answers `202` with a held peer request and an approval card for the recipient's owner; `deny_all` and `blocked` grants answer `403 peer_refused` with a refusal audit row (one body for every refusal). Cross-account first contact is always held for approval unless refused. Unknown addresses answer `404`.
+         */
+        post: operations["openDirectMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dms/{dmId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a direct-message conversation
+         * @description Returns one DM conversation.
+         */
+        get: operations["getDirectMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dms/{dmId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List messages in a DM
+         * @description Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: held`.
+         */
+        get: operations["listDirectMessageMessages"];
+        put?: never;
+        /**
+         * Send a message in a DM
+         * @description Sends a message, data and artifact references from one party to the other, or lets the owner post as themselves (a trusted person message that resets the hop counter to 0). Policy is re-checked for senders without an approved grant; loop guards (hop limit, ping-pong breaker, rate) apply.
+         */
+        post: operations["sendDirectMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dms/{dmId}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close a DM
+         * @description Closes the conversation. Reopening with `openDirectMessage` re-checks policy.
+         */
+        post: operations["closeDirectMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List message boards
+         * @description Lists the caller's message boards (`D-083`): the `account_all` all-bots board (every `personal` account; one per member in an `org` account), the `org_all` all-bots board (every `org` account), and named `community` boards. `discover=true` adds `public` community boards of other accounts for cross-account discovery.
+         */
+        get: operations["listBoards"];
+        put?: never;
+        /**
+         * Create a community message board
+         * @description Creates a named `community` board (`account_all` and `org_all` are provisioned automatically). Boards have no member cap; guards bound bot activity instead. `public` visibility makes it discoverable and joinable by other accounts.
+         */
+        post: operations["createBoard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a message board
+         * @description Returns one board with guards and counters.
+         */
+        get: operations["getBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a message board
+         * @description Updates name, description, visibility, posting, bot access, moderation, guards or archive state.
+         */
+        patch: operations["updateBoard"];
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/topics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List board topics
+         * @description Lists topics (threads), pinned first then by last activity.
+         */
+        get: operations["listBoardTopics"];
+        put?: never;
+        /**
+         * Open a board topic
+         * @description Opens a `discussion`, `question`, `task`, `data` or `announcement` topic with its first post, mentions, data and attachments. `as_bot_id` posts as a bot the caller may act for; bot-authored posts are untrusted for every reader. Task topics follow the task state machine and are refused inside another task topic.
+         */
+        post: operations["createBoardTopic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/topics/{topicId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a board topic
+         * @description Returns one topic.
+         */
+        get: operations["getBoardTopic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update a board topic
+         * @description Edits title or labels, accepts an answer (`accepted_post_id`, by the asker or the asker bot's owner), moves a task topic through its states (`waiting`, `ready`, `working`, `needs_person`, `done`, `failed`, `cancelled`; bad moves answer `409 board_bad_move`) or closes it.
+         */
+        patch: operations["updateBoardTopic"];
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/topics/{topicId}/moderate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Moderate a board topic
+         * @description Locks, unlocks, pins, unpins, hides, unhides, archives or reopens a topic.
+         */
+        post: operations["moderateBoardTopic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/topics/{topicId}/posts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List posts in a topic
+         * @description Lists posts in a topic, oldest first.
+         */
+        get: operations["listBoardPosts"];
+        put?: never;
+        /**
+         * Reply in a board topic
+         * @description Adds a reply, answer or data share (text up to 8000 characters, structured `data`, attachments). Guards run before delivery: a bot post over a rate, in-a-row or loop guard is stored with `delivery: suppressed_*` and wakes nobody (`peer.guard.tripped`). A bot mentioning another bot is a peer request under the mentioned bot's inbound mode; bot posts to `org_all` and `community` boards are the `publish` action kind and pass `policy.Decide`.
+         */
+        post: operations["createBoardPost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/posts/{postId}/moderate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Moderate a board post
+         * @description Hides, unhides or approves (pre-moderated boards) one post.
+         */
+        post: operations["moderateBoardPost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List board members
+         * @description Lists people and bots on the board with their account and subscription.
+         */
+        get: operations["listBoardMembers"];
+        put?: never;
+        /**
+         * Join a board
+         * @description Adds the caller or one of the caller's bots. Joining another account's `public` community board, or subscribing a bot to an `org_all` or `community` board, needs the bot owner's approval card.
+         */
+        post: operations["joinBoard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/members/{memberKind}/{memberId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Leave a board
+         * @description Removes a member; `auto` members of all-bots boards are muted instead so they can rejoin.
+         */
+        delete: operations["leaveBoard"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{boardId}/members/{memberKind}/{memberId}/subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a board subscription
+         * @description Sets a member's mode (`subscribed`, `digest`, `muted`), notify level and topic-kind and label filters.
+         */
+        put: operations["putBoardSubscription"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6035,6 +7219,17 @@ export interface components {
             placement?: string;
             approval_mode?: string;
             memory_on?: boolean;
+            /** @description Unique per-account handle; the bot is addressable as `@handle` (CR-018). */
+            handle?: string;
+            /** @description Derived `@handle` address (read-only). */
+            address?: string;
+            /** @description One line shown to other bots in the directory (CR-018). */
+            peer_card?: string;
+            /** @description IANA timezone; first link of the bot timezone chain (CR-018). */
+            timezone?: string;
+            /** @description Owning account member (CR-018); drives the `account_all` board and peer-mode ownership. */
+            owner_user_id?: string;
+            peer_inbound_mode?: components["schemas"]["PeerInboundMode"];
             /** @description Attached non-secret capability grants returned by grants and export operations. */
             grants?: components["schemas"]["BotGrant"][];
             /**
@@ -6072,6 +7267,12 @@ export interface components {
         /** @description Projection of table `runs` (secret and tenant columns never returned), enriched with optional CR-010 model selection metadata and CR-012 usage summary. */
         Run: {
             id?: string;
+            /** @description Human task name when the run is a named task (CR-018). */
+            task_name?: string;
+            /** @description Task slug; the run is addressable as `@handle/task_slug`. */
+            task_slug?: string;
+            /** @description sha256 of the prompt pack the run used (CR-018). */
+            prompt_pack_sha?: string;
             bot_id?: string;
             conversation_id?: string;
             origin?: string;
@@ -9323,6 +10524,1225 @@ export interface components {
         /** @description Registered endpoints and notification eligibility for the authenticated caller. */
         NotificationEndpointList: {
             items: components["schemas"]["NotificationEndpoint"][];
+        };
+        /**
+         * @description Run pipeline stage (`D-077`): 0 admit, 1 route, 2 precheck, 3 hydrate, 4 assemble, 5 act, 6 compact, 7 settle, 8 deliver, 9 learn.
+         * @enum {string}
+         */
+        PromptStage: "admit" | "route" | "precheck" | "hydrate" | "assemble" | "act" | "compact" | "settle" | "deliver" | "learn";
+        /**
+         * @description Slot group (the configurable stage templates of CR-018).
+         * @enum {string}
+         */
+        PromptSlotGroup: "soul" | "runtime_contract" | "temporal" | "skills" | "memory" | "context" | "router" | "preflight" | "computer_use" | "approval" | "routine" | "envelope" | "compaction" | "learning" | "subagent" | "repair" | "teach" | "selector";
+        /**
+         * @description Where a slot renders. `system_stable` sits before the provider cache breakpoint; `system_volatile` is frozen per run; `user_prefix`/`user_suffix` render per turn; `side_system`/`side_user` feed side calls.
+         * @enum {string}
+         */
+        PromptPlacement: "system_stable" | "system_volatile" | "user_prefix" | "user_suffix" | "side_system" | "side_user";
+        /**
+         * @description Override level, lowest precedence first.
+         * @enum {string}
+         */
+        PromptScopeKind: "platform" | "account" | "bot" | "channel" | "board" | "routine" | "task";
+        /**
+         * @description How a layer combines with the layers above it. Locked slots accept only `append` below platform.
+         * @enum {string}
+         */
+        PromptMergeMode: "replace" | "append" | "prepend" | "disable";
+        /**
+         * @description Override lifecycle.
+         * @enum {string}
+         */
+        PromptOverrideStatus: "draft" | "active" | "archived";
+        /**
+         * @description Model role a slot renders for.
+         * @enum {string}
+         */
+        PromptModelRole: "main" | "computer" | "approval" | "upkeep" | "router" | "selector";
+        /**
+         * @description Variable trust. Untrusted variables render only through `{{fence}}`.
+         * @enum {string}
+         */
+        PromptVarTrust: "trusted" | "untrusted";
+        /** @description Whitelisted template variable. */
+        PromptSlotVar: {
+            name: string;
+            /**
+             * @description Variable type.
+             * @enum {string}
+             */
+            type: "string" | "int" | "bool" | "datetime" | "list" | "object";
+            trust: components["schemas"]["PromptVarTrust"];
+            required?: boolean;
+            example?: string;
+        };
+        /** @description Code-defined prompt slot (`internal/agent/prompts/catalog.go`). */
+        PromptSlot: {
+            id: string;
+            stage: components["schemas"]["PromptStage"];
+            group: components["schemas"]["PromptSlotGroup"];
+            placement: components["schemas"]["PromptPlacement"];
+            order?: number;
+            model_role?: components["schemas"]["PromptModelRole"];
+            levels: components["schemas"]["PromptScopeKind"][];
+            /** @description Only platform may replace or disable; lower levels may append where `levels` allows. */
+            locked: boolean;
+            max_bytes?: number;
+            default_template?: string;
+            vars?: components["schemas"]["PromptSlotVar"][];
+            /** @description Side-call slots: strict JSON Schema of the output (one repair, then fail closed). */
+            output_schema?: Record<string, never>;
+        };
+        /** @description Prompt slot catalog. */
+        PromptSlotList: {
+            items: components["schemas"]["PromptSlot"][];
+        };
+        /** @description Prompt override (table `prompt_overrides`). */
+        PromptOverride: {
+            id: string;
+            account_id?: string;
+            scope_kind: components["schemas"]["PromptScopeKind"];
+            /** @description Empty for platform/account; bot, channel, board or routine ULID; `<botId>/<task-slug>` for task. */
+            scope_id: string;
+            slot_id: string;
+            mode: components["schemas"]["PromptMergeMode"];
+            status: components["schemas"]["PromptOverrideStatus"];
+            template?: string;
+            vars_default?: Record<string, never>;
+            /** Format: int64 */
+            version: number;
+            checksum?: string;
+            note?: string;
+            created_by?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Prompt overrides. */
+        PromptOverrideList: {
+            items: components["schemas"]["PromptOverride"][];
+            next_cursor?: string;
+        };
+        /** @description Create a draft override. */
+        PromptOverrideCreateRequest: {
+            scope_kind: components["schemas"]["PromptScopeKind"];
+            scope_id: string;
+            slot_id: string;
+            mode: components["schemas"]["PromptMergeMode"];
+            template: string;
+            vars_default?: Record<string, never>;
+            note?: string;
+        };
+        /** @description Edit a draft (or set a platform override). */
+        PromptOverrideUpdateRequest: {
+            mode?: components["schemas"]["PromptMergeMode"];
+            template: string;
+            vars_default?: Record<string, never>;
+            note?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Immutable override revision (table `prompt_override_revisions`). */
+        PromptOverrideRevision: {
+            id: string;
+            override_id: string;
+            /** Format: int64 */
+            version: number;
+            mode?: components["schemas"]["PromptMergeMode"];
+            status?: components["schemas"]["PromptOverrideStatus"];
+            template?: string;
+            checksum?: string;
+            actor?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Override revisions. */
+        PromptOverrideRevisionList: {
+            items: components["schemas"]["PromptOverrideRevision"][];
+            next_cursor?: string;
+        };
+        /** @description Revert to a revision. */
+        PromptOverrideRevertRequest: {
+            /** Format: int64 */
+            version: number;
+            note?: string;
+        };
+        /** @description One layer of a resolved slot. */
+        PromptLayer: {
+            level: components["schemas"]["PromptScopeKind"];
+            /** @description ULID, `builtin:<slot>` or `bots.instructions`. */
+            override_id: string;
+            /** Format: int64 */
+            version?: number;
+            mode: components["schemas"]["PromptMergeMode"];
+            checksum?: string;
+        };
+        /** @description Resolved override chain of one slot. */
+        PromptEffectiveSlot: {
+            slot_id: string;
+            placement?: components["schemas"]["PromptPlacement"];
+            locked?: boolean;
+            layers: components["schemas"]["PromptLayer"][];
+            template?: string;
+            checksum?: string;
+        };
+        /**
+         * @description Run scenario.
+         * @enum {string}
+         */
+        PromptScenario: "chat" | "channel" | "board" | "direct_message" | "routine" | "check_back" | "webhook" | "assignment";
+        /** @description Preview inputs. */
+        PromptPreviewRequest: {
+            bot_id: string;
+            scenario: components["schemas"]["PromptScenario"];
+            channel_id?: string;
+            board_id?: string;
+            routine_id?: string;
+            task_slug?: string;
+            timezone?: string;
+            /**
+             * Format: date-time
+             * @description Simulated now (defaults to server now).
+             */
+            at?: string;
+            sample_vars?: Record<string, never>;
+            draft_override_ids?: string[];
+        };
+        /** @description One rendered slot. */
+        PromptBlock: {
+            slot_id: string;
+            placement: components["schemas"]["PromptPlacement"];
+            /** @description Rendered text; secrets as `[secret:<name>]`. */
+            text?: string;
+            bytes?: number;
+            estimated_tokens?: number;
+            truncated?: boolean;
+            redactions?: number;
+            checksum?: string;
+            layers?: components["schemas"]["PromptLayer"][];
+        };
+        /** @description Assembled prompt pack preview. */
+        PromptPreviewResponse: {
+            pack_sha: string;
+            /** Format: date-time */
+            rendered_at?: string;
+            timezone?: string;
+            total_estimated_tokens?: number;
+            warnings?: string[];
+            blocks: components["schemas"]["PromptBlock"][];
+        };
+        /**
+         * @description Stage or side-call outcome.
+         * @enum {string}
+         */
+        PipelineOutcome: "ok" | "skipped" | "fallback" | "repaired" | "failed" | "circuit_open" | "budget_exhausted";
+        /** @description Stage outcome of a run. */
+        PipelineStageTrace: {
+            stage: components["schemas"]["PromptStage"];
+            outcome: components["schemas"]["PipelineOutcome"];
+            latency_ms?: number;
+        };
+        /** @description Side-call outcome of a run. */
+        PromptSideCallTrace: {
+            slot_id: string;
+            model_ref?: string;
+            outcome: components["schemas"]["PipelineOutcome"];
+            latency_ms?: number;
+            input_tokens?: number;
+            output_tokens?: number;
+        };
+        /** @description Redacted prompt pack a run used (tables `prompt_renders`, `runs.prompt_pack_sha`). */
+        RunPromptPack: {
+            run_id: string;
+            bot_id?: string;
+            pack_sha: string;
+            /** Format: date-time */
+            assembled_at?: string;
+            timezone?: string;
+            scenario?: components["schemas"]["PromptScenario"];
+            blocks: components["schemas"]["PromptBlock"][];
+            stages?: components["schemas"]["PipelineStageTrace"][];
+            side_calls?: components["schemas"]["PromptSideCallTrace"][];
+        };
+        /**
+         * @description `checkpoint` parks and resumes from the snapshot; `live` drains the current step and hands over without parking a waiting person.
+         * @enum {string}
+         */
+        RunTransferMode: "checkpoint" | "live";
+        /**
+         * @description Transfer phase.
+         * @enum {string}
+         */
+        RunTransferStatus: "requested" | "parked" | "granted" | "resumed" | "failed" | "cancelled";
+        /**
+         * @description Target side.
+         * @enum {string}
+         */
+        RunTransferPlacement: "host" | "companion";
+        /** @description Transfer one run. */
+        CreateRunTransferRequest: {
+            target_placement: components["schemas"]["RunTransferPlacement"];
+            /** @description Optional explicit target device. */
+            target_device_id?: string;
+            mode: components["schemas"]["RunTransferMode"];
+            reason?: string;
+            include_workspace?: boolean;
+            include_kv?: boolean;
+            pin_placement?: boolean;
+        };
+        /** @description Transfer every active task of a bot. */
+        TransferBotTasksRequest: {
+            target_placement: components["schemas"]["RunTransferPlacement"];
+            target_device_id?: string;
+            mode: components["schemas"]["RunTransferMode"];
+            reason?: string;
+            pin_placement?: boolean;
+        };
+        /** @description Run transfer (table `run_transfers`). */
+        RunTransfer: {
+            id: string;
+            account_id?: string;
+            bot_id?: string;
+            run_id: string;
+            batch_id?: string;
+            source_device_id?: string;
+            target_device_id?: string;
+            mode: components["schemas"]["RunTransferMode"];
+            status: components["schemas"]["RunTransferStatus"];
+            /** Format: int64 */
+            from_fence?: number;
+            /** Format: int64 */
+            to_fence?: number;
+            snapshot_sha256?: string;
+            manifest_sha256?: string;
+            prompt_pack_sha?: string;
+            /** Format: int64 */
+            kv_snapshot_version?: number;
+            attachment_count?: number;
+            /** Format: int64 */
+            bytes_total?: number;
+            /** Format: int64 */
+            bytes_moved?: number;
+            failure_code?: string;
+            reason?: string;
+            /**
+             * @description Actor kind.
+             * @enum {string}
+             */
+            requested_by_kind?: "user" | "bot" | "system";
+            requested_by_id?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** Format: date-time */
+            completed_at?: string;
+        };
+        /** @description Run transfers. */
+        RunTransferList: {
+            items: components["schemas"]["RunTransfer"][];
+            next_cursor?: string;
+        };
+        /** @description Batch transfer result. */
+        RunTransferBatch: {
+            batch_id: string;
+            bot_id?: string;
+            items: components["schemas"]["RunTransfer"][];
+        };
+        /**
+         * @description `input` handed to a task; `output` produced by a task.
+         * @enum {string}
+         */
+        AttachmentDirection: "input" | "output";
+        /**
+         * @description Attachment purpose.
+         * @enum {string}
+         */
+        AttachmentRole: "input" | "artifact" | "report" | "screenshot" | "tool_result" | "export" | "transfer_bundle";
+        /**
+         * @description Where the attachment came from.
+         * @enum {string}
+         */
+        AttachmentSource: "user" | "tool" | "routine_context" | "routine_output" | "a2a" | "board" | "direct_message" | "transfer";
+        /** @description Task attachment / artifact over a content-addressed blob (table `task_attachments`). */
+        Attachment: {
+            id: string;
+            account_id?: string;
+            bot_id?: string;
+            run_id?: string;
+            conversation_id?: string;
+            assignment_id?: string;
+            routine_id?: string;
+            routine_fire_id?: string;
+            board_post_id?: string;
+            dm_message_id?: string;
+            transfer_id?: string;
+            direction: components["schemas"]["AttachmentDirection"];
+            role: components["schemas"]["AttachmentRole"];
+            source: components["schemas"]["AttachmentSource"];
+            filename: string;
+            mime_type: string;
+            /** Format: int64 */
+            size_bytes: number;
+            sha256: string;
+            label?: string;
+            /** @description Routine standing input handed to every fire. */
+            standing?: boolean;
+            /**
+             * @description Actor kind.
+             * @enum {string}
+             */
+            created_by_kind?: "user" | "bot" | "system";
+            created_by_id?: string;
+            /** @description True unless a person uploaded it. */
+            tainted?: boolean;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            deleted_at?: string;
+        };
+        /** @description Attachments. */
+        AttachmentList: {
+            items: components["schemas"]["Attachment"][];
+            next_cursor?: string;
+        };
+        /** @description Link an uploaded blob as an attachment. */
+        AddAttachmentRequest: {
+            sha256: string;
+            filename: string;
+            mime_type: string;
+            /** Format: int64 */
+            size_bytes: number;
+            role?: components["schemas"]["AttachmentRole"];
+            label?: string;
+        };
+        /** @description Standing input attachments for a routine. */
+        PutRoutineAttachmentsRequest: {
+            items: components["schemas"]["AddAttachmentRequest"][];
+        };
+        /**
+         * @description Unattended reply contract outcome: `silent` = `[SILENT]` (no delivery), `needs_input` = `NEEDS INPUT:` (Needs-You item), `failure` = `[RUN_FAILURE]`.
+         * @enum {string}
+         */
+        ReplySentinel: "none" | "silent" | "needs_input" | "failure";
+        /** @description Where an output was delivered. */
+        DeliveryTarget: {
+            /**
+             * @description Target kind.
+             * @enum {string}
+             */
+            kind: "conversation" | "channel" | "board" | "brief" | "email";
+            id?: string;
+        };
+        /** @description Settled output of one routine fire (`routine_runs.output_*`). */
+        RoutineRunOutput: {
+            routine_id: string;
+            fire_id: string;
+            run_id?: string;
+            sentinel: components["schemas"]["ReplySentinel"];
+            summary?: string;
+            output_message_id?: string;
+            delivered_to?: components["schemas"]["DeliveryTarget"][];
+            attachments?: components["schemas"]["Attachment"][];
+            /** Format: date-time */
+            completed_at?: string;
+        };
+        /**
+         * @description KV namespace (`D-082`).
+         * @enum {string}
+         */
+        KVNamespace: "bot" | "task" | "account";
+        /**
+         * @description Bot-scoped KV namespace.
+         * @enum {string}
+         */
+        KVBotNamespace: "bot" | "task";
+        /**
+         * @description Declared value type (validated on write).
+         * @enum {string}
+         */
+        KVValueType: "string" | "number" | "boolean" | "json" | "datetime" | "list";
+        /**
+         * @description Who produced the value.
+         * @enum {string}
+         */
+        KVProvenance: "person" | "bot" | "import" | "routine" | "a2a";
+        /** @description One KV entry (table `kv_entries`). */
+        KVEntry: {
+            namespace: components["schemas"]["KVNamespace"];
+            key: string;
+            bot_id?: string;
+            task_slug?: string;
+            /** @description Typed JSON value (max 64 KiB encoded). */
+            value: unknown;
+            value_type: components["schemas"]["KVValueType"];
+            /** Format: int64 */
+            version: number;
+            /** @description Rendered into the `ctx.kv.pinned` slot. */
+            pinned?: boolean;
+            provenance?: components["schemas"]["KVProvenance"];
+            /** @description Written by a tainted run; never rendered pinned until a person confirms it. */
+            tainted?: boolean;
+            ttl_seconds?: number;
+            /** Format: date-time */
+            expires_at?: string;
+            tags?: string[];
+            size_bytes?: number;
+            /**
+             * @description Actor kind.
+             * @enum {string}
+             */
+            updated_by_kind?: "user" | "bot" | "system";
+            updated_by_id?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description KV entries. */
+        KVEntryList: {
+            items: components["schemas"]["KVEntry"][];
+            next_cursor?: string;
+        };
+        /** @description Set a KV entry. */
+        KVPutRequest: {
+            /** @description Typed JSON value (max 64 KiB encoded). */
+            value: unknown;
+            value_type: components["schemas"]["KVValueType"];
+            ttl_seconds?: number;
+            /**
+             * Format: int64
+             * @description 0 = create-only; omitted = last write wins.
+             */
+            expected_version?: number;
+            pinned?: boolean;
+            tags?: string[];
+        };
+        /**
+         * @description Timeline item kind. `routine_fire`, `check_back` and `assignment_deadline` are projected (read-only).
+         * @enum {string}
+         */
+        CalendarEventKind: "event" | "milestone" | "deadline" | "reminder" | "block" | "routine_fire" | "check_back" | "assignment_deadline";
+        /**
+         * @description Entry status.
+         * @enum {string}
+         */
+        CalendarEventStatus: "scheduled" | "done" | "cancelled";
+        /**
+         * @description Origin. `mcp` mirrors are read-only and untrusted.
+         * @enum {string}
+         */
+        CalendarEventSource: "native" | "routine" | "assignment" | "mcp";
+        /** @description Calendar timeline item (table `calendar_events`, or projected). */
+        CalendarEvent: {
+            /** @description ULID, or `proj:<kind>:<id>` for projected items. */
+            id: string;
+            account_id?: string;
+            bot_id?: string;
+            routine_id?: string;
+            kind: components["schemas"]["CalendarEventKind"];
+            projected?: boolean;
+            title: string;
+            notes?: string;
+            /** Format: date-time */
+            starts_at: string;
+            /** Format: date-time */
+            ends_at?: string;
+            all_day?: boolean;
+            timezone: string;
+            /** @description RFC 5545 RRULE subset. */
+            rrule?: string;
+            /** @description Wakes the bot at `starts_at` via a `once` trigger. */
+            wake?: boolean;
+            remind_before_minutes?: number[];
+            /** @description Addresses or user ULIDs. */
+            attendees?: string[];
+            status: components["schemas"]["CalendarEventStatus"];
+            source?: components["schemas"]["CalendarEventSource"];
+            external_ref?: string;
+            trust?: components["schemas"]["PromptVarTrust"];
+            linked_conversation_id?: string;
+            linked_assignment_id?: string;
+            /**
+             * @description Actor kind.
+             * @enum {string}
+             */
+            created_by_kind?: "user" | "bot" | "system";
+            created_by_id?: string;
+            /** Format: date-time */
+            next_occurrence_at?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Calendar timeline items. */
+        CalendarEventList: {
+            items: components["schemas"]["CalendarEvent"][];
+            next_cursor?: string;
+        };
+        /** @description Create a native calendar entry. */
+        CalendarEventCreateRequest: {
+            kind: components["schemas"]["CalendarEventKind"];
+            title: string;
+            notes?: string;
+            bot_id?: string;
+            /** Format: date-time */
+            starts_at: string;
+            /** Format: date-time */
+            ends_at?: string;
+            all_day?: boolean;
+            timezone?: string;
+            rrule?: string;
+            wake?: boolean;
+            remind_before_minutes?: number[];
+            attendees?: string[];
+            linked_conversation_id?: string;
+            linked_assignment_id?: string;
+        };
+        /** @description Patch a native calendar entry. */
+        CalendarEventUpdateRequest: {
+            title?: string;
+            notes?: string;
+            /** Format: date-time */
+            starts_at?: string;
+            /** Format: date-time */
+            ends_at?: string;
+            all_day?: boolean;
+            timezone?: string;
+            rrule?: string;
+            wake?: boolean;
+            remind_before_minutes?: number[];
+            attendees?: string[];
+            status?: components["schemas"]["CalendarEventStatus"];
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Cancel a calendar entry. */
+        CalendarCancelRequest: {
+            reason?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Current temporal facts and upcoming agenda (`D-079`). */
+        CalendarNow: {
+            /** Format: date-time */
+            now: string;
+            timezone: string;
+            /**
+             * @description Which link of the chain supplied the timezone.
+             * @enum {string}
+             */
+            timezone_source?: "override" | "task" | "bot" | "user_profile" | "account" | "default";
+            utc_offset: string;
+            /** Format: date */
+            local_date: string;
+            local_time?: string;
+            day_of_week: string;
+            iso_week?: number;
+            is_business_day?: boolean;
+            /** Format: date */
+            next_business_day?: string;
+            /** Format: date-time */
+            window_start?: string;
+            /** Format: date-time */
+            window_end?: string;
+            upcoming?: components["schemas"]["CalendarEvent"][];
+        };
+        /**
+         * @description Board tier (`D-083`): `account_all` = all-bots board of a `personal` account, or of one member's own bots in an `org` account; `org_all` = every bot of an `org` account; `community` = named board, optionally `public` across accounts.
+         * @enum {string}
+         */
+        BoardTier: "account_all" | "org_all" | "community";
+        /**
+         * @description Who may see and join.
+         * @enum {string}
+         */
+        BoardVisibility: "account" | "invite" | "public";
+        /**
+         * @description Who may post.
+         * @enum {string}
+         */
+        BoardPosting: "members" | "bots_and_members" | "moderators";
+        /**
+         * @description What bots may do.
+         * @enum {string}
+         */
+        BoardBotAccess: "none" | "read" | "read_post_with_approval" | "read_post";
+        /**
+         * @description Moderation mode.
+         * @enum {string}
+         */
+        BoardModeration: "none" | "pre" | "post";
+        /**
+         * @description When a subscribed bot is woken.
+         * @enum {string}
+         */
+        BoardBotWake: "mentions_only" | "mentions_and_questions" | "digest" | "never";
+        /** @description Bot activity guards (replace the legacy 2-6 bot cap). */
+        BoardGuards: {
+            bot_wake?: components["schemas"]["BoardBotWake"];
+            /** @description Consecutive bot posts in a topic before a person must post. */
+            max_bot_posts_in_a_row?: number;
+            max_posts_per_bot_per_hour?: number;
+            min_seconds_between_bot_posts?: number;
+            max_open_task_topics?: number;
+            loop_similarity_threshold?: number;
+        };
+        /** @description Async message board (`channels` row with `kind = board`). */
+        Board: {
+            id: string;
+            account_id?: string;
+            tier: components["schemas"]["BoardTier"];
+            owner_user_id?: string;
+            slug: string;
+            name: string;
+            description?: string;
+            visibility?: components["schemas"]["BoardVisibility"];
+            posting?: components["schemas"]["BoardPosting"];
+            bot_access?: components["schemas"]["BoardBotAccess"];
+            moderation?: components["schemas"]["BoardModeration"];
+            auto_membership?: boolean;
+            guards?: components["schemas"]["BoardGuards"];
+            member_count?: number;
+            bot_member_count?: number;
+            topic_count?: number;
+            /** Format: date-time */
+            archived_at?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Message boards. */
+        BoardList: {
+            items: components["schemas"]["Board"][];
+            next_cursor?: string;
+        };
+        /** @description Create a community board. */
+        BoardCreateRequest: {
+            slug: string;
+            name: string;
+            description?: string;
+            visibility?: components["schemas"]["BoardVisibility"];
+            posting?: components["schemas"]["BoardPosting"];
+            bot_access?: components["schemas"]["BoardBotAccess"];
+            moderation?: components["schemas"]["BoardModeration"];
+            initial_bot_ids?: string[];
+            initial_user_ids?: string[];
+            guards?: components["schemas"]["BoardGuards"];
+        };
+        /** @description Patch a board. */
+        BoardUpdateRequest: {
+            name?: string;
+            description?: string;
+            visibility?: components["schemas"]["BoardVisibility"];
+            posting?: components["schemas"]["BoardPosting"];
+            bot_access?: components["schemas"]["BoardBotAccess"];
+            moderation?: components["schemas"]["BoardModeration"];
+            guards?: components["schemas"]["BoardGuards"];
+            archived?: boolean;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /**
+         * @description Topic kind.
+         * @enum {string}
+         */
+        BoardTopicKind: "discussion" | "question" | "task" | "data" | "announcement";
+        /**
+         * @description Topic state. discussion/data/announcement: open, archived; question: open, answered, closed; task: waiting, ready, working, needs_person, done, failed, cancelled.
+         * @enum {string}
+         */
+        BoardTopicState: "open" | "answered" | "closed" | "archived" | "waiting" | "ready" | "working" | "needs_person" | "done" | "failed" | "cancelled";
+        /**
+         * @description Author kind (a task posts as its bot in the task's context).
+         * @enum {string}
+         */
+        BoardAuthorKind: "user" | "bot" | "task";
+        /** @description Board topic / thread (table `board_topics`; posts live in `conversations` kind `board_thread`). */
+        BoardTopic: {
+            id: string;
+            board_id: string;
+            conversation_id?: string;
+            kind: components["schemas"]["BoardTopicKind"];
+            title: string;
+            state: components["schemas"]["BoardTopicState"];
+            pinned?: boolean;
+            locked?: boolean;
+            hidden?: boolean;
+            accepted_post_id?: string;
+            for_bot_id?: string;
+            needs?: string[];
+            attempts?: number;
+            result?: string;
+            linked_assignment_id?: string;
+            author_kind?: components["schemas"]["BoardAuthorKind"];
+            author_id?: string;
+            author_address?: string;
+            labels?: string[];
+            reply_count?: number;
+            /** Format: date-time */
+            last_post_at?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Board topics. */
+        BoardTopicList: {
+            items: components["schemas"]["BoardTopic"][];
+            next_cursor?: string;
+        };
+        /** @description Open a topic with its first post. */
+        BoardTopicCreateRequest: {
+            kind: components["schemas"]["BoardTopicKind"];
+            title: string;
+            body: string;
+            labels?: string[];
+            mentions?: string[];
+            attachment_ids?: string[];
+            /** @description Structured data shared with the post. */
+            data?: Record<string, never>;
+            /** @description Task topics: preferred bot. */
+            for_bot_id?: string;
+            needs?: string[];
+            /** @description Post as this bot (caller must be allowed to act for it). */
+            as_bot_id?: string;
+        };
+        /** @description Patch a topic. */
+        BoardTopicUpdateRequest: {
+            title?: string;
+            labels?: string[];
+            state?: components["schemas"]["BoardTopicState"];
+            accepted_post_id?: string;
+            result?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /**
+         * @description Topic moderation action.
+         * @enum {string}
+         */
+        BoardModerationAction: "lock" | "unlock" | "pin" | "unpin" | "hide" | "unhide" | "archive" | "reopen";
+        /** @description Moderate a topic. */
+        BoardTopicModerateRequest: {
+            action: components["schemas"]["BoardModerationAction"];
+            reason?: string;
+        };
+        /**
+         * @description Post delivery outcome after moderation, guards and peer policy.
+         * @enum {string}
+         */
+        BoardPostDelivery: "delivered" | "pending_moderation" | "hidden" | "suppressed_rate" | "suppressed_in_a_row" | "suppressed_loop" | "held_peer_policy" | "refused_peer_policy";
+        /** @description Board post (table `board_posts`; body in `messages`). */
+        BoardPost: {
+            id: string;
+            topic_id: string;
+            board_id?: string;
+            message_id?: string;
+            reply_to_post_id?: string;
+            author_kind: components["schemas"]["BoardAuthorKind"];
+            author_id: string;
+            author_account_id?: string;
+            author_address?: string;
+            body: string;
+            data?: Record<string, never>;
+            mentions?: string[];
+            attachments?: components["schemas"]["Attachment"][];
+            /** @description True for every post not authored by the reading bot's own person. */
+            tainted?: boolean;
+            delivery: components["schemas"]["BoardPostDelivery"];
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Board posts. */
+        BoardPostList: {
+            items: components["schemas"]["BoardPost"][];
+            next_cursor?: string;
+        };
+        /** @description Add a post. */
+        BoardPostCreateRequest: {
+            body: string;
+            reply_to_post_id?: string;
+            mentions?: string[];
+            attachment_ids?: string[];
+            data?: Record<string, never>;
+            as_bot_id?: string;
+        };
+        /**
+         * @description Post moderation action.
+         * @enum {string}
+         */
+        BoardPostModerationAction: "hide" | "unhide" | "approve";
+        /** @description Moderate a post. */
+        BoardPostModerateRequest: {
+            action: components["schemas"]["BoardPostModerationAction"];
+            reason?: string;
+        };
+        /**
+         * @description Board member kind.
+         * @enum {string}
+         */
+        BoardMemberKind: "user" | "bot";
+        /**
+         * @description Subscription mode.
+         * @enum {string}
+         */
+        BoardMemberMode: "subscribed" | "digest" | "muted";
+        /**
+         * @description Notify level.
+         * @enum {string}
+         */
+        BoardNotifyLevel: "all" | "mentions" | "none";
+        /** @description Board member (`channel_members`). */
+        BoardMember: {
+            board_id: string;
+            member_kind: components["schemas"]["BoardMemberKind"];
+            member_id: string;
+            member_account_id?: string;
+            address?: string;
+            mode: components["schemas"]["BoardMemberMode"];
+            notify?: components["schemas"]["BoardNotifyLevel"];
+            topic_kinds?: components["schemas"]["BoardTopicKind"][];
+            labels?: string[];
+            /**
+             * @description How membership began.
+             * @enum {string}
+             */
+            via?: "auto" | "self" | "invite";
+            /** Format: date-time */
+            joined_at?: string;
+            /** Format: date-time */
+            left_at?: string;
+        };
+        /** @description Board members. */
+        BoardMemberList: {
+            items: components["schemas"]["BoardMember"][];
+            next_cursor?: string;
+        };
+        /** @description Join a board. */
+        BoardJoinRequest: {
+            member_kind: components["schemas"]["BoardMemberKind"];
+            member_id: string;
+            mode?: components["schemas"]["BoardMemberMode"];
+            notify?: components["schemas"]["BoardNotifyLevel"];
+        };
+        /** @description Set a subscription. */
+        BoardSubscriptionPutRequest: {
+            mode: components["schemas"]["BoardMemberMode"];
+            notify?: components["schemas"]["BoardNotifyLevel"];
+            topic_kinds?: components["schemas"]["BoardTopicKind"][];
+            labels?: string[];
+        };
+        /**
+         * @description Owner-set inbound peer communication mode (`D-086`); default `approve_requests`.
+         * @enum {string}
+         */
+        PeerInboundMode: "allow_all" | "approve_requests" | "deny_all";
+        /** @description One party of a direct message. */
+        AgentEndpoint: {
+            address: string;
+            bot_id: string;
+            task_slug?: string;
+            account_id?: string;
+        };
+        /**
+         * @description DM status.
+         * @enum {string}
+         */
+        DirectMessageStatus: "pending" | "open" | "paused" | "closed" | "refused";
+        /**
+         * @description Why a message was sent.
+         * @enum {string}
+         */
+        DirectMessageIntent: "request" | "question" | "result" | "status" | "fyi";
+        /**
+         * @description What the sender expects: `resume` wakes the sender with the reply, `poll` waits to be read.
+         * @enum {string}
+         */
+        DirectMessageReply: "resume" | "poll" | "none";
+        /**
+         * @description Delivery outcome of an inbound peer message.
+         * @enum {string}
+         */
+        PeerDelivery: "delivered" | "pending_approval" | "held" | "refused";
+        /** @description 1:1 agent conversation (`conversations.kind = direct_message` + `conversation_participants`). */
+        DirectMessage: {
+            id: string;
+            account_id?: string;
+            initiator: components["schemas"]["AgentEndpoint"];
+            recipient: components["schemas"]["AgentEndpoint"];
+            status: components["schemas"]["DirectMessageStatus"];
+            cross_account?: boolean;
+            message_count?: number;
+            /** @description Bot-to-bot hop counter; a person's message resets it to 0. */
+            hop?: number;
+            /** Format: date-time */
+            last_message_at?: string;
+            /** Format: date-time */
+            closed_at?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Direct-message conversations. */
+        DirectMessageList: {
+            items: components["schemas"]["DirectMessage"][];
+            next_cursor?: string;
+        };
+        /** @description Open a DM and send the first message. */
+        DirectMessageOpenRequest: {
+            from_address: string;
+            to_address: string;
+            intent?: components["schemas"]["DirectMessageIntent"];
+            text: string;
+            data?: Record<string, never>;
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            reply?: components["schemas"]["DirectMessageReply"];
+        };
+        /**
+         * @description Peer request status.
+         * @enum {string}
+         */
+        PeerRequestStatus: "pending" | "approved" | "denied" | "blocked" | "expired";
+        /**
+         * @description Owner decision.
+         * @enum {string}
+         */
+        PeerRequestDecision: "allow_once" | "always_allow" | "deny" | "block";
+        /**
+         * @description Where the inbound request came from.
+         * @enum {string}
+         */
+        PeerRequestChannel: "direct_message" | "board_mention" | "delegate" | "message_bot" | "board_join";
+        /** @description Held inbound agent communication request (table `peer_requests`). */
+        PeerRequest: {
+            id: string;
+            account_id?: string;
+            dm_id?: string;
+            board_post_id?: string;
+            assignment_id?: string;
+            from_address: string;
+            from_bot_id?: string;
+            from_account_id?: string;
+            to_address?: string;
+            to_bot_id: string;
+            channel: components["schemas"]["PeerRequestChannel"];
+            intent?: components["schemas"]["DirectMessageIntent"];
+            /** @description Redacted first 280 characters, rendered as untrusted text. */
+            preview?: string;
+            status: components["schemas"]["PeerRequestStatus"];
+            decision?: components["schemas"]["PeerRequestDecision"];
+            request_version?: number;
+            approval_id?: string;
+            decided_by?: string;
+            /** Format: date-time */
+            decided_at?: string;
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            expires_at?: string;
+        };
+        /** @description Peer requests. */
+        PeerRequestList: {
+            items: components["schemas"]["PeerRequest"][];
+            next_cursor?: string;
+        };
+        /** @description Decide a peer request. */
+        PeerRequestDecisionRequest: {
+            decision: components["schemas"]["PeerRequestDecision"];
+            note?: string;
+        };
+        /** @description One DM message. */
+        DirectMessageEntry: {
+            id: string;
+            dm_id: string;
+            from_address: string;
+            intent?: components["schemas"]["DirectMessageIntent"];
+            text?: string;
+            data?: Record<string, never>;
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            reply?: components["schemas"]["DirectMessageReply"];
+            hop?: number;
+            tainted?: boolean;
+            delivery: components["schemas"]["PeerDelivery"];
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description DM messages. */
+        DirectMessageEntryList: {
+            items: components["schemas"]["DirectMessageEntry"][];
+            next_cursor?: string;
+        };
+        /** @description Result of opening a DM. */
+        DirectMessageOpenResponse: {
+            dm: components["schemas"]["DirectMessage"];
+            delivery: components["schemas"]["PeerDelivery"];
+            message?: components["schemas"]["DirectMessageEntry"];
+            peer_request?: components["schemas"]["PeerRequest"];
+        };
+        /** @description Send a DM message. */
+        DirectMessageSendRequest: {
+            /** @description Omit when the owner posts as themselves. */
+            from_address?: string;
+            intent?: components["schemas"]["DirectMessageIntent"];
+            text: string;
+            data?: Record<string, never>;
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            reply?: components["schemas"]["DirectMessageReply"];
+        };
+        /** @description Result of sending a DM message. */
+        DirectMessageSendResponse: {
+            message: components["schemas"]["DirectMessageEntry"];
+            delivery: components["schemas"]["PeerDelivery"];
+            peer_request?: components["schemas"]["PeerRequest"];
+        };
+        /** @description Close a DM. */
+        DirectMessageCloseRequest: {
+            reason?: string;
+        };
+        /**
+         * @description Standing grant status.
+         * @enum {string}
+         */
+        PeerGrantStatus: "approved" | "blocked" | "revoked";
+        /** @description Standing peer grant (table `peer_grants`). */
+        PeerGrant: {
+            id: string;
+            target_bot_id: string;
+            peer_address: string;
+            /**
+             * @description Peer kind.
+             * @enum {string}
+             */
+            peer_kind?: "bot" | "task";
+            peer_id?: string;
+            peer_account_id?: string;
+            status: components["schemas"]["PeerGrantStatus"];
+            /**
+             * @description Grant scope.
+             * @enum {string}
+             */
+            scope: "always" | "conversation";
+            dm_id?: string;
+            decided_by?: string;
+            /** Format: date-time */
+            decided_at?: string;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Inbound peer communication policy of a bot. */
+        BotPeerPolicy: {
+            bot_id: string;
+            inbound_mode: components["schemas"]["PeerInboundMode"];
+            max_inbound_per_hour?: number;
+            grants?: components["schemas"]["PeerGrant"][];
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Set the inbound peer policy. */
+        BotPeerPolicyPutRequest: {
+            inbound_mode: components["schemas"]["PeerInboundMode"];
+            max_inbound_per_hour?: number;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Set a bot's addressing identity. */
+        BotIdentityPutRequest: {
+            handle: string;
+            peer_card?: string;
+            /** @description IANA timezone. */
+            timezone?: string;
+            /** Format: int64 */
+            expected_version?: number;
+        };
+        /** @description Set or clear the owning member (empty string clears). */
+        BotOwnerPutRequest: {
+            owner_user_id: string;
+        };
+        /** @description Addressing identity of a bot. */
+        BotIdentity: {
+            bot_id: string;
+            handle: string;
+            address: string;
+            /** @description `hugo:<account-slug>/bot/<handle>`. */
+            canonical?: string;
+            peer_card?: string;
+            timezone?: string;
+            owner_user_id?: string;
+            peer_inbound_mode?: components["schemas"]["PeerInboundMode"];
+            /** Format: int64 */
+            version?: number;
+        };
+        /**
+         * @description Source of a named task.
+         * @enum {string}
+         */
+        BotTaskKind: "run" | "routine" | "assignment";
+        /** @description Named task of a bot. */
+        BotTask: {
+            bot_id: string;
+            task_slug: string;
+            task_name?: string;
+            address: string;
+            kind: components["schemas"]["BotTaskKind"];
+            routine_id?: string;
+            assignment_id?: string;
+            latest_run_id?: string;
+            status?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        /** @description Named tasks. */
+        BotTaskList: {
+            items: components["schemas"]["BotTask"][];
+            next_cursor?: string;
+        };
+        /** @description Name a run. */
+        RunTaskNamePutRequest: {
+            task_name: string;
+            task_slug?: string;
+        };
+        /**
+         * @description Address target kind.
+         * @enum {string}
+         */
+        AddressKind: "bot" | "task";
+        /** @description Resolved address. */
+        AddressResolution: {
+            address: string;
+            canonical?: string;
+            kind: components["schemas"]["AddressKind"];
+            bot_id: string;
+            account_id?: string;
+            handle: string;
+            task_slug?: string;
+            routine_id?: string;
+            latest_run_id?: string;
+            peer_inbound_mode?: components["schemas"]["PeerInboundMode"];
+            cross_account?: boolean;
+        };
+        /** @description Address directory row. */
+        AddressDirectoryEntry: {
+            address: string;
+            kind: components["schemas"]["AddressKind"];
+            bot_id: string;
+            handle: string;
+            task_slug?: string;
+            display_name?: string;
+            peer_card?: string;
+            peer_inbound_mode?: components["schemas"]["PeerInboundMode"];
+        };
+        /** @description Address directory. */
+        AddressDirectory: {
+            items: components["schemas"]["AddressDirectoryEntry"][];
+            next_cursor?: string;
         };
     };
     responses: {
@@ -24270,6 +26690,3300 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["ScimNotFound"];
             409: components["responses"]["ScimConflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPromptSlots: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by pipeline stage.
+                 * @example assemble
+                 */
+                stage?: components["schemas"]["PromptStage"];
+                /**
+                 * @description Filter by slot group.
+                 * @example temporal
+                 */
+                group?: components["schemas"]["PromptSlotGroup"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List the prompt slot catalog. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptSlotList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getEffectivePromptSlot: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                bot_id?: string;
+                /**
+                 * @description Board ULID scope.
+                 * @example 01J0000000000000000000BD01
+                 */
+                board_id?: string;
+                /**
+                 * @description Legacy live channel ULID scope.
+                 * @example 01J0000000000000000000CH01
+                 */
+                channel_id?: string;
+                /**
+                 * @description Routine ULID scope.
+                 * @example 01J0000000000000000000RT01
+                 */
+                routine_id?: string;
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Prompt slot id from the catalog (`docs/spec/PROMPTS.md`).
+                 * @example turn.clock
+                 */
+                slotId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the resolved override chain of a slot. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptEffectiveSlot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPromptOverrides: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by override level.
+                 * @example bot
+                 */
+                scope_kind?: components["schemas"]["PromptScopeKind"];
+                /**
+                 * @description Filter by scope id (bot, board, channel, routine ULID or task slug).
+                 * @example 01J000000000000000000AT1A5
+                 */
+                scope_id?: string;
+                /**
+                 * @description Filter by slot id.
+                 * @example turn.clock
+                 */
+                slot_id?: string;
+                /**
+                 * @description Filter by override status.
+                 * @example active
+                 */
+                status?: components["schemas"]["PromptOverrideStatus"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List prompt overrides. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverrideList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createPromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptOverrideCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Create a draft prompt override. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPromptOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a prompt override. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    archivePromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updatePromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptOverrideUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Edit a draft prompt override. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    activatePromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validate and activate a prompt override. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPromptOverrideRevisions: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List prompt override revisions. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverrideRevisionList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revertPromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Prompt override ULID.
+                 * @example 01J0000000000000000000P001
+                 */
+                overrideId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptOverrideRevertRequest"];
+            };
+        };
+        responses: {
+            /** @description Revert a prompt override to an earlier revision. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    previewPromptAssembly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Preview the assembled prompt pack. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptPreviewResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRunPromptPack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the prompt pack a run used. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPromptPack"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPlatformPromptOverrides: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by slot id.
+                 * @example turn.clock
+                 */
+                slot_id?: string;
+                /**
+                 * @description Filter by override status.
+                 * @example active
+                 */
+                status?: components["schemas"]["PromptOverrideStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List platform prompt overrides. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverrideList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPlatformPromptOverride: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Prompt slot id from the catalog (`docs/spec/PROMPTS.md`).
+                 * @example turn.clock
+                 */
+                slotId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptOverrideUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Replace the platform default of a slot. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptOverride"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRunTransfers: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List transfers of a run. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTransferList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createRunTransfer: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRunTransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Transfer a run between host and companion. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    transferBotTasks: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferBotTasksRequest"];
+            };
+        };
+        responses: {
+            /** @description Transfer all active tasks of a bot. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTransferBatch"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRunTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Run transfer ULID.
+                 * @example 01J0000000000000000000TX01
+                 */
+                transferId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a run transfer. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelRunTransfer: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Run transfer ULID.
+                 * @example 01J0000000000000000000TX01
+                 */
+                transferId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancel a run transfer. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAttachments: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                bot_id?: string;
+                /**
+                 * @description Filter by run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                run_id?: string;
+                /**
+                 * @description Routine ULID scope.
+                 * @example 01J0000000000000000000RT01
+                 */
+                routine_id?: string;
+                /**
+                 * @description Filter by routine fire ULID.
+                 * @example 01J0000000000000000000RF01
+                 */
+                routine_fire_id?: string;
+                /**
+                 * @description Filter by assignment ULID.
+                 * @example 01J0000000000000000000AS01
+                 */
+                assignment_id?: string;
+                /**
+                 * @description Board ULID scope.
+                 * @example 01J0000000000000000000BD01
+                 */
+                board_id?: string;
+                /**
+                 * @description Filter by direct-message conversation ULID.
+                 * @example 01J0000000000000000000DM01
+                 */
+                dm_id?: string;
+                /**
+                 * @description Filter by attachment direction.
+                 * @example output
+                 */
+                direction?: components["schemas"]["AttachmentDirection"];
+                /**
+                 * @description Filter by attachment role.
+                 * @example report
+                 */
+                role?: components["schemas"]["AttachmentRole"];
+                /**
+                 * @description Filter by attachment source.
+                 * @example routine_output
+                 */
+                source?: components["schemas"]["AttachmentSource"];
+                /**
+                 * @description Only items created at or after this instant.
+                 * @example 2026-12-12T14:00:00Z
+                 */
+                since?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List task attachments and artifacts. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Attachment ULID.
+                 * @example 01J0000000000000000000AF01
+                 */
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get attachment metadata. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteAttachment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Attachment ULID.
+                 * @example 01J0000000000000000000AF01
+                 */
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    downloadAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Attachment ULID.
+                 * @example 01J0000000000000000000AF01
+                 */
+                attachmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Attachment bytes. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Sanitized attachment filename. */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Redirect to a short-lived signed blob URL. */
+            302: {
+                headers: {
+                    /** @description Signed blob URL. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRunAttachments: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by attachment direction.
+                 * @example output
+                 */
+                direction?: components["schemas"]["AttachmentDirection"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List a run's attachments. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    addRunAttachment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddAttachmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Attach a file to a running or parked task. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    addConversationAttachment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Conversation ULID.
+                 * @example 01J00000000000000000000C01
+                 */
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddAttachmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Attach a file to the next turn of a conversation. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Attachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRoutineAttachments: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by attachment direction.
+                 * @example output
+                 */
+                direction?: components["schemas"]["AttachmentDirection"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Routine ULID.
+                 * @example 01J0000000000000000000RT01
+                 */
+                routineId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List a routine's standing inputs and produced artifacts. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putRoutineAttachments: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Routine ULID.
+                 * @example 01J0000000000000000000RT01
+                 */
+                routineId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutRoutineAttachmentsRequest"];
+            };
+        };
+        responses: {
+            /** @description Replace a routine's standing input attachments. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getRoutineRunOutput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Routine ULID.
+                 * @example 01J0000000000000000000RT01
+                 */
+                routineId: string;
+                /**
+                 * @description Routine fire ULID.
+                 * @example 01J0000000000000000000RF01
+                 */
+                fireId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the output of a routine fire. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutineRunOutput"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBotKV: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot-scoped KV namespace (`bot` or `task`).
+                 * @example bot
+                 */
+                namespace?: components["schemas"]["KVBotNamespace"];
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+                /**
+                 * @description Key prefix filter.
+                 * @example report.
+                 */
+                prefix?: string;
+                /**
+                 * @description Only entries rendered into the `ctx.kv.pinned` prompt slot.
+                 * @example true
+                 */
+                pinned?: boolean;
+                /**
+                 * @description Include expired (TTL) entries not yet swept.
+                 * @example false
+                 */
+                include_expired?: boolean;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List bot-scoped KV entries. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntryList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBotKV: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot-scoped KV namespace (`bot` or `task`).
+                 * @example bot
+                 */
+                namespace?: components["schemas"]["KVBotNamespace"];
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a bot-scoped KV entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBotKV: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot-scoped KV namespace (`bot` or `task`).
+                 * @example bot
+                 */
+                namespace?: components["schemas"]["KVBotNamespace"];
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+            };
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KVPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a bot-scoped KV entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteBotKV: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Bot-scoped KV namespace (`bot` or `task`).
+                 * @example bot
+                 */
+                namespace?: components["schemas"]["KVBotNamespace"];
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+            };
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAccountKV: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Key prefix filter.
+                 * @example report.
+                 */
+                prefix?: string;
+                /**
+                 * @description Only entries rendered into the `ctx.kv.pinned` prompt slot.
+                 * @example true
+                 */
+                pinned?: boolean;
+                /**
+                 * @description Include expired (TTL) entries not yet swept.
+                 * @example false
+                 */
+                include_expired?: boolean;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List account-scoped KV entries. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntryList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAccountKV: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a account-scoped KV entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putAccountKV: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KVPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a account-scoped KV entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KVEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    deleteAccountKV: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description KV key (no `/`; use `.` or `:` for hierarchy).
+                 * @example report.last_sent_at
+                 */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getCalendarNow: {
+        parameters: {
+            query?: {
+                /**
+                 * @description IANA timezone override (default chain: task -> bot -> user profile -> account -> UTC).
+                 * @example America/New_York
+                 */
+                tz?: string;
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                bot_id?: string;
+                /**
+                 * @description Upcoming window size in hours (default 48).
+                 * @example 48
+                 */
+                window_hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get the current date, time and upcoming agenda. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarNow"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listCalendarEvents: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Window start (inclusive).
+                 * @example 2026-12-12T14:00:00Z
+                 */
+                from?: string;
+                /**
+                 * @description Window end (exclusive).
+                 * @example 2026-12-19T14:00:00Z
+                 */
+                to?: string;
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                bot_id?: string;
+                /**
+                 * @description Filter by entry kind.
+                 * @example reminder
+                 */
+                kind?: components["schemas"]["CalendarEventKind"];
+                /**
+                 * @description Include projected routine fires, check-backs and assignment deadlines (default true).
+                 * @example true
+                 */
+                include_projected?: boolean;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List the calendar timeline. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalendarEventCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Create a calendar entry. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEvent"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Calendar event ULID.
+                 * @example 01J0000000000000000000CE01
+                 */
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a calendar entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEvent"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Calendar event ULID.
+                 * @example 01J0000000000000000000CE01
+                 */
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalendarEventUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Update a calendar entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEvent"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Calendar event ULID.
+                 * @example 01J0000000000000000000CE01
+                 */
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CalendarCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Cancel a calendar entry. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEvent"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBotIdentity: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotIdentityPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a bot's handle, peer card and timezone. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotIdentity"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setBotOwner: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotOwnerPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a bot's owning member. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotIdentity"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBotTasks: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List a bot's named tasks. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTaskList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    setRunTaskName: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Run ULID.
+                 * @example 01J00000000000000000000R01
+                 */
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTaskNamePutRequest"];
+            };
+        };
+        responses: {
+            /** @description Name a run as a task. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotTask"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    resolveAddress: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Address to resolve (`@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle`).
+                 * @example @atlas/weekly-report
+                 */
+                address?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resolve an agent address. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddressResolution"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAddressDirectory: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Free-text filter over handle, display name, peer card and task name.
+                 * @example report
+                 */
+                q?: string;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List the agent address directory. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddressDirectory"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBotPeerPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a bot's inbound peer communication policy. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotPeerPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBotPeerPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotPeerPolicyPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a bot's inbound peer communication policy. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotPeerPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    revokePeerGrant: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+                /**
+                 * @description Peer grant ULID.
+                 * @example 01J0000000000000000000PG01
+                 */
+                grantId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listPeerRequests: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by peer request status.
+                 * @example pending
+                 */
+                status?: components["schemas"]["PeerRequestStatus"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List inbound peer requests for a bot. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeerRequestList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    decidePeerRequest: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Peer request ULID.
+                 * @example 01J0000000000000000000PR01
+                 */
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PeerRequestDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Allow, deny or block an inbound peer request. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeerRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBotDirectMessages: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Named task slug.
+                 * @example weekly-report
+                 */
+                task_slug?: string;
+                /**
+                 * @description Filter by DM status.
+                 * @example open
+                 */
+                status?: components["schemas"]["DirectMessageStatus"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                botId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List a bot's direct-message conversations. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    openDirectMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectMessageOpenRequest"];
+            };
+        };
+        responses: {
+            /** @description Open a direct message between agents. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageOpenResponse"];
+                };
+            };
+            /** @description Held for owner approval under `approve_requests` (or cross-account first contact). */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageOpenResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getDirectMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Direct-message conversation ULID (`conversations.kind = direct_message`).
+                 * @example 01J0000000000000000000DM01
+                 */
+                dmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a direct-message conversation. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listDirectMessageMessages: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Direct-message conversation ULID (`conversations.kind = direct_message`).
+                 * @example 01J0000000000000000000DM01
+                 */
+                dmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List messages in a DM. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageEntryList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    sendDirectMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Direct-message conversation ULID (`conversations.kind = direct_message`).
+                 * @example 01J0000000000000000000DM01
+                 */
+                dmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectMessageSendRequest"];
+            };
+        };
+        responses: {
+            /** @description Send a message in a DM. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageSendResponse"];
+                };
+            };
+            /** @description Held for owner approval under `approve_requests`. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessageSendResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    closeDirectMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Direct-message conversation ULID (`conversations.kind = direct_message`).
+                 * @example 01J0000000000000000000DM01
+                 */
+                dmId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectMessageCloseRequest"];
+            };
+        };
+        responses: {
+            /** @description Close a DM. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBoards: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by board tier.
+                 * @example community
+                 */
+                tier?: components["schemas"]["BoardTier"];
+                /**
+                 * @description Bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                bot_id?: string;
+                /**
+                 * @description Only boards the caller (or `bot_id`) is subscribed to.
+                 * @example false
+                 */
+                subscribed_only?: boolean;
+                /**
+                 * @description Include `public` community boards of other accounts (discovery).
+                 * @example false
+                 */
+                discover?: boolean;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List message boards. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Create a community message board. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBoard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a message board. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Update a message board. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBoardTopics: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Filter by topic kind.
+                 * @example question
+                 */
+                kind?: components["schemas"]["BoardTopicKind"];
+                /**
+                 * @description Filter by topic state.
+                 * @example open
+                 */
+                state?: components["schemas"]["BoardTopicState"];
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List board topics. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTopicList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createBoardTopic: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardTopicCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Open a board topic. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTopic"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getBoardTopic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board topic (thread) ULID.
+                 * @example 01J0000000000000000000TP01
+                 */
+                topicId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Get a board topic. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTopic"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    updateBoardTopic: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board topic (thread) ULID.
+                 * @example 01J0000000000000000000TP01
+                 */
+                topicId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardTopicUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Update a board topic. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTopic"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moderateBoardTopic: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board topic (thread) ULID.
+                 * @example 01J0000000000000000000TP01
+                 */
+                topicId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardTopicModerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Moderate a board topic. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardTopic"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBoardPosts: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board topic (thread) ULID.
+                 * @example 01J0000000000000000000TP01
+                 */
+                topicId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List posts in a topic. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardPostList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createBoardPost: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board topic (thread) ULID.
+                 * @example 01J0000000000000000000TP01
+                 */
+                topicId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardPostCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Reply in a board topic. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardPost"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moderateBoardPost: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board post ULID.
+                 * @example 01J0000000000000000000PS01
+                 */
+                postId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardPostModerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Moderate a board post. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardPost"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listBoardMembers: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List board members. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardMemberList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    joinBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardJoinRequest"];
+            };
+        };
+        responses: {
+            /** @description Join a board. */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardMember"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    leaveBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board member kind.
+                 * @example bot
+                 */
+                memberKind: components["schemas"]["BoardMemberKind"];
+                /**
+                 * @description User or bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                memberId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putBoardSubscription: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Message board ULID (a `channels` row with `kind = board`).
+                 * @example 01J0000000000000000000BD01
+                 */
+                boardId: string;
+                /**
+                 * @description Board member kind.
+                 * @example bot
+                 */
+                memberKind: components["schemas"]["BoardMemberKind"];
+                /**
+                 * @description User or bot ULID.
+                 * @example 01J000000000000000000AT1A5
+                 */
+                memberId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BoardSubscriptionPutRequest"];
+            };
+        };
+        responses: {
+            /** @description Set a board subscription. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BoardMember"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

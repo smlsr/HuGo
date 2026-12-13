@@ -129,3 +129,17 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `CLEAN_LOGS_OTEL_FILE` | `.local/otel/logs.jsonl` | local | no | `CAP-CLEAN-LOG-SWEEP`; override path for local OTel collector JSONL log inspection |
 | `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |
 | `VERIFY_CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; Make variable forwarding `--allowlist-file` into `verify-clean-logs`, `verify-smoke`, and `verify` |
+| `HUGO_PROMPT_OVERRIDES_ENABLED` | `true` | cloud / bot | no | `PIPELINE-02`; kill switch that resolves every slot to its code default (overrides ignored, still listed) |
+| `HUGO_PROMPT_MAX_TEMPLATE_BYTES` | `16384` | cloud / bot | no | `PIPELINE-01`; upper bound on a saved override template; each slot may set a lower `MaxBytes` |
+| `HUGO_PIPELINE_SIDE_CALL_BUDGET` | `8` | cloud / bot | no | `PIPELINE-05`; side calls allowed per run before `budget_exhausted` |
+| `HUGO_PIPELINE_LEARN_INTERVAL_TURNS` | `10` | cloud / bot | no | `PIPELINE-06`; user turns between post-run learning reviews |
+| `HUGO_ROUTINE_LATE_MINUTES` | `15` | cloud / bot | no | `PIPELINE-05`; lateness threshold that renders `routine.late` |
+| `HUGO_TRANSFER_MAX_BUNDLE_BYTES` | `2147483648` | cloud / bot | no | `XFER-02`; refuse a transfer whose snapshot plus attachments exceed this size |
+| `HUGO_KV_MAX_VALUE_BYTES` | `65536` | cloud / bot | no | `KVC-01`; matches the `kv_entries.size_bytes` CHECK |
+| `HUGO_KV_PINNED_BUDGET_BYTES` | `2048` | cloud / bot | no | `KVC-01`; budget for `ctx.kv.pinned` |
+| `HUGO_CALENDAR_AGENDA_ITEMS` | `5` | cloud / bot | no | `KVC-02`; items rendered into `turn.calendar` (48 hour horizon) |
+| `HUGO_PEER_MAX_HOP` | `20` | cloud / bot | no | `ROOMS-02`; bot-started delivery hops before refusal; a person message resets to 0 |
+| `HUGO_PEER_REQUEST_TTL_UNATTENDED` | `30m` | cloud / bot | no | `ROOMS-02`; held peer request expiry when the sender run is unattended |
+| `HUGO_PEER_REQUEST_TTL` | `24h` | cloud / bot | no | `ROOMS-02`; held peer request expiry otherwise |
+| `HUGO_BOARD_MAX_OPEN_TASK_TOPICS` | `200` | cloud | no | `ROOMS-05`; open task topics per board |
+| `HUGO_BOARD_COMMUNITY_ENABLED` | `true` | cloud | no | `ROOMS-05`; enables community board creation and discovery |

@@ -1,0 +1,1189 @@
+/api/v1/prompt-slots:
+  get:
+    operationId: listPromptSlots
+    tags:
+    - prompts
+    summary: List the prompt slot catalog
+    description: |
+      Returns the code-defined prompt slot catalog (`docs/spec/PROMPTS.md`, `D-077`): for each slot its pipeline stage, group, placement (`system_stable`, `system_volatile`, `user_prefix`, `user_suffix`, `side_system`, `side_user`), order, model role, the levels allowed to override it, whether it is locked, its whitelisted variables with trust (untrusted variables can only render through `{{fence}}`), the strict JSON output schema of side-call slots, and the shipped default template.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    parameters:
+    - name: stage
+      in: query
+      required: false
+      description: Filter by pipeline stage.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PromptStage
+      example: assemble
+    - name: group
+      in: query
+      required: false
+      description: Filter by slot group.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PromptSlotGroup
+      example: temporal
+    responses:
+      '200':
+        description: List the prompt slot catalog.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptSlotList
+            examples:
+              response:
+                summary: List the prompt slot catalog
+                value:
+                  items:
+                  - id: turn.clock
+                    stage: assemble
+                    group: temporal
+                    placement: user_prefix
+                    order: 10
+                    model_role: main
+                    levels:
+                    - platform
+                    - account
+                    - bot
+                    - routine
+                    - task
+                    locked: false
+                    max_bytes: 1024
+                    default_template: 'Current date and time for the person: {{.Clock.Weekday}}, {{.Clock.Date}} {{.Clock.Time}}
+                      ({{.Clock.TZ}}, UTC{{.Clock.Offset}}). That is {{.Clock.UTC}} (UTC).{{if .Clock.Gap}} Last message was
+                      {{.Clock.Gap}} ago.{{end}} Never infer today''s date from training data or quoted timestamps.'
+                    vars:
+                    - name: .Clock.Weekday
+                      type: string
+                      trust: trusted
+                      required: true
+                      example: Saturday
+                    - name: .Clock.TZ
+                      type: string
+                      trust: trusted
+                      required: true
+                      example: America/New_York
+                  - id: core.safety
+                    stage: assemble
+                    group: runtime_contract
+                    placement: system_stable
+                    order: 10
+                    model_role: main
+                    levels:
+                    - platform
+                    - account
+                    locked: true
+                    max_bytes: 8192
+                    default_template: |-
+                      ## Runtime Safety Rules
+                      ...
+                    vars: []
+                  - id: approval.autoreview.system
+                    stage: act
+                    group: approval
+                    placement: side_system
+                    order: 10
+                    model_role: approval
+                    levels:
+                    - platform
+                    - account
+                    locked: true
+                    max_bytes: 8192
+                    default_template: Decide if this bot action should run without asking its owner first. Reply with JSON
+                      only ...
+                    vars:
+                    - name: .Args
+                      type: object
+                      trust: untrusted
+                      required: true
+                      example: '{}'
+                    output_schema:
+                      type: object
+                      required:
+                      - decision
+                      - reason
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-slots/{slotId}/effective:
+  get:
+    operationId: getEffectivePromptSlot
+    tags:
+    - prompts
+    summary: Get the resolved override chain of a slot
+    description: |
+      Resolves one slot for a run context (platform -> account -> bot -> channel|board -> routine -> task) and returns each layer with its mode and version plus the merged template (unrendered).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    parameters:
+    - name: slotId
+      in: path
+      required: true
+      description: Prompt slot id from the catalog (`docs/spec/PROMPTS.md`).
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$
+      example: turn.clock
+    - name: bot_id
+      in: query
+      required: false
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: board_id
+      in: query
+      required: false
+      description: Board ULID scope.
+      schema:
+        type: string
+      example: 01J0000000000000000000BD01
+    - name: channel_id
+      in: query
+      required: false
+      description: Legacy live channel ULID scope.
+      schema:
+        type: string
+      example: 01J0000000000000000000CH01
+    - name: routine_id
+      in: query
+      required: false
+      description: Routine ULID scope.
+      schema:
+        type: string
+      example: 01J0000000000000000000RT01
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    responses:
+      '200':
+        description: Get the resolved override chain of a slot.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptEffectiveSlot
+            examples:
+              response:
+                summary: Get the resolved override chain of a slot
+                value:
+                  slot_id: turn.clock
+                  placement: user_prefix
+                  locked: false
+                  layers:
+                  - level: platform
+                    override_id: builtin:turn.clock
+                    version: 1
+                    mode: replace
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  - level: bot
+                    override_id: 01J0000000000000000000P001
+                    version: 3
+                    mode: append
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  template: |-
+                    Current date and time for the person: {{.Clock.Weekday}}, {{.Clock.Date}} {{.Clock.Time}} ({{.Clock.TZ}}, UTC{{.Clock.Offset}}). That is {{.Clock.UTC}} (UTC).{{if .Clock.Gap}} Last message was {{.Clock.Gap}} ago.{{end}} Never infer today's date from training data or quoted timestamps.
+                    Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-overrides:
+  get:
+    operationId: listPromptOverrides
+    tags:
+    - prompts
+    summary: List prompt overrides
+    description: |
+      Lists the account's prompt overrides across levels (platform rows through the platform API).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    parameters:
+    - name: scope_kind
+      in: query
+      required: false
+      description: Filter by override level.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PromptScopeKind
+      example: bot
+    - name: scope_id
+      in: query
+      required: false
+      description: Filter by scope id (bot, board, channel, routine ULID or task slug).
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: slot_id
+      in: query
+      required: false
+      description: Filter by slot id.
+      schema:
+        type: string
+      example: turn.clock
+    - name: status
+      in: query
+      required: false
+      description: Filter by override status.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideStatus
+      example: active
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List prompt overrides.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideList
+            examples:
+              response:
+                summary: List prompt overrides
+                value:
+                  items:
+                  - id: 01J0000000000000000000P001
+                    account_id: 01J00000000000000000000A01
+                    scope_kind: bot
+                    scope_id: 01J000000000000000000AT1A5
+                    slot_id: turn.clock
+                    mode: append
+                    status: active
+                    template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                    version: 3
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    note: Atlas business hours
+                    created_by: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  post:
+    operationId: createPromptOverride
+    tags:
+    - prompts
+    summary: Create a draft prompt override
+    description: |
+      Creates a `draft` override for one slot at one level. `account`-level drafts and appends to locked slots also need `prompt:admin` (second enforcer check). Templates are Go `text/template` with `missingkey=error`, the allowlisted function map and only the slot's variables; unknown variables, raw untrusted variables, secrets, `replace`/`disable` on locked slots, and renders over the slot's `max_bytes` fail with `422 validation_failed`.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: write
+    parameters:
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideCreateRequest
+          examples:
+            request:
+              summary: Create a draft prompt override
+              value:
+                scope_kind: bot
+                scope_id: 01J000000000000000000AT1A5
+                slot_id: turn.clock
+                mode: append
+                template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                note: Atlas business hours
+    responses:
+      '201':
+        description: Create a draft prompt override.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Create a draft prompt override
+                value:
+                  id: 01J0000000000000000000P001
+                  account_id: 01J00000000000000000000A01
+                  scope_kind: bot
+                  scope_id: 01J000000000000000000AT1A5
+                  slot_id: turn.clock
+                  mode: append
+                  status: draft
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 1
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-overrides/{overrideId}:
+  get:
+    operationId: getPromptOverride
+    tags:
+    - prompts
+    summary: Get a prompt override
+    description: |
+      Returns one override.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    responses:
+      '200':
+        description: Get a prompt override.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Get a prompt override
+                value:
+                  id: 01J0000000000000000000P001
+                  account_id: 01J00000000000000000000A01
+                  scope_kind: bot
+                  scope_id: 01J000000000000000000AT1A5
+                  slot_id: turn.clock
+                  mode: append
+                  status: active
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 3
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  patch:
+    operationId: updatePromptOverride
+    tags:
+    - prompts
+    summary: Edit a draft prompt override
+    description: |
+      Edits a `draft` override (active overrides change only through a new draft and activate).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: write
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideUpdateRequest
+          examples:
+            request:
+              summary: Edit a draft prompt override
+              value:
+                template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                mode: append
+                expected_version: 2
+    responses:
+      '200':
+        description: Edit a draft prompt override.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Edit a draft prompt override
+                value:
+                  id: 01J0000000000000000000P001
+                  account_id: 01J00000000000000000000A01
+                  scope_kind: bot
+                  scope_id: 01J000000000000000000AT1A5
+                  slot_id: turn.clock
+                  mode: append
+                  status: draft
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 3
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  delete:
+    operationId: archivePromptOverride
+    tags:
+    - prompts
+    summary: Archive a prompt override
+    description: |
+      Archives the override; the slot falls back to the layers above it.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: write
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '204':
+        description: Deleted.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-overrides/{overrideId}/activate:
+  post:
+    operationId: activatePromptOverride
+    tags:
+    - prompts
+    summary: Validate and activate a prompt override
+    description: |
+      Re-validates the draft, writes the audit row first, then activates it (one active override per scope and slot), bumps the version, writes an immutable revision and emits `prompt.override.changed` (synced to `hugod`).
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: write
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '200':
+        description: Validate and activate a prompt override.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Validate and activate a prompt override
+                value:
+                  id: 01J0000000000000000000P001
+                  account_id: 01J00000000000000000000A01
+                  scope_kind: bot
+                  scope_id: 01J000000000000000000AT1A5
+                  slot_id: turn.clock
+                  mode: append
+                  status: active
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 3
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-overrides/{overrideId}/revisions:
+  get:
+    operationId: listPromptOverrideRevisions
+    tags:
+    - prompts
+    summary: List prompt override revisions
+    description: |
+      Lists the immutable revisions of an override, newest first.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List prompt override revisions.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideRevisionList
+            examples:
+              response:
+                summary: List prompt override revisions
+                value:
+                  items:
+                  - id: 01J0000000000000000000PV01
+                    override_id: 01J0000000000000000000P001
+                    version: 3
+                    mode: append
+                    status: active
+                    template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    actor: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-overrides/{overrideId}/revert:
+  post:
+    operationId: revertPromptOverride
+    tags:
+    - prompts
+    summary: Revert a prompt override to an earlier revision
+    description: |
+      Activates a copy of an earlier revision as a new version.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: write
+    parameters:
+    - name: overrideId
+      in: path
+      required: true
+      description: Prompt override ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000P001
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideRevertRequest
+          examples:
+            request:
+              summary: Revert a prompt override to an earlier revision
+              value:
+                version: 2
+                note: Back to the previous wording.
+    responses:
+      '200':
+        description: Revert a prompt override to an earlier revision.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Revert a prompt override to an earlier revision
+                value:
+                  id: 01J0000000000000000000P001
+                  account_id: 01J00000000000000000000A01
+                  scope_kind: bot
+                  scope_id: 01J000000000000000000AT1A5
+                  slot_id: turn.clock
+                  mode: append
+                  status: active
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 4
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/prompt-preview:
+  post:
+    operationId: previewPromptAssembly
+    tags:
+    - prompts
+    summary: Preview the assembled prompt pack
+    description: |
+      Renders every enabled slot for a bot and scenario (`chat`, `channel`, `board`, `direct_message`, `routine`, `check_back`, `webhook`, `assignment`), optionally including draft overrides, with layer provenance, token estimates, truncation and redaction counts and the would-be `pack_sha`. Secrets render as `[secret:<name>]`; no model is called and nothing is persisted.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-04
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: prompt
+      act: read
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PromptPreviewRequest
+          examples:
+            request:
+              summary: Preview the assembled prompt pack
+              value:
+                bot_id: 01J000000000000000000AT1A5
+                scenario: routine
+                routine_id: 01J0000000000000000000RT01
+                task_slug: weekly-report
+                timezone: America/New_York
+                at: '2026-12-12T14:00:00Z'
+                sample_vars:
+                  Routine.Name: Weekly pipeline review
+                draft_override_ids:
+                - 01J0000000000000000000P001
+    responses:
+      '200':
+        description: Preview the assembled prompt pack.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptPreviewResponse
+            examples:
+              response:
+                summary: Preview the assembled prompt pack
+                value:
+                  pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  rendered_at: '2026-12-12T14:00:00Z'
+                  timezone: America/New_York
+                  total_estimated_tokens: 2310
+                  warnings: []
+                  blocks:
+                  - slot_id: turn.clock
+                    placement: user_prefix
+                    text: 'Current date and time for the person: Saturday, 2026-12-12 09:00 (America/New_York, UTC-05:00).
+                      That is 2026-12-12T14:00:00Z (UTC).'
+                    bytes: 164
+                    estimated_tokens: 41
+                    truncated: false
+                    redactions: 0
+                    layers:
+                    - level: platform
+                      override_id: builtin:turn.clock
+                      version: 1
+                      mode: replace
+                      checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    - level: bot
+                      override_id: 01J0000000000000000000P001
+                      version: 3
+                      mode: append
+                      checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/runs/{runId}/prompt-pack:
+  get:
+    operationId: getRunPromptPack
+    tags:
+    - prompts
+    summary: Get the prompt pack a run used
+    description: |
+      Returns the redacted prompt pack as sent: per-slot layers, versions, checksums and sizes (from `prompt_renders`, re-rendered at the pinned versions on request), pipeline stage outcomes and side-call outcomes (`ok`, `skipped`, `fallback`, `repaired`, `failed`, `circuit_open`, `budget_exhausted`). `runs.prompt_pack_sha` identifies the pack.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-04
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: read
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    responses:
+      '200':
+        description: Get the prompt pack a run used.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/RunPromptPack
+            examples:
+              response:
+                summary: Get the prompt pack a run used
+                value:
+                  run_id: 01J00000000000000000000R01
+                  bot_id: 01J000000000000000000AT1A5
+                  pack_sha: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  assembled_at: '2026-12-12T14:00:00Z'
+                  timezone: America/New_York
+                  scenario: routine
+                  blocks:
+                  - slot_id: core.soul
+                    placement: system_stable
+                    bytes: 3360
+                    estimated_tokens: 840
+                    truncated: false
+                    redactions: 0
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    layers:
+                    - level: bot
+                      override_id: bots.instructions
+                      version: 7
+                      mode: replace
+                      checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  stages:
+                  - stage: precheck
+                    outcome: ok
+                    latency_ms: 12
+                  - stage: route
+                    outcome: skipped
+                    latency_ms: 0
+                  side_calls:
+                  - slot_id: approval.autoreview.system
+                    model_ref: hugo/fast
+                    outcome: repaired
+                    latency_ms: 420
+                    input_tokens: 1210
+                    output_tokens: 96
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/platform/prompt-overrides:
+  get:
+    operationId: listPlatformPromptOverrides
+    tags:
+    - platform
+    summary: List platform prompt overrides
+    description: |
+      Platform Admin view of platform-level overrides for every slot.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: read
+    parameters:
+    - name: slot_id
+      in: query
+      required: false
+      description: Filter by slot id.
+      schema:
+        type: string
+      example: turn.clock
+    - name: status
+      in: query
+      required: false
+      description: Filter by override status.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideStatus
+      example: active
+    responses:
+      '200':
+        description: List platform prompt overrides.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideList
+            examples:
+              response:
+                summary: List platform prompt overrides
+                value:
+                  items:
+                  - id: 01J0000000000000000000P001
+                    scope_kind: platform
+                    scope_id: ''
+                    slot_id: turn.clock
+                    mode: replace
+                    status: active
+                    template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                    version: 3
+                    checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                    note: Atlas business hours
+                    created_by: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/platform/prompt-overrides/{slotId}:
+  put:
+    operationId: putPlatformPromptOverride
+    tags:
+    - platform
+    summary: Replace the platform default of a slot
+    description: |
+      Platform Admin creates and activates a new platform-level version of one slot (including locked slots). Every account inherits it unless a lower level overrides an unlocked slot.
+    x-audience: external
+    x-status: planned
+    x-ticket: CAP-AGENT-PIPELINE-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: admin
+    parameters:
+    - name: slotId
+      in: path
+      required: true
+      description: Prompt slot id from the catalog (`docs/spec/PROMPTS.md`).
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$
+      example: turn.clock
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PromptOverrideUpdateRequest
+          examples:
+            request:
+              summary: Replace the platform default of a slot
+              value:
+                template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                mode: replace
+                expected_version: 2
+    responses:
+      '200':
+        description: Replace the platform default of a slot.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PromptOverride
+            examples:
+              response:
+                summary: Replace the platform default of a slot
+                value:
+                  id: 01J0000000000000000000P001
+                  scope_kind: platform
+                  scope_id: ''
+                  slot_id: turn.clock
+                  mode: replace
+                  status: active
+                  template: Business hours are 09:00-17:00 {{.Clock.TZ}}; never schedule sends on weekends.
+                  version: 3
+                  checksum: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  note: Atlas business hours
+                  created_by: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
