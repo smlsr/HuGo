@@ -31,6 +31,15 @@ export type ScreenId =
   | 'S28'
   | 'S29'
   | 'S30'
+  | 'S31'
+  | 'S32'
+  | 'S33'
+  | 'S34'
+  | 'S39'
+  | 'S40'
+  | 'S41'
+  | 'S42'
+  | 'S43'
   | 'S44'
   | 'S45';
 
@@ -475,6 +484,78 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Approve a device or extension by entering its code or scanning a QR.',
     testId: 'screen-link',
     requiredPermissions: [{ obj: 'device', act: 'write' }],
+  },
+  {
+    id: 'S31',
+    path: '/assignments',
+    title: 'A2A Delegation Board',
+    description: 'View agent-to-agent delegation trees, structured payloads, artifacts, audit trail, and cancel active assignments.',
+    testId: 'screen-assignments',
+    requiredPermissions: [{ obj: 'assignment', act: 'read' }],
+  },
+  {
+    id: 'S32',
+    path: '/credentials',
+    title: 'Credentials & Saved Logins Vault',
+    description: 'Store, rotate, scope, and revoke encrypted passwords and site logins without exposing plaintext.',
+    testId: 'screen-credentials',
+    requiredPermissions: [{ obj: 'credential', act: 'read' }],
+  },
+  {
+    id: 'S33',
+    path: '/knowledge',
+    title: 'Knowledge Hub & Learning Proposals',
+    description: 'Browse, edit, review agent self-learning proposals, promote learnings across layers, and undo revisions.',
+    testId: 'screen-knowledge',
+    requiredPermissions: [{ obj: 'knowledge', act: 'read' }],
+  },
+  {
+    id: 'S34',
+    path: '/browser-backends',
+    title: 'Browser Backends & Routing',
+    description: 'Configure Browser MCP adapters, BYOK credentials, local DevTools opt-in, domain routing rules, and routing preview.',
+    testId: 'screen-browser-backends',
+    requiredPermissions: [{ obj: 'browser_backend', act: 'read' }],
+  },
+  {
+    id: 'S39',
+    path: '/admin/platform/maintenance',
+    title: 'Platform maintenance',
+    description: 'Toggle platform maintenance mode, drain queues, reconcile caches, and inspect fleet health.',
+    testId: 'screen-platform-maintenance',
+    requiredPermissions: [{ obj: 'platform_maintenance', act: 'read' }],
+  },
+  {
+    id: 'S40',
+    path: '/admin/platform/admins',
+    title: 'Platform Admins',
+    description: 'List, add, promote, and revoke Platform Admins while preserving at least one active admin.',
+    testId: 'screen-platform-admins',
+    requiredPermissions: [{ obj: 'platform_admin', act: 'read' }],
+  },
+  {
+    id: 'S41',
+    path: '/admin/platform/secrets',
+    title: 'Platform secrets',
+    description: 'Manage platform-owned secrets without exposing plaintext and keep them distinct from tenant BYOK.',
+    testId: 'screen-platform-secrets',
+    requiredPermissions: [{ obj: 'platform_secret', act: 'read' }],
+  },
+  {
+    id: 'S42',
+    path: '/admin/platform/otel',
+    title: 'Platform OTel',
+    description: 'Inspect OTel Collector health, validate and save config, and run hot reload or supervised restart.',
+    testId: 'screen-platform-otel',
+    requiredPermissions: [{ obj: 'platform_otel', act: 'read' }],
+  },
+  {
+    id: 'S43',
+    path: '/admin/platform/bifrost',
+    title: 'Platform Bifrost',
+    description: 'Inspect Bifrost router health, manage platform provider secrets, switch Gemini mode, and reload or restart.',
+    testId: 'screen-platform-bifrost',
+    requiredPermissions: [{ obj: 'platform_bifrost', act: 'read' }],
   },
   {
     id: 'S44',

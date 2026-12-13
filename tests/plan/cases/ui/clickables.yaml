@@ -564,6 +564,251 @@ clickables:
   testid: link-code-submit
   expect: device linked message
   persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-filter-status
+  expect: filters assignments by status
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-row
+  expect: opens delegation tree, structured payload/artifact refs, and audit trail
+  persona: owner@acme.test
+- screen: S31
+  route: /assignments
+  testid: assignment-cancel
+  expect: cancels an active assignment with visible confirmation
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-new
+  expect: opens masked create form
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-save
+  expect: saves encrypted credential; list shows metadata only, never plaintext
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-rotate
+  expect: replaces secret ciphertext and updates rotated_at
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-grants-save
+  expect: saves bot access bindings
+  persona: owner@acme.test
+- screen: S32
+  route: /credentials
+  testid: credential-revoke
+  expect: marks credential revoked after confirm
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-layer-filter
+  expect: filters entries by agent_knowledge, task_knowledge, or global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-save
+  expect: saves entry revision with optimistic baseRev conflict handling
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-approve
+  expect: activates a proposed global_knowledge learning
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-proposal-reject
+  expect: marks proposal rejected with reason
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-promote
+  expect: promotes a validated entry to global_knowledge
+  persona: owner@acme.test
+- screen: S33
+  route: /knowledge
+  testid: knowledge-undo
+  expect: restores the selected prior revision
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-add
+  expect: opens backend configuration modal
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-save
+  expect: saves backend config and encrypted BYOK secret with input cleared
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-toggle
+  expect: enables or disables backend
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: browser-backend-test
+  expect: probes backend health and displays status badge and latency with text label
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-optin-toggle
+  expect: toggles local hugod Chrome DevTools MCP consent with loopback and allowlist warning
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: devtools-revoke-tabs
+  expect: revokes all active Chrome DevTools MCP tab consents on local hugod
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-scope-pick
+  expect: switches between Org Default and per-bot override
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-mode-pick
+  expect: selects routing mode
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-add
+  expect: adds an ordered domain-pattern routing rule with D-046 local_only validation
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-rule-save
+  expect: saves routing policy and rules with optimistic version check
+  persona: owner@acme.test
+- screen: S34
+  route: /browser-backends
+  testid: routing-preview-run
+  expect: simulates URL and host online/offline state and shows winning tier, backend, and fallback action
+  persona: owner@acme.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-mode-toggle
+  expect: enables or disables maintenance mode with a visible status label
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-drain-run
+  expect: starts a drain or quiesce action and shows the queued operation
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-cache-reconcile
+  expect: triggers background reconciliation and cache refresh
+  persona: operator@hugo.test
+- screen: S39
+  route: /admin/platform/maintenance
+  testid: maintenance-fleet-refresh
+  expect: refetches fleet health and version state
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-add
+  expect: opens the add or promote Platform Admin flow
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-promote
+  expect: grants Platform Admin access to the selected user
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-revoke
+  expect: revokes Platform Admin access unless it would remove the last active admin
+  persona: operator@hugo.test
+- screen: S40
+  route: /admin/platform/admins
+  testid: platform-admin-audit-open
+  expect: opens immutable audit detail for the selected admin change
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-create
+  expect: opens a write-only create form and stores only a secret ref and fingerprint
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-rotate
+  expect: rotates the selected platform secret and updates rotation metadata
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-revoke
+  expect: revokes the selected platform secret version
+  persona: operator@hugo.test
+- screen: S41
+  route: /admin/platform/secrets
+  testid: platform-secret-filter
+  expect: filters secret metadata by service or provider
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-config-validate
+  expect: validates the edited collector config and shows inline errors or success
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-config-save
+  expect: atomically writes collector config and shows new revision metadata
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-reload
+  expect: requests hot reload and reports post-reload health
+  persona: operator@hugo.test
+- screen: S42
+  route: /admin/platform/otel
+  testid: otel-restart
+  expect: performs supervised restart and reports post-restart health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-filter
+  expect: filters provider pool rows by provider, mode, or health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-google-mode-pick
+  expect: switches platform Gemini backend mode between google_vertex and google_ai_studio
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-secret-rotate
+  expect: rotates a platform-owned upstream provider secret without revealing plaintext
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-provider-test
+  expect: runs a provider health probe and shows the result
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-config-validate
+  expect: validates Bifrost routing and fallback config before save
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-config-save
+  expect: atomically saves Bifrost routing config and updates revision metadata
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-reload
+  expect: requests Bifrost hot reload and shows post-reload health
+  persona: operator@hugo.test
+- screen: S43
+  route: /admin/platform/bifrost
+  testid: bifrost-restart
+  expect: performs supervised restart and shows post-restart health
+  persona: operator@hugo.test
 - screen: S44
   route: /settings/profile
   testid: profile-display-name

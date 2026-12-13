@@ -1,0 +1,5 @@
+export { PlatformAdminsPage } from './PlatformAdminsPage';
+export { PlatformBifrostPage } from './PlatformBifrostPage';
+export { PlatformMaintenancePage } from './PlatformMaintenancePage';
+export { PlatformOtelPage } from './PlatformOtelPage';
+export { PlatformSecretsPage } from './PlatformSecretsPage';
