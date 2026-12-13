@@ -155,8 +155,8 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
       final authState = ref.read(authStateProvider);
       if (authState.isSignedIn && !isUlid(authState.userId)) {
         final meState = ref.read(collabCurrentUserIdProvider);
-        if (meState.hasError ||
-            (meState.hasValue && meState.asData?.value == null)) {
+        if (!meState.isLoading &&
+            (meState.hasError || (meState.hasValue && meState.value == null))) {
           ref.invalidate(collabCurrentUserIdProvider);
         }
       }

@@ -431,5 +431,263 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'R4-1: Switching AgentDmsScreen botId mid-flight ignores stale _load and putBotPeerPolicy responses and clears controller when next bot has no policy',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final staleLoadCompleter = Completer<BotPeerPolicy>();
+        final stalePutCompleter = Completer<BotPeerPolicy>();
+        final repo = _BotScopedAsyncDmsRepo(
+          policyByBot: <String, Future<BotPeerPolicy> Function()>{
+            CollabIds.botAtlas: () => staleLoadCompleter.future,
+            CollabIds.botScout: () async => BotPeerPolicy(
+              botId: CollabIds.botScout,
+              inboundMode: PeerInboundMode.approveRequests,
+              maxInboundPerHour: 35,
+              version: 1,
+            ),
+            '01J0SEED0000000000000B0T03': () =>
+                Future<BotPeerPolicy>.error(const CollabApiException('No policy')),
+          },
+          putPolicyHandler: (botId, req) => botId == CollabIds.botScout
+              ? stalePutCompleter.future
+              : Future<BotPeerPolicy>.value(
+                  BotPeerPolicy(
+                    botId: botId,
+                    inboundMode: req.inboundMode,
+                    maxInboundPerHour: req.maxInboundPerHour ?? 20,
+                    version: 2,
+                  ),
+                ),
+        );
+
+        Widget buildHost(String botId, {List<String>? permList}) {
+          final resolvedPerms =
+              permList ?? const <String>['dm:read', 'bot:read', 'bot:admin'];
+          return ProviderScope(
+            overrides: [
+              dmsRepositoryProvider.overrideWithValue(repo),
+              botSnapshotProvider(CollabIds.botAtlas).overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: CollabIds.botAtlas,
+                      name: 'Atlas',
+                      handle: 'atlas',
+                      address: '@atlas',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              botSnapshotProvider(CollabIds.botScout).overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: CollabIds.botScout,
+                      name: 'Scout',
+                      handle: 'scout',
+                      address: '@scout',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              botSnapshotProvider('01J0SEED0000000000000B0T03').overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: '01J0SEED0000000000000B0T03',
+                      name: 'Relay',
+                      handle: 'relay',
+                      address: '@relay',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(resolvedPerms),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith(
+                (ref) => const Stream<CollabPushEvent>.empty(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: Scaffold(body: AgentDmsScreen(botId: botId)),
+            ),
+          );
+        }
+
+        // Start on botAtlas while its getBotPeerPolicy is still pending.
+        await tester.pumpWidget(buildHost(CollabIds.botAtlas));
+        await tester.pump();
+        await tester.pump();
+
+        // Switch to botScout BEFORE botAtlas completes.
+        await tester.pumpWidget(buildHost(CollabIds.botScout));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<HugoTextField>(find.byKey(const Key('peer-max-inbound')))
+              .controller
+              ?.text,
+          equals('35'),
+        );
+
+        // Complete stale botAtlas load with 99 -> must NOT overwrite botScout's 35.
+        staleLoadCompleter.complete(
+          BotPeerPolicy(
+            botId: CollabIds.botAtlas,
+            inboundMode: PeerInboundMode.denyAll,
+            maxInboundPerHour: 99,
+            version: 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<HugoTextField>(find.byKey(const Key('peer-max-inbound')))
+              .controller
+              ?.text,
+          equals('35'),
+        );
+
+        // Trigger putBotPeerPolicy on botScout (pending Completer), then switch to bot03 (no readable policy).
+        await tester.enterText(find.byKey(const Key('peer-max-inbound')), '88');
+        await tester.tap(find.text('Save cap'));
+        await tester.pump();
+
+        // Switch to bot03 where policy fetch fails; stale putBotPeerPolicy completes afterwards and must NOT clobber state.
+        await tester.pumpWidget(buildHost('01J0SEED0000000000000B0T03'));
+        await tester.pumpAndSettle();
+        stalePutCompleter.complete(
+          BotPeerPolicy(
+            botId: CollabIds.botScout,
+            inboundMode: PeerInboundMode.approveRequests,
+            maxInboundPerHour: 88,
+            version: 2,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('peer-max-inbound')), findsNothing);
+        expect(find.textContaining('Peer inbound mode'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'R4-2: BoardsScreen._loadBoards does not invalidate collabCurrentUserIdProvider while it is still loading',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var calls = 0;
+        final pendingMe = Completer<String?>();
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              authStateProvider.overrideWith(
+                () => _FixedAuthController(
+                  const AuthState.signedIn(
+                    accountId: CollabIds.accountAcme,
+                    userId: null,
+                    displayName: 'Owner',
+                  ),
+                ),
+              ),
+              collabCurrentUserIdProvider.overrideWith((ref) {
+                calls += 1;
+                return pendingMe.future;
+              }),
+              boardsRepositoryProvider.overrideWithValue(_MinimalBoardsRepo()),
+              botsSnapshotProvider.overrideWith(
+                (ref) => Stream<CachedSnapshot<List<Bot>>>.value(
+                  const CachedSnapshot<List<Bot>>(
+                    data: <Bot>[],
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(const <String>['board:read', 'board:write']),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith(
+                (ref) => const Stream<CollabPushEvent>.empty(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(body: BoardsScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(calls, equals(1));
+
+        // Reload boards while collabCurrentUserIdProvider is still in-flight (isLoading == true).
+        await tester.tap(find.byKey(const Key('board-discover-toggle')));
+        await tester.pumpAndSettle();
+        expect(calls, equals(1));
+
+        // Completing the single in-flight future enables board-join.
+        pendingMe.complete(CollabIds.ownerUser);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<HugoButton>(find.byKey(const Key('board-join'))).onPressed,
+          isNotNull,
+        );
+      },
+    );
   });
+}
+
+class _BotScopedAsyncDmsRepo implements DmsRepository {
+  _BotScopedAsyncDmsRepo({
+    required this.policyByBot,
+    required this.putPolicyHandler,
+  });
+
+  final Map<String, Future<BotPeerPolicy> Function()> policyByBot;
+  final Future<BotPeerPolicy> Function(String botId, BotPeerPolicyPutRequest req)
+      putPolicyHandler;
+
+  @override
+  Future<List<DirectMessage>> listBotDirectMessages(String botId) async =>
+      const <DirectMessage>[];
+
+  @override
+  Future<BotPeerPolicy> getBotPeerPolicy(String botId) =>
+      policyByBot[botId]!();
+
+  @override
+  Future<List<PeerRequest>> listPeerRequests(
+    String botId, {
+    PeerRequestStatus? status,
+  }) async =>
+      const <PeerRequest>[];
+
+  @override
+  Future<BotPeerPolicy> putBotPeerPolicy(
+    String botId,
+    BotPeerPolicyPutRequest request,
+  ) =>
+      putPolicyHandler(botId, request);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
