@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -68,39 +69,87 @@ func (l *RateLimiter) Allow(key string) (allowed bool, remaining int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if len(l.buckets) >= l.maxBuckets {
-		for k, b := range l.buckets {
-			if !now.Before(b.resetAt) {
-				delete(l.buckets, k)
-			}
+	if b, exists := l.buckets[key]; exists && now.Before(b.resetAt) {
+		if b.count >= l.limit {
+			return false, 0
 		}
-		// If still full under extreme churn, evict arbitrarily so memory stays strictly bounded.
-		if len(l.buckets) >= l.maxBuckets {
-			for k := range l.buckets {
-				delete(l.buckets, k)
-				if len(l.buckets) < l.maxBuckets/2 {
-					break
-				}
-			}
-		}
-	}
-
-	b, exists := l.buckets[key]
-	if !exists || !now.Before(b.resetAt) {
-		b = rateBucket{
-			count:   1,
-			resetAt: now.Add(l.window),
-		}
+		b.count++
 		l.buckets[key] = b
-		return true, l.limit - 1
+		return true, l.limit - b.count
 	}
 
-	if b.count >= l.limit {
-		return false, 0
+	if len(l.buckets) >= l.maxBuckets {
+		l.evictForInsertLocked(now)
 	}
-	b.count++
+
+	b := rateBucket{
+		count:   1,
+		resetAt: now.Add(l.window),
+	}
 	l.buckets[key] = b
-	return true, l.limit - b.count
+	return true, l.limit - 1
+}
+
+// evictForInsertLocked reclaims capacity without ever evicting an actively
+// locked-out bucket before expired or unblocked idle buckets.
+func (l *RateLimiter) evictForInsertLocked(now time.Time) {
+	for k, b := range l.buckets {
+		if !now.Before(b.resetAt) {
+			delete(l.buckets, k)
+		}
+	}
+	if len(l.buckets) < l.maxBuckets {
+		return
+	}
+
+	// Evict lowest-count / earliest-expiring unblocked buckets first so a flood of
+	// fresh probe keys cannot evict an actively locked-out bucket.
+	target := l.maxBuckets - 1
+	if half := l.maxBuckets / 2; half < target {
+		target = half
+	}
+	for len(l.buckets) > target {
+		var (
+			victimKey    string
+			victimBucket rateBucket
+			found        bool
+		)
+		for k, b := range l.buckets {
+			if b.count >= l.limit {
+				continue
+			}
+			if !found || b.count < victimBucket.count || (b.count == victimBucket.count && b.resetAt.Before(victimBucket.resetAt)) {
+				victimKey = k
+				victimBucket = b
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(l.buckets, victimKey)
+	}
+	if len(l.buckets) < l.maxBuckets {
+		return
+	}
+
+	// Every remaining bucket is actively locked out; evict only the single bucket
+	// closest to expiry so map size stays bounded by maxBuckets.
+	var (
+		victimKey    string
+		victimBucket rateBucket
+		found        bool
+	)
+	for k, b := range l.buckets {
+		if !found || b.resetAt.Before(victimBucket.resetAt) {
+			victimKey = k
+			victimBucket = b
+			found = true
+		}
+	}
+	if found {
+		delete(l.buckets, victimKey)
+	}
 }
 
 func hashRateKey(namespace, raw string) string {
@@ -109,25 +158,86 @@ func hashRateKey(namespace, raw string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// extractClientIP resolves the client IP for rate limiting. Forwarded headers
+// (`X-Forwarded-For`, `X-Real-IP`) are honored ONLY when the immediate peer
+// `r.RemoteAddr` is a trusted proxy (loopback or RFC1918/RFC4193 private IP).
+// From `X-Forwarded-For`, it picks the rightmost non-loopback/non-private hop
+// (falling back to the rightmost valid hop) so an attacker cannot spoof the
+// leftmost entry to evade IP rate limiting.
 func extractClientIP(r *http.Request) string {
 	if r == nil {
 		return "unknown"
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := strings.TrimSpace(first); ip != "" {
-			return ip
+
+	peerRaw := parseRemoteHost(r.RemoteAddr)
+	peerAddr, peerValid := parseIPAddr(peerRaw)
+
+	if peerValid && isTrustedProxyIP(peerAddr) {
+		if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+			var hops []netip.Addr
+			for _, hdr := range xffValues {
+				for _, part := range strings.Split(hdr, ",") {
+					if addr, ok := parseIPAddr(part); ok {
+						hops = append(hops, addr)
+					}
+				}
+			}
+			if len(hops) > 0 {
+				for i := len(hops) - 1; i >= 0; i-- {
+					if !isTrustedProxyIP(hops[i]) {
+						return hops[i].String()
+					}
+				}
+				return hops[len(hops)-1].String()
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if addr, ok := parseIPAddr(xri); ok {
+				return addr.String()
+			}
 		}
 	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
+
+	if peerValid {
+		return peerAddr.String()
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
-	}
-	if trimmed := strings.TrimSpace(r.RemoteAddr); trimmed != "" {
-		return trimmed
+	if peerRaw != "" {
+		return peerRaw
 	}
 	return "unknown"
+}
+
+func parseRemoteHost(remoteAddr string) string {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host)
+	}
+	return strings.Trim(trimmed, "[]")
+}
+
+func parseIPAddr(raw string) (netip.Addr, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil && strings.TrimSpace(host) != "" {
+		trimmed = strings.TrimSpace(host)
+	}
+	trimmed = strings.Trim(trimmed, "[]")
+	if idx := strings.IndexByte(trimmed, '%'); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedProxyIP(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate()
 }

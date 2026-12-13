@@ -192,8 +192,8 @@ func TestAC3_CleanCheckoutGenerateAndContracts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEvaluatorFromFiles: %v", err)
 		}
-		if got := len(ev.PolicyRows()); got != 377 {
-			t.Fatalf("PolicyRows len = %d, want 377", got)
+		if got := len(ev.PolicyRows()); got != 379 {
+			t.Fatalf("PolicyRows len = %d, want 379", got)
 		}
 	})
 

@@ -529,3 +529,100 @@ func TestGSMStore_ResourcePathSecretRef(t *testing.T) {
 		t.Fatalf("Get resource path client_id = (%q, %v)", gotID, err)
 	}
 }
+
+func TestGSMStore_PinnedVersionRejectedAndCanonicalCacheSharing(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	backend := newMemoryBackend()
+	backend.setDirect("default-proj", "hugo-foo", "v1-secret")
+	backend.setDirect("other-proj", "hugo-foo", "other-proj-secret")
+
+	store, err := gsm.New(gsm.Config{
+		Project: "default-proj",
+		Backend: backend,
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("gsm.New: %v", err)
+	}
+
+	// 1. Pinned non-latest versions and malformed resource paths must fail closed
+	//    with ErrInvalidSecretRef and zero backend requests.
+	badRefs := []string{
+		"gsm:projects/default-proj/secrets/hugo-foo/versions/1",
+		"gsm:projects/default-proj/secrets/hugo-foo/versions/42",
+		"gsm:projects/default-proj/secrets/hugo-foo/versions/",
+		"gsm:projects/default-proj/secrets/hugo-foo/versions",
+		"gsm:projects//secrets/hugo-foo",
+		"gsm:projects/default-proj/secrets/",
+	}
+	for _, ref := range badRefs {
+		if _, err := store.Get(ctx, ref); !errors.Is(err, ports.ErrInvalidSecretRef) {
+			t.Errorf("Get(%q): err=%v, want ErrInvalidSecretRef", ref, err)
+		}
+		if err := store.Put(ctx, ref, "should-not-write"); !errors.Is(err, ports.ErrInvalidSecretRef) {
+			t.Errorf("Put(%q): err=%v, want ErrInvalidSecretRef", ref, err)
+		}
+	}
+	if calls := backend.accessCalls.Load(); calls != 0 {
+		t.Fatalf("expected 0 backend reads for invalid refs, got %d", calls)
+	}
+	if writes := backend.writeCalls.Load(); writes != 0 {
+		t.Fatalf("expected 0 backend writes for invalid refs, got %d", writes)
+	}
+
+	// 2. Canonical cache key sharing: short ref and full /versions/latest ref for
+	//    the same (project, secretID) share one cache entry across Get/Put/Invalidate.
+	got, err := store.Get(ctx, "gsm:hugo-foo")
+	if err != nil || got != "v1-secret" {
+		t.Fatalf("Get short ref = (%q, %v), want v1-secret", got, err)
+	}
+	if calls := backend.accessCalls.Load(); calls != 1 {
+		t.Fatalf("accessCalls after initial Get = %d, want 1", calls)
+	}
+
+	for _, alias := range []string{
+		"gsm:projects/default-proj/secrets/hugo-foo",
+		"gsm:projects/default-proj/secrets/hugo-foo/versions/latest",
+	} {
+		got, err = store.Get(ctx, alias)
+		if err != nil || got != "v1-secret" {
+			t.Fatalf("Get(%q) = (%q, %v), want cached v1-secret", alias, got, err)
+		}
+	}
+	if calls := backend.accessCalls.Load(); calls != 1 {
+		t.Fatalf("expected canonical cache hits across short and full refs, accessCalls = %d want 1", calls)
+	}
+
+	// Different project with same secretID must NOT collide in cache.
+	gotOther, err := store.Get(ctx, "gsm:projects/other-proj/secrets/hugo-foo/versions/latest")
+	if err != nil || gotOther != "other-proj-secret" {
+		t.Fatalf("Get other-proj = (%q, %v), want other-proj-secret", gotOther, err)
+	}
+	if calls := backend.accessCalls.Load(); calls != 2 {
+		t.Fatalf("accessCalls after other-proj Get = %d, want 2", calls)
+	}
+
+	// Put via full resource path updates cache observed by short ref with 0 extra reads.
+	if err := store.Put(ctx, "gsm:projects/default-proj/secrets/hugo-foo/versions/latest", "v2-secret"); err != nil {
+		t.Fatalf("Put full resource path: %v", err)
+	}
+	got, err = store.Get(ctx, "gsm:hugo-foo")
+	if err != nil || got != "v2-secret" {
+		t.Fatalf("Get short ref after Put via full path = (%q, %v), want v2-secret", got, err)
+	}
+	if calls := backend.accessCalls.Load(); calls != 2 {
+		t.Fatalf("accessCalls after Put+Get = %d, want 2", calls)
+	}
+
+	// Invalidate via short ref evicts cache entry for full resource path.
+	backend.setDirect("default-proj", "hugo-foo", "v3-secret")
+	store.Invalidate("gsm:hugo-foo")
+	got, err = store.Get(ctx, "gsm:projects/default-proj/secrets/hugo-foo/versions/latest")
+	if err != nil || got != "v3-secret" {
+		t.Fatalf("Get full path after Invalidate short ref = (%q, %v), want v3-secret", got, err)
+	}
+	if calls := backend.accessCalls.Load(); calls != 3 {
+		t.Fatalf("accessCalls after Invalidate = %d, want 3", calls)
+	}
+}

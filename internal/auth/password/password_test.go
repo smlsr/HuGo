@@ -35,6 +35,7 @@ import (
 	authtoken "github.com/hugo-ai/hugo/internal/auth/token"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	secretsenv "github.com/hugo-ai/hugo/internal/secrets/env"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
@@ -619,6 +620,26 @@ func TestAC6_ChangeMyPassword_AuthzRotationAuditAndFirstTimeSet(t *testing.T) {
 		t.Fatalf("unauthenticated status=%d want 401", rec.Code)
 	}
 
+	// API key principal (UserID empty, Subject "key:<id>") must fail cleanly with 401 (never 500).
+	apiKeyReq := httptest.NewRequest(http.MethodPut, "/api/v1/me/password", strings.NewReader(`{"new_password":"BrandNewSecret!2026"}`))
+	apiKeyReq = apiKeyReq.WithContext(authzenforcer.WithPrincipal(apiKeyReq.Context(), authzenforcer.Principal{
+		Subject:   "key:01J00000000000000000APIKEY",
+		UserID:    "",
+		AccountID: testAcctAcmeID,
+	}))
+	apiKeyRec := httptest.NewRecorder()
+	env.pwH.ChangeMyPassword(apiKeyRec, apiKeyReq)
+	if apiKeyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("apiKey principal status=%d want 401; body=%s", apiKeyRec.Code, apiKeyRec.Body.String())
+	}
+	var badCredCount int64
+	if err := env.db.Table("user_password_credentials").Where("user_id LIKE 'key:%'").Count(&badCredCount).Error; err != nil {
+		t.Fatalf("count key creds: %v", err)
+	}
+	if badCredCount != 0 {
+		t.Fatalf("expected 0 credentials for apiKey subject, got %d", badCredCount)
+	}
+
 	deniedEnv := newTestEnv(t, false)
 	deniedReq := httptest.NewRequest(http.MethodPut, "/api/v1/me/password", strings.NewReader(`{"new_password":"BrandNewSecret!2026"}`))
 	deniedReq = deniedReq.WithContext(authzenforcer.WithPrincipal(deniedReq.Context(), authzenforcer.Principal{
@@ -1053,5 +1074,314 @@ func TestAC8_GoogleOIDCCloudCallbackRedirectToRootAndRefresh(t *testing.T) {
 	}
 	if deref(sess.AccessToken) == "" || deref(sess.AccountId) != testAcctAcmeID || deref(sess.UserId) != testUserOwnerID {
 		t.Fatalf("unexpected refreshed session: %+v", sess)
+	}
+}
+
+// TestAC9_PurePlatformOperator_LoginMeRefreshAndPasswordChange verifies Bugbot Round 1
+// fixes #1 and #2 end-to-end with the real Casbin policy, real middleware, real MeHandler,
+// real SessionService.RotateRefresh, and real PasswordHandler for a pure role:operator /
+// platform_admins user holding ZERO tenant memberships rows.
+func TestAC9_PurePlatformOperator_LoginMeRefreshAndPasswordChange(t *testing.T) {
+	ctx := context.Background()
+	clk := &fixedClock{now: time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)}
+
+	store, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: ":memory:"})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	db := store.DB()
+	if err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS user_password_credentials (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			username TEXT,
+			password_hash TEXT NOT NULL,
+			must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS uq_user_password_credentials_username
+			ON user_password_credentials (LOWER(username))
+			WHERE username IS NOT NULL AND username <> '';
+		CREATE TABLE IF NOT EXISTS platform_admins (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			email TEXT NOT NULL UNIQUE,
+			canonical_role TEXT NOT NULL DEFAULT 'operator',
+			role_label TEXT NOT NULL DEFAULT 'Platform Admin',
+			alias_of TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'active',
+			note TEXT NOT NULL DEFAULT '',
+			last_active_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			created_by TEXT NOT NULL DEFAULT 'seed',
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+	`).Error; err != nil {
+		t.Fatalf("create CR-022/platform_admins tables: %v", err)
+	}
+
+	// Load canonical Casbin policy.csv (including role:operator self:read + profile:write).
+	if _, err := authzload.LoadDefaultGORM(ctx, db); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+
+	const (
+		platAcctID = "01J000000000000000PLATFORM"
+		platUserID = "01J000000000000000PLATOP01"
+	)
+	now := clk.Now()
+	if err := db.Table("accounts").Create(&corestore.Account{ID: platAcctID, Slug: "platform", Name: "HuGo Platform", PlanID: "team", CreatedAt: now}).Error; err != nil {
+		t.Fatalf("seed platform account: %v", err)
+	}
+	opName := "Platform Admin"
+	if err := db.Table("users").Create(&corestore.User{ID: platUserID, Email: "platform-admin@hugo.test", DisplayName: &opName, AuthType: "password", Status: "active", CreatedAt: now}).Error; err != nil {
+		t.Fatalf("seed platform operator user: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO platform_admins (id, user_id, email, canonical_role, role_label, status, created_at, updated_at)
+		VALUES (?, ?, ?, 'operator', 'Platform Admin', 'active', ?, ?)
+	`, "plat-admin-1", platUserID, "platform-admin@hugo.test", now, now).Error; err != nil {
+		t.Fatalf("seed platform_admins: %v", err)
+	}
+	// Note: intentionally ZERO rows in `memberships` for platUserID.
+
+	hash, err := passwordauth.HashPassword("InitialOpPass!2026")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if err := db.Exec(`
+		INSERT INTO user_password_credentials (user_id, username, password_hash, must_change_password, created_at, updated_at)
+		VALUES (?, ?, ?, TRUE, ?, ?)
+	`, platUserID, "platform-admin", hash, now, now).Error; err != nil {
+		t.Fatalf("seed operator password credential: %v", err)
+	}
+
+	enf, err := authzenforcer.NewFromCoreStore(store, "")
+	if err != nil {
+		t.Fatalf("NewFromCoreStore: %v", err)
+	}
+	if _, err := enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(platUserID), "role:operator", authzenforcer.PlatformDomain); err != nil {
+		t.Fatalf("AddGroupingPolicy(role:operator, *): %v", err)
+	}
+
+	signingKeyHex := newTestSigningKeyHex(t)
+	sessions, err := authweb.NewSessionService(authweb.SessionConfig{
+		DB:         db,
+		SigningKey: signingKeyHex,
+		Env:        "prod",
+		Issuer:     "https://hugoai.smldev.net",
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+
+	authn, err := authzenforcer.NewJWTAuthenticator(authzenforcer.JWTAuthenticatorConfig{
+		SigningKey: signingKeyHex,
+		Env:        "prod",
+		Store:      store,
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("NewJWTAuthenticator: %v", err)
+	}
+	mw, err := authzenforcer.NewMiddleware(authzenforcer.MiddlewareConfig{
+		Enforcer:      enf,
+		Authenticator: authn,
+		AccountLookup: authzenforcer.NewCoreAccountLookup(store.Accounts()),
+	})
+	if err != nil {
+		t.Fatalf("NewMiddleware: %v", err)
+	}
+
+	ring := newTestKeyRing(t)
+	stateStore, err := authproviders.NewStateStoreFromCore(store, ring, authproviders.WithStateClock(clk))
+	if err != nil {
+		t.Fatalf("NewStateStoreFromCore: %v", err)
+	}
+	provStore, err := authproviders.NewStore(db, secretsenv.New())
+	if err != nil {
+		t.Fatalf("authproviders.NewStore: %v", err)
+	}
+	dir, err := directory.New(directory.Config{DB: db, Clock: clk})
+	if err != nil {
+		t.Fatalf("directory.New: %v", err)
+	}
+	scopePolicy, err := directory.DefaultScopePolicy()
+	if err != nil {
+		t.Fatalf("DefaultScopePolicy: %v", err)
+	}
+	authKit, err := kit.New(kit.Config{
+		Providers: provStore,
+		States:    stateStore,
+		Secrets:   provStore.SecretResolver(),
+		Directory: dir,
+		Policy:    scopePolicy.PolicyFunc(),
+		NewID:     directory.NewID,
+		Now:       clk.Now,
+	})
+	if err != nil {
+		t.Fatalf("kit.New: %v", err)
+	}
+
+	meH := authzenforcer.NewMeHandler(enf, slog.New(slog.DiscardHandler))
+	webH, err := authweb.NewHandler(authweb.HandlerConfig{
+		Kit:      authKit,
+		Parties:  provider.Parties(provStore),
+		Sessions: sessions,
+		BaseURL:  "https://hugoai.smldev.net",
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("authweb.NewHandler: %v", err)
+	}
+	pwH, err := passwordauth.NewHandler(passwordauth.HandlerConfig{
+		DB:         db,
+		Sessions:   sessions,
+		Authorizer: enf,
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("passwordauth.NewHandler: %v", err)
+	}
+
+	r := chi.NewRouter()
+	r.Use(mw.Handler)
+	r.Post("/api/v1/auth/password/login", pwH.PasswordLogin)
+	r.Post("/api/v1/auth/refresh", func(w http.ResponseWriter, req *http.Request) {
+		webH.RefreshSession(w, req, gen.RefreshSessionParams{})
+	})
+	r.Get("/api/v1/me", meH.GetMe)
+	r.Get("/api/v1/me/permissions", meH.GetMyPermissions)
+	r.Put("/api/v1/me/password", pwH.ChangeMyPassword)
+
+	// 1. POST /api/v1/auth/password/login -> 200 Session bound to `platform` + hugo_refresh cookie.
+	loginBody, _ := json.Marshal(gen.PasswordLoginRequest{
+		Identifier: "platform-admin",
+		Password:   "InitialOpPass!2026",
+	})
+	loginRec := httptest.NewRecorder()
+	r.ServeHTTP(loginRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/password/login", bytes.NewReader(loginBody)))
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("operator password login status=%d want 200; body=%s", loginRec.Code, loginRec.Body.String())
+	}
+	var sess1 gen.Session
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &sess1); err != nil {
+		t.Fatalf("decode login session: %v", err)
+	}
+	if deref(sess1.AccountId) != platAcctID || deref(sess1.AccountSlug) != "platform" || deref(sess1.AccessToken) == "" {
+		t.Fatalf("unexpected operator session: %+v", sess1)
+	}
+	var refreshCookie1 *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == authweb.RefreshCookieName && c.Value != "" {
+			refreshCookie1 = c
+		}
+	}
+	if refreshCookie1 == nil {
+		t.Fatalf("missing %s cookie on operator login", authweb.RefreshCookieName)
+	}
+
+	// 2. GET /api/v1/me through real Casbin middleware -> 200 Me (role:operator holds self:read).
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+deref(sess1.AccessToken))
+	meRec := httptest.NewRecorder()
+	r.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/v1/me status=%d want 200; body=%s", meRec.Code, meRec.Body.String())
+	}
+	var me gen.Me
+	if err := json.Unmarshal(meRec.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode Me: %v", err)
+	}
+	if me.AccountId != platAcctID || string(me.Email) != "platform-admin@hugo.test" {
+		t.Fatalf("unexpected Me: %+v", me)
+	}
+
+	// 3. GET /api/v1/me/permissions -> includes self:read and profile:write (and NOT self:write).
+	permsReq := httptest.NewRequest(http.MethodGet, "/api/v1/me/permissions", nil)
+	permsReq.Header.Set("Authorization", "Bearer "+deref(sess1.AccessToken))
+	permsRec := httptest.NewRecorder()
+	r.ServeHTTP(permsRec, permsReq)
+	if permsRec.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/v1/me/permissions status=%d want 200; body=%s", permsRec.Code, permsRec.Body.String())
+	}
+	var perms gen.MyPermissions
+	if err := json.Unmarshal(permsRec.Body.Bytes(), &perms); err != nil {
+		t.Fatalf("decode MyPermissions: %v", err)
+	}
+	var hasSelfRead, hasProfileWrite, hasSelfWrite bool
+	for _, p := range perms.Permissions {
+		switch p.Obj + ":" + p.Act {
+		case "self:read":
+			hasSelfRead = true
+		case "profile:write":
+			hasProfileWrite = true
+		case "self:write":
+			hasSelfWrite = true
+		}
+	}
+	if !hasSelfRead || !hasProfileWrite || hasSelfWrite {
+		t.Fatalf("unexpected operator permissions: self:read=%v profile:write=%v self:write=%v", hasSelfRead, hasProfileWrite, hasSelfWrite)
+	}
+
+	// 4. POST /api/v1/auth/refresh with hugo_refresh cookie -> 200 rotated Session!
+	refReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refReq.AddCookie(refreshCookie1)
+	refRec := httptest.NewRecorder()
+	r.ServeHTTP(refRec, refReq)
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("operator POST /api/v1/auth/refresh status=%d want 200; body=%s", refRec.Code, refRec.Body.String())
+	}
+	var sess2 gen.Session
+	if err := json.Unmarshal(refRec.Body.Bytes(), &sess2); err != nil {
+		t.Fatalf("decode refreshed session: %v", err)
+	}
+	if deref(sess2.AccountId) != platAcctID || deref(sess2.AccountSlug) != "platform" || deref(sess2.AccessToken) == "" {
+		t.Fatalf("unexpected refreshed operator session: %+v", sess2)
+	}
+	var refreshCookie2 *http.Cookie
+	for _, c := range refRec.Result().Cookies() {
+		if c.Name == authweb.RefreshCookieName && c.Value != "" {
+			refreshCookie2 = c
+		}
+	}
+	if refreshCookie2 == nil {
+		t.Fatalf("missing rotated %s cookie on operator refresh", authweb.RefreshCookieName)
+	}
+
+	// 5. PUT /api/v1/me/password with rotated Bearer token -> 200 PasswordUpdated (must_change_password cleared).
+	chgReq := httptest.NewRequest(http.MethodPut, "/api/v1/me/password", strings.NewReader(`{"current_password":"InitialOpPass!2026","new_password":"RotatedOpPass!2026"}`))
+	chgReq.Header.Set("Authorization", "Bearer "+deref(sess2.AccessToken))
+	chgRec := httptest.NewRecorder()
+	r.ServeHTTP(chgRec, chgReq)
+	if chgRec.Code != http.StatusOK {
+		t.Fatalf("operator PUT /api/v1/me/password status=%d want 200; body=%s", chgRec.Code, chgRec.Body.String())
+	}
+	var updated gen.PasswordUpdated
+	if err := json.Unmarshal(chgRec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode PasswordUpdated: %v", err)
+	}
+	if !updated.Updated || updated.MustChangePassword {
+		t.Fatalf("unexpected operator PasswordUpdated: %+v", updated)
+	}
+
+	// 6. Revoking platform_admins + role:operator causes subsequent refresh to fail with 401.
+	if err := db.Exec(`UPDATE platform_admins SET status = 'revoked' WHERE user_id = ?`, platUserID).Error; err != nil {
+		t.Fatalf("revoke platform_admins: %v", err)
+	}
+	if _, err := enf.RemoveGroupingPolicy(ctx, authzenforcer.SubjectForUser(platUserID), "role:operator", authzenforcer.PlatformDomain); err != nil {
+		t.Fatalf("RemoveGroupingPolicy: %v", err)
+	}
+	revRefReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	revRefReq.AddCookie(refreshCookie2)
+	revRefRec := httptest.NewRecorder()
+	r.ServeHTTP(revRefRec, revRefReq)
+	if revRefRec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked operator POST /api/v1/auth/refresh status=%d want 401; body=%s", revRefRec.Code, revRefRec.Body.String())
 	}
 }

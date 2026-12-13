@@ -452,7 +452,7 @@ func resolveUserID(p authzenforcer.Principal) string {
 	if strings.HasPrefix(sub, "user:") {
 		return strings.TrimSpace(strings.TrimPrefix(sub, "user:"))
 	}
-	return sub
+	return ""
 }
 
 func decodeJSONBody(body io.Reader, dst any) error {
