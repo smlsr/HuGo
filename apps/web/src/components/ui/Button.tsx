@@ -54,22 +54,22 @@ function getSizeStyle(size: ButtonSize): CSSProperties {
     case 'sm':
       return {
         minHeight: 'var(--hugo-control-height-sm)',
-        paddingLeft: 'var(--hugo-control-padding-x-sm)',
-        paddingRight: 'var(--hugo-control-padding-x-sm)',
+        paddingInline: '14px',
+        paddingBlock: '4px',
         fontSize: 'var(--hugo-type-caption-size)',
       };
     case 'md':
       return {
         minHeight: 'var(--hugo-control-height-md)',
-        paddingLeft: 'var(--hugo-control-padding-x-md)',
-        paddingRight: 'var(--hugo-control-padding-x-md)',
+        paddingInline: '16px',
+        paddingBlock: '6px',
         fontSize: 'var(--hugo-type-body-size)',
       };
     case 'lg':
       return {
         minHeight: 'var(--hugo-control-height-lg)',
-        paddingLeft: 'var(--hugo-control-padding-x-lg)',
-        paddingRight: 'var(--hugo-control-padding-x-lg)',
+        paddingInline: '18px',
+        paddingBlock: '8px',
         fontSize: 'var(--hugo-type-body-size)',
       };
     default: {

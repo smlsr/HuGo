@@ -171,9 +171,11 @@ export function UserSettingsDrawer({
                   aria-selected={selected}
                   data-testid={`user-settings-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
-                  className="hugo-focus-ring hugo-transition cursor-pointer border px-2.5 py-1.5 text-xs font-medium"
+                  className="hugo-focus-ring hugo-transition cursor-pointer border text-xs font-medium"
                   style={{
                     borderRadius: 'var(--hugo-radius-md)',
+                    paddingInline: '14px',
+                    paddingBlock: '6px',
                     borderColor: selected
                       ? 'var(--hugo-identity-teal)'
                       : 'var(--hugo-fill-border)',

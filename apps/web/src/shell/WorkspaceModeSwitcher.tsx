@@ -202,9 +202,11 @@ export function WorkspaceModeSwitcher({
                   setMenuOpen(false);
                   onSelectMode(mode);
                 }}
-                className="hugo-focus-ring hugo-transition flex w-full cursor-pointer flex-col gap-1 border px-2.5 py-2 text-left"
+                className="hugo-focus-ring hugo-transition flex w-full cursor-pointer flex-col gap-1 border text-left"
                 style={{
                   borderRadius: 'var(--hugo-radius-md)',
+                  paddingInline: '14px',
+                  paddingBlock: '8px',
                   borderColor: selected ? meta.accentVar : 'var(--hugo-fill-border)',
                   backgroundColor: selected
                     ? meta.surfaceTintVar
@@ -246,9 +248,11 @@ export function WorkspaceModeSwitcher({
             aria-expanded={menuOpen}
             aria-label={`Switch workspace mode (current: ${activeMeta.label})`}
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="hugo-focus-ring hugo-transition flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 border px-2.5 py-2"
+            className="hugo-focus-ring hugo-transition flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 border"
             style={{
               borderRadius: 'var(--hugo-radius-md)',
+              paddingInline: '14px',
+              paddingBlock: '8px',
               borderColor: menuOpen ? activeMeta.accentVar : 'var(--hugo-fill-border-strong)',
               backgroundColor: 'var(--hugo-surface-card)',
               color: 'var(--hugo-ink-primary)',
@@ -265,9 +269,11 @@ export function WorkspaceModeSwitcher({
         ) : (
           <div
             data-testid="shell-mode-static"
-            className="flex min-w-0 flex-1 items-center border px-2.5 py-2"
+            className="flex min-w-0 flex-1 items-center border"
             style={{
               borderRadius: 'var(--hugo-radius-md)',
+              paddingInline: '14px',
+              paddingBlock: '8px',
               borderColor: 'var(--hugo-fill-border)',
               backgroundColor: 'var(--hugo-surface-card)',
             }}

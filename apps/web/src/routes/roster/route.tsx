@@ -533,12 +533,14 @@ export function RosterRoute({
             onChange={(e) =>
               setStatusFilter(e.target.value as 'all' | AttentionState)
             }
-            className="hugo-focus-ring border px-2.5 py-1.5 text-sm"
+            className="hugo-focus-ring border text-sm"
             style={{
               backgroundColor: 'var(--hugo-fill-control)',
               borderColor: 'var(--hugo-fill-border-strong)',
               color: 'var(--hugo-ink-primary)',
               borderRadius: 'var(--hugo-radius-md)',
+              paddingInline: '14px',
+              paddingBlock: '6px',
             }}
           >
             <option value="all">All statuses</option>
@@ -670,11 +672,13 @@ export function RosterRoute({
 
                   <div className="flex shrink-0 items-center gap-2">
                     <span
-                      className="px-2 py-0.5 font-mono text-xs"
+                      className="font-mono text-xs"
                       style={{
                         backgroundColor: 'var(--hugo-fill-muted)',
                         color: 'var(--hugo-ink-secondary)',
-                        borderRadius: 'var(--hugo-radius-xs)',
+                        borderRadius: 'var(--hugo-radius-pill)',
+                        paddingInline: '12px',
+                        paddingBlock: '3px',
                       }}
                     >
                       {placementText}
@@ -794,12 +798,14 @@ export function RosterRoute({
               <Link
                 to="/bots/new"
                 data-testid="roster-new-bot"
-                className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+                className="hugo-focus-ring hugo-transition inline-flex items-center border text-sm font-medium"
                 style={{
                   borderColor: 'var(--hugo-identity-teal)',
                   backgroundColor: 'var(--hugo-identity-teal)',
                   color: 'var(--hugo-ink-inverse)',
                   borderRadius: 'var(--hugo-radius-md)',
+                  paddingInline: '16px',
+                  paddingBlock: '6px',
                 }}
               >
                 New bot
@@ -813,12 +819,14 @@ export function RosterRoute({
                   aria-describedby="roster-new-bot-gate-reason"
                   data-testid="roster-new-bot"
                   title="Connect a Bot Server first to create a new bot"
-                  className="inline-flex cursor-not-allowed items-center border px-3 py-1.5 text-sm font-medium opacity-50"
+                  className="inline-flex cursor-not-allowed items-center border text-sm font-medium opacity-50"
                   style={{
                     borderColor: 'var(--hugo-fill-border-strong)',
                     backgroundColor: 'var(--hugo-fill-muted)',
                     color: 'var(--hugo-ink-muted)',
                     borderRadius: 'var(--hugo-radius-md)',
+                    paddingInline: '16px',
+                    paddingBlock: '6px',
                   }}
                 >
                   New bot

@@ -35,6 +35,8 @@ export function StatusPill({ tone, label, className, style, ...props }: StatusPi
     backgroundColor: bg,
     borderColor: fg,
     borderRadius: 'var(--hugo-radius-pill)',
+    paddingInline: '12px',
+    paddingBlock: '3px',
     fontSize: 'var(--hugo-type-caption-size)',
     lineHeight: 'var(--hugo-type-caption-line-height)',
     ...style,
@@ -44,7 +46,7 @@ export function StatusPill({ tone, label, className, style, ...props }: StatusPi
     <span
       role="status"
       data-tone={tone}
-      className={cn('inline-flex items-center gap-1.5 border px-2.5 py-0.5 font-medium', className)}
+      className={cn('inline-flex items-center gap-1.5 border font-medium', className)}
       style={pillStyle}
       {...props}
     >

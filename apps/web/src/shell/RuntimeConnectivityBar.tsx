@@ -96,9 +96,11 @@ export function RuntimeConnectivityBar({ summary }: RuntimeConnectivityBarProps)
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="hugo-focus-ring hugo-transition inline-flex cursor-pointer items-center gap-2 border px-3 py-1.5 text-xs font-medium"
+        className="hugo-focus-ring hugo-transition inline-flex cursor-pointer items-center gap-2 border text-xs font-medium"
         style={{
           borderRadius: 'var(--hugo-radius-pill)',
+          paddingInline: '14px',
+          paddingBlock: '6px',
           borderColor: dotColorForTone(triggerTone),
           backgroundColor: 'var(--hugo-fill-control)',
           color: 'var(--hugo-ink-primary)',

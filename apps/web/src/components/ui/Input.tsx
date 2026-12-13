@@ -12,8 +12,7 @@ export function Input({ className, style, ...props }: InputProps) {
       )}
       style={{
         minHeight: 'var(--hugo-control-height-md)',
-        paddingLeft: 'var(--hugo-control-padding-x-md)',
-        paddingRight: 'var(--hugo-control-padding-x-md)',
+        paddingInline: '14px',
         borderRadius: 'var(--hugo-radius-md)',
         backgroundColor: 'var(--hugo-fill-subtle)',
         color: 'var(--hugo-ink-primary)',

@@ -244,6 +244,14 @@ describe('CR-028 Three-Mode Workspace Switcher, Individual vs Member Status, Use
 
     expect(await screen.findByTestId('screen-roster')).toBeInTheDocument();
 
+    // Verify generous horizontal padding on buttons, pills, and inputs so text never crowds rounded borders
+    expect(screen.getByTestId('shell-theme-toggle').style.paddingInline).toBe('14px');
+    expect(screen.getByTestId('runtime-status-trigger').style.paddingInline).toBe('14px');
+    expect(screen.getByTestId('shell-mode-badge').style.paddingInline).toBe('12px');
+    expect(screen.getByTestId('roster-status-pill').style.paddingInline).toBe('12px');
+    expect(screen.getByTestId('roster-new-bot').style.paddingInline).toBe('16px');
+    expect((await screen.findByTestId('roster-search')).style.paddingInline).toBe('14px');
+
     // Bottom-left identity bar shows user name + Org membership + active User Mode
     expect(screen.getByTestId('shell-user-name')).toHaveTextContent('Shawn Super');
     await waitFor(() => {

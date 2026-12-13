@@ -313,12 +313,14 @@ export function ShellScreenView({
             <Link
               to="/settings/profile"
               data-testid="settings-open-profile"
-              className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+              className="hugo-focus-ring hugo-transition inline-flex items-center border text-sm font-medium"
               style={{
                 borderColor: 'var(--hugo-fill-border-strong)',
                 backgroundColor: 'var(--hugo-fill-control)',
                 color: 'var(--hugo-ink-primary)',
                 borderRadius: 'var(--hugo-radius-md)',
+                paddingInline: '16px',
+                paddingBlock: '6px',
               }}
             >
               Profile &amp; tokens
@@ -329,12 +331,14 @@ export function ShellScreenView({
               <Link
                 to="/bots/new"
                 data-testid="roster-new-bot"
-                className="hugo-focus-ring hugo-transition inline-flex items-center border px-3 py-1.5 text-sm font-medium"
+                className="hugo-focus-ring hugo-transition inline-flex items-center border text-sm font-medium"
                 style={{
                   borderColor: 'var(--hugo-identity-teal)',
                   backgroundColor: 'var(--hugo-identity-teal)',
                   color: 'var(--hugo-ink-inverse)',
                   borderRadius: 'var(--hugo-radius-md)',
+                  paddingInline: '16px',
+                  paddingBlock: '6px',
                 }}
               >
                 New bot
@@ -588,12 +592,14 @@ function CommandPalette({
     <DialogRoot open={open} onOpenChange={setOpen}>
       <DialogTrigger
         data-testid="cmdk-open"
-        className="hugo-focus-ring hugo-transition inline-flex cursor-pointer items-center gap-2 border px-3 py-1.5 text-xs font-medium"
+        className="hugo-focus-ring hugo-transition inline-flex cursor-pointer items-center gap-2 border text-xs font-medium"
         style={{
           borderColor: 'var(--hugo-fill-border-strong)',
           backgroundColor: 'var(--hugo-fill-control)',
           color: 'var(--hugo-ink-primary)',
           borderRadius: 'var(--hugo-radius-md)',
+          paddingInline: '14px',
+          paddingBlock: '6px',
         }}
       >
         Command palette
@@ -902,9 +908,11 @@ function ProtectedShellLayout({
           </Link>
           <span
             data-testid="shell-mode-badge"
-            className="inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide"
+            className="inline-flex items-center gap-1.5 border text-xs font-semibold uppercase tracking-wide"
             style={{
               borderRadius: 'var(--hugo-radius-pill)',
+              paddingInline: '12px',
+              paddingBlock: '3px',
               borderColor: activeModeMeta.accentVar,
               backgroundColor: activeModeMeta.surfaceTintVar,
               color: activeModeMeta.accentVar,
