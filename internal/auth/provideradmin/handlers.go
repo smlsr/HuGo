@@ -435,8 +435,12 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 		if req.SecretRef != nil {
 			existing.SecretRef = *req.SecretRef
 		}
+		putCtx := acctCtx
 		if req.Enabled != nil {
 			existing.Enabled = *req.Enabled
+			if !*req.Enabled {
+				putCtx = providers.WithExplicitDisable(acctCtx)
+			}
 		}
 
 		existing, err = h.normalizeAndValidate(existing)
@@ -446,7 +450,7 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 			return
 		}
 
-		saved, err := h.store.Put(acctCtx, existing)
+		saved, err := h.store.Put(putCtx, existing)
 		if err != nil {
 			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "update_error", slog.String("operation", "updateOidcProvider"))
 			h.writeStoreError(w, r, err)

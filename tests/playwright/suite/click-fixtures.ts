@@ -226,20 +226,23 @@ const PUBLIC_PROVIDERS = {
 };
 
 async function installS01Fixture(page: Page, testid: string): Promise<void> {
-  if (testid === 'login-identifier-input' || testid === 'login-password-input') {
-    await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
-    return;
-  }
-
-  if (testid === 'login-password-submit') {
+  if (
+    testid === 'login-identifier-input' ||
+    testid === 'login-password-input' ||
+    testid === 'login-password-submit'
+  ) {
     let signedIn = false;
     await page.route('**/api/v1/auth/providers*', (route) => json(route, PUBLIC_PROVIDERS));
     await page.route('**/api/v1/auth/password/login*', (route) => {
       signedIn = true;
       return json(route, {
+        session_id: '01J0SESSION000000000000001',
         access_token: 'tok-password-ok',
+        token_type: 'Bearer',
+        expires_in: 900,
+        expires_at: FUTURE_ISO,
         account_id: ACME_ACCOUNT_ID,
-        user_id: '01J0SEED000000000000000001',
+        user_id: '01J0USER000000000000000001',
       });
     });
     await page.route('**/api/v1/me/permissions*', (route) => {
@@ -247,7 +250,9 @@ async function installS01Fixture(page: Page, testid: string): Promise<void> {
         return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
       }
       return json(route, {
+        sub: 'user:01J0USER000000000000000001',
         account_id: ACME_ACCOUNT_ID,
+        domain: `acct:${ACME_ACCOUNT_ID}`,
         role: 'owner',
         permissions: [
           { obj: 'bot', act: 'read' },
@@ -263,11 +268,16 @@ async function installS01Fixture(page: Page, testid: string): Promise<void> {
         return json(route, { code: 'unauthenticated', message: 'Sign in required' }, 401);
       }
       return json(route, {
-        id: '01J0SEED000000000000000001',
+        id: '01J0USER000000000000000001',
+        user_id: '01J0USER000000000000000001',
+        sub: 'user:01J0USER000000000000000001',
         email: 'owner@acme.test',
         name: 'Acme Owner',
+        display_name: 'Acme Owner',
         account_id: ACME_ACCOUNT_ID,
         account_slug: 'acme',
+        acct: ACME_ACCOUNT_ID,
+        domain: `acct:${ACME_ACCOUNT_ID}`,
         role: 'owner',
       });
     });
@@ -3096,7 +3106,17 @@ async function installS41Fixture(page: Page): Promise<void> {
     if (url.includes('/rotate')) return json(route, { ...secrets[0], version: 2, rotated_at: FUTURE_ISO });
     if (url.includes('/revoke') || method === 'DELETE') return json(route, { ...secrets[0], status: 'revoked' });
     if (method === 'POST') return json(route, { id: 'psec_2', name: 'otel-export', provider: 'gcp', fingerprint: 'sha256:ef01', version: 1, status: 'active' }, 201);
-    return json(route, { items: secrets });
+    return json(route, {
+      items: secrets,
+      external_statuses: [
+        {
+          key: 'HUGO_GOOGLE_OIDC_CLIENT_SECRET',
+          configured: true,
+          source: 'gsm',
+          secret_ref: 'gsm:hugo-google-oidc-client-secret',
+        },
+      ],
+    });
   });
 }
 
