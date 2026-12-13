@@ -651,8 +651,10 @@ class _RunTransferAttachmentsScreenState
                       variant: HugoButtonVariant.secondary,
                       size: HugoButtonSize.sm,
                       onPressed: () => setState(() {
+                        final open = !(_showTransferSheet &&
+                            _transferScope == _TransferScope.bot);
                         _transferScope = _TransferScope.bot;
-                        _showTransferSheet = true;
+                        _showTransferSheet = open;
                       }),
                     ),
                   if (_hasRoutineTarget && canAttachmentRead)
@@ -722,17 +724,28 @@ class _RunTransferAttachmentsScreenState
                   ),
                 ],
                 const SizedBox(height: 8),
-                HugoButton(
-                  key: const Key('run-transfer-confirm'),
-                  label: _transferScope == _TransferScope.bot
-                      ? 'Confirm move all tasks'
-                      : 'Confirm transfer',
-                  size: HugoButtonSize.sm,
-                  onPressed: _canSubmitTransfer
-                      ? (_transferScope == _TransferScope.bot
-                          ? _transferAllBotTasks
-                          : _confirmTransfer)
-                      : null,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    HugoButton(
+                      key: const Key('run-transfer-confirm'),
+                      label: _transferScope == _TransferScope.bot
+                          ? 'Confirm move all tasks'
+                          : 'Confirm transfer',
+                      size: HugoButtonSize.sm,
+                      onPressed: _canSubmitTransfer
+                          ? (_transferScope == _TransferScope.bot
+                              ? _transferAllBotTasks
+                              : _confirmTransfer)
+                          : null,
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _showTransferSheet = false),
+                      child: const Text('Cancel'),
+                    ),
+                  ],
                 ),
               ],
               if (effectiveRunId != null && _transfers.isNotEmpty) ...<Widget>[

@@ -95,7 +95,7 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
   void initState() {
     super.initState();
     _selectedBoardId = widget.initialBoardId;
-    _loadBoards();
+    _loadBoards(refreshSelf: false);
   }
 
   @override
@@ -128,7 +128,10 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
     _settingsModeration = board.moderation ?? BoardModeration.none;
   }
 
-  Future<void> _loadBoards({bool background = false}) async {
+  Future<void> _loadBoards({
+    bool background = false,
+    bool refreshSelf = true,
+  }) async {
     if (!background) {
       setState(() {
         _loading = true;
@@ -147,6 +150,16 @@ class _BoardsScreenState extends ConsumerState<BoardsScreen> {
         setState(() => _loading = false);
       }
       return;
+    }
+    if (refreshSelf) {
+      final authState = ref.read(authStateProvider);
+      if (authState.isSignedIn && !isUlid(authState.userId)) {
+        final meState = ref.read(collabCurrentUserIdProvider);
+        if (meState.hasError ||
+            (meState.hasValue && meState.asData?.value == null)) {
+          ref.invalidate(collabCurrentUserIdProvider);
+        }
+      }
     }
     try {
       final repo = ref.read(boardsRepositoryProvider);

@@ -58,6 +58,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
   List<PeerRequest> _requests = const <PeerRequest>[];
 
   bool _showNewDm = false;
+  bool _maxInboundDirty = false;
   final TextEditingController _toAddressCtrl = TextEditingController();
   final TextEditingController _newDmTextCtrl = TextEditingController();
   final TextEditingController _replyCtrl = TextEditingController();
@@ -68,6 +69,17 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
     super.initState();
     _selectedDmId = widget.initialDmId;
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant AgentDmsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.botId != widget.botId) {
+      _maxInboundDirty = false;
+      _policy = null;
+      _selectedDmId = widget.initialDmId;
+      _load();
+    }
   }
 
   @override
@@ -127,9 +139,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
       }
 
       if (!mounted) return;
-      if (policy != null &&
-          (!background ||
-              policy.maxInboundPerHour != _policy?.maxInboundPerHour)) {
+      if (policy != null && !_maxInboundDirty) {
         _maxInboundCtrl.text = '${policy.maxInboundPerHour ?? 20}';
       }
       setState(() {
@@ -253,6 +263,8 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
             ),
           );
       if (!mounted) return;
+      _maxInboundDirty = false;
+      _maxInboundCtrl.text = '${updated.maxInboundPerHour ?? 20}';
       setState(() {
         _policy = updated;
         _error = null;
@@ -567,6 +579,7 @@ class _AgentDmsScreenState extends ConsumerState<AgentDmsScreen> {
                           key: const Key('peer-max-inbound'),
                           controller: _maxInboundCtrl,
                           label: 'Max inbound per hour',
+                          onChanged: (_) => _maxInboundDirty = true,
                         ),
                       ),
                       const SizedBox(width: 8),

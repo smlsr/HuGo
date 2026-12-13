@@ -446,10 +446,17 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
 
   it('AC (R2-9): BotIdentityPanel preserves dirty owner edit across identity refetch and clears owner when switching to a bot with null owner_user_id', async () => {
     const user = userEvent.setup();
+    let identityUpdated = false;
+    let atlasGetCount = 0;
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
       if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}` && input.method === 'GET') {
-        return jsonResponse({ ...BOT_ATLAS, owner_user_id: USER_OWNER_ID });
+        atlasGetCount += 1;
+        return jsonResponse({
+          ...BOT_ATLAS,
+          ...(identityUpdated ? { handle: 'atlas-v2', address: '@atlas-v2' } : {}),
+          owner_user_id: USER_OWNER_ID,
+        });
       }
       if (url.pathname === `/api/v1/bots/${BOT_SCOUT_ID}` && input.method === 'GET') {
         return jsonResponse({ ...BOT_SCOUT, owner_user_id: null });
@@ -458,6 +465,7 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
         return jsonResponse({ bot_id: BOT_ATLAS_ID, inbound_mode: 'approve_requests' });
       }
       if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/identity` && input.method === 'PUT') {
+        identityUpdated = true;
         return jsonResponse({ bot_id: BOT_ATLAS_ID, handle: 'atlas-v2', address: '@atlas-v2' });
       }
       return jsonResponse({}, 404);
@@ -473,13 +481,17 @@ describe('CAP-COLLAB-UI-02 Agent DMs (S49), Bot Identity Panel (S05), and Peer A
     });
 
     const ownerInput = (await screen.findByTestId('bot-owner-select')) as HTMLInputElement;
+    const handleInput = screen.getByLabelText('Bot handle') as HTMLInputElement;
     await waitFor(() => expect(ownerInput.value).toBe(USER_OWNER_ID));
+    expect(handleInput.value).toBe('atlas');
 
     const draftOwner = '01J00000000000000000ACME99';
     await user.clear(ownerInput);
     await user.type(ownerInput, draftOwner);
     await user.click(screen.getByTestId('bot-handle-edit'));
     expect(await screen.findByText(/Updated handle to @atlas-v2/i)).toBeInTheDocument();
+    await waitFor(() => expect(atlasGetCount).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(handleInput.value).toBe('atlas-v2'));
     expect(ownerInput.value).toBe(draftOwner);
 
     rerender(<BotIdentityPanel botId={BOT_SCOUT_ID} />);

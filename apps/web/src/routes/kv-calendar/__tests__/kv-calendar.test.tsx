@@ -688,9 +688,14 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
     const fetchedOutputUrls: string[] = [];
     const batchBodies: Array<Record<string, unknown>> = [];
 
+    let failNextBatch = true;
     const fetchMock = vi.fn(async (input: Request) => {
       const url = new URL(input.url, 'http://localhost');
       if (url.pathname === `/api/v1/bots/${BOT_ATLAS_ID}/transfers` && input.method === 'POST') {
+        if (failNextBatch) {
+          failNextBatch = false;
+          return jsonResponse({ detail: 'Target host unavailable' }, 503);
+        }
         batchBodies.push((await input.json()) as Record<string, unknown>);
         return jsonResponse({ batch_id: 'batch_host', items: [] }, 202);
       }
@@ -740,6 +745,14 @@ describe('CAP-COLLAB-UI-03 KV, Calendar (S50), Run Transfer, Attachments & Routi
     await user.click(botTransferBtn);
     await screen.findByTestId('run-transfer-dialog');
     await user.selectOptions(screen.getByLabelText('Target placement'), 'host');
+    // R3-2: Failed transfer keeps dialog open and renders inline role="alert" inside run-transfer-dialog
+    await user.click(screen.getByTestId('run-transfer-confirm'));
+    const dialogAlert = await screen.findByTestId('run-transfer-dialog-error');
+    expect(dialogAlert).toHaveAttribute('role', 'alert');
+    expect(dialogAlert).toHaveTextContent('Target host unavailable');
+    expect(screen.getByTestId('run-transfer-dialog')).toContainElement(dialogAlert);
+
+    // Retrying clears the inline error, submits, and closes the dialog
     await user.click(screen.getByTestId('run-transfer-confirm'));
     await waitFor(() => expect(batchBodies).toHaveLength(1));
     expect(batchBodies[0]?.target_placement).toBe('host');

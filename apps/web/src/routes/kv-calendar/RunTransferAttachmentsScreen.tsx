@@ -139,6 +139,7 @@ export function RunTransferAttachmentsScreen({
 
   const [transferDialogOpen, setTransferDialogOpen] = useState<boolean>(false);
   const [transferScope, setTransferScope] = useState<'run' | 'bot'>('run');
+  const [transferDialogError, setTransferDialogError] = useState<string | null>(null);
   const [targetPlacement, setTargetPlacement] = useState<RunTransferPlacement>('companion');
   const [targetDeviceId, setTargetDeviceId] = useState<string>('');
   const [transferMode, setTransferMode] = useState<RunTransferMode>('checkpoint');
@@ -281,6 +282,7 @@ export function RunTransferAttachmentsScreen({
         throw new Error('Target device ID must be a valid 26-character ULID.');
       }
       setErrorBanner(null);
+      setTransferDialogError(null);
       const { data, error, response } = await api.POST('/api/v1/runs/{runId}/transfers', {
         params: {
           path: { runId: effectiveRunId },
@@ -301,6 +303,7 @@ export function RunTransferAttachmentsScreen({
       return data;
     },
     onSuccess: async (transfer) => {
+      setTransferDialogError(null);
       setTransferDialogOpen(false);
       setStatusBanner(
         `Transfer ${transfer.id}: ${transferStatusLabel(transfer.status)}${
@@ -309,7 +312,11 @@ export function RunTransferAttachmentsScreen({
       );
       await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
     },
-    onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Transfer failed.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Transfer failed.';
+      setTransferDialogError(msg);
+      setErrorBanner(msg);
+    },
   });
 
   const cancelTransferMutation = useMutation({
@@ -340,6 +347,7 @@ export function RunTransferAttachmentsScreen({
         throw new Error('Target device ID must be a valid 26-character ULID.');
       }
       setErrorBanner(null);
+      setTransferDialogError(null);
       const { data, error, response } = await api.POST('/api/v1/bots/{botId}/transfers', {
         params: {
           path: { botId: resolvedBotId },
@@ -358,13 +366,18 @@ export function RunTransferAttachmentsScreen({
       return data;
     },
     onSuccess: async (batch) => {
+      setTransferDialogError(null);
       setTransferDialogOpen(false);
       setStatusBanner(`Started batch transfer ${batch.batch_id} (${batch.items.length} runs).`);
       if (effectiveRunId) {
         await queryClient.invalidateQueries({ queryKey: ['run-transfers', effectiveRunId] });
       }
     },
-    onError: (err) => setErrorBanner(err instanceof Error ? err.message : 'Batch transfer failed.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Batch transfer failed.';
+      setTransferDialogError(msg);
+      setErrorBanner(msg);
+    },
   });
 
   const addAttachmentMutation = useMutation({
@@ -590,6 +603,7 @@ export function RunTransferAttachmentsScreen({
               variant="primary"
               size="sm"
               onClick={() => {
+                setTransferDialogError(null);
                 setTransferScope('run');
                 setTransferDialogOpen(true);
               }}
@@ -604,6 +618,7 @@ export function RunTransferAttachmentsScreen({
               size="sm"
               disabled={transferAllMutation.isPending}
               onClick={() => {
+                setTransferDialogError(null);
                 setTransferScope('bot');
                 setTransferDialogOpen(true);
               }}
@@ -1037,7 +1052,13 @@ export function RunTransferAttachmentsScreen({
       )}
 
       {/* Transfer modal */}
-      <DialogRoot open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
+      <DialogRoot
+        open={transferDialogOpen}
+        onOpenChange={(open) => {
+          setTransferDialogOpen(open);
+          if (!open) setTransferDialogError(null);
+        }}
+      >
         <DialogContent
           title={transferScope === 'bot' ? 'Transfer All Bot Tasks' : 'Transfer Run'}
           description={
@@ -1048,6 +1069,20 @@ export function RunTransferAttachmentsScreen({
           data-testid="run-transfer-dialog"
         >
           <div className="space-y-3">
+            {transferDialogError && (
+              <div
+                role="alert"
+                data-testid="run-transfer-dialog-error"
+                className="border px-3 py-2 text-sm"
+                style={{
+                  borderColor: 'var(--hugo-status-error)',
+                  color: 'var(--hugo-status-error)',
+                  borderRadius: 'var(--hugo-radius-sm)',
+                }}
+              >
+                {transferDialogError}
+              </div>
+            )}
             <label className="block space-y-1 text-xs">
               <span>Target placement</span>
               <select

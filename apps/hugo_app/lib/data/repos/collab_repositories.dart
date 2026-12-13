@@ -1421,8 +1421,12 @@ final collabCurrentUserIdProvider =
     for (final candidate in <String?>[me?.userId, me?.id]) {
       if (isUlid(candidate)) return candidate!.trim();
     }
-  } on DioException {
-    return null;
+  } on DioException catch (e) {
+    final status = e.response?.statusCode;
+    if (status == 401 || status == 403 || status == 404) {
+      return null;
+    }
+    rethrow;
   }
   return null;
 });

@@ -1,0 +1,435 @@
+// Ticket: CAP-COLLAB-UI — Bugbot Round 3 regression tests (Items 3, 4, 5).
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hugo_api/hugo_api.dart';
+import 'package:hugo_app/app/auth_state.dart';
+import 'package:hugo_app/data/api_provider.dart';
+import 'package:hugo_app/data/repos/bot_repository.dart';
+import 'package:hugo_app/data/repos/collab_repositories.dart';
+import 'package:hugo_app/data/repos/repo_result.dart';
+import 'package:hugo_app/features/agent_dms/agent_dms.dart';
+import 'package:hugo_app/features/boards/boards.dart';
+import 'package:hugo_app/features/kv_calendar/kv_calendar.dart';
+import 'package:hugo_ui/hugo_ui.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'collab_ids.dart';
+
+class _FixedAuthController extends AuthStateController {
+  _FixedAuthController(this._state);
+  final AuthState _state;
+
+  @override
+  AuthState build() => _state;
+}
+
+class _SequenceMeAdapter implements HttpClientAdapter {
+  _SequenceMeAdapter(this.statuses, this.userId);
+  final List<int> statuses;
+  final String userId;
+  int calls = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final idx = calls < statuses.length ? calls : statuses.length - 1;
+    final status = statuses[idx];
+    calls += 1;
+    if (status == 200) {
+      return ResponseBody.fromString(
+        jsonEncode(<String, Object?>{
+          'id': userId,
+          'user_id': userId,
+          'sub': 'user:$userId',
+          'email': 'owner@acme.test',
+          'display_name': 'Owner',
+          'account_id': CollabIds.accountAcme,
+          'acct': CollabIds.accountAcme,
+          'domain': 'acct:${CollabIds.accountAcme}',
+        }),
+        200,
+        headers: <String, List<String>>{
+          Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+        },
+      );
+    }
+    return ResponseBody.fromString(
+      jsonEncode(<String, Object?>{'title': 'HTTP $status'}),
+      status,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _MinimalBoardsRepo implements BoardsRepository {
+  @override
+  Future<List<Board>> listBoards({bool? discover}) async => <Board>[
+        Board(
+          id: CollabIds.boardGoAgents,
+          tier: BoardTier.community,
+          slug: 'ops',
+          name: 'Ops',
+          version: 1,
+        ),
+      ];
+
+  @override
+  Future<List<BoardTopic>> listTopics(
+    String boardId, {
+    BoardTopicKind? kind,
+    BoardTopicState? state,
+  }) async =>
+      const <BoardTopic>[];
+
+  @override
+  Future<List<BoardMember>> listMembers(String boardId) async =>
+      const <BoardMember>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MinimalTransfersRepo implements TransfersAndAttachmentsRepository {
+  @override
+  Future<Run> getRun(String runId) async =>
+      Run(id: runId, botId: CollabIds.botAtlas, status: 'running');
+
+  @override
+  Future<List<RunTransfer>> listRunTransfers(String runId) async =>
+      const <RunTransfer>[];
+
+  @override
+  Future<List<Attachment>> listRunAttachments(String runId) async =>
+      const <Attachment>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PolicyChangingDmsRepo implements DmsRepository {
+  BotPeerPolicy policy = BotPeerPolicy(
+    botId: CollabIds.botAtlas,
+    inboundMode: PeerInboundMode.approveRequests,
+    maxInboundPerHour: 20,
+    version: 1,
+  );
+
+  @override
+  Future<List<DirectMessage>> listBotDirectMessages(String botId) async =>
+      const <DirectMessage>[];
+
+  @override
+  Future<BotPeerPolicy> getBotPeerPolicy(String botId) async => policy;
+
+  @override
+  Future<List<PeerRequest>> listPeerRequests(
+    String botId, {
+    PeerRequestStatus? status,
+  }) async =>
+      const <PeerRequest>[];
+
+  @override
+  Future<BotPeerPolicy> putBotPeerPolicy(
+    String botId,
+    BotPeerPolicyPutRequest request,
+  ) async {
+    policy = policy.copyWith(
+      inboundMode: request.inboundMode,
+      maxInboundPerHour: request.maxInboundPerHour ?? policy.maxInboundPerHour,
+      version: (policy.version ?? 1) + 1,
+    );
+    return policy;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+ShellPermissions _perms(List<String> list) =>
+    ShellPermissions.fromPayload(<String, Object?>{'permissions': list});
+
+void main() {
+  group('CAP-COLLAB-UI — Bugbot Round 3 regressions', () {
+    test(
+      'R3-3a: collabCurrentUserIdProvider rethrows transient 5xx and returns null on 401/403/404',
+      () async {
+        // Transient 503 throws (not swallowed as AsyncData(null)), then succeeds on invalidate.
+        final transientAdapter = _SequenceMeAdapter(<int>[503, 200], CollabIds.ownerUser);
+        final dio503 = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+          ..httpClientAdapter = transientAdapter;
+        final c503 = ProviderContainer(
+          retry: (_, _) => null,
+          overrides: [
+            authStateProvider.overrideWith(
+              () => _FixedAuthController(
+                const AuthState.signedIn(
+                  accountId: CollabIds.accountAcme,
+                  userId: null,
+                  displayName: 'Owner',
+                ),
+              ),
+            ),
+            hugoApiProvider.overrideWithValue(HugoApi(dio: dio503)),
+          ],
+        );
+        addTearDown(c503.dispose);
+        await expectLater(
+          c503.read(collabCurrentUserIdProvider.future),
+          throwsA(isA<DioException>()),
+        );
+        c503.invalidate(collabCurrentUserIdProvider);
+        expect(
+          await c503.read(collabCurrentUserIdProvider.future),
+          equals(CollabIds.ownerUser),
+        );
+
+        // Definitive 403 returns null cleanly.
+        final dio403 = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+          ..httpClientAdapter = _SequenceMeAdapter(<int>[403], CollabIds.ownerUser);
+        final c403 = ProviderContainer(
+          retry: (_, _) => null,
+          overrides: [
+            authStateProvider.overrideWith(
+              () => _FixedAuthController(
+                const AuthState.signedIn(
+                  accountId: CollabIds.accountAcme,
+                  userId: null,
+                  displayName: 'Owner',
+                ),
+              ),
+            ),
+            hugoApiProvider.overrideWithValue(HugoApi(dio: dio403)),
+          ],
+        );
+        addTearDown(c403.dispose);
+        expect(await c403.read(collabCurrentUserIdProvider.future), isNull);
+      },
+    );
+
+    testWidgets(
+      'R3-3b: BoardsScreen invalidates errored collabCurrentUserIdProvider on reload so board-join recovers',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        var calls = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [
+              authStateProvider.overrideWith(
+                () => _FixedAuthController(
+                  const AuthState.signedIn(
+                    accountId: CollabIds.accountAcme,
+                    userId: null,
+                    displayName: 'Owner',
+                  ),
+                ),
+              ),
+              collabCurrentUserIdProvider.overrideWith((ref) async {
+                calls += 1;
+                if (calls == 1) {
+                  throw DioException(
+                    requestOptions: RequestOptions(path: '/api/v1/me'),
+                    response: Response<void>(
+                      requestOptions: RequestOptions(path: '/api/v1/me'),
+                      statusCode: 503,
+                    ),
+                  );
+                }
+                return CollabIds.ownerUser;
+              }),
+              boardsRepositoryProvider.overrideWithValue(_MinimalBoardsRepo()),
+              botsSnapshotProvider.overrideWith(
+                (ref) => Stream<CachedSnapshot<List<Bot>>>.value(
+                  const CachedSnapshot<List<Bot>>(
+                    data: <Bot>[],
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(const <String>['board:read', 'board:write']),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith(
+                (ref) => const Stream<CollabPushEvent>.empty(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(body: BoardsScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Initially disabled while collabCurrentUserIdProvider is AsyncError.
+        expect(
+          tester.widget<HugoButton>(find.byKey(const Key('board-join'))).onPressed,
+          isNull,
+        );
+
+        // Reloading via discover toggle invalidates collabCurrentUserIdProvider and enables board-join.
+        await tester.tap(find.byKey(const Key('board-discover-toggle')));
+        await tester.pumpAndSettle();
+        expect(calls, equals(2));
+        expect(
+          tester.widget<HugoButton>(find.byKey(const Key('board-join'))).onPressed,
+          isNotNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'R3-4: bot-transfer-all toggles transfer sheet closed and inline Cancel button dismisses it',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              transfersAndAttachmentsRepositoryProvider
+                  .overrideWithValue(_MinimalTransfersRepo()),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(const <String>['run:read', 'run:transfer']),
+              ),
+              collabPushRefreshProvider.overrideWith(
+                (ref) => const Stream<CollabPushEvent>.empty(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(
+                body: RunTransferAttachmentsScreen(botId: CollabIds.botAtlas),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('run-transfer-confirm')), findsNothing);
+        await tester.tap(find.byKey(const Key('bot-transfer-all')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('run-transfer-confirm')), findsOneWidget);
+
+        // Tapping bot-transfer-all again toggles the sheet closed.
+        await tester.tap(find.byKey(const Key('bot-transfer-all')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('run-transfer-confirm')), findsNothing);
+
+        // Re-open and dismiss with inline Cancel TextButton.
+        await tester.tap(find.byKey(const Key('bot-transfer-all')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('run-transfer-confirm')), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('run-transfer-confirm')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'R3-5: AgentDmsScreen preserves dirty _maxInboundCtrl across background push even when server value changes, and re-syncs after save',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final pushCtrl = StreamController<CollabPushEvent>.broadcast();
+        addTearDown(pushCtrl.close);
+        final repo = _PolicyChangingDmsRepo();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dmsRepositoryProvider.overrideWithValue(repo),
+              botSnapshotProvider(CollabIds.botAtlas).overrideWith(
+                (ref) => Stream<CachedSnapshot<Bot?>>.value(
+                  CachedSnapshot<Bot?>(
+                    data: Bot(
+                      id: CollabIds.botAtlas,
+                      name: 'Atlas',
+                      handle: 'atlas',
+                      address: '@atlas',
+                    ),
+                    source: DataSource.network,
+                  ),
+                ),
+              ),
+              shellPermissionsProvider.overrideWith(
+                (ref) async => _perms(
+                  const <String>['dm:read', 'bot:read', 'bot:admin'],
+                ),
+              ),
+              collabOnlineProvider.overrideWithValue(true),
+              collabPushRefreshProvider.overrideWith((ref) => pushCtrl.stream),
+            ],
+            child: MaterialApp(
+              theme: HugoTheme.build(mode: HugoThemeMode.light),
+              home: const Scaffold(
+                body: AgentDmsScreen(botId: CollabIds.botAtlas),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byKey(const Key('peer-max-inbound')), '77');
+        await tester.pumpAndSettle();
+
+        // Server changes maxInboundPerHour from 20 -> 55 and emits push refresh.
+        repo.policy = repo.policy.copyWith(maxInboundPerHour: 55, version: 2);
+        pushCtrl.add(const CollabPushEvent(1, 'peer_policy.updated'));
+        await tester.pumpAndSettle();
+
+        // Unsaved user input '77' MUST NOT be clobbered by '55'.
+        expect(
+          tester
+              .widget<HugoTextField>(find.byKey(const Key('peer-max-inbound')))
+              .controller
+              ?.text,
+          equals('77'),
+        );
+
+        // Saving clears dirty flag and subsequent server updates sync normally.
+        await tester.tap(find.text('Save cap'));
+        await tester.pumpAndSettle();
+        repo.policy = repo.policy.copyWith(maxInboundPerHour: 99, version: 4);
+        pushCtrl.add(const CollabPushEvent(2, 'peer_policy.updated'));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<HugoTextField>(find.byKey(const Key('peer-max-inbound')))
+              .controller
+              ?.text,
+          equals('99'),
+        );
+      },
+    );
+  });
+}
