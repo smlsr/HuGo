@@ -1021,13 +1021,140 @@ if isinstance(ns, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", ns.strip()):
   fi
 fi
 
-# Cloud SQL is private-IP only, so the seed runs inside the API pod, with the kubeconfig and
-# identity this script already settled on.
+# Cloud SQL is private-IP only, so the seed runs inside the cluster, with the kubeconfig and
+# identity this script already settled on. When bootstrap env vars are supplied (e.g.
+# HUGO_BOOTSTRAP_ADMIN_PASSWORD, HUGO_BOOTSTRAP_ADMIN_EMAIL, HUGO_GOOGLE_OIDC_CLIENT_ID),
+# hugo-cloud-api is distroless (no /bin/sh or env), so we run a one-shot Pod cloned from
+# deploy/hugo-cloud-api with an ephemeral Secret mounted via envFrom (never on argv) and
+# delete both resources immediately on completion.
 if [ "$MODE" = "seed" ]; then
   if ! command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
     echo "error: kubectl not found on PATH ('$KUBECTL_BIN')" >&2
     exit 1
   fi
+  has_seed_env=0
+  if [ -n "${HUGO_BOOTSTRAP_ADMIN_PASSWORD:-}" ] || [ -n "${HUGO_BOOTSTRAP_ADMIN_EMAIL:-}" ] || [ -n "${HUGO_GOOGLE_OIDC_CLIENT_ID:-}" ]; then
+    has_seed_env=1
+  fi
+  if [ "$has_seed_env" = "1" ]; then
+    if [ "$DRY_RUN" = "1" ]; then
+      printf 'seed: dry-run would run hugo-cloud seed --env %s in %s via ephemeral seed pod with bootstrap env\n' "$ENV_NAME" "$NAMESPACE"
+      exit 0
+    fi
+    seed_suffix="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+    seed_pod="hugo-cloud-seed-${seed_suffix}"
+    seed_secret="hugo-seed-env-${seed_suffix}"
+    cleanup_seed_resources() {
+      "$KUBECTL_BIN" -n "$NAMESPACE" delete pod "$seed_pod" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+      "$KUBECTL_BIN" -n "$NAMESPACE" delete secret "$seed_secret" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+    }
+    trap 'cleanup_seed_resources; rm -rf "$work_dir"' EXIT
+
+    if ! "$KUBECTL_BIN" -n "$NAMESPACE" get deployment hugo-cloud-api -o json >"$work_dir/api-deploy.json" 2>"$work_dir/seed.err"; then
+      echo "error: failed to inspect ${NAMESPACE}/deploy/hugo-cloud-api for seed pod template:" >&2
+      redact_cloud_stderr < "$work_dir/seed.err" >&2
+      exit 1
+    fi
+
+    if ! python3 - "$NAMESPACE" "$seed_secret" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" apply -f - >/dev/null 2>"$work_dir/seed.err"
+import json, os, sys
+ns, secret_name = sys.argv[1], sys.argv[2]
+data = {}
+for k in ("HUGO_BOOTSTRAP_ADMIN_PASSWORD", "HUGO_BOOTSTRAP_ADMIN_EMAIL", "HUGO_GOOGLE_OIDC_CLIENT_ID"):
+    v = os.environ.get(k, "")
+    if v:
+        data[k] = v
+manifest = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {
+        "name": secret_name,
+        "namespace": ns,
+        "labels": {"app.kubernetes.io/part-of": "hugo", "app.kubernetes.io/component": "seed"},
+    },
+    "type": "Opaque",
+    "stringData": data,
+}
+print(json.dumps(manifest))
+PY
+    then
+      echo "error: failed to create ephemeral seed env secret in ${NAMESPACE}:" >&2
+      redact_cloud_stderr < "$work_dir/seed.err" >&2
+      exit 1
+    fi
+
+    if ! python3 - "$work_dir/api-deploy.json" "$NAMESPACE" "$seed_pod" "$seed_secret" "$ENV_NAME" <<'PY' | "$KUBECTL_BIN" -n "$NAMESPACE" apply -f - >/dev/null 2>"$work_dir/seed.err"
+import copy, json, sys
+deploy_path, ns, pod_name, secret_name, env_name = sys.argv[1:6]
+deploy = json.load(open(deploy_path, encoding="utf-8"))
+tmpl_spec = copy.deepcopy(((deploy.get("spec") or {}).get("template") or {}).get("spec") or {})
+containers = tmpl_spec.get("containers") or []
+if not containers:
+    sys.exit("deployment hugo-cloud-api has no containers")
+c = containers[0]
+c["name"] = "hugo-cloud-seed"
+c["args"] = ["seed", "--env", env_name]
+for drop_key in ("livenessProbe", "readinessProbe", "startupProbe", "ports", "lifecycle"):
+    c.pop(drop_key, None)
+env_from = list(c.get("envFrom") or [])
+env_from.append({"secretRef": {"name": secret_name}})
+c["envFrom"] = env_from
+pod_spec = {
+    "restartPolicy": "Never",
+    "containers": [c],
+}
+for keep_key in ("serviceAccountName", "automountServiceAccountToken", "securityContext", "volumes", "imagePullSecrets", "nodeSelector", "tolerations"):
+    if keep_key in tmpl_spec:
+        pod_spec[keep_key] = tmpl_spec[keep_key]
+manifest = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "name": pod_name,
+        "namespace": ns,
+        "labels": {"app.kubernetes.io/part-of": "hugo", "app.kubernetes.io/component": "seed"},
+    },
+    "spec": pod_spec,
+}
+print(json.dumps(manifest))
+PY
+    then
+      echo "error: failed to create ephemeral seed pod ${NAMESPACE}/${seed_pod}:" >&2
+      redact_cloud_stderr < "$work_dir/seed.err" >&2
+      exit 1
+    fi
+
+    printf 'seed: running hugo-cloud seed --env %s in %s/pod/%s (bootstrap env mounted)\n' "$ENV_NAME" "$NAMESPACE" "$seed_pod"
+    seed_timeout="${SEED_POD_TIMEOUT_SEC:-180}"
+    seed_interval="${SEED_POD_POLL_INTERVAL_SEC:-2}"
+    seed_start="$(date +%s)"
+    seed_phase=""
+    while true; do
+      seed_phase="$("$KUBECTL_BIN" -n "$NAMESPACE" get pod "$seed_pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+      if [ "$seed_phase" = "Succeeded" ] || [ "$seed_phase" = "Failed" ]; then
+        break
+      fi
+      if [ $(( $(date +%s) - seed_start )) -ge "$seed_timeout" ]; then
+        echo "error: timed out after ${seed_timeout}s waiting for ${NAMESPACE}/pod/${seed_pod} (last phase=${seed_phase:-unknown})" >&2
+        "$KUBECTL_BIN" -n "$NAMESPACE" describe pod "$seed_pod" 2>&1 | redact_cloud_stderr >&2 || true
+        "$KUBECTL_BIN" -n "$NAMESPACE" logs "$seed_pod" --ignore-errors=true 2>&1 | redact_cloud_stderr >&2 || true
+        exit 1
+      fi
+      sleep "$seed_interval"
+    done
+
+    "$KUBECTL_BIN" -n "$NAMESPACE" logs "$seed_pod" --ignore-errors=true >"$work_dir/seed.out" 2>"$work_dir/seed.err" || true
+    redact_cloud_stderr < "$work_dir/seed.out"
+    if [ -s "$work_dir/seed.err" ]; then
+      redact_cloud_stderr < "$work_dir/seed.err" >&2
+    fi
+    if [ "$seed_phase" != "Succeeded" ]; then
+      echo "error: hugo-cloud seed pod ${NAMESPACE}/${seed_pod} finished with phase=${seed_phase}" >&2
+      exit 1
+    fi
+    exit 0
+  fi
+
   seed_cmd=("$KUBECTL_BIN" -n "$NAMESPACE" exec deploy/hugo-cloud-api -- /usr/local/bin/hugo-cloud seed --env "$ENV_NAME")
   if [ "$DRY_RUN" = "1" ]; then
     printf 'seed: dry-run would run hugo-cloud seed --env %s in %s/deploy/hugo-cloud-api\n' "$ENV_NAME" "$NAMESPACE"

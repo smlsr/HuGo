@@ -61,6 +61,16 @@ on:
         required: false
         default: false
         type: boolean
+      seal_bootstrap_only:
+        description: "Bootstrap RSA-4096 seal keypair in Secret Manager and upload seal-pubkey.pem only"
+        required: false
+        default: false
+        type: boolean
+      unseal_only:
+        description: "Unseal staged .deploy/sealed-google-oidc-secret.b64 into Secret Manager + bootstrap hugo-admin-password only"
+        required: false
+        default: false
+        type: boolean
       playwright_specs:
         description: "Space-separated Playwright spec paths under tests/playwright"
         required: false
@@ -105,12 +115,34 @@ jobs:
       SKIP_DEPLOY: ${{ inputs.skip_deploy == true && '1' || '0' }}
       SKIP_SEED: ${{ inputs.skip_seed == true && '1' || '0' }}
       SKIP_PLAYWRIGHT: ${{ inputs.skip_playwright == true && '1' || '0' }}
+      SEAL_BOOTSTRAP_ONLY: ${{ inputs.seal_bootstrap_only == true && '1' || '0' }}
+      UNSEAL_ONLY: ${{ inputs.unseal_only == true && '1' || '0' }}
       PLAYWRIGHT_SPECS: ${{ inputs.playwright_specs || 'specs/public-deploy.spec.ts' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Resolve execution mode
+        id: mode
+        run: |
+          set -euo pipefail
+          seal_only="${SEAL_BOOTSTRAP_ONLY}"
+          unseal_only="${UNSEAL_ONLY}"
+          if [ -f ".deploy/seal-bootstrap-only" ]; then
+            seal_only="1"
+          fi
+          if [ -f ".deploy/unseal-only" ]; then
+            unseal_only="1"
+          fi
+          fast_mode="0"
+          if [ "${seal_only}" = "1" ] || [ "${unseal_only}" = "1" ]; then
+            fast_mode="1"
+          fi
+          printf 'seal_bootstrap_only=%s\n' "${seal_only}" >>"${GITHUB_OUTPUT}"
+          printf 'unseal_only=%s\n' "${unseal_only}" >>"${GITHUB_OUTPUT}"
+          printf 'fast_mode=%s\n' "${fast_mode}" >>"${GITHUB_OUTPUT}"
 
       - name: Validate GCP_SA secret and inputs
         env:
@@ -140,22 +172,33 @@ jobs:
           credentials_json: ${{ secrets.GCP_SA }}
           export_environment_variables: true
 
-      - name: Set up Google Cloud CLI
+      - name: Set up Google Cloud CLI (full)
+        if: steps.mode.outputs.fast_mode != '1'
         uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ env.PROJECT }}
           install_components: "gke-gcloud-auth-plugin,kubectl"
 
+      - name: Set up Google Cloud CLI (fast secret mode)
+        if: steps.mode.outputs.fast_mode == '1'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ env.PROJECT }}
+
       - name: Set up Docker Buildx
+        if: steps.mode.outputs.fast_mode != '1'
         uses: docker/setup-buildx-action@v3
 
       - name: Install Cosign
+        if: steps.mode.outputs.fast_mode != '1'
         uses: sigstore/cosign-installer@v3
 
       - name: Set up Helm
+        if: steps.mode.outputs.fast_mode != '1'
         uses: azure/setup-helm@v4
 
       - name: Set up kubeconform
+        if: steps.mode.outputs.fast_mode != '1'
         env:
           KUBECONFORM_VERSION: "v0.8.0"
         run: |
@@ -178,38 +221,55 @@ jobs:
           kubeconform -v
 
       - name: Set up Terraform
+        if: steps.mode.outputs.fast_mode != '1'
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
 
       - name: Set up Go
+        if: steps.mode.outputs.fast_mode != '1'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
 
       - name: Set up pnpm
+        if: steps.mode.outputs.fast_mode != '1'
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Set up Node.js
+        if: steps.mode.outputs.fast_mode != '1'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "pnpm"
 
       - name: Install workspace dependencies and Playwright Chromium
-        if: env.SKIP_PLAYWRIGHT != '1'
+        if: steps.mode.outputs.fast_mode != '1' && env.SKIP_PLAYWRIGHT != '1'
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm --filter playwright exec playwright install --with-deps chromium
 
       - name: Run turnkey dev deploy and live public Playwright verification
+        env:
+          SEAL_BOOTSTRAP_ONLY: ${{ steps.mode.outputs.seal_bootstrap_only }}
+          UNSEAL_ONLY: ${{ steps.mode.outputs.unseal_only }}
+          SEAL_PUBKEY_OUT: ${{ runner.temp }}/seal-pubkey.pem
         run: |
           set -euo pipefail
           bash scripts/cloud/dev-deploy.sh
+
+      - name: Upload RSA seal public key artifact
+        if: steps.mode.outputs.seal_bootstrap_only == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: seal-pubkey-${{ github.run_id }}
+          path: ${{ runner.temp }}/seal-pubkey.pem
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload deploy summary, release manifest, and Playwright artifacts
         if: always()

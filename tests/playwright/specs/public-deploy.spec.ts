@@ -68,12 +68,20 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
     }
   });
 
-  test('CR-021 AC2: S01 /login renders ui-version footer, login-sso, and Google OIDC /api/v1/auth/sso/start?idp=google redirect', async ({
+  test('CR-021 AC2: S01 /login renders clean auth options (zero Fake IdP on cloud) and Google OIDC /api/v1/auth/sso/start?idp=google redirect', async ({
     browser,
     playwright,
     baseURL,
   }, testInfo) => {
     const targetBaseURL = (baseURL || resolveBaseURL()).replace(/\/+$/, '');
+    const isLocalTarget = targetBaseURL.includes('localtest.me');
+    const configuredGoogleClientID =
+      process.env.HUGO_GOOGLE_OIDC_CLIENT_ID?.trim() || '';
+    const expectGoogleOIDC =
+      isLocalTarget ||
+      (configuredGoogleClientID.length > 0 &&
+        configuredGoogleClientID !== 'hugo-web-google');
+
     annotateCase(testInfo, {
       caseId: 'cr-021-ac2-login-and-google-oidc',
       persona: 'anonymous',
@@ -96,7 +104,34 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
       expect(navResp?.status() ?? 0).toBe(200);
       await expect(page.getByTestId('screen-login')).toBeVisible();
       await expect(page.getByTestId('ui-version')).toBeVisible();
-      await expect(page.getByTestId('login-sso')).toBeVisible();
+
+      if (!isLocalTarget) {
+        await expect(page.getByTestId('login-fake')).toHaveCount(0);
+        await expect(
+          page.getByRole('button', { name: /continue with fake|fake idp/i }),
+        ).toHaveCount(0);
+        await expect(
+          page.getByRole('link', { name: /continue with fake|fake idp/i }),
+        ).toHaveCount(0);
+        await expect(
+          page.locator('a[href*="hugo-web-google"]'),
+        ).toHaveCount(0);
+      }
+
+      if (expectGoogleOIDC) {
+        const googleControl = page
+          .getByTestId('login-google')
+          .or(page.getByTestId('login-sso'))
+          .or(page.getByRole('button', { name: /continue with google/i }))
+          .or(page.getByRole('link', { name: /continue with google/i }));
+        await expect(googleControl.first()).toBeVisible();
+      } else {
+        await expect(page.getByTestId('login-google')).toHaveCount(0);
+        await expect(
+          page.getByRole('button', { name: /continue with google/i }),
+        ).toHaveCount(0);
+      }
+
       expect(pageErrors).toEqual([]);
     } finally {
       const shotPath = testInfo.outputPath('s01-login.png');
@@ -115,20 +150,49 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
       ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
     });
     try {
+      if (!isLocalTarget) {
+        const providersResp = await api.get(`${targetBaseURL}/api/v1/auth/providers`);
+        if (providersResp.status() === 200) {
+          const body = (await providersResp.json()) as {
+            items?: Array<{ idp?: string; client_id?: string }>;
+            providers?: Array<{ idp?: string; client_id?: string }>;
+          };
+          const list = body.items ?? body.providers ?? [];
+          for (const p of list) {
+            expect((p.idp || '').toLowerCase()).not.toBe('fake');
+            expect(p.client_id || '').not.toBe('hugo-web-google');
+          }
+        }
+      }
+
       const startUrl = new URL(`${targetBaseURL}/api/v1/auth/sso/start`);
       startUrl.searchParams.set('idp', 'google');
       startUrl.searchParams.set('return_to', `${targetBaseURL}/`);
       const ssoResp = await api.get(startUrl.toString(), { maxRedirects: 0 });
       expect(ssoResp.headers()['x-hugo-version']).toMatch(FIVE_PART_VERSION_RE);
-      expect([302, 303]).toContain(ssoResp.status());
-      const location = ssoResp.headers()['location'] || '';
-      expect(location).toMatch(/^https?:\/\//);
-      const parsedLoc = new URL(location);
-      expect(parsedLoc.searchParams.get('response_type')).toBe('code');
-      expect(parsedLoc.searchParams.get('state')).toBeTruthy();
-      expect(parsedLoc.searchParams.get('code_challenge_method')).toBe('S256');
-      if (!targetBaseURL.includes('localtest.me')) {
-        expect(parsedLoc.hostname).toMatch(/(^|\.)google\.com$/);
+
+      if (expectGoogleOIDC) {
+        expect([302, 303]).toContain(ssoResp.status());
+        const location = ssoResp.headers()['location'] || '';
+        expect(location).toMatch(/^https?:\/\//);
+        const parsedLoc = new URL(location);
+        expect(parsedLoc.searchParams.get('response_type')).toBe('code');
+        expect(parsedLoc.searchParams.get('state')).toBeTruthy();
+        expect(parsedLoc.searchParams.get('code_challenge_method')).toBe('S256');
+        if (!isLocalTarget) {
+          expect(parsedLoc.hostname).toBe('accounts.google.com');
+          expect(parsedLoc.pathname).toBe('/o/oauth2/v2/auth');
+          expect(parsedLoc.searchParams.get('client_id')).toBe(
+            configuredGoogleClientID,
+          );
+          expect(parsedLoc.searchParams.get('redirect_uri')).toBe(
+            `${targetBaseURL}/api/v1/auth/sso/callback`,
+          );
+        }
+      } else {
+        const location = ssoResp.headers()['location'] || '';
+        expect(location).not.toContain('hugo-web-google');
+        expect([302, 303]).not.toContain(ssoResp.status());
       }
     } finally {
       await api.dispose();
@@ -216,5 +280,102 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
 
       expect(pageErrors).toEqual([]);
     });
+  });
+
+  test('CR-021 AC5: bootstrap admin signs in on /login via username/password and reaches authenticated WebAppShell', async ({
+    browser,
+    baseURL,
+  }, testInfo) => {
+    const adminPassword = process.env.HUGO_BOOTSTRAP_ADMIN_PASSWORD?.trim() || '';
+    test.skip(
+      !adminPassword,
+      'HUGO_BOOTSTRAP_ADMIN_PASSWORD not configured; skipping password-auth verification',
+    );
+
+    const targetBaseURL = (baseURL || resolveBaseURL()).replace(/\/+$/, '');
+    const isLocalTarget = targetBaseURL.includes('localtest.me');
+    const adminIdentifier =
+      process.env.HUGO_BOOTSTRAP_ADMIN_IDENTIFIER?.trim() || 'admin';
+
+    annotateCase(testInfo, {
+      caseId: 'cr-021-ac5-bootstrap-admin-password-login',
+      persona: adminIdentifier,
+      url: `${targetBaseURL}/login`,
+      area: 'web',
+    });
+
+    const context = await browser.newContext({
+      baseURL: targetBaseURL,
+      ignoreHTTPSErrors: shouldIgnoreHTTPSErrors(),
+    });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+
+    try {
+      const navResp = await page.goto(`${targetBaseURL}/login`, {
+        waitUntil: 'domcontentloaded',
+      });
+      expect(navResp?.status() ?? 0).toBe(200);
+      await expect(page.getByTestId('screen-login')).toBeVisible();
+
+      if (!isLocalTarget) {
+        await expect(page.getByTestId('login-fake')).toHaveCount(0);
+        await expect(
+          page.getByRole('button', { name: /continue with fake|fake idp/i }),
+        ).toHaveCount(0);
+        await expect(
+          page.locator('a[href*="hugo-web-google"]'),
+        ).toHaveCount(0);
+      }
+
+      const idInput = page.getByTestId('login-identifier-input');
+      const pwInput = page.getByTestId('login-password-input');
+      const submitBtn = page.getByTestId('login-password-submit');
+      await expect(idInput).toBeVisible();
+      await expect(pwInput).toBeVisible();
+      await expect(submitBtn).toBeVisible();
+
+      await idInput.fill(adminIdentifier);
+      await pwInput.fill(adminPassword);
+
+      const [loginResp] = await Promise.all([
+        page.waitForResponse(
+          (resp) =>
+            resp.url().includes('/api/v1/auth/password/login') &&
+            resp.request().method() === 'POST',
+        ),
+        submitBtn.click(),
+      ]);
+      expect(loginResp.status()).toBe(200);
+
+      await expect(page.getByTestId('screen-login')).toHaveCount(0);
+      await expect(page.getByTestId('shell-header')).toBeVisible();
+      await expect(page.getByTestId('shell-nav')).toBeVisible();
+      await expect(page.getByTestId('shell-main')).toBeVisible();
+      await expect(page.getByTestId('ui-version')).toBeVisible();
+
+      const meResp = await page.request.get(`${targetBaseURL}/api/v1/me`);
+      expect(meResp.status()).toBe(200);
+
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+    } finally {
+      const shotPath = testInfo.outputPath('s01-admin-password-shell.png');
+      if (!page.isClosed()) {
+        await page.screenshot({ path: shotPath, fullPage: true }).catch(() => {});
+        await testInfo.attach('s01-admin-password-shell', {
+          path: shotPath,
+          contentType: 'image/png',
+        });
+      }
+      await context.close();
+    }
   });
 });

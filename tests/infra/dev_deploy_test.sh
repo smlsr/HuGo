@@ -221,6 +221,11 @@ mkdir -p "$INDEXED_DIR"
 printf '0' > "$TLS_COUNT_FILE"
 
 TEST_SECRET_VALUE="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+TEST_SECRETS_DIR="${TMP_DIR}/gsm"
+mkdir -p "$TEST_SECRETS_DIR"
+printf '%s' "$TEST_SECRET_VALUE" > "${TEST_SECRETS_DIR}/hugo-session-signing-key"
+printf '%s' "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com" > "${TEST_SECRETS_DIR}/hugo-google-oidc-client-id"
+printf '%s' "fake-google-client-secret-never-log" > "${TEST_SECRETS_DIR}/hugo-google-oidc-client-secret"
 
 cat > "${STUB_BIN}/gcloud" <<'EOF'
 #!/usr/bin/env bash
@@ -280,13 +285,41 @@ if [ "${1:-}" = "certificate-manager" ]; then
   fi
   exit 0
 fi
-if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "access" ]; then
-  printf '%s' "${TEST_SECRET_VALUE}"
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "describe" ]; then
+  sec="${3:-}"
+  [ -e "${TEST_SECRETS_DIR}/${sec}" ] || [ -e "${TEST_SECRETS_DIR}/${sec}.meta" ]
+  exit $?
+fi
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "create" ]; then
+  sec="${3:-}"
+  touch "${TEST_SECRETS_DIR}/${sec}.meta"
   exit 0
 fi
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "add-iam-policy-binding" ]; then
+  exit 0
+fi
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "add" ]; then
+  sec="${4:-}"
+  cat > "${TEST_SECRETS_DIR}/${sec}"
+  exit 0
+fi
+if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "access" ]; then
+  sec=""
+  for arg in "$@"; do
+    case "$arg" in
+      --secret=*) sec="${arg#--secret=}" ;;
+    esac
+  done
+  if [ -n "$sec" ] && [ -f "${TEST_SECRETS_DIR}/${sec}" ]; then
+    cat "${TEST_SECRETS_DIR}/${sec}"
+    exit 0
+  fi
+  exit 1
+fi
 if [ "${1:-}" = "secrets" ] && [ "${2:-}" = "versions" ] && [ "${3:-}" = "list" ]; then
-  if [ -n "${TEST_GOOGLE_SECRET_VER:-}" ]; then
-    printf '%s\n' "${TEST_GOOGLE_SECRET_VER}"
+  sec="${4:-}"
+  if [ -n "$sec" ] && [ -s "${TEST_SECRETS_DIR}/${sec}" ]; then
+    printf '1\n'
   fi
   exit 0
 fi
@@ -342,25 +375,38 @@ while [ $# -gt 0 ]; do
     -X) method="$2"; shift 2 ;;
     -D) hdr="$2"; shift 2 ;;
     -o) body="$2"; shift 2 ;;
-    --data) data_arg="$2"; shift 2 ;;
+    --data|--data-binary) data_arg="$2"; shift 2 ;;
     -K|-H|-w|--max-time) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+if [[ "$url" == *"/api/governance/virtual-keys"* ]]; then
+  if [ "$method" = "GET" ]; then
+    [ -n "$body" ] && [ "$body" != "/dev/null" ] && printf '{"virtual_keys":[]}\n' > "$body"
+    printf '200'
+    exit 0
+  fi
+  if [ "$method" = "POST" ]; then
+    [ -n "$body" ] && [ "$body" != "/dev/null" ] && printf '{"virtual_key":{"id":"vk-ready-1","name":"dev-ready-probe","value":"vk-live-ready-999","is_active":true,"allow_all_providers":true}}\n' > "$body"
+    printf '201'
+    exit 0
+  fi
+fi
 if [[ "$url" == *"/api/v1/oidc-providers"* ]]; then
   if [ "$method" = "PATCH" ]; then
+    pid="${url##*/}"
     if [[ "$data_arg" == @* ]]; then
-      cp "${data_arg#@}" "${TEST_OIDC_PATCH_LOG}"
+      printf '%s %s\n' "$pid" "$(cat "${data_arg#@}")" >> "${TEST_OIDC_PATCH_LOG}"
     fi
     if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
-      printf '{"id":"01J00000000000000000000281","idp":"google"}\n' > "$body"
+      printf '{"id":"%s","idp":"google"}\n' "$pid" > "$body"
     fi
     printf '200'
     exit 0
   fi
   if [ -n "$body" ] && [ "$body" != "/dev/null" ]; then
-    printf '{"items":[{"id":"01J00000000000000000000281","idp":"google","issuer":"https://accounts.google.com","client_id":"preserved-custom-client.apps.googleusercontent.com"}]}\n' > "$body"
+    printf '{"items":[{"id":"01J00000000000000000000050","idp":"fake","issuer":"https://hugo.localtest.me/fake/idp","client_id":"hugo-local-client","enabled":true},{"id":"01J00000000000000000000281","idp":"google","issuer":"https://accounts.google.com","client_id":"hugo-web-google","enabled":true}]}\n' > "$body"
   fi
   printf '200'
   exit 0
@@ -383,9 +429,10 @@ chmod +x "${STUB_BIN}/curl"
 
 cat > "${STUB_BIN}/pnpm" <<'EOF'
 #!/usr/bin/env bash
-printf 'PNPM auth=%s ignore=%s env=%s base=%s expected_ver=%s key_len=%d %s\n' \
+printf 'PNPM auth=%s ignore=%s env=%s base=%s expected_ver=%s key_len=%d admin_pw_len=%d google_cid=%s %s\n' \
   "${HUGO_AUTH_MODE:-}" "${PLAYWRIGHT_IGNORE_HTTPS_ERRORS:-}" "${HUGO_ENV:-}" \
-  "${PLAYWRIGHT_BASE_URL:-}" "${EXPECTED_VERSION:-UNSET}" "${#SESSION_SIGNING_KEY}" "$*" >> "${TEST_CALL_LOG}"
+  "${PLAYWRIGHT_BASE_URL:-}" "${EXPECTED_VERSION:-UNSET}" "${#SESSION_SIGNING_KEY}" \
+  "${#HUGO_BOOTSTRAP_ADMIN_PASSWORD}" "${HUGO_GOOGLE_OIDC_CLIENT_ID:-UNSET}" "$*" >> "${TEST_CALL_LOG}"
 exit 0
 EOF
 chmod +x "${STUB_BIN}/pnpm"
@@ -402,7 +449,10 @@ chmod +x "${STUB_BIN}/hugo"
 
 cat > "${STUB_BIN}/ready-ok.sh" <<'EOF'
 #!/usr/bin/env bash
-printf 'READY env=%s base=%s no_imp=%s\n' "${HUGO_ENV:-}" "${HUGO_BASE_URL:-}" "${NO_IMPERSONATE:-}" >> "${TEST_CALL_LOG}"
+printf 'READY env=%s base=%s no_imp=%s blobs=%s plugins=%s bifrost=%s vk_len=%d\n' \
+  "${HUGO_ENV:-}" "${HUGO_BASE_URL:-}" "${NO_IMPERSONATE:-}" \
+  "${BLOBS_BUCKET:-UNSET}" "${PLUGINS_BUCKET:-UNSET}" \
+  "${INFERENCE_BIFROST_URL:-UNSET}" "${#BIFROST_VK}" >> "${TEST_CALL_LOG}"
 exit 0
 EOF
 chmod +x "${STUB_BIN}/ready-ok.sh"
@@ -411,18 +461,19 @@ TEST_VER="$(BUILDINFO_ROOT="$ROOT_DIR" bash "${ROOT_DIR}/scripts/buildinfo.sh" -
 OUT_LOG="${TMP_DIR}/run.out"
 SUMMARY_FILE="${TMP_DIR}/summary.json"
 REL_OUT="${TMP_DIR}/release.json"
-OIDC_PATCH_LOG="${TMP_DIR}/oidc-patch.json"
+OIDC_PATCH_LOG="${TMP_DIR}/oidc-patch.log"
 rm -f "$OIDC_PATCH_LOG"
+printf '%s' "fake-bifrost-admin-key-never-log" > "${TEST_SECRETS_DIR}/hugo-bifrost-admin-key"
 
 if ! TEST_CALL_LOG="$CALL_LOG" \
 TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
 TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
 TEST_GCS_DIR="$INDEXED_DIR" \
-TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
-TEST_GOOGLE_SECRET_VER="1" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_OIDC_PATCH_LOG="$OIDC_PATCH_LOG" \
 TEST_EXPECTED_VER="$TEST_VER" \
 CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+INFERENCE_BIFROST_URL="http://127.0.0.1:18081" \
 READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
 SECRETS_BOOTSTRAP_SCRIPT="${STUB_BIN}/ready-ok.sh" \
 RELEASE_JSON="$REL_OUT" \
@@ -451,30 +502,40 @@ assert_contains "AC3 phase (b) runs tf-apply with dns=false ap=false" "$CALL_LOG
 assert_contains "AC3 phase (c) builds hugo-otel-collector image" "$CALL_LOG" "otel.Dockerfile"
 assert_contains "AC3 phase (d) deploys with SKIP_PUBLIC_SMOKE=1" "$CALL_LOG" "SKIP_PUBLIC_SMOKE=1"
 assert_contains "AC3 phase (e) runs cloud-seed ENV=dev" "$CALL_LOG" "cloud-seed ENV=dev"
+assert_contains "AC3 phase (e) bootstraps hugo-admin-password in Secret Manager" "$OUT_LOG" "Bootstrapped Secret Manager secret hugo-admin-password"
 assert_contains "AC3 phase (e) reconciles cloud Google OIDC provider" "$OUT_LOG" "Reconciled cloud Google OIDC provider 01J00000000000000000000281"
 assert_contains "AC3 phase (f) polls PROVISIONING then ACTIVE" "$OUT_LOG" "state=PROVISIONING"
 assert_contains "AC3 phase (f) detects ACTIVE + HTTP 200" "$OUT_LOG" "state=ACTIVE https_healthz=200"
-assert_contains "AC3 phase (f) runs cloud_ready" "$CALL_LOG" "READY env=dev base=https://hugoai.smldev.net no_imp=1"
-assert_contains "AC3 phase (g) runs Playwright with dev-token and strict TLS" "$CALL_LOG" "PNPM auth=dev-token ignore=0 env=dev base=https://hugoai.smldev.net expected_ver=${TEST_VER} key_len=64"
+assert_contains "AC3 phase (f) provisions Bifrost VK and passes to cloud_ready" "$CALL_LOG" "READY env=dev base=https://hugoai.smldev.net no_imp=1 blobs=UNSET plugins=UNSET bifrost=http://127.0.0.1:18081 vk_len=17"
+assert_contains "AC3 phase (g) runs Playwright with dev-token, admin password, real Google client_id, and strict TLS" "$CALL_LOG" "PNPM auth=dev-token ignore=0 env=dev base=https://hugoai.smldev.net expected_ver=${TEST_VER} key_len=64 admin_pw_len=32 google_cid=358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com"
 assert_not_contains "AC3 signing key never printed to stdout/stderr" "$OUT_LOG" "$TEST_SECRET_VALUE"
+assert_not_contains "AC3 admin password never printed to stdout/stderr" "$OUT_LOG" "$(cat "${TEST_SECRETS_DIR}/hugo-admin-password")"
+assert_not_contains "AC3 Bifrost admin key never passed on curl argv" "$CALL_LOG" "fake-bifrost-admin-key-never-log"
 assert_not_contains "AC3 bearer token never passed on curl argv" "$CALL_LOG" "fakesig-never-log"
 assert_not_contains "AC3 signing key never written to summary.json" "$SUMMARY_FILE" "$TEST_SECRET_VALUE"
+assert_eq "AC3 phase (f) synced live Bifrost VK into Secret Manager hugo-bifrost-vk" "$(cat "${TEST_SECRETS_DIR}/hugo-bifrost-vk")" "vk-live-ready-999"
 
 if python3 - "$OIDC_PATCH_LOG" <<'PY'; then
 import json, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-assert doc["issuer"] == "https://accounts.google.com", doc
-assert doc["client_id"] == "preserved-custom-client.apps.googleusercontent.com", doc
-assert doc["secret_ref"] == "gsm:hugo-google-oidc-client-secret", doc
-assert doc["redirect_uris"] == [
+patches = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    pid, body = line.strip().split(" ", 1)
+    patches[pid] = json.loads(body)
+assert patches.get("01J00000000000000000000050") == {"enabled": False}, patches
+g = patches.get("01J00000000000000000000281")
+assert g is not None, patches
+assert g["issuer"] == "https://accounts.google.com", g
+assert g["client_id"] == "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com", g
+assert g["secret_ref"] == "gsm:hugo-google-oidc-client-secret", g
+assert g["redirect_uris"] == [
     "https://hugoai.smldev.net/api/v1/auth/sso/callback",
     "https://hugoai.smldev.net/",
-], doc
-assert doc["enabled"] is True, doc
+], g
+assert g["enabled"] is True, g
 PY
-  ok "AC3 phase (e) PATCHes Google OIDC to accounts.google.com preserving custom client_id and gsm secret_ref"
+  ok "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
 else
-  bad "AC3 phase (e) PATCHes Google OIDC to accounts.google.com preserving custom client_id and gsm secret_ref"
+  bad "AC3 phase (e) disables fake IdP and PATCHes Google OIDC to accounts.google.com with Secret Manager client_id + gsm:hugo-google-oidc-client-secret"
 fi
 
 # Verify release.json carries all 7 images with real digests
@@ -501,6 +562,7 @@ TEST_CALL_LOG="$CALL_LOG" \
 TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
 TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
 TEST_GCS_DIR="$INDEXED_DIR" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
 TEST_EXPECTED_VER="$TEST_VER" \
 READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
@@ -530,6 +592,7 @@ TEST_CALL_LOG="$CALL_LOG" \
 TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
 TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
 TEST_GCS_DIR="$EMPTY_GCS_DIR" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
 TEST_EXPECTED_VER="$TEST_VER" \
 READY_SCRIPT="${STUB_BIN}/ready-ok.sh" \
@@ -565,6 +628,7 @@ TEST_CALL_LOG="$CALL_LOG" \
 TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
 TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
 TEST_GCS_DIR="$BROKEN_GCS_DIR" \
+TEST_SECRETS_DIR="$TEST_SECRETS_DIR" \
 TEST_SECRET_VALUE="$TEST_SECRET_VALUE" \
 RELEASE_JSON="$REL_OUT" \
 SUMMARY_OUT="$SUMMARY_FILE" \
@@ -801,6 +865,272 @@ PY
 else
   bad "AC6 all 4 kubectl logs calls pass --ignore-errors=true and run strictly before helm uninstall"
 fi
+
+# ---------------------------------------------------------------------------
+# AC7: Google OIDC disabled when either Secret Manager secret is absent
+# ---------------------------------------------------------------------------
+NO_GOOGLE_GSM="${TMP_DIR}/gsm-no-google"
+mkdir -p "$NO_GOOGLE_GSM"
+printf '%s' "$TEST_SECRET_VALUE" > "${NO_GOOGLE_GSM}/hugo-session-signing-key"
+printf '%s' "existing-admin-pass-never-log" > "${NO_GOOGLE_GSM}/hugo-admin-password"
+printf '%s' "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com" > "${NO_GOOGLE_GSM}/hugo-google-oidc-client-id"
+# Deliberately omit hugo-google-oidc-client-secret!
+NO_GOOGLE_PATCH_LOG="${TMP_DIR}/no-google-oidc-patch.log"
+rm -f "$NO_GOOGLE_PATCH_LOG"
+: > "$CALL_LOG"
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_TLS_COUNT_FILE="$TLS_COUNT_FILE" \
+TEST_BUCKET_CREATED_FILE="$BUCKET_CREATED_FILE" \
+TEST_GCS_DIR="$INDEXED_DIR" \
+TEST_SECRETS_DIR="$NO_GOOGLE_GSM" \
+TEST_OIDC_PATCH_LOG="$NO_GOOGLE_PATCH_LOG" \
+TEST_EXPECTED_VER="$TEST_VER" \
+CLOUD_OIDC_API_URL="http://127.0.0.1:18080" \
+RELEASE_JSON="$REL_OUT" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+TF_ENVS_DIR="$FAKE_ENVS" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+TF_BIN="${FAKE_BIN}/terraform" \
+MAKE_BIN="${STUB_BIN}/make" \
+CURL_BIN="${STUB_BIN}/curl" \
+PNPM_BIN="${STUB_BIN}/pnpm" \
+HUGO_BIN="${STUB_BIN}/hugo" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" \
+    --skip-tf --skip-images --skip-deploy --skip-tls-wait --skip-ready --skip-playwright >"$OUT_LOG" 2>&1; then
+  if python3 - "$NO_GOOGLE_PATCH_LOG" <<'PY'; then
+import json, sys
+patches = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    pid, body = line.strip().split(" ", 1)
+    patches[pid] = json.loads(body)
+assert patches.get("01J00000000000000000000050") == {"enabled": False}, patches
+assert patches.get("01J00000000000000000000281") == {"enabled": False}, patches
+PY
+    ok "AC7 missing hugo-google-oidc-client-secret disables both idp=google and idp=fake"
+  else
+    bad "AC7 missing hugo-google-oidc-client-secret disables both idp=google and idp=fake"
+  fi
+else
+  cat "$OUT_LOG" >&2
+  bad "AC7 dev-deploy.sh seed phase with missing Google OIDC secret exited non-zero"
+fi
+
+# ---------------------------------------------------------------------------
+# AC8: Asymmetric RSA-4096 seal bootstrap + RSA-OAEP-SHA256 unseal round-trip
+# ---------------------------------------------------------------------------
+SEAL_GSM="${TMP_DIR}/gsm-seal"
+mkdir -p "$SEAL_GSM"
+SEAL_PUBKEY="${TMP_DIR}/seal-pubkey.pem"
+SEAL_OUT="${TMP_DIR}/seal.out"
+SEALED_B64="${TMP_DIR}/sealed-google-oidc-secret.b64"
+SEAL_CID_FILE="${TMP_DIR}/google-oidc-client-id.txt"
+printf '%s\n' "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com" > "$SEAL_CID_FILE"
+PLAIN_GOOGLE_SECRET="GOCSPX-TestSealedSecret-NeverAppearInLogs-987654"
+
+if TEST_CALL_LOG="$CALL_LOG" \
+TEST_SECRETS_DIR="$SEAL_GSM" \
+SEAL_PUBKEY_OUT="$SEAL_PUBKEY" \
+SUMMARY_OUT="$SUMMARY_FILE" \
+GCLOUD_BIN="${STUB_BIN}/gcloud" \
+  bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --seal-bootstrap-only >"$SEAL_OUT" 2>&1; then
+  assert_contains "AC8 seal bootstrap writes RSA public key PEM" "$SEAL_PUBKEY" "BEGIN PUBLIC KEY"
+  assert_not_contains "AC8 seal public key never contains private key" "$SEAL_PUBKEY" "PRIVATE KEY"
+  assert_not_contains "AC8 seal bootstrap stdout never leaks private key" "$SEAL_OUT" "PRIVATE KEY"
+  assert_contains "AC8 seal bootstrap stores private key in Secret Manager" "${SEAL_GSM}/hugo-bootstrap-seal-privkey" "BEGIN PRIVATE KEY"
+
+  printf '%s' "$PLAIN_GOOGLE_SECRET" \
+    | openssl pkeyutl -encrypt -pubin -inkey "$SEAL_PUBKEY" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+    | base64 | tr -d '\r\n' > "$SEALED_B64"
+
+  UNSEAL_OUT="${TMP_DIR}/unseal.out"
+  if TEST_CALL_LOG="$CALL_LOG" \
+  TEST_SECRETS_DIR="$SEAL_GSM" \
+  SEALED_GOOGLE_OIDC_SECRET_FILE="$SEALED_B64" \
+  SEAL_GOOGLE_OIDC_CLIENT_ID_FILE="$SEAL_CID_FILE" \
+  SUMMARY_OUT="$SUMMARY_FILE" \
+  GCLOUD_BIN="${STUB_BIN}/gcloud" \
+    bash "${ROOT_DIR}/scripts/cloud/dev-deploy.sh" --unseal-only >"$UNSEAL_OUT" 2>&1; then
+    assert_eq "AC8 unseal stores exact client_secret without trailing newline" "$(cat "${SEAL_GSM}/hugo-google-oidc-client-secret")" "$PLAIN_GOOGLE_SECRET"
+    assert_eq "AC8 unseal stores client_id in hugo-google-oidc-client-id" "$(cat "${SEAL_GSM}/hugo-google-oidc-client-id")" "358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com"
+    assert_not_contains "AC8 unseal output never prints plaintext client_secret" "$UNSEAL_OUT" "$PLAIN_GOOGLE_SECRET"
+    assert_not_contains "AC8 unseal output never prints private key" "$UNSEAL_OUT" "PRIVATE KEY"
+    if [ -s "${SEAL_GSM}/hugo-admin-password" ]; then
+      ok "AC8 unseal pass also bootstraps hugo-admin-password"
+    else
+      bad "AC8 unseal pass also bootstraps hugo-admin-password"
+    fi
+  else
+    cat "$UNSEAL_OUT" >&2
+    bad "AC8 --unseal-only failed"
+  fi
+else
+  cat "$SEAL_OUT" >&2
+  bad "AC8 --seal-bootstrap-only failed"
+fi
+
+# ---------------------------------------------------------------------------
+# AC9: deploy.sh --seed ephemeral Pod + Secret path for distroless bootstrap env
+# ---------------------------------------------------------------------------
+SEED_TEST_DIR="${TMP_DIR}/seed-pod-test"
+mkdir -p "${SEED_TEST_DIR}/bin"
+SEED_KLOG="${SEED_TEST_DIR}/kubectl.log"
+SEED_APPLIED="${SEED_TEST_DIR}/applied.ndjson"
+: > "$SEED_KLOG"
+: > "$SEED_APPLIED"
+
+cat > "${SEED_TEST_DIR}/bin/kubectl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "KUBECTL $*" >> "$SEED_KLOG"
+case " $* " in
+  *" get deployment hugo-cloud-api -o json "*)
+    cat <<'JSON'
+{"spec":{"template":{"spec":{"serviceAccountName":"hugo-cloud-api","securityContext":{"runAsNonRoot":true},"containers":[{"name":"hugo-cloud-api","image":"us-central1-docker.pkg.dev/hugo-517401/hugo/hugo-cloud@sha256:1111111111111111111111111111111111111111111111111111111111111111","args":["serve","--role","api"],"envFrom":[{"configMapRef":{"name":"hugo-config"}}],"livenessProbe":{"httpGet":{"path":"/healthz","port":"http"}},"ports":[{"name":"http","containerPort":8080}]}]}}}}
+JSON
+    exit 0
+    ;;
+  *" apply -f - "*)
+    cat >> "$SEED_APPLIED"
+    printf '\n' >> "$SEED_APPLIED"
+    exit 0
+    ;;
+  *" get pod "*" -o jsonpath="*"phase"*)
+    printf 'Succeeded'
+    exit 0
+    ;;
+  *" logs "*)
+    printf 'seeded dev admin + org acme\n'
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${SEED_TEST_DIR}/bin/kubectl"
+
+SEED_PW="SuperSecretBootstrapAdminPass-42!"
+if SEED_KLOG="$SEED_KLOG" \
+SEED_APPLIED="$SEED_APPLIED" \
+KUBECTL_BIN="${SEED_TEST_DIR}/bin/kubectl" \
+HUGO_BOOTSTRAP_ADMIN_PASSWORD="$SEED_PW" \
+HUGO_BOOTSTRAP_ADMIN_EMAIL="admin@hugoai.smldev.net" \
+HUGO_GOOGLE_OIDC_CLIENT_ID="358682625795-mat97iqmpfq3lq790re44ic8l42v4c6d.apps.googleusercontent.com" \
+SEED_POD_POLL_INTERVAL_SEC="0" \
+  bash "${ROOT_DIR}/scripts/deploy/deploy.sh" \
+    --seed --env dev --no-impersonate --tf-outputs "${DIAG_DIR}/tf-outputs.json" >"${SEED_TEST_DIR}/seed.out" 2>&1; then
+  assert_not_contains "AC9 bootstrap admin password never passed on kubectl argv" "$SEED_KLOG" "$SEED_PW"
+  assert_contains "AC9 ephemeral seed pod is cleaned up" "$SEED_KLOG" "delete pod hugo-cloud-seed-"
+  assert_contains "AC9 ephemeral seed secret is cleaned up" "$SEED_KLOG" "delete secret hugo-seed-env-"
+  if python3 - "$SEED_APPLIED" "$SEED_PW" <<'PY'; then
+import json, sys
+objs = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+kinds = {o["kind"]: o for o in objs}
+sec = kinds["Secret"]
+assert sec["stringData"]["HUGO_BOOTSTRAP_ADMIN_PASSWORD"] == sys.argv[2]
+assert sec["stringData"]["HUGO_BOOTSTRAP_ADMIN_EMAIL"] == "admin@hugoai.smldev.net"
+pod = kinds["Pod"]
+assert pod["spec"]["restartPolicy"] == "Never"
+assert pod["spec"]["serviceAccountName"] == "hugo-cloud-api"
+c = pod["spec"]["containers"][0]
+assert c["args"] == ["seed", "--env", "dev"]
+assert "livenessProbe" not in c and "ports" not in c
+assert {"secretRef": {"name": sec["metadata"]["name"]}} in c["envFrom"]
+PY
+    ok "AC9 deploy.sh --seed runs ephemeral distroless seed pod with stdin Secret envFrom"
+  else
+    bad "AC9 deploy.sh --seed runs ephemeral distroless seed pod with stdin Secret envFrom"
+  fi
+else
+  cat "${SEED_TEST_DIR}/seed.out" >&2
+  bad "AC9 deploy.sh --seed ephemeral pod path failed"
+fi
+
+# ---------------------------------------------------------------------------
+# AC10: cloud_ready.sh passes blobs/plugins TF outputs & 60-vertex.sh falls back to Secret Manager
+# ---------------------------------------------------------------------------
+CLOUD_READY_TEST_DIR="${TMP_DIR}/cloud-ready-test"
+mkdir -p "${CLOUD_READY_TEST_DIR}/bin" "${CLOUD_READY_TEST_DIR}/envs/dev"
+cp "${DIAG_DIR}/tf-outputs.json" "${CLOUD_READY_TEST_DIR}/tf-outputs.json"
+cat > "${CLOUD_READY_TEST_DIR}/bin/terraform" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in -chdir=*) shift ;; esac
+if [ "\${1:-}" = "output" ] && [ "\${2:-}" = "-json" ]; then
+  cat "${CLOUD_READY_TEST_DIR}/tf-outputs.json"
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "${CLOUD_READY_TEST_DIR}/bin/terraform"
+cat > "${CLOUD_READY_TEST_DIR}/bin/ready-capture.sh" <<EOF
+#!/usr/bin/env bash
+python3 - "\${EDGE_TF_OUTPUTS_JSON:-}" "${ROOT_DIR}/scripts/ready/cloud_context.py" > "${CLOUD_READY_TEST_DIR}/captured.txt" <<'PY'
+import json, subprocess, sys
+tf_json_path, ctx_script = sys.argv[1], sys.argv[2]
+raw = json.load(open(tf_json_path, encoding="utf-8"))
+blobs_val = (raw.get("blobs_bucket_name") or {}).get("value", "")
+plugins_val = (raw.get("plugins_bucket_name") or {}).get("value", "")
+print(f"BLOBS={blobs_val} PLUGINS={plugins_val}")
+PY
+exit 0
+EOF
+chmod +x "${CLOUD_READY_TEST_DIR}/bin/ready-capture.sh"
+if bash "${ROOT_DIR}/scripts/deploy/cloud_ready.sh" \
+  --env dev \
+  --project hugo-517401 \
+  --no-impersonate \
+  --tf-envs-dir "${CLOUD_READY_TEST_DIR}/envs" \
+  --tf-bin "${CLOUD_READY_TEST_DIR}/bin/terraform" \
+  --gcloud-bin "${STUB_BIN}/gcloud" \
+  --ready-script "${CLOUD_READY_TEST_DIR}/bin/ready-capture.sh" >/dev/null 2>&1; then
+  assert_contains "AC10 cloud_ready.sh passes blobs_bucket_name and plugins_bucket_name from TF outputs" \
+    "${CLOUD_READY_TEST_DIR}/captured.txt" "BLOBS=hugo-517401-dev-hugo-blobs PLUGINS=hugo-517401-dev-hugo-plugins"
+else
+  bad "AC10 cloud_ready.sh exited non-zero"
+fi
+
+# Verify 60-vertex.sh falls back to Secret Manager hugo-bifrost-vk when BIFROST_VK is unset
+VERTEX_GSM="${TMP_DIR}/gsm-vertex"
+mkdir -p "$VERTEX_GSM"
+printf '%s' "vk-from-secret-manager-42" > "${VERTEX_GSM}/hugo-bifrost-vk"
+cat > "${TMP_DIR}/vertex-models-min.json" <<'JSON'
+{"schemaVersion":1,"models":[{"family":"imagen","publisher":"google","model":"imagen-3.0-generate-002","status":"enabled"}]}
+JSON
+VERTEX_MOCK_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+python3 - "$VERTEX_MOCK_PORT" >"${TMP_DIR}/vertex-mock.log" 2>&1 <<'PY' &
+import http.server, json, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models" and self.headers.get("x-bf-vk") == "vk-from-secret-manager-42":
+            body = json.dumps({"data": [{"id": "vertex/imagen-3.0-generate-002"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(401)
+            self.end_headers()
+    def log_message(self, *args): pass
+srv = http.server.HTTPServer(("127.0.0.1", port), H)
+srv.timeout = 10
+srv.handle_request()
+PY
+VERTEX_MOCK_PID=$!
+sleep 0.3
+if ENV=dev PROJECT=hugo-517401 NO_IMPERSONATE=1 \
+  TEST_CALL_LOG="$CALL_LOG" TEST_SECRETS_DIR="$VERTEX_GSM" \
+  GCLOUD_BIN="${STUB_BIN}/gcloud" \
+  VERTEX_MODELS_FILE="${TMP_DIR}/vertex-models-min.json" \
+  INFERENCE_BIFROST_URL="http://127.0.0.1:${VERTEX_MOCK_PORT}" \
+  BIFROST_VK="" INFERENCE_BIFROST_VK="" BIFROST_VERTEX_VK="" BIFROST_LOCAL_DEV_VK="" \
+  bash "${ROOT_DIR}/scripts/ready.d/60-vertex.sh" >"${TMP_DIR}/vertex-gsm.out" 2>&1; then
+  assert_contains "AC10 60-vertex.sh resolves hugo-bifrost-vk from Secret Manager" "${TMP_DIR}/vertex-gsm.out" '"ok":true'
+else
+  cat "${TMP_DIR}/vertex-gsm.out" >&2
+  bad "AC10 60-vertex.sh failed to resolve hugo-bifrost-vk from Secret Manager"
+fi
+kill "$VERTEX_MOCK_PID" 2>/dev/null || true
+wait "$VERTEX_MOCK_PID" 2>/dev/null || true
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

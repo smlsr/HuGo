@@ -72,8 +72,24 @@ if [ ! -r "$MODELS_FILE" ]; then
   exit 1
 fi
 
+if [ -z "$VK_VALUE" ] && [ "${VERTEX_READY_SKIP_GSM:-0}" != "1" ]; then
+  gcloud_bin="${GCLOUD_BIN:-gcloud}"
+  vk_project="${PROJECT:-${GCP_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-${CLOUDSDK_CORE_PROJECT:-${PROJECT_ID:-${VERTEX_PROJECT_ID:-}}}}}}"
+  vk_secret_id="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
+  if [ -n "$vk_project" ] && command -v "$gcloud_bin" >/dev/null 2>&1; then
+    gsm_args=(secrets versions access latest "--secret=${vk_secret_id}" "--project=${vk_project}")
+    if [ "${NO_IMPERSONATE:-0}" != "1" ]; then
+      imp_sa="${IMPERSONATE_SA:-${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-}}}"
+      if [ -n "$imp_sa" ]; then
+        gsm_args+=("--impersonate-service-account=${imp_sa}")
+      fi
+    fi
+    VK_VALUE="$("$gcloud_bin" "${gsm_args[@]}" 2>/dev/null | tr -d '\r\n' || true)"
+  fi
+fi
+
 if [ -z "$VK_VALUE" ]; then
-  emit_check "vertex" "false" "missing-vk" "Bifrost virtual key is not configured for Vertex readiness probe" "Provide BIFROST_VK (or INFERENCE_BIFROST_VK) from Secret Manager before running ready"
+  emit_check "vertex" "false" "missing-vk" "Bifrost virtual key is not configured for Vertex readiness probe" "Provide BIFROST_VK (or INFERENCE_BIFROST_VK) or populate Secret Manager secret hugo-bifrost-vk before running ready"
   exit 1
 fi
 

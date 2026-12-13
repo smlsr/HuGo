@@ -12,11 +12,16 @@
 #       Bifrost config, and Helm-deploy with SKIP_PUBLIC_SMOKE=1 so initial bring-up verifies
 #       in-cluster pods, migrations, Gateway, and tier-parity without rolling back while
 #       Google-managed TLS is still PROVISIONING.
-#   (e) Run idempotent in-cluster dev seed (`make cloud-seed ENV=dev`) when CLOUD_SEED=1.
+#   (e) Bootstrap/fetch `hugo-admin-password` in Secret Manager (never printed), run idempotent
+#       in-cluster dev seed (`make cloud-seed ENV=dev`) when CLOUD_SEED=1, and reconcile cloud
+#       OIDC providers (enabling Google with `gsm:hugo-google-oidc-client-secret` ONLY when both
+#       `hugo-google-oidc-client-id` and `hugo-google-oidc-client-secret` have enabled Secret
+#       Manager versions; otherwise disabling `idp=google`, and always disabling `idp=fake`).
 #   (f) Poll Google Certificate Manager until ACTIVE and https://<SITE_DOMAIN>/healthz
-#       answers 200 over verified TLS, then run `make ready ENV=dev` and public HTTPS smoke.
-#   (g) Fetch hugo-session-signing-key from Secret Manager (never printed) and run Playwright
-#       against https://<SITE_DOMAIN> with HUGO_AUTH_MODE=dev-token and verified TLS.
+#       answers 200 over verified TLS, ensure Bifrost's `dev-ready-probe` virtual key is
+#       synced to Secret Manager `hugo-bifrost-vk`, then run `make ready ENV=dev` and public HTTPS smoke.
+#   (g) Fetch hugo-session-signing-key and hugo-admin-password from Secret Manager (never printed)
+#       and run Playwright against https://<SITE_DOMAIN> with HUGO_AUTH_MODE=dev-token and verified TLS.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,6 +49,14 @@ SKIP_TLS_WAIT="${SKIP_TLS_WAIT:-0}"
 SKIP_READY="${SKIP_READY:-0}"
 SKIP_PLAYWRIGHT="${SKIP_PLAYWRIGHT:-0}"
 SKIP_GOOGLE_OIDC_RECONCILE="${SKIP_GOOGLE_OIDC_RECONCILE:-0}"
+SEAL_BOOTSTRAP_ONLY="${SEAL_BOOTSTRAP_ONLY:-0}"
+UNSEAL_ONLY="${UNSEAL_ONLY:-0}"
+SEAL_PRIVKEY_SECRET_ID="${SEAL_PRIVKEY_SECRET_ID:-hugo-bootstrap-seal-privkey}"
+SEAL_PUBKEY_OUT="${SEAL_PUBKEY_OUT:-${RUNNER_TEMP:-${REPO_ROOT}/verification/dev-deploy}/seal-pubkey.pem}"
+SEALED_GOOGLE_OIDC_SECRET_FILE="${SEALED_GOOGLE_OIDC_SECRET_FILE:-${REPO_ROOT}/.deploy/sealed-google-oidc-secret.b64}"
+SEAL_GOOGLE_OIDC_CLIENT_ID_FILE="${SEAL_GOOGLE_OIDC_CLIENT_ID_FILE:-${REPO_ROOT}/.deploy/google-oidc-client-id.txt}"
+FORCE_ROTATE_SEALED_OIDC_SECRET="${FORCE_ROTATE_SEALED_OIDC_SECRET:-0}"
+OPENSSL_BIN="${OPENSSL_BIN:-openssl}"
 
 GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 TF_BIN="${TF_BIN:-terraform}"
@@ -56,7 +69,14 @@ KUBECTL_BIN="${KUBECTL_BIN:-kubectl}"
 HUGO_BIN="${HUGO_BIN:-}"
 K8S_NAMESPACE="${K8S_NAMESPACE:-hugo}"
 GOOGLE_OIDC_PROVIDER_ID="01J00000000000000000000281"
-GOOGLE_OIDC_CLIENT_ID="${GOOGLE_OIDC_CLIENT_ID:-}"
+GOOGLE_OIDC_CLIENT_ID="${HUGO_GOOGLE_OIDC_CLIENT_ID:-${GOOGLE_OIDC_CLIENT_ID:-}}"
+GOOGLE_OIDC_CLIENT_ID_SECRET="${GOOGLE_OIDC_CLIENT_ID_SECRET:-hugo-google-oidc-client-id}"
+GOOGLE_OIDC_CLIENT_SECRET_ID="${GOOGLE_OIDC_CLIENT_SECRET_ID:-hugo-google-oidc-client-secret}"
+ADMIN_PASSWORD_SECRET_ID="${ADMIN_PASSWORD_SECRET_ID:-hugo-admin-password}"
+BIFROST_ADMIN_KEY_SECRET_ID="${BIFROST_ADMIN_KEY_SECRET_ID:-hugo-bifrost-admin-key}"
+BIFROST_VK_SECRET_ID="${BIFROST_VK_SECRET_ID:-hugo-bifrost-vk}"
+BIFROST_READY_VK_NAME="${BIFROST_READY_VK_NAME:-dev-ready-probe}"
+SKIP_BIFROST_VK_BOOTSTRAP="${SKIP_BIFROST_VK_BOOTSTRAP:-0}"
 CLOUD_OIDC_API_URL="${CLOUD_OIDC_API_URL:-}"
 
 # Always protect external DNS and disable Managed Protection Plus Adaptive Protection in dev.
@@ -92,6 +112,8 @@ Options:
   --skip-tls-wait          Skip TLS ACTIVE polling phase
   --skip-ready             Skip make ready + public HTTPS smoke phase
   --skip-playwright        Skip live public Playwright verification phase
+  --seal-bootstrap-only    Bootstrap RSA-4096 seal keypair in Secret Manager and export seal-pubkey.pem only
+  --unseal-only            Unseal .deploy/sealed-google-oidc-secret.b64 into Secret Manager + bootstrap hugo-admin-password only
   -h, --help               Show this help
 EOF
 }
@@ -113,6 +135,8 @@ while [ $# -gt 0 ]; do
     --skip-tls-wait) SKIP_TLS_WAIT=1; shift ;;
     --skip-ready) SKIP_READY=1; shift ;;
     --skip-playwright) SKIP_PLAYWRIGHT=1; shift ;;
+    --seal-bootstrap-only) SEAL_BOOTSTRAP_ONLY=1; shift ;;
+    --unseal-only) UNSEAL_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown argument '$1'" >&2; usage; exit 2 ;;
   esac
@@ -166,8 +190,17 @@ PUBLIC_BASE_URL="https://${SITE_DOMAIN}"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/hugo-dev-deploy.XXXXXX")"
 chmod 700 "$work_dir"
 PF_PID=""
+BIFROST_PF_PID=""
 DEV_SIGNING_KEY=""
 DEV_HUGO_CLI=""
+DEV_ADMIN_PASSWORD="${HUGO_BOOTSTRAP_ADMIN_PASSWORD:-}"
+DEV_ADMIN_EMAIL="${HUGO_BOOTSTRAP_ADMIN_EMAIL:-admin@${SITE_DOMAIN}}"
+DEV_GOOGLE_OIDC_CLIENT_ID=""
+DEV_GOOGLE_OIDC_SECRET_ENABLED="0"
+DEV_GOOGLE_OIDC_READY="0"
+DEV_BIFROST_URL="${INFERENCE_BIFROST_URL:-${BIFROST_URL:-}}"
+DEV_BIFROST_VK="${BIFROST_VK:-${INFERENCE_BIFROST_VK:-${BIFROST_VERTEX_VK:-}}}"
+DEV_BIFROST_ADMIN_KEY="${BIFROST_ADMIN_KEY:-}"
 
 cleanup() {
   if [ -n "${PF_PID:-}" ]; then
@@ -175,7 +208,12 @@ cleanup() {
     wait "$PF_PID" 2>/dev/null || true
     PF_PID=""
   fi
-  unset DEV_SIGNING_KEY || true
+  if [ -n "${BIFROST_PF_PID:-}" ]; then
+    kill "$BIFROST_PF_PID" 2>/dev/null || true
+    wait "$BIFROST_PF_PID" 2>/dev/null || true
+    BIFROST_PF_PID=""
+  fi
+  unset DEV_SIGNING_KEY DEV_ADMIN_PASSWORD DEV_BIFROST_VK DEV_BIFROST_ADMIN_KEY || true
   rm -rf "$work_dir"
 }
 trap cleanup EXIT
@@ -278,6 +316,8 @@ TF_EDGE_CERT_NAME=""
 TF_EDGE_PUBLIC_IP=""
 TF_VERTEX_REGIONS=""
 TF_VERTEX_QUOTA=""
+TF_BLOBS_BUCKET=""
+TF_PLUGINS_BUCKET=""
 
 load_tf_outputs() {
   [ -d "$TF_ENV_DIR" ] || return 0
@@ -301,7 +341,11 @@ v = val("vertex_bifrost_env")
 v = v if isinstance(v, dict) else {}
 v_reg = str(v.get("VERTEX_REGIONS") or "")
 v_quota = str(v.get("VERTEX_QUOTA_PROJECT_ID") or "")
-for item in (bucket, cert, ip, v_reg, v_quota):
+b_names = val("bucket_names")
+b_names = b_names if isinstance(b_names, dict) else {}
+blobs = val("blobs_bucket_name") or b_names.get("blobs") or ""
+plugins = val("plugins_bucket_name") or b_names.get("plugins") or ""
+for item in (bucket, cert, ip, v_reg, v_quota, blobs, plugins):
     print(item.strip() if isinstance(item, str) else "")
 ' 2>/dev/null || true)"
   if [ -n "$parsed" ]; then
@@ -312,6 +356,8 @@ for item in (bucket, cert, ip, v_reg, v_quota):
       IFS= read -r TF_EDGE_PUBLIC_IP || true
       IFS= read -r TF_VERTEX_REGIONS || true
       IFS= read -r TF_VERTEX_QUOTA || true
+      IFS= read -r TF_BLOBS_BUCKET || true
+      IFS= read -r TF_PLUGINS_BUCKET || true
     } <<<"$parsed"
     if [ -n "$tf_bucket" ]; then
       RELEASES_BUCKET="$tf_bucket"
@@ -597,60 +643,515 @@ close_cloud_oidc_api_base() {
   fi
 }
 
-PRESERVED_GOOGLE_CLIENT_ID=""
-
-snapshot_cloud_google_client_id() {
-  PRESERVED_GOOGLE_CLIENT_ID=""
-  local api_base="$1"
-  local auth_cfg="${work_dir}/oidc-snap.curl"
-  local resp_body="${work_dir}/oidc-snap.json"
-  mint_dev_token_header_file "owner@acme.test" "acme" "$auth_cfg" || return 0
-  local code=""
-  code="$("$CURL_BIN" -sS --max-time 10 -K "$auth_cfg" -o "$resp_body" -w '%{http_code}' "${api_base}/api/v1/oidc-providers" 2>/dev/null || echo "000")"
-  rm -f "$auth_cfg"
-  if [ "$code" != "200" ]; then
-    return 0
+close_bifrost_ready_tunnel() {
+  if [ -n "${BIFROST_PF_PID:-}" ]; then
+    kill "$BIFROST_PF_PID" 2>/dev/null || true
+    wait "$BIFROST_PF_PID" 2>/dev/null || true
+    BIFROST_PF_PID=""
   fi
-  PRESERVED_GOOGLE_CLIENT_ID="$(python3 - "$resp_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || true
-import json, sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-items = doc.get("items") if isinstance(doc, dict) else []
-if not isinstance(items, list):
-    sys.exit(0)
-for item in items:
-    if not isinstance(item, dict):
-        continue
-    if item.get("id") == sys.argv[2] or item.get("idp") == "google":
-        issuer = str(item.get("issuer") or "").strip().rstrip("/")
-        cid = str(item.get("client_id") or "").strip()
-        if issuer == "https://accounts.google.com" and cid and cid != "hugo-web-google":
-            print(cid)
-            break
-PY
-  )"
 }
 
-reconcile_cloud_google_oidc() {
-  local api_base="$1"
-  local preserved_client_id="${2:-}"
-  local target_client_id="${GOOGLE_OIDC_CLIENT_ID:-${preserved_client_id:-hugo-web-google}}"
-  local enabled_ver=""
-  enabled_ver="$("$GCLOUD_BIN" secrets versions list hugo-google-oidc-client-secret \
+bifrost_admin_request() {
+  local base_url="$1"
+  local method="$2"
+  local path="$3"
+  local body_file="$4"
+  local out_file="$5"
+  local escaped_key=""
+  escaped_key="$(curl_cfg_escape "$DEV_BIFROST_ADMIN_KEY")"
+  local -a curl_args=(-sS --max-time 15 -X "$method" -K - -o "$out_file" -w '%{http_code}')
+  if [ -n "$body_file" ]; then
+    curl_args+=(-H 'Content-Type: application/json' --data-binary "@${body_file}")
+  fi
+  printf 'user = "admin:%s"\n' "$escaped_key" \
+    | "$CURL_BIN" "${curl_args[@]}" "${base_url%/}${path}" 2>/dev/null || echo "000"
+}
+
+# Opens an ephemeral port-forward to svc/hugo-bifrost when INFERENCE_BIFROST_URL is unset,
+# idempotently ensures the `dev-ready-probe` virtual key exists in Bifrost, and syncs its
+# value to Secret Manager (`hugo-bifrost-vk`) so both `cloud_ready.sh` and standalone
+# `make ready ENV=dev` can probe Vertex AI through Bifrost.
+ensure_dev_bifrost_ready_env() {
+  if [ "$SKIP_BIFROST_VK_BOOTSTRAP" = "1" ]; then
+    return 0
+  fi
+
+  if [ -z "$DEV_BIFROST_URL" ] && command -v "$KUBECTL_BIN" >/dev/null 2>&1; then
+    local bf_port=""
+    bf_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+    "$KUBECTL_BIN" -n "$K8S_NAMESPACE" port-forward svc/hugo-bifrost "${bf_port}:8080" </dev/null >/dev/null 2>"${work_dir}/bf-pf.err" &
+    BIFROST_PF_PID=$!
+    local attempt=0
+    while [ "$attempt" -lt 20 ]; do
+      if "$CURL_BIN" -sS --max-time 2 -o /dev/null "http://127.0.0.1:${bf_port}/healthz" 2>/dev/null; then
+        DEV_BIFROST_URL="http://127.0.0.1:${bf_port}"
+        break
+      fi
+      if ! kill -0 "$BIFROST_PF_PID" 2>/dev/null; then
+        break
+      fi
+      sleep 1
+      attempt=$((attempt + 1))
+    done
+    if [ -z "$DEV_BIFROST_URL" ]; then
+      close_bifrost_ready_tunnel
+    fi
+  fi
+
+  if [ -n "$DEV_BIFROST_VK" ]; then
+    mask_secret "$DEV_BIFROST_VK"
+    return 0
+  fi
+
+  if [ -n "$DEV_BIFROST_URL" ]; then
+    if [ -z "$DEV_BIFROST_ADMIN_KEY" ] && gsm_has_enabled_version "$BIFROST_ADMIN_KEY_SECRET_ID"; then
+      DEV_BIFROST_ADMIN_KEY="$(gsm_access_latest "$BIFROST_ADMIN_KEY_SECRET_ID")"
+    fi
+    if [ -n "$DEV_BIFROST_ADMIN_KEY" ]; then
+      mask_secret "$DEV_BIFROST_ADMIN_KEY"
+      local resp_file="${work_dir}/bf-vks.json"
+      local payload_file="${work_dir}/bf-vk-req.json"
+      local code=""
+      code="$(bifrost_admin_request "$DEV_BIFROST_URL" "GET" "/api/governance/virtual-keys" "" "$resp_file")"
+      if [ "$code" = "200" ]; then
+        local existing_info="" vk_id="" vk_val="" vk_active="" vk_allow_all=""
+        existing_info="$(python3 - "$resp_file" "$BIFROST_READY_VK_NAME" <<'PY' 2>/dev/null || true
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+target = sys.argv[2]
+for vk in data.get("virtual_keys") or []:
+    if isinstance(vk, dict) and vk.get("name") == target:
+        print(vk.get("id", ""))
+        print(vk.get("value", ""))
+        print("1" if vk.get("is_active") else "0")
+        print("1" if vk.get("allow_all_providers") else "0")
+        sys.exit(0)
+PY
+)"
+        if [ -n "$existing_info" ]; then
+          {
+            IFS= read -r vk_id || true
+            IFS= read -r vk_val || true
+            IFS= read -r vk_active || true
+            IFS= read -r vk_allow_all || true
+          } <<<"$existing_info"
+        fi
+        if [ -z "$vk_id" ]; then
+          python3 - "$payload_file" "$BIFROST_READY_VK_NAME" <<'PY'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump({
+        "name": sys.argv[2],
+        "description": "Cloud dev readiness probe virtual key (HUGO dev-deploy)",
+        "is_active": True,
+        "allow_all_providers": True,
+    }, fh)
+PY
+          code="$(bifrost_admin_request "$DEV_BIFROST_URL" "POST" "/api/governance/virtual-keys" "$payload_file" "$resp_file")"
+          if [ "$code" = "200" ] || [ "$code" = "201" ]; then
+            vk_val="$(python3 - "$resp_file" <<'PY' 2>/dev/null || true
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+vk = data.get("virtual_key") or data
+print(vk.get("value", ""))
+PY
+)"
+          fi
+        elif [ "$vk_active" != "1" ] || [ "$vk_allow_all" != "1" ]; then
+          python3 - "$payload_file" "$BIFROST_READY_VK_NAME" <<'PY'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump({
+        "name": sys.argv[2],
+        "description": "Cloud dev readiness probe virtual key (HUGO dev-deploy)",
+        "is_active": True,
+        "allow_all_providers": True,
+    }, fh)
+PY
+          bifrost_admin_request "$DEV_BIFROST_URL" "PUT" "/api/governance/virtual-keys/${vk_id}" "$payload_file" "$resp_file" >/dev/null || true
+        fi
+        rm -f "$resp_file" "$payload_file"
+        if [ -n "$vk_val" ]; then
+          DEV_BIFROST_VK="$vk_val"
+          mask_secret "$DEV_BIFROST_VK"
+          gsm_put_secret_if_changed "$BIFROST_VK_SECRET_ID" "$DEV_BIFROST_VK" \
+            || log "Phase (f): warning: failed to sync ${BIFROST_VK_SECRET_ID} to Secret Manager; continuing with live virtual key"
+          log "Phase (f): Provisioned Bifrost virtual key '${BIFROST_READY_VK_NAME}' and synced ${BIFROST_VK_SECRET_ID}"
+          return 0
+        fi
+      fi
+      rm -f "$resp_file" "$payload_file"
+    fi
+  fi
+
+  if gsm_has_enabled_version "$BIFROST_VK_SECRET_ID"; then
+    DEV_BIFROST_VK="$(gsm_access_latest "$BIFROST_VK_SECRET_ID")"
+    mask_secret "$DEV_BIFROST_VK"
+  fi
+}
+
+mask_secret() {
+  local val="${1:-}"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -n "$val" ]; then
+    printf '::add-mask::%s\n' "$val"
+  fi
+}
+
+curl_cfg_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+gsm_has_enabled_version() {
+  local secret_id="$1"
+  local ver=""
+  ver="$("$GCLOUD_BIN" secrets versions list "$secret_id" \
     --project="$PROJECT_ID" \
     --filter='state=ENABLED' \
     --format='value(name)' \
     --limit=1 2>/dev/null | tr -d '[:space:]' || true)"
-  local target_secret_ref="" secret_mode="pkce"
-  if [ -n "$enabled_ver" ]; then
-    target_secret_ref="gsm:hugo-google-oidc-client-secret"
-    secret_mode="gsm"
+  [ -n "$ver" ]
+}
+
+gsm_access_latest() {
+  local secret_id="$1"
+  "$GCLOUD_BIN" secrets versions access latest \
+    --secret="$secret_id" \
+    --project="$PROJECT_ID" 2>/dev/null | tr -d '\r\n' || true
+}
+
+gsm_put_secret_if_changed() {
+  local secret_id="$1"
+  local value="$2"
+  if ! "$GCLOUD_BIN" secrets describe "$secret_id" --project="$PROJECT_ID" >/dev/null 2>&1; then
+    "$GCLOUD_BIN" secrets create "$secret_id" \
+      --project="$PROJECT_ID" \
+      --replication-policy=automatic >/dev/null 2>"${work_dir}/gsm-create.err" || {
+      if ! "$GCLOUD_BIN" secrets describe "$secret_id" --project="$PROJECT_ID" >/dev/null 2>&1; then
+        redact_stream <"${work_dir}/gsm-create.err" >&2 || true
+        return 1
+      fi
+    }
+  fi
+  if gsm_has_enabled_version "$secret_id"; then
+    local existing=""
+    existing="$(gsm_access_latest "$secret_id")"
+    if [ "$existing" = "$value" ]; then
+      unset existing
+      return 0
+    fi
+    unset existing
+  fi
+  printf '%s' "$value" | "$GCLOUD_BIN" secrets versions add "$secret_id" \
+    --project="$PROJECT_ID" \
+    --data-file=- >/dev/null 2>"${work_dir}/gsm-add.err" || {
+    redact_stream <"${work_dir}/gsm-add.err" >&2 || true
+    return 1
+  }
+}
+
+# Ensures a strong dev bootstrap admin password exists in Secret Manager (`hugo-admin-password`),
+# grants `hugo-cloud-api` GSA secretAccessor on it when present, and loads it into DEV_ADMIN_PASSWORD
+# without ever printing it or placing it on argv.
+ensure_dev_admin_password() {
+  local api_gsa="${HUGO_API_GSA:-hugo-${ENV_NAME}-api@${PROJECT_ID}.iam.gserviceaccount.com}"
+  if [ -n "$DEV_ADMIN_PASSWORD" ]; then
+    mask_secret "$DEV_ADMIN_PASSWORD"
+    return 0
+  fi
+  if gsm_has_enabled_version "$ADMIN_PASSWORD_SECRET_ID"; then
+    DEV_ADMIN_PASSWORD="$(gsm_access_latest "$ADMIN_PASSWORD_SECRET_ID")"
+    if [ -n "$DEV_ADMIN_PASSWORD" ]; then
+      mask_secret "$DEV_ADMIN_PASSWORD"
+      "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --member="serviceAccount:${api_gsa}" \
+        --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+      return 0
+    fi
+  fi
+  local generated=""
+  generated="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  [ -n "$generated" ] || die "failed to generate bootstrap admin password"
+  mask_secret "$generated"
+  gsm_put_secret_if_changed "$ADMIN_PASSWORD_SECRET_ID" "$generated" \
+    || die "failed to bootstrap Secret Manager secret '${ADMIN_PASSWORD_SECRET_ID}' in project ${PROJECT_ID}"
+  "$GCLOUD_BIN" secrets add-iam-policy-binding "$ADMIN_PASSWORD_SECRET_ID" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${api_gsa}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  DEV_ADMIN_PASSWORD="$generated"
+  unset generated
+  log "Bootstrapped Secret Manager secret ${ADMIN_PASSWORD_SECRET_ID} in project ${PROJECT_ID}"
+}
+
+make_ram_dir() {
+  local base="$work_dir"
+  if [ -d "/dev/shm" ] && [ -w "/dev/shm" ]; then
+    base="/dev/shm"
+  fi
+  local d=""
+  d="$(mktemp -d "${base}/hugo-seal.XXXXXX")"
+  chmod 700 "$d"
+  printf '%s' "$d"
+}
+
+# Ensures an RSA-4096 seal keypair exists in GCP Secret Manager (`hugo-bootstrap-seal-privkey`,
+# private key NEVER printed or exported) and exports ONLY the public key PEM to SEAL_PUBKEY_OUT
+# and verification/dev-deploy/seal-pubkey.pem for asymmetric secret sealing.
+ensure_seal_keypair() {
+  command -v "$OPENSSL_BIN" >/dev/null 2>&1 || die "openssl is required for asymmetric seal bootstrap"
+  local ram_dir="" priv_file="" pub_file=""
+  ram_dir="$(make_ram_dir)"
+  priv_file="${ram_dir}/seal-privkey.pem"
+  pub_file="${ram_dir}/seal-pubkey.pem"
+
+  if gsm_has_enabled_version "$SEAL_PRIVKEY_SECRET_ID"; then
+    (
+      umask 077
+      "$GCLOUD_BIN" secrets versions access latest \
+        --secret="$SEAL_PRIVKEY_SECRET_ID" \
+        --project="$PROJECT_ID" >"$priv_file" 2>"${work_dir}/seal-get.err"
+    ) || {
+      rm -rf "$ram_dir"
+      redact_stream <"${work_dir}/seal-get.err" >&2 || true
+      die "failed to read existing seal private key from Secret Manager (${SEAL_PRIVKEY_SECRET_ID})"
+    }
+    log "Loaded existing RSA seal keypair from Secret Manager (${SEAL_PRIVKEY_SECRET_ID})"
+  else
+    (
+      umask 077
+      "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$priv_file" 2>"${work_dir}/seal-gen.err"
+    ) || {
+      rm -rf "$ram_dir"
+      redact_stream <"${work_dir}/seal-gen.err" >&2 || true
+      die "failed to generate RSA-4096 seal private key"
+    }
+    if ! "$GCLOUD_BIN" secrets describe "$SEAL_PRIVKEY_SECRET_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
+      "$GCLOUD_BIN" secrets create "$SEAL_PRIVKEY_SECRET_ID" \
+        --project="$PROJECT_ID" \
+        --replication-policy=automatic >/dev/null 2>"${work_dir}/seal-create.err" || {
+        if ! "$GCLOUD_BIN" secrets describe "$SEAL_PRIVKEY_SECRET_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
+          rm -rf "$ram_dir"
+          redact_stream <"${work_dir}/seal-create.err" >&2 || true
+          die "failed to create Secret Manager secret ${SEAL_PRIVKEY_SECRET_ID}"
+        fi
+      }
+    fi
+    "$GCLOUD_BIN" secrets versions add "$SEAL_PRIVKEY_SECRET_ID" \
+      --project="$PROJECT_ID" \
+      --data-file=- <"$priv_file" >/dev/null 2>"${work_dir}/seal-add.err" || {
+      rm -rf "$ram_dir"
+      redact_stream <"${work_dir}/seal-add.err" >&2 || true
+      die "failed to store RSA seal private key in Secret Manager (${SEAL_PRIVKEY_SECRET_ID})"
+    }
+    log "Generated RSA-4096 seal keypair and stored private key in Secret Manager (${SEAL_PRIVKEY_SECRET_ID})"
   fi
 
+  "$OPENSSL_BIN" pkey -in "$priv_file" -pubout -out "$pub_file" 2>"${work_dir}/seal-pub.err" || {
+    rm -rf "$ram_dir"
+    redact_stream <"${work_dir}/seal-pub.err" >&2 || true
+    die "failed to derive RSA seal public key PEM"
+  }
+  rm -f "$priv_file"
+
+  mkdir -p "$(dirname "$SEAL_PUBKEY_OUT")" "${REPO_ROOT}/verification/dev-deploy"
+  cp "$pub_file" "$SEAL_PUBKEY_OUT"
+  if [ "$SEAL_PUBKEY_OUT" != "${REPO_ROOT}/verification/dev-deploy/seal-pubkey.pem" ]; then
+    cp "$pub_file" "${REPO_ROOT}/verification/dev-deploy/seal-pubkey.pem"
+  fi
+  rm -rf "$ram_dir"
+  log "Exported RSA seal public key PEM to ${SEAL_PUBKEY_OUT}"
+}
+
+# Unseals `.deploy/sealed-google-oidc-secret.b64` in RAM using `hugo-bootstrap-seal-privkey` from
+# GCP Secret Manager and stores the plaintext client secret (no trailing newline, masked) into
+# `hugo-google-oidc-client-secret`, plus stores non-secret `client_id` into `hugo-google-oidc-client-id`.
+unseal_google_oidc_secrets_if_present() {
+  local cid_to_store=""
+  if [ -n "$GOOGLE_OIDC_CLIENT_ID" ] && [ "$GOOGLE_OIDC_CLIENT_ID" != "hugo-web-google" ]; then
+    cid_to_store="$GOOGLE_OIDC_CLIENT_ID"
+  elif [ -r "$SEAL_GOOGLE_OIDC_CLIENT_ID_FILE" ]; then
+    cid_to_store="$(tr -d '\r\n[:space:]' <"$SEAL_GOOGLE_OIDC_CLIENT_ID_FILE")"
+  fi
+  if [ -n "$cid_to_store" ] && [ "$cid_to_store" != "hugo-web-google" ]; then
+    gsm_put_secret_if_changed "$GOOGLE_OIDC_CLIENT_ID_SECRET" "$cid_to_store" \
+      || die "failed to store ${GOOGLE_OIDC_CLIENT_ID_SECRET} in Secret Manager (${PROJECT_ID})"
+    log "Ensured Secret Manager secret ${GOOGLE_OIDC_CLIENT_ID_SECRET} is synced in ${PROJECT_ID}"
+  fi
+
+  if [ ! -r "$SEALED_GOOGLE_OIDC_SECRET_FILE" ]; then
+    return 0
+  fi
+  if [ "$FORCE_ROTATE_SEALED_OIDC_SECRET" != "1" ] && gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_SECRET_ID"; then
+    log "Secret Manager secret ${GOOGLE_OIDC_CLIENT_SECRET_ID} already has an enabled version; skipping unseal (set FORCE_ROTATE_SEALED_OIDC_SECRET=1 to rotate)"
+    return 0
+  fi
+  command -v "$OPENSSL_BIN" >/dev/null 2>&1 || die "openssl is required to unseal ${SEALED_GOOGLE_OIDC_SECRET_FILE}"
+
+  local ram_dir="" priv_file="" cipher_file="" plain_secret=""
+  ram_dir="$(make_ram_dir)"
+  priv_file="${ram_dir}/seal-privkey.pem"
+  cipher_file="${ram_dir}/sealed.bin"
+
+  (
+    umask 077
+    "$GCLOUD_BIN" secrets versions access latest \
+      --secret="$SEAL_PRIVKEY_SECRET_ID" \
+      --project="$PROJECT_ID" >"$priv_file" 2>"${work_dir}/unseal-get.err"
+  ) || {
+    rm -rf "$ram_dir"
+    redact_stream <"${work_dir}/unseal-get.err" >&2 || true
+    die "failed to read seal private key ${SEAL_PRIVKEY_SECRET_ID} from Secret Manager"
+  }
+
+  (
+    umask 077
+    python3 - "$SEALED_GOOGLE_OIDC_SECRET_FILE" "$cipher_file" <<'PY'
+import base64, pathlib, sys
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(raw))
+PY
+  ) || {
+    rm -rf "$ram_dir"
+    die "failed to base64-decode ${SEALED_GOOGLE_OIDC_SECRET_FILE}"
+  }
+
+  plain_secret="$("$OPENSSL_BIN" pkeyutl -decrypt \
+    -inkey "$priv_file" \
+    -in "$cipher_file" \
+    -pkeyopt rsa_padding_mode:oaep \
+    -pkeyopt rsa_oaep_md:sha256 2>"${work_dir}/unseal-dec.err" | tr -d '\r\n')" || {
+    rm -rf "$ram_dir"
+    redact_stream <"${work_dir}/unseal-dec.err" >&2 || true
+    die "failed to RSA-OAEP decrypt ${SEALED_GOOGLE_OIDC_SECRET_FILE}"
+  }
+  rm -rf "$ram_dir"
+  [ -n "$plain_secret" ] || die "unsealed Google OIDC client secret was empty"
+  mask_secret "$plain_secret"
+
+  gsm_put_secret_if_changed "$GOOGLE_OIDC_CLIENT_SECRET_ID" "$plain_secret" || {
+    unset plain_secret
+    die "failed to store unsealed secret into ${GOOGLE_OIDC_CLIENT_SECRET_ID}"
+  }
+  unset plain_secret
+  log "Unsealed and stored ${GOOGLE_OIDC_CLIENT_SECRET_ID} version in Secret Manager (${PROJECT_ID})"
+}
+
+# Checks GCP Secret Manager (`hugo-517401`) for BOTH `hugo-google-oidc-client-id` (or explicit
+# non-placeholder caller override) AND `hugo-google-oidc-client-secret` with ENABLED versions.
+# Only when BOTH are present is DEV_GOOGLE_OIDC_READY=1; otherwise Google OIDC is disabled on dev.
+resolve_dev_google_oidc_secrets() {
+  DEV_GOOGLE_OIDC_CLIENT_ID=""
+  DEV_GOOGLE_OIDC_SECRET_ENABLED="0"
+  DEV_GOOGLE_OIDC_READY="0"
+
+  if gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_SECRET_ID"; then
+    DEV_GOOGLE_OIDC_SECRET_ENABLED="1"
+  fi
+
+  local cid="$GOOGLE_OIDC_CLIENT_ID"
+  if [ -z "$cid" ] || [ "$cid" = "hugo-web-google" ]; then
+    cid=""
+    if gsm_has_enabled_version "$GOOGLE_OIDC_CLIENT_ID_SECRET"; then
+      cid="$(gsm_access_latest "$GOOGLE_OIDC_CLIENT_ID_SECRET")"
+    fi
+  fi
+  if [ "$cid" = "hugo-web-google" ]; then
+    cid=""
+  fi
+  DEV_GOOGLE_OIDC_CLIENT_ID="$cid"
+
+  if [ -n "$DEV_GOOGLE_OIDC_CLIENT_ID" ] && [ "$DEV_GOOGLE_OIDC_SECRET_ENABLED" = "1" ]; then
+    DEV_GOOGLE_OIDC_READY="1"
+  fi
+}
+
+patch_oidc_provider() {
+  local api_base="$1"
+  local provider_id="$2"
+  local payload_file="$3"
+  local auth_cfg="$4"
+  local resp_body="$5"
+  local idem_key="dev-deploy-oidc-${provider_id}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  "$CURL_BIN" -sS --max-time 15 \
+    -X PATCH \
+    -K "$auth_cfg" \
+    -H "Content-Type: application/json" \
+    -H "Idempotency-Key: ${idem_key}" \
+    --data @"$payload_file" \
+    -o "$resp_body" \
+    -w '%{http_code}' \
+    "${api_base}/api/v1/oidc-providers/${provider_id}" 2>"${work_dir}/oidc-patch.err" || echo "000"
+}
+
+reconcile_cloud_google_oidc() {
+  local api_base="$1"
   local auth_cfg="${work_dir}/oidc-patch.curl"
+  local list_body="${work_dir}/oidc-list.json"
   local payload_file="${work_dir}/oidc-patch.json"
   local resp_body="${work_dir}/oidc-patch-resp.json"
   mint_dev_token_header_file "owner@acme.test" "acme" "$auth_cfg"
-  python3 - "$payload_file" "$target_client_id" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
+
+  local list_code=""
+  list_code="$("$CURL_BIN" -sS --max-time 15 -K "$auth_cfg" -o "$list_body" -w '%{http_code}' "${api_base}/api/v1/oidc-providers" 2>"${work_dir}/oidc-list.err" || echo "000")"
+  if [ "$list_code" != "200" ]; then
+    printf '{"items":[]}\n' >"$list_body"
+  fi
+
+  local fake_ids="" google_ids="" has_canonical_google="0"
+  {
+    IFS= read -r fake_ids || true
+    IFS= read -r google_ids || true
+    IFS= read -r has_canonical_google || true
+  } <<<"$(python3 - "$list_body" "$GOOGLE_OIDC_PROVIDER_ID" <<'PY' 2>/dev/null || printf '\n\n0\n'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+items = doc.get("items") if isinstance(doc, dict) else []
+if not isinstance(items, list):
+    items = []
+canonical = sys.argv[2]
+fake_enabled = []
+google_enabled = []
+has_canon = "0"
+for item in items:
+    if not isinstance(item, dict):
+        continue
+    pid = str(item.get("id") or "").strip()
+    idp = str(item.get("idp") or "").strip().lower()
+    enabled = bool(item.get("enabled"))
+    if pid == canonical:
+        has_canon = "1"
+    if idp == "fake" and enabled and pid:
+        fake_enabled.append(pid)
+    if (idp == "google" or pid == canonical) and enabled and pid:
+        google_enabled.append(pid)
+print(" ".join(fake_enabled))
+print(" ".join(google_enabled))
+print(has_canon)
+PY
+)"
+
+  # Always disable any enabled `idp=fake` provider on non-local ENV=dev so `/login` never renders Fake IdP.
+  if [ -n "$fake_ids" ]; then
+    printf '{"enabled":false}\n' >"$payload_file"
+    local fid="" fcode=""
+    for fid in $fake_ids; do
+      fcode="$(patch_oidc_provider "$api_base" "$fid" "$payload_file" "$auth_cfg" "$resp_body")"
+      if [ "$fcode" != "200" ] && [ "$fcode" != "404" ]; then
+        rm -f "$auth_cfg" "$payload_file" "$list_body"
+        redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
+        redact_stream <"$resp_body" >&2 || true
+        die "Phase (e): disabling fake OIDC provider ${fid} failed with HTTP ${fcode}"
+      fi
+      log "Phase (e): Disabled non-local fake OIDC provider ${fid}"
+    done
+  fi
+
+  if [ "$DEV_GOOGLE_OIDC_READY" = "1" ]; then
+    # `internal/secrets/gsm/gsm.go` resolves `gsm:<secret-id>` against GOOGLE_CLOUD_PROJECT (`hugo-517401`)
+    # directly as `/v1/projects/<project>/secrets/<secret-id>/versions/latest:access`.
+    local target_secret_ref="gsm:${GOOGLE_OIDC_CLIENT_SECRET_ID}"
+    python3 - "$payload_file" "$DEV_GOOGLE_OIDC_CLIENT_ID" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
 import json, sys
 out, cid, sref, base = sys.argv[1:5]
 payload = {
@@ -666,50 +1167,101 @@ payload = {
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(payload, fh)
 PY
-  local idem_key="dev-deploy-google-oidc-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  local code=""
-  code="$("$CURL_BIN" -sS --max-time 15 \
-    -X PATCH \
-    -K "$auth_cfg" \
-    -H "Content-Type: application/json" \
-    -H "Idempotency-Key: ${idem_key}" \
-    --data @"$payload_file" \
-    -o "$resp_body" \
-    -w '%{http_code}' \
-    "${api_base}/api/v1/oidc-providers/${GOOGLE_OIDC_PROVIDER_ID}" 2>"${work_dir}/oidc-patch.err" || echo "000")"
-  rm -f "$auth_cfg" "$payload_file"
-  if [ "$code" != "200" ]; then
-    redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
-    redact_stream <"$resp_body" >&2 || true
-    die "Phase (e): PATCH /api/v1/oidc-providers/${GOOGLE_OIDC_PROVIDER_ID} failed with HTTP ${code}"
+    local code=""
+    code="$(patch_oidc_provider "$api_base" "$GOOGLE_OIDC_PROVIDER_ID" "$payload_file" "$auth_cfg" "$resp_body")"
+    if [ "$code" = "404" ]; then
+      # Row 01J00000000000000000000281 was omitted by seed; create via POST /api/v1/oidc-providers.
+      python3 - "$payload_file" "$DEV_GOOGLE_OIDC_CLIENT_ID" "$target_secret_ref" "$PUBLIC_BASE_URL" <<'PY'
+import json, sys
+out, cid, sref, base = sys.argv[1:5]
+payload = {
+    "idp": "google",
+    "issuer": "https://accounts.google.com",
+    "client_id": cid,
+    "secret_ref": sref,
+    "redirect_uris": [
+        f"{base}/api/v1/auth/sso/callback",
+        f"{base}/",
+    ],
+    "enabled": True,
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh)
+PY
+      local post_idem="dev-deploy-google-oidc-create-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+      code="$("$CURL_BIN" -sS --max-time 15 \
+        -X POST \
+        -K "$auth_cfg" \
+        -H "Content-Type: application/json" \
+        -H "Idempotency-Key: ${post_idem}" \
+        --data @"$payload_file" \
+        -o "$resp_body" \
+        -w '%{http_code}' \
+        "${api_base}/api/v1/oidc-providers" 2>"${work_dir}/oidc-patch.err" || echo "000")"
+    fi
+    rm -f "$auth_cfg" "$payload_file" "$list_body"
+    if [ "$code" != "200" ] && [ "$code" != "201" ]; then
+      redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
+      redact_stream <"$resp_body" >&2 || true
+      die "Phase (e): reconciling Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} failed with HTTP ${code}"
+    fi
+    log "Phase (e): Reconciled cloud Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} (issuer=https://accounts.google.com, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref=${target_secret_ref}, enabled=true)"
+  else
+    # Either hugo-google-oidc-client-id or hugo-google-oidc-client-secret is absent in Secret Manager:
+    # disable idp=google so /login never renders a broken Google SSO button.
+    printf '{"enabled":false}\n' >"$payload_file"
+    local disable_targets="$google_ids"
+    if [ -z "$disable_targets" ] && [ "$has_canonical_google" = "1" ]; then
+      disable_targets="$GOOGLE_OIDC_PROVIDER_ID"
+    fi
+    if [ -z "$disable_targets" ] && [ "$list_code" != "200" ]; then
+      disable_targets="$GOOGLE_OIDC_PROVIDER_ID"
+    fi
+    local gid="" gcode=""
+    for gid in $disable_targets; do
+      gcode="$(patch_oidc_provider "$api_base" "$gid" "$payload_file" "$auth_cfg" "$resp_body")"
+      if [ "$gcode" != "200" ] && [ "$gcode" != "404" ]; then
+        rm -f "$auth_cfg" "$payload_file" "$list_body"
+        redact_stream <"${work_dir}/oidc-patch.err" >&2 || true
+        redact_stream <"$resp_body" >&2 || true
+        die "Phase (e): disabling Google OIDC provider ${gid} failed with HTTP ${gcode}"
+      fi
+    done
+    rm -f "$auth_cfg" "$payload_file" "$list_body"
+    log "Phase (e): Google OIDC secrets incomplete in Secret Manager (${GOOGLE_OIDC_CLIENT_ID_SECRET} / ${GOOGLE_OIDC_CLIENT_SECRET_ID}); ensured idp=google enabled=false on ENV=${ENV_NAME}"
   fi
-  log "Phase (e): Reconciled cloud Google OIDC provider ${GOOGLE_OIDC_PROVIDER_ID} (issuer=https://accounts.google.com, redirect_uris=[${PUBLIC_BASE_URL}/api/v1/auth/sso/callback, ${PUBLIC_BASE_URL}/], secret_ref_mode=${secret_mode})"
 }
 
-# Phase (e): Idempotent in-cluster dev seed + cloud Google OIDC reconciliation on non-local SITE_DOMAIN.
+# Phase (e): Unseal any staged Google OIDC secret, bootstrap dev admin password, run idempotent
+# in-cluster dev seed, and reconcile cloud OIDC providers.
 run_seed() {
   if [ "$CLOUD_SEED" != "1" ]; then
     log "Phase (e): Skipping cloud-seed (CLOUD_SEED=${CLOUD_SEED})"
     return 0
   fi
 
-  local should_reconcile=0
-  PRESERVED_GOOGLE_CLIENT_ID=""
-  if [ "$SITE_DOMAIN" != "hugo.localtest.me" ] && [ "$SKIP_GOOGLE_OIDC_RECONCILE" != "1" ]; then
-    should_reconcile=1
-    open_cloud_oidc_api_base
-    snapshot_cloud_google_client_id "$CLOUD_OIDC_API_BASE"
+  unseal_google_oidc_secrets_if_present
+  ensure_dev_admin_password
+  resolve_dev_google_oidc_secrets
+
+  local seed_google_cid=""
+  if [ "$DEV_GOOGLE_OIDC_READY" = "1" ]; then
+    seed_google_cid="$DEV_GOOGLE_OIDC_CLIENT_ID"
   fi
 
-  log "Phase (e): Running idempotent make cloud-seed ENV=${ENV_NAME}"
-  "$MAKE_BIN" --no-print-directory -C "$REPO_ROOT" cloud-seed \
-    ENV="$ENV_NAME" \
-    PROJECT="$PROJECT_ID" \
-    TF_DIR="$TF_ENV_DIR" \
-    NO_IMPERSONATE="$NO_IMPERSONATE"
+  log "Phase (e): Running idempotent make cloud-seed ENV=${ENV_NAME} (admin_email=${DEV_ADMIN_EMAIL}, google_oidc_ready=${DEV_GOOGLE_OIDC_READY})"
+  HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
+  HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
+  HUGO_GOOGLE_OIDC_CLIENT_ID="$seed_google_cid" \
+    "$MAKE_BIN" --no-print-directory -C "$REPO_ROOT" cloud-seed \
+      ENV="$ENV_NAME" \
+      PROJECT="$PROJECT_ID" \
+      TF_DIR="$TF_ENV_DIR" \
+      NO_IMPERSONATE="$NO_IMPERSONATE"
 
-  if [ "$should_reconcile" -eq 1 ]; then
-    reconcile_cloud_google_oidc "$CLOUD_OIDC_API_BASE" "$PRESERVED_GOOGLE_CLIENT_ID"
+  if [ "$SITE_DOMAIN" != "hugo.localtest.me" ] && [ "$SKIP_GOOGLE_OIDC_RECONCILE" != "1" ]; then
+    open_cloud_oidc_api_base
+    reconcile_cloud_google_oidc "$CLOUD_OIDC_API_BASE"
     close_cloud_oidc_api_base
   fi
 }
@@ -748,6 +1300,7 @@ wait_for_tls_and_https() {
 
 run_ready_and_public_smoke() {
   local rel_target="${RESOLVED_REL:-latest}"
+  ensure_dev_bifrost_ready_env
   log "Phase (f): Running cloud_ready.sh (make ready ENV=${ENV_NAME})"
   local ready_args=(
     --env "$ENV_NAME"
@@ -760,13 +1313,22 @@ run_ready_and_public_smoke() {
   )
   [ "$NO_IMPERSONATE" != "1" ] || ready_args+=(--no-impersonate)
   [ -z "$RELEASES_BUCKET" ] || ready_args+=(--release-bucket "$RELEASES_BUCKET")
+  local ready_rc=0
   HUGO_BASE_URL="$PUBLIC_BASE_URL" \
   HUGO_API_URL="$PUBLIC_BASE_URL" \
   HUGO_OTLP_URL="${PUBLIC_BASE_URL}/otlp" \
   EDGE_APP_URL="$PUBLIC_BASE_URL" \
   EDGE_API_URL="$PUBLIC_BASE_URL" \
   EDGE_OTLP_URL="$PUBLIC_BASE_URL" \
-    bash "${REPO_ROOT}/scripts/deploy/cloud_ready.sh" "${ready_args[@]}"
+  BLOBS_BUCKET="${BLOBS_BUCKET:-${TF_BLOBS_BUCKET}}" \
+  PLUGINS_BUCKET="${PLUGINS_BUCKET:-${TF_PLUGINS_BUCKET}}" \
+  INFERENCE_BIFROST_URL="${DEV_BIFROST_URL}" \
+  BIFROST_VK="${DEV_BIFROST_VK}" \
+    bash "${REPO_ROOT}/scripts/deploy/cloud_ready.sh" "${ready_args[@]}" || ready_rc=$?
+  close_bifrost_ready_tunnel
+  if [ "$ready_rc" -ne 0 ]; then
+    return "$ready_rc"
+  fi
 
   log "Phase (f): Verifying public HTTPS endpoints over verified TLS on ${PUBLIC_BASE_URL}"
   local ep hdr body code ver
@@ -788,13 +1350,19 @@ run_ready_and_public_smoke() {
 # Phase (g): Mint short-lived dev persona tokens using Secret Manager signing key and run live Playwright.
 run_public_playwright() {
   ensure_dev_token_prereqs
+  ensure_dev_admin_password
+  resolve_dev_google_oidc_secrets
 
   local expected_ver=""
   if is_five_part_version "${RESOLVED_REL:-}"; then
     expected_ver="$RESOLVED_REL"
   fi
+  local pw_google_cid=""
+  if [ "$DEV_GOOGLE_OIDC_READY" = "1" ]; then
+    pw_google_cid="$DEV_GOOGLE_OIDC_CLIENT_ID"
+  fi
 
-  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, specs=${PLAYWRIGHT_SPECS})"
+  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, google_oidc_ready=${DEV_GOOGLE_OIDC_READY}, specs=${PLAYWRIGHT_SPECS})"
   # Split PLAYWRIGHT_SPECS into spec arguments cleanly.
   local -a spec_args=()
   read -r -a spec_args <<<"$PLAYWRIGHT_SPECS"
@@ -810,6 +1378,9 @@ run_public_playwright() {
   PLAYWRIGHT_IGNORE_HTTPS_ERRORS="0" \
   EXPECTED_VERSION="$expected_ver" \
   HUGO_BIN="$DEV_HUGO_CLI" \
+  HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
+  HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
+  HUGO_GOOGLE_OIDC_CLIENT_ID="$pw_google_cid" \
     "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${spec_args[@]}"
 }
 
@@ -838,6 +1409,22 @@ PY
 }
 
 main() {
+  if [ "$SEAL_BOOTSTRAP_ONLY" = "1" ]; then
+    ensure_seal_keypair
+    write_summary
+    log "Seal bootstrap complete: public key exported to ${SEAL_PUBKEY_OUT}"
+    return 0
+  fi
+
+  if [ "$UNSEAL_ONLY" = "1" ]; then
+    unseal_google_oidc_secrets_if_present
+    ensure_dev_admin_password
+    resolve_dev_google_oidc_secrets
+    write_summary
+    log "Unseal bootstrap complete: google_oidc_ready=${DEV_GOOGLE_OIDC_READY} (project=${PROJECT_ID})"
+    return 0
+  fi
+
   if [ "$SKIP_TF" != "1" ]; then
     ensure_tfstate_bucket
     run_tf_apply
