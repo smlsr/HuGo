@@ -760,6 +760,15 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 		), nil
 	}
 
+	// CAP-BOT-ROOMS-02: peer_request approvals are resolved directly in-cloud by the peer gate.
+	if peerResp, handled := h.tryAnswerPeerRequestApproval(acctCtx, principal, acctID, rec, parsed); handled {
+		if _, ok := peerResp.(gen.AnswerApproval200JSONResponse); ok {
+			h.recordApprovalMetric(ctx, rec.Kind, parsed.answer)
+			lease.commit(peerResp)
+		}
+		return peerResp, nil
+	}
+
 	// Step 1 (DOMAIN-FLOWS.md F4): Attempt live forward to the bot's active device.
 	if h.forwarder != nil && target.DeviceID != "" {
 		fwdResp, offline, fwdErr := h.forwardLiveAnswer(acctCtx, principal, rec, target, parsed, idemKey)

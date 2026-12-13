@@ -14925,7 +14925,7 @@
           "act": "read",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },
@@ -15025,7 +15025,7 @@
           "act": "read",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },
@@ -20674,7 +20674,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "post": {
@@ -20816,7 +20816,7 @@
           "act": "admin",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -20925,7 +20925,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "patch": {
@@ -21068,7 +21068,7 @@
           "act": "admin",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -21173,7 +21173,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "post": {
@@ -21341,7 +21341,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -21438,7 +21438,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -21587,7 +21587,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -21749,7 +21749,7 @@
           "act": "admin",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-05"
       }
     },
@@ -21909,7 +21909,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "post": {
@@ -22050,7 +22050,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -22164,7 +22164,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "patch": {
@@ -22306,7 +22306,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-05"
       }
     },
@@ -22448,7 +22448,7 @@
           "act": "admin",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-05"
       }
     },
@@ -22593,7 +22593,7 @@
           "act": "read",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       },
       "post": {
@@ -22762,7 +22762,7 @@
           "act": "write",
           "obj": "board"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-04"
       }
     },
@@ -23929,7 +23929,7 @@
           "act": "read",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       }
     },
@@ -24438,7 +24438,7 @@
           "act": "write",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },
@@ -25883,7 +25883,7 @@
           "act": "admin",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },
@@ -25970,7 +25970,7 @@
           "act": "write",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-02"
       }
     },
@@ -26075,7 +26075,7 @@
           "act": "read",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-02"
       },
       "put": {
@@ -26207,7 +26207,7 @@
           "act": "write",
           "obj": "bot"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-02"
       }
     },
@@ -26329,7 +26329,7 @@
           "act": "read",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-02"
       }
     },
@@ -27064,7 +27064,7 @@
           "act": "read",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },
@@ -33412,7 +33412,7 @@
           "act": "write",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       }
     },
@@ -33517,7 +33517,7 @@
           "act": "read",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       }
     },
@@ -33649,7 +33649,7 @@
           "act": "write",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       }
     },
@@ -33759,7 +33759,7 @@
           "act": "read",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       },
       "post": {
@@ -33958,7 +33958,7 @@
           "act": "write",
           "obj": "dm"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-03"
       }
     },
@@ -41671,7 +41671,7 @@
           "act": "answer",
           "obj": "approval"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-02"
       }
     },
@@ -50112,7 +50112,7 @@
           "act": "write",
           "obj": "run"
         },
-        "x-status": "planned",
+        "x-status": "implemented",
         "x-ticket": "CAP-BOT-ROOMS-01"
       }
     },

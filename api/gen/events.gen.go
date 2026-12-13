@@ -29,6 +29,9 @@ const (
 	EventTypeAssignmentCreated        EventType = "assignment.created"
 	EventTypeAssignmentUpdated        EventType = "assignment.updated"
 	EventTypeAuditAppended            EventType = "audit.appended"
+	EventTypeBoardMemberChanged       EventType = "board.member.changed"
+	EventTypeBoardPostCreated         EventType = "board.post.created"
+	EventTypeBoardTopicUpdated        EventType = "board.topic.updated"
 	EventTypeBotActivate              EventType = "bot.activate"
 	EventTypeBotPresence              EventType = "bot.presence"
 	EventTypeBrowserBackendFailover   EventType = "browser.backend.failover"
@@ -42,6 +45,7 @@ const (
 	EventTypeCredentialRotated        EventType = "credential.rotated"
 	EventTypeCredentialUsed           EventType = "credential.used"
 	EventTypeDeviceRevoked            EventType = "device.revoked"
+	EventTypeDmMessageCreated         EventType = "dm.message.created"
 	EventTypeFleetDrift               EventType = "fleet.drift"
 	EventTypeKnowledgeApproved        EventType = "knowledge.approved"
 	EventTypeKnowledgeProposed        EventType = "knowledge.proposed"
@@ -51,6 +55,9 @@ const (
 	EventTypeMcpServerHealth          EventType = "mcp.server.health"
 	EventTypeMemoryChanged            EventType = "memory.changed"
 	EventTypeMessageCreated           EventType = "message.created"
+	EventTypePeerGuardTripped         EventType = "peer.guard.tripped"
+	EventTypePeerRequestCreated       EventType = "peer.request.created"
+	EventTypePeerRequestDecided       EventType = "peer.request.decided"
 	EventTypePluginInstalled          EventType = "plugin.installed"
 	EventTypePluginRevoked            EventType = "plugin.revoked"
 	EventTypeQuestionAnswered         EventType = "question.answered"
@@ -213,6 +220,47 @@ type AuditAppendedEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for AuditAppendedEvent.
 func (AuditAppendedEvent) Type() string { return "audit.appended" }
+
+// BoardMemberChangedEvent represents the "board.member.changed" event. Emitted by cloud when a board member joins, leaves, or changes subscription preferences.
+type BoardMemberChangedEvent struct {
+	BoardID    string `json:"board_id"`
+	MemberKind string `json:"member_kind"`
+	MemberID   string `json:"member_id"`
+	Mode       string `json:"mode"`
+	Notify     string `json:"notify,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BoardMemberChangedEvent.
+func (BoardMemberChangedEvent) Type() string { return "board.member.changed" }
+
+// BoardPostCreatedEvent represents the "board.post.created" event. Emitted by cloud when a board post is accepted, held, or suppressed.
+type BoardPostCreatedEvent struct {
+	BoardID       string `json:"board_id"`
+	TopicID       string `json:"topic_id"`
+	PostID        string `json:"post_id"`
+	AuthorAddress string `json:"author_address"`
+	Kind          string `json:"kind"`
+	Delivery      string `json:"delivery"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BoardPostCreatedEvent.
+func (BoardPostCreatedEvent) Type() string { return "board.post.created" }
+
+// BoardTopicUpdatedEvent represents the "board.topic.updated" event. Emitted by cloud when a board topic's state, holder, pin, lock, hidden flag, or accepted answer changes.
+type BoardTopicUpdatedEvent struct {
+	BoardID        string `json:"board_id"`
+	TopicID        string `json:"topic_id"`
+	Kind           string `json:"kind"`
+	State          string `json:"state"`
+	AcceptedPostID string `json:"accepted_post_id,omitempty"`
+	Hidden         *bool  `json:"hidden,omitempty"`
+	Holder         string `json:"holder,omitempty"`
+	Locked         *bool  `json:"locked,omitempty"`
+	Pinned         *bool  `json:"pinned,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for BoardTopicUpdatedEvent.
+func (BoardTopicUpdatedEvent) Type() string { return "board.topic.updated" }
 
 // BotActivateEvent represents the "bot.activate" event. Emitted by cloud to activate a bot on a failover device.
 type BotActivateEvent struct {
@@ -391,6 +439,21 @@ type DeviceRevokedEvent struct {
 // Type returns the canonical AsyncAPI event type string for DeviceRevokedEvent.
 func (DeviceRevokedEvent) Type() string { return "device.revoked" }
 
+// DmMessageCreatedEvent represents the "dm.message.created" event. Emitted by bot or cloud when a direct message is delivered or held.
+type DmMessageCreatedEvent struct {
+	DmID            string `json:"dm_id"`
+	MessageID       string `json:"message_id"`
+	FromAddress     string `json:"from_address"`
+	ToAddress       string `json:"to_address"`
+	Intent          string `json:"intent"`
+	Delivery        string `json:"delivery"`
+	Hop             int32  `json:"hop"`
+	AttachmentCount int32  `json:"attachment_count"`
+}
+
+// Type returns the canonical AsyncAPI event type string for DmMessageCreatedEvent.
+func (DmMessageCreatedEvent) Type() string { return "dm.message.created" }
+
 // FleetDriftEvent represents the "fleet.drift" event. Emitted by cloud when a service version mismatch persists across the fleet.
 type FleetDriftEvent struct {
 	Service         string            `json:"service"`
@@ -520,6 +583,45 @@ type MessageCreatedEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for MessageCreatedEvent.
 func (MessageCreatedEvent) Type() string { return "message.created" }
+
+// PeerGuardTrippedEvent represents the "peer.guard.tripped" event. Emitted by bot or cloud when a loop or volume guard refuses a peer delivery.
+type PeerGuardTrippedEvent struct {
+	Guard     string `json:"guard"`
+	ScopeKind string `json:"scope_kind"`
+	ScopeID   string `json:"scope_id"`
+	BotID     string `json:"bot_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for PeerGuardTrippedEvent.
+func (PeerGuardTrippedEvent) Type() string { return "peer.guard.tripped" }
+
+// PeerRequestCreatedEvent represents the "peer.request.created" event. Emitted by bot or cloud when an inbound peer delivery is held under approve_requests.
+type PeerRequestCreatedEvent struct {
+	RequestID   string `json:"request_id"`
+	ToBotID     string `json:"to_bot_id"`
+	FromAddress string `json:"from_address"`
+	Channel     string `json:"channel"`
+	Status      string `json:"status"`
+	ExpiresAt   string `json:"expires_at"`
+	ApprovalID  string `json:"approval_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for PeerRequestCreatedEvent.
+func (PeerRequestCreatedEvent) Type() string { return "peer.request.created" }
+
+// PeerRequestDecidedEvent represents the "peer.request.decided" event. Emitted by bot or cloud when a pending peer request is decided by the owner or expires.
+type PeerRequestDecidedEvent struct {
+	RequestID   string `json:"request_id"`
+	ToBotID     string `json:"to_bot_id"`
+	FromAddress string `json:"from_address"`
+	Channel     string `json:"channel"`
+	Status      string `json:"status"`
+	Decision    string `json:"decision"`
+	DecidedAt   string `json:"decided_at,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for PeerRequestDecidedEvent.
+func (PeerRequestDecidedEvent) Type() string { return "peer.request.decided" }
 
 // PluginInstalledEvent represents the "plugin.installed" event. Emitted by bot or cloud when a plugin is installed.
 type PluginInstalledEvent struct {
@@ -842,6 +944,9 @@ var eventTypeOrder = []string{
 	"assignment.created",
 	"assignment.updated",
 	"audit.appended",
+	"board.member.changed",
+	"board.post.created",
+	"board.topic.updated",
 	"bot.activate",
 	"bot.presence",
 	"browser.backend.failover",
@@ -855,6 +960,7 @@ var eventTypeOrder = []string{
 	"credential.rotated",
 	"credential.used",
 	"device.revoked",
+	"dm.message.created",
 	"fleet.drift",
 	"knowledge.approved",
 	"knowledge.proposed",
@@ -864,6 +970,9 @@ var eventTypeOrder = []string{
 	"mcp.server.health",
 	"memory.changed",
 	"message.created",
+	"peer.guard.tripped",
+	"peer.request.created",
+	"peer.request.decided",
 	"plugin.installed",
 	"plugin.revoked",
 	"question.answered",
@@ -898,6 +1007,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"assignment.created":         func() HugoEvent { return &AssignmentCreatedEvent{} },
 	"assignment.updated":         func() HugoEvent { return &AssignmentUpdatedEvent{} },
 	"audit.appended":             func() HugoEvent { return &AuditAppendedEvent{} },
+	"board.member.changed":       func() HugoEvent { return &BoardMemberChangedEvent{} },
+	"board.post.created":         func() HugoEvent { return &BoardPostCreatedEvent{} },
+	"board.topic.updated":        func() HugoEvent { return &BoardTopicUpdatedEvent{} },
 	"bot.activate":               func() HugoEvent { return &BotActivateEvent{} },
 	"bot.presence":               func() HugoEvent { return &BotPresenceEvent{} },
 	"browser.backend.failover":   func() HugoEvent { return &BrowserBackendFailoverEvent{} },
@@ -911,6 +1023,7 @@ var eventRegistry = map[string]func() HugoEvent{
 	"credential.rotated":         func() HugoEvent { return &CredentialRotatedEvent{} },
 	"credential.used":            func() HugoEvent { return &CredentialUsedEvent{} },
 	"device.revoked":             func() HugoEvent { return &DeviceRevokedEvent{} },
+	"dm.message.created":         func() HugoEvent { return &DmMessageCreatedEvent{} },
 	"fleet.drift":                func() HugoEvent { return &FleetDriftEvent{} },
 	"knowledge.approved":         func() HugoEvent { return &KnowledgeApprovedEvent{} },
 	"knowledge.proposed":         func() HugoEvent { return &KnowledgeProposedEvent{} },
@@ -920,6 +1033,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"mcp.server.health":          func() HugoEvent { return &McpServerHealthEvent{} },
 	"memory.changed":             func() HugoEvent { return &MemoryChangedEvent{} },
 	"message.created":            func() HugoEvent { return &MessageCreatedEvent{} },
+	"peer.guard.tripped":         func() HugoEvent { return &PeerGuardTrippedEvent{} },
+	"peer.request.created":       func() HugoEvent { return &PeerRequestCreatedEvent{} },
+	"peer.request.decided":       func() HugoEvent { return &PeerRequestDecidedEvent{} },
 	"plugin.installed":           func() HugoEvent { return &PluginInstalledEvent{} },
 	"plugin.revoked":             func() HugoEvent { return &PluginRevokedEvent{} },
 	"question.answered":          func() HugoEvent { return &QuestionAnsweredEvent{} },

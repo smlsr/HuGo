@@ -69,6 +69,10 @@ const (
 	MetricInferenceStageOps         = "hugo.inference.stage.ops"
 	MetricInferenceSelections       = "hugo.inference.selections"
 	MetricInferenceSelectorDuration = "hugo.inference.selector.duration"
+	MetricPeerDeliveries            = "hugo.peer.deliveries"
+	MetricPeerRequestsDecided       = "hugo.peer.requests.decided"
+	MetricPeerGuardTripped          = "hugo.peer.guard.tripped"
+	MetricBoardPosts                = "hugo.board.posts"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -345,6 +349,34 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "ms",
 		Description: "Model selector end-to-end decision latency in milliseconds by mode and decision_source.",
 		Attributes:  []string{"mode", "decision_source"},
+	},
+	{
+		Name:        MetricPeerDeliveries,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer delivery gate outcomes by channel and outcome.",
+		Attributes:  []string{"channel", "outcome"},
+	},
+	{
+		Name:        MetricPeerRequestsDecided,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer inbound approval requests decided or expired by decision.",
+		Attributes:  []string{"decision"},
+	},
+	{
+		Name:        MetricPeerGuardTripped,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Peer loop and volume guard refusals by guard name.",
+		Attributes:  []string{"guard"},
+	},
+	{
+		Name:        MetricBoardPosts,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Message board post deliveries by board tier, topic kind, and delivery outcome.",
+		Attributes:  []string{"tier", "kind", "delivery"},
 	},
 }
 
@@ -757,7 +789,23 @@ func NewInferenceSelectorDuration(meter metric.Meter) (Float64Histogram, error) 
 	return newCatalogFloat64Histogram(meter, MetricInferenceSelectorDuration)
 }
 
-// Instruments bundles all 38 typed instruments defined in
+func NewPeerDeliveries(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerDeliveries)
+}
+
+func NewPeerRequestsDecided(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerRequestsDecided)
+}
+
+func NewPeerGuardTripped(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricPeerGuardTripped)
+}
+
+func NewBoardPosts(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricBoardPosts)
+}
+
+// Instruments bundles all 42 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration        Float64Histogram
@@ -798,6 +846,10 @@ type Instruments struct {
 	InferenceStageOps         Int64Counter
 	InferenceSelections       Int64Counter
 	InferenceSelectorDuration Float64Histogram
+	PeerDeliveries            Int64Counter
+	PeerRequestsDecided       Int64Counter
+	PeerGuardTripped          Int64Counter
+	BoardPosts                Int64Counter
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -921,6 +973,18 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.InferenceSelectorDuration, err = NewInferenceSelectorDuration(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerDeliveries, err = NewPeerDeliveries(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerRequestsDecided, err = NewPeerRequestsDecided(meter); err != nil {
+		return nil, err
+	}
+	if inst.PeerGuardTripped, err = NewPeerGuardTripped(meter); err != nil {
+		return nil, err
+	}
+	if inst.BoardPosts, err = NewBoardPosts(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

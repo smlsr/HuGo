@@ -309,7 +309,7 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 | `token_policy` | `admin` | allow | allow | deny | deny | deny | deny | putTokenPolicy |
 | `token_policy` | `read` | allow | allow | allow | allow | deny | deny | listTokenPolicies |
 
-## 10. CR-018 agent pipeline, transfer, attachments, KV, calendar, boards and agent DMs (`D-077..D-091`)
+## 10. CR-018 agent pipeline, transfer, attachments, KV, calendar, boards and agent DMs (`D-077..D-092`)
 
 ### 10.1 Tenancy rules
 
@@ -322,7 +322,7 @@ Added to `config/casbin/policy.csv` and verified by `internal/authz/matrix` (`go
 
 - `createPromptOverride` / `updatePromptOverride` / `archivePromptOverride` / `activatePromptOverride` / `revertPromptOverride` at `scope_kind = account`, and any `append` to a locked slot, additionally require `prompt:admin`. Platform-level overrides use `platform:admin` / `platform:read` only.
 - `putBotPeerPolicy` and `revokePeerGrant` require `bot:write` **and** either `caller == bots.owner_user_id` or `bot:admin` (owner-configurable, `D-086`). No bot tool exposes the inbound mode, grants or decisions, so untrusted text can never change them.
-- `decidePeerRequest` requires `approval:answer` and the same ownership rule as `putBotPeerPolicy`; tainted runs can never resolve it (existing approvals rule).
+- `decidePeerRequest` (`POST /api/v1/peer-requests/{requestId}/decision`) requires `approval:answer` and the same ownership rule as `putBotPeerPolicy`; tainted runs can never resolve it (existing approvals rule). On `hugod`, second-level checks (`bot:delegate`, `bot:admin`, `board:admin`) delegate through `addresses.HugodEnforcer` to `localapi.FromApp(a).Authorize(ctx, obj, act)` and fail closed when absent (`D-092`).
 - `createBoardTopic` / `createBoardPost` with `as_bot_id`, and `openDirectMessage` / `sendDirectMessage` with a bot `from_address`, additionally require `bot:delegate` on the acting bot; bot-runtime calls use the device token of the bot's leased device.
 - `updateBoardTopic` by anyone but the author (or the author bot's owner) requires `board:admin`.
 
