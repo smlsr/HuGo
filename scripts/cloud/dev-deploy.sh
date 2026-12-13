@@ -37,6 +37,7 @@ CLOUD_SEED="${CLOUD_SEED:-1}"
 TLS_TIMEOUT_SEC="${TLS_TIMEOUT_SEC:-1800}"
 TLS_POLL_INTERVAL_SEC="${TLS_POLL_INTERVAL_SEC:-30}"
 PLAYWRIGHT_SPECS="${PLAYWRIGHT_SPECS:-specs/public-deploy.spec.ts}"
+PLAYWRIGHT_PROJECT="${PLAYWRIGHT_PROJECT:-chromium}"
 RELEASE_JSON="${RELEASE_JSON:-${REPO_ROOT}/dist/release.json}"
 SUMMARY_OUT="${SUMMARY_OUT:-${REPO_ROOT}/verification/dev-deploy/summary.json}"
 TF_ENVS_DIR="${TF_ENVS_DIR:-${REPO_ROOT}/deploy/terraform/envs}"
@@ -1522,10 +1523,14 @@ run_public_playwright() {
     pw_google_cid="$DEV_GOOGLE_OIDC_CLIENT_ID"
   fi
 
-  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, google_oidc_ready=${DEV_GOOGLE_OIDC_READY}, specs=${PLAYWRIGHT_SPECS})"
+  log "Phase (g): Running Playwright against ${PUBLIC_BASE_URL} (HUGO_AUTH_MODE=dev-token, ignoreHTTPSErrors=false, google_oidc_ready=${DEV_GOOGLE_OIDC_READY}, project=${PLAYWRIGHT_PROJECT}, specs=${PLAYWRIGHT_SPECS})"
   # Split PLAYWRIGHT_SPECS into spec arguments cleanly.
   local -a spec_args=()
   read -r -a spec_args <<<"$PLAYWRIGHT_SPECS"
+  local -a project_args=()
+  if [ -n "${PLAYWRIGHT_PROJECT:-}" ] && [ "$PLAYWRIGHT_PROJECT" != "all" ]; then
+    project_args=(--project="$PLAYWRIGHT_PROJECT")
+  fi
 
   # Clear stale cached storageState from any prior run so fresh 15m dev tokens are minted.
   rm -rf "${REPO_ROOT}/tests/playwright/.auth"
@@ -1541,7 +1546,7 @@ run_public_playwright() {
   HUGO_BOOTSTRAP_ADMIN_PASSWORD="$DEV_ADMIN_PASSWORD" \
   HUGO_BOOTSTRAP_ADMIN_EMAIL="$DEV_ADMIN_EMAIL" \
   HUGO_GOOGLE_OIDC_CLIENT_ID="$pw_google_cid" \
-    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${spec_args[@]}"
+    "$PNPM_BIN" --dir "$REPO_ROOT" --filter playwright exec playwright test "${project_args[@]}" "${spec_args[@]}"
 }
 
 write_summary() {

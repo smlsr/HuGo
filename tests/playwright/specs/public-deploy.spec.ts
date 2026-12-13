@@ -393,6 +393,14 @@ test.describe('CR-021: Public cloud dev deployment and live verification', () =>
       ) {
         return;
       }
+      // Browser WebSocket cannot attach Authorization: Bearer headers (G-077);
+      // S02 Roster falls back cleanly to 15s REST polling on /api/v1/events 401.
+      if (
+        /WebSocket connection to '[^']*\/api\/v1\/events[^']*' failed/i.test(text) &&
+        /(HTTP Authentication failed|Unexpected response code: 401)/i.test(text)
+      ) {
+        return;
+      }
       consoleErrors.push(text);
     });
 
