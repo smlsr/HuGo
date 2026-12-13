@@ -863,9 +863,39 @@ func TestUntrustedTimeAndStringerStruct(t *testing.T) {
 		t.Fatalf("double-fenced untrusted output:\n%s", res.Text)
 	}
 	dateFn := render.AllowlistFuncMap()["date"].(func(string, any) any)
-	gotDate := dateFn("2006-01-02", render.Untrusted{Source: "uw", Trust: "untrusted", Value: when.UTC().Format(time.RFC3339Nano)})
+	gotDate := dateFn("2006-01-02", render.Untrusted{Source: "uw", Trust: "untrusted", Value: when.Format(time.RFC3339Nano)})
 	uDate, ok := gotDate.(render.Untrusted)
 	if !ok || uDate.Value != "2026-12-13" {
 		t.Fatalf("date on Untrusted timestamp = %#v (%T), want render.Untrusted{Value:\"2026-12-13\"}", gotDate, gotDate)
+	}
+
+	// Non-UTC location (EST -05:00 crossing UTC midnight) must preserve caller's
+	// calendar date, hour, and offset in both direct fenced output and {{date ...}}.
+	est := time.FixedZone("EST", -5*3600)
+	whenEST := time.Date(2026, 12, 13, 22, 30, 0, 0, est) // 2026-12-14T03:30:00Z in UTC
+	estSlot := catalog.Slot{
+		ID:        "test.untrusted.time.est",
+		Placement: collab.PlacementUserPrefix,
+		Vars: []catalog.SlotVar{
+			{Name: "TrustedEST", Type: catalog.VarDatetime, Trust: catalog.TrustTrusted},
+			{Name: "UntrustedEST", Type: catalog.VarDatetime, Trust: catalog.TrustUntrusted},
+		},
+		DefaultTemplate: `T={{date "2006-01-02 15:04 -07:00" .TrustedEST}}|U={{fence (date "2006-01-02 15:04 -07:00" .UntrustedEST) "est_date"}}|RAW={{fence .UntrustedEST "est_raw"}}`,
+	}
+	resEST, err := render.Render(estSlot, estSlot.DefaultTemplate, map[string]any{
+		"TrustedEST":   whenEST,
+		"UntrustedEST": whenEST,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Render non-UTC EST timestamp: %v", err)
+	}
+	if !strings.Contains(resEST.Text, "T=2026-12-13 22:30 -05:00|") {
+		t.Fatalf("trusted EST timestamp shifted: %q", resEST.Text)
+	}
+	if !strings.Contains(resEST.Text, "\n2026-12-13 22:30 -05:00\n</untrusted_content>") {
+		t.Fatalf("untrusted EST date shifted away from caller offset:\n%s", resEST.Text)
+	}
+	if !strings.Contains(resEST.Text, "\n2026-12-13T22:30:00-05:00\n</untrusted_content>") {
+		t.Fatalf("untrusted EST raw fenced output lost caller timezone offset:\n%s", resEST.Text)
 	}
 }

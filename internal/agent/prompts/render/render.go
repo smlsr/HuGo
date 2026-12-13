@@ -1123,7 +1123,7 @@ func wrapUntrustedDeep(v any, src string) any {
 		return t
 	case time.Time:
 		return Untrusted{
-			Value:  t.UTC().Format(time.RFC3339Nano),
+			Value:  t.Format(time.RFC3339Nano),
 			Source: src,
 			Trust:  "untrusted",
 		}
