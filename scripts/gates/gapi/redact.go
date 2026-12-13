@@ -32,13 +32,13 @@ const baseSecretKeyPattern = `password|passwd|pwd|tokens?|secrets?|api[_-]?key|a
 	`[a-z0-9][a-z0-9_-]*_(?:tokens|data|private|link)`
 
 var (
-	pemBlockRe   = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
-	pemOpenRe    = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*$`)
-	authHeaderRe = regexp.MustCompile(`(?im)(^|[\r\n,;]|[ \t])((?:Proxy-)?Authorization)([ \t]*:[ \t]*)([^\r\n]+)`)
-	bearerRe     = regexp.MustCompile(`(?i)\b(Bearer|Basic)([ \t]+)([^\s'"\\,;}\])<]+)`)
-	jwtRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b`)
-	tokenRe      = regexp.MustCompile(`\b(?:hugo_sk_[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)
-	urlCredsRe   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/?#'"<>()\[\]{}@]+)@`)
+	pemBlockRe       = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
+	pemOpenRe        = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*$`)
+	authHeaderLineRe = regexp.MustCompile(`(?im)^([ \t]*(?:Proxy-)?Authorization[ \t]*:).*$`)
+	bearerRe         = regexp.MustCompile(`(?i)\b(Bearer|Basic)([ \t]+)([^\s'"\\,;}\])<]+)`)
+	jwtRe            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*\b`)
+	tokenRe          = regexp.MustCompile(`\b(?:hugo_sk_[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})\b`)
+	urlCredsRe       = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^\s/?#'"<>()\[\]{}@]+)@`)
 
 	manifestKeyLineRe = regexp.MustCompile(`^\s*-?\s*(?:key|env_var|secret_id)\s*:\s*["']?([A-Za-z0-9_.-]+)["']?\s*$`)
 
@@ -207,6 +207,22 @@ func redactJSONValue(v any, depth int) any {
 	}
 }
 
+func isKeyIdentByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == '_' || c == '.' || c == '-'
+}
+
+func isBareKeyBoundary(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '(', '[', '{', ',', ';', '|', '&', '?':
+		return true
+	default:
+		return false
+	}
+}
+
 // endsWithSecretKeyAssignment reports whether prefix ends with a secret key
 // assignment such as `FCM_CREDENTIALS=` or `"credentials": ` so an adjacent
 // JSON object/array or quoted JSON literal is replaced wholesale.
@@ -223,44 +239,71 @@ func endsWithSecretKeyAssignment(prefix string) bool {
 	if trimmed == "" {
 		return false
 	}
-	// Strip escaped or unescaped quote wrappers around the key name, if present.
-	key := trimmed
+	var key string
 	switch {
 	case strings.HasSuffix(trimmed, `\"`):
-		if idx := strings.LastIndex(trimmed[:len(trimmed)-2], `\"`); idx >= 0 {
-			key = trimmed[idx+2 : len(trimmed)-2]
+		idx := strings.LastIndex(trimmed[:len(trimmed)-2], `\"`)
+		if idx < 0 {
+			return false
 		}
+		key = trimmed[idx+2 : len(trimmed)-2]
 	case strings.HasSuffix(trimmed, `\'`):
-		if idx := strings.LastIndex(trimmed[:len(trimmed)-2], `\'`); idx >= 0 {
-			key = trimmed[idx+2 : len(trimmed)-2]
+		idx := strings.LastIndex(trimmed[:len(trimmed)-2], `\'`)
+		if idx < 0 {
+			return false
 		}
+		key = trimmed[idx+2 : len(trimmed)-2]
 	case strings.HasSuffix(trimmed, `"`):
-		if idx := strings.LastIndexByte(trimmed[:len(trimmed)-1], '"'); idx >= 0 {
-			key = trimmed[idx+1 : len(trimmed)-1]
+		idx := strings.LastIndexByte(trimmed[:len(trimmed)-1], '"')
+		if idx < 0 {
+			return false
 		}
+		key = trimmed[idx+1 : len(trimmed)-1]
 	case strings.HasSuffix(trimmed, `'`):
-		if idx := strings.LastIndexByte(trimmed[:len(trimmed)-1], '\''); idx >= 0 {
-			key = trimmed[idx+1 : len(trimmed)-1]
+		idx := strings.LastIndexByte(trimmed[:len(trimmed)-1], '\'')
+		if idx < 0 {
+			return false
 		}
+		key = trimmed[idx+1 : len(trimmed)-1]
 	default:
 		start := len(trimmed)
-		for start > 0 {
-			c := trimmed[start-1]
-			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
-				start--
-				continue
-			}
-			break
+		for start > 0 && isKeyIdentByte(trimmed[start-1]) {
+			start--
+		}
+		if start > 0 && !isBareKeyBoundary(trimmed[start-1]) {
+			return false
 		}
 		key = trimmed[start:]
 	}
 	return key != "" && isSecretKey(key)
 }
 
-// redactTextWithEmbeddedJSON walks s deterministically, redacting any valid
-// embedded JSON objects/arrays and Go-quoted escaped JSON literals via
-// encoding/json, and applying plain-text secret redaction to surrounding text.
+func precededByOddBackslashes(s string, idx int) bool {
+	bs := 0
+	for j := idx - 1; j >= 0 && s[j] == '\\'; j-- {
+		bs++
+	}
+	return bs%2 == 1
+}
+
+func unquoteGoOrJSONString(lit string) (string, bool) {
+	var inner string
+	if err := json.Unmarshal([]byte(lit), &inner); err == nil {
+		return inner, true
+	}
+	if unquoted, err := strconv.Unquote(lit); err == nil {
+		return unquoted, true
+	}
+	return "", false
+}
+
+// redactTextWithEmbeddedJSON redacts Authorization header lines first, then walks s
+// deterministically to redact embedded JSON objects/arrays and quoted JSON string
+// literals via encoding/json while applying plain-text secret redaction elsewhere.
 func redactTextWithEmbeddedJSON(s string, depth int) string {
+	// Scrub start-of-line Authorization / Proxy-Authorization headers BEFORE embedded
+	// JSON scanning so JSON tokens inside a header never leak trailing header secrets.
+	s = authHeaderLineRe.ReplaceAllString(s, "${1} "+redactedSecret)
 	if depth > maxJSONDepth {
 		return redactPlainText(s)
 	}
@@ -296,11 +339,11 @@ func redactTextWithEmbeddedJSON(s string, depth int) string {
 			i++
 			continue
 		}
-		if ch == '"' {
+		if ch == '"' && !precededByOddBackslashes(s, i) {
 			if end, ok := scanGoQuotedStringEnd(s, i); ok {
 				lit := s[i:end]
 				if strings.Contains(lit, `\"`) && (strings.Contains(lit, "{") || strings.Contains(lit, "[")) {
-					if unquoted, err := strconv.Unquote(lit); err == nil {
+					if unquoted, ok := unquoteGoOrJSONString(lit); ok {
 						prefix := s[last:i]
 						if endsWithSecretKeyAssignment(prefix) {
 							b.WriteString(redactPlainText(prefix))
@@ -309,26 +352,32 @@ func redactTextWithEmbeddedJSON(s string, depth int) string {
 							last = i
 							continue
 						}
-						if redactedJSON, ok := tryRedactWholeJSON(unquoted); ok {
-							b.WriteString(redactPlainText(prefix))
-							b.WriteString(strconv.Quote(redactedJSON))
-							i = end
-							last = i
-							continue
+						if redactedJSON, ok := tryRedactWholeJSON(unquoted); ok && redactedJSON != unquoted {
+							if quoted, qok := marshalJSONNoEscape(redactedJSON); qok {
+								b.WriteString(redactPlainText(prefix))
+								b.WriteString(quoted)
+								i = end
+								last = i
+								continue
+							}
 						}
 						redactedSub := redactTextWithEmbeddedJSON(unquoted, depth+1)
 						if redactedSub != unquoted {
-							b.WriteString(redactPlainText(prefix))
-							b.WriteString(strconv.Quote(redactedSub))
-							i = end
-							last = i
-							continue
+							if quoted, qok := marshalJSONNoEscape(redactedSub); qok {
+								b.WriteString(redactPlainText(prefix))
+								b.WriteString(quoted)
+								i = end
+								last = i
+								continue
+							}
 						}
 					}
 				}
-				i = end
-				continue
 			}
+			// Never skip past an unrewritten '"' span; an unpaired quote or escaped
+			// fragment would invert quote parity and skip subsequent JSON objects.
+			i++
+			continue
 		}
 		i++
 	}
@@ -366,7 +415,7 @@ func redactPlainText(s string) string {
 	out := pemBlockRe.ReplaceAllString(s, redactedPEM)
 	out = pemOpenRe.ReplaceAllString(out, redactedPEM)
 	out = urlCredsRe.ReplaceAllString(out, "${1}"+redactedCreds+"@")
-	out = authHeaderRe.ReplaceAllString(out, "${1}${2}${3}"+redactedSecret)
+	out = authHeaderLineRe.ReplaceAllString(out, "${1} "+redactedSecret)
 	out = bearerRe.ReplaceAllString(out, "${1}${2}"+redactedSecret)
 	out = jwtRe.ReplaceAllString(out, redactedSecret)
 	out = tokenRe.ReplaceAllString(out, redactedSecret)
@@ -454,11 +503,41 @@ func hexVal(b byte) (byte, bool) {
 	}
 }
 
+func isHexByte(b byte) bool {
+	_, ok := hexVal(b)
+	return ok
+}
+
 func isEmailLocalByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') ||
+	return b >= 0x80 ||
+		(b >= 'a' && b <= 'z') ||
 		(b >= 'A' && b <= 'Z') ||
 		(b >= '0' && b <= '9') ||
 		b == '.' || b == '_' || b == '%' || b == '+' || b == '-'
+}
+
+func isEmailLocalAtom(a decodedAtom) bool {
+	if isEmailLocalByte(a.ch) {
+		return true
+	}
+	// Treat percent-encoded space (%20) inside an unquoted local-part as part of
+	// the email span (e.g. alice%20bob%40acme.test), while raw spaces stay boundaries.
+	if a.ch == ' ' && a.origEnd-a.origStart > 1 {
+		return true
+	}
+	return false
+}
+
+// isPercentWrapperDelimiter identifies structural URL/SCIM/JSON delimiter bytes
+// (such as %22 quote, %27 apostrophe, %3D '=', %26 '&') so wrapper delimiters
+// around emails are preserved while %XX local-part bytes (%20, %C3%A9, %be) are not.
+func isPercentWrapperDelimiter(b byte) bool {
+	switch b {
+	case '"', '\'', '=', '&', '?', '/', ':', ';', ',', '<', '>', '(', ')', '[', ']', '{', '}', '\r', '\n', '\t', '\\':
+		return true
+	default:
+		return false
+	}
 }
 
 func isEmailDomainByte(b byte) bool {
@@ -496,21 +575,52 @@ func decodePercentPass(atoms []decodedAtom) ([]decodedAtom, bool) {
 	return out, changed
 }
 
+// trimLeadingBackslashEscape excludes JSON/Go escape letter(s) (\n, \r, \t, \b,
+// \f, \xXX, \uXXXX) when a local-part begins immediately after an odd backslash run.
+func trimLeadingBackslashEscape(atoms []decodedAtom, l, at int) int {
+	if l <= 0 || atoms[l-1].ch != '\\' {
+		return l
+	}
+	bs := 0
+	for j := l - 1; j >= 0 && atoms[j].ch == '\\'; j-- {
+		bs++
+	}
+	if bs%2 == 0 {
+		return l
+	}
+	switch atoms[l].ch {
+	case 'n', 'r', 't', 'b', 'f':
+		return l + 1
+	case 'x':
+		if l+2 < at && isHexByte(atoms[l+1].ch) && isHexByte(atoms[l+2].ch) {
+			return l + 3
+		}
+	case 'u':
+		if l+4 < at &&
+			isHexByte(atoms[l+1].ch) &&
+			isHexByte(atoms[l+2].ch) &&
+			isHexByte(atoms[l+3].ch) &&
+			isHexByte(atoms[l+4].ch) {
+			return l + 5
+		}
+	}
+	return l
+}
+
 func findEmailSpansInAtoms(atoms []decodedAtom) []byteSpan {
 	n := len(atoms)
 	if n == 0 {
 		return nil
 	}
-	// Mark any %XX triplet whose decoded byte is NOT a valid email local-part byte
-	// (such as %22 quote, %27 apostrophe, %20 space, %3D '=', %26 '&') as a hard
-	// delimiter so URL-encoded wrappers around emails are preserved while literal '%'
-	// or %25 / %2B / %2E inside emails stay part of the redacted span.
+	// Only mark %XX triplets that decode to structural URL/SCIM/JSON delimiters
+	// (%22, %27, %3D, %26, etc.) as boundaries; non-ASCII UTF-8 (%C3%A9),
+	// literal %+hex (100%beef), and %20 stay part of the local-part span.
 	isDelim := make([]bool, n)
 	for i := 0; i < n; i++ {
 		if atoms[i].ch == '%' && i+2 < n {
 			hi, ok1 := hexVal(atoms[i+1].ch)
 			lo, ok2 := hexVal(atoms[i+2].ch)
-			if ok1 && ok2 && !isEmailLocalByte((hi<<4)|lo) {
+			if ok1 && ok2 && isPercentWrapperDelimiter((hi<<4)|lo) {
 				isDelim[i] = true
 				isDelim[i+1] = true
 				isDelim[i+2] = true
@@ -525,10 +635,14 @@ func findEmailSpansInAtoms(atoms []decodedAtom) []byteSpan {
 			continue
 		}
 		l := at
-		for l > 0 && !isDelim[l-1] && isEmailLocalByte(atoms[l-1].ch) {
+		for l > 0 && !isDelim[l-1] && isEmailLocalAtom(atoms[l-1]) {
 			l--
 		}
 		if l == at {
+			continue
+		}
+		l = trimLeadingBackslashEscape(atoms, l, at)
+		if l >= at {
 			continue
 		}
 		r := at + 1
@@ -578,8 +692,9 @@ func validEmailDomainAtoms(domain []decodedAtom) bool {
 }
 
 // RedactEmails deterministically replaces every raw, single-, or multi-percent-encoded
-// e-mail address in s (including %40, %2540, %2e, and literal or encoded '%' in local
-// parts) with <redacted-email> while preserving surrounding URL-encoded delimiters.
+// e-mail address in s (including %40, %2540, %2e, UTF-8 %C3%A9, %20, and literal '%'
+// in local-parts) with <redacted-email> while preserving JSON backslash escapes and
+// surrounding URL-encoded wrapper delimiters.
 func RedactEmails(s string) string {
 	if s == "" {
 		return ""

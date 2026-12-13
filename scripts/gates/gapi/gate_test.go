@@ -687,6 +687,42 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 			want:   `filter=userName+eq+%22<redacted-email>%22`,
 			forbid: []string{"owner", "acme.test"},
 		},
+		{
+			name:   "percent-20 space inside local-part",
+			in:     `denied for alice%20bob@acme.test on /bots`,
+			want:   `denied for <redacted-email> on /bots`,
+			forbid: []string{"alice", "bob", "acme.test"},
+		},
+		{
+			name:   "utf-8 percent-encoded local-part",
+			in:     `denied for alice%C3%A9@acme.test on /bots`,
+			want:   `denied for <redacted-email> on /bots`,
+			forbid: []string{"alice", "%C3", "%A9", "acme.test"},
+		},
+		{
+			name:   "literal percent followed by hex in local-part",
+			in:     `denied for 100%beef@acme.test on /bots`,
+			want:   `denied for <redacted-email> on /bots`,
+			forbid: []string{"100%beef", "beef", "acme.test"},
+		},
+		{
+			name:   "json backslash-n escape before email stays valid JSON",
+			in:     `{"err":"refused\nowner@acme.test"}`,
+			want:   `{"err":"refused\n<redacted-email>"}`,
+			forbid: []string{"owner", "acme.test"},
+		},
+		{
+			name:   "json unicode escape before email stays valid JSON",
+			in:     `{"err":"refused\u0020owner@acme.test"}`,
+			want:   `{"err":"refused <redacted-email>"}`,
+			forbid: []string{"owner", "acme.test"},
+		},
+		{
+			name:   "raw json fragment with backslash escapes preserves escapes",
+			in:     `fragment "err":"refused\nowner@acme.test" and "\u0020bob@acme.test" and "\x20carol@acme.test" and "\\dave@acme.test"`,
+			want:   `fragment "err":"refused\n<redacted-email>" and "\u0020<redacted-email>" and "\x20<redacted-email>" and "\\<redacted-email>"`,
+			forbid: []string{"owner", "bob", "carol", "dave", "acme.test"},
+		},
 	}
 	for _, tc := range emailCases {
 		t.Run("emails/"+tc.name, func(t *testing.T) {
@@ -697,6 +733,12 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 			for _, bad := range tc.forbid {
 				if strings.Contains(got, bad) {
 					t.Errorf("RedactDiagnostic(403, %q) leaked %q in %q", tc.in, bad, got)
+				}
+			}
+			if strings.HasPrefix(tc.in, "{") {
+				var check map[string]any
+				if err := json.Unmarshal([]byte(got), &check); err != nil {
+					t.Errorf("RedactDiagnostic(403, %q) produced invalid JSON %q: %v", tc.in, got, err)
 				}
 			}
 		})
@@ -755,16 +797,50 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 			}
 		}
 
-		// Authorization / Proxy-Authorization headers redact entire value regardless of scheme.
-		hdrIn := "GET /api/v1/bots HTTP/1.1\nAuthorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890ABCDEF/20261212/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=deadbeef999\nProxy-Authorization: Digest username=\"Mufasa\", realm=\"test\", response=\"digestsecret777\"\nAuthorization: CustomScheme opaque-custom-secret\nX-Request-Id: req-keep-123"
+		// Authorization / Proxy-Authorization headers redact entire line BEFORE embedded JSON
+		// scanning so JSON inside a header never leaks trailing tokens, while mid-sentence
+		// prose containing "authorization:" is NOT wiped.
+		hdrIn := "GET /api/v1/bots HTTP/1.1\nAuthorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890ABCDEF/20261212/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=deadbeef999\nProxy-Authorization: Digest username=\"Mufasa\", realm=\"test\", response=\"digestsecret777\"\nAuthorization: CustomScheme {\"kid\":\"k1\"} trailing-header-secret\nX-Request-Id: req-keep-123\nnote: check authorization: role policy keeps trailing prose"
 		gotHdr := Redact(hdrIn)
-		for _, bad := range []string{"AWS4-HMAC-SHA256", "deadbeef999", "Mufasa", "digestsecret777", "CustomScheme", "opaque-custom-secret"} {
+		for _, bad := range []string{"AWS4-HMAC-SHA256", "deadbeef999", "Mufasa", "digestsecret777", "CustomScheme", "trailing-header-secret"} {
 			if strings.Contains(gotHdr, bad) {
 				t.Errorf("Authorization header Redact leaked %q in %q", bad, gotHdr)
 			}
 		}
 		if !strings.Contains(gotHdr, "X-Request-Id: req-keep-123") {
 			t.Errorf("expected subsequent header X-Request-Id preserved, got %q", gotHdr)
+		}
+		if !strings.Contains(gotHdr, "policy keeps trailing prose") {
+			t.Errorf("expected mid-sentence prose after authorization: preserved, got %q", gotHdr)
+		}
+
+		// URL path ending in /secrets: before JSON must NOT swallow 401/403 status diagnostics.
+		urlJSONIn := `https://host/api/v1/secrets: {"status":401,"detail":"denied for owner@acme.test"}`
+		gotURLJSON := RedactDiagnostic(0, urlJSONIn)
+		if !strings.Contains(gotURLJSON, `"status":401`) {
+			t.Errorf("expected URL path /secrets: not to swallow JSON status:401, got %q", gotURLJSON)
+		}
+		if strings.Contains(gotURLJSON, "owner@acme.test") || !strings.Contains(gotURLJSON, "<redacted-email>") {
+			t.Errorf("expected 401 diagnostic email scrubbed after /secrets: URL prefix, got %q", gotURLJSON)
+		}
+
+		// Quote-parity resilience: escaped \", unpaired quotes, and RFC 8259 \/ before/inside JSON.
+		escapedQuoteIn := `prefix=\"quoted {"client_secret": {"raw": "escaped_quote_leak"}}`
+		gotEscapedQuote := Redact(escapedQuoteIn)
+		if strings.Contains(gotEscapedQuote, "escaped_quote_leak") || !strings.Contains(gotEscapedQuote, `"client_secret":"[REDACTED]"`) {
+			t.Errorf("expected escaped quote before JSON not to skip JSON redaction, got %q", gotEscapedQuote)
+		}
+
+		unpairedQuoteIn := `unpaired " before {"client_secret": {"raw": "unpaired_quote_leak"}}`
+		gotUnpairedQuote := Redact(unpairedQuoteIn)
+		if strings.Contains(gotUnpairedQuote, "unpaired_quote_leak") || !strings.Contains(gotUnpairedQuote, `"client_secret":"[REDACTED]"`) {
+			t.Errorf("expected unpaired quote before JSON not to skip JSON redaction, got %q", gotUnpairedQuote)
+		}
+
+		slashEscapeIn := `detail="{\"url\":\"https:\/\/api.example\/v1\",\"api_key\":\"slash_escape_secret\"}"`
+		gotSlashEscape := Redact(slashEscapeIn)
+		if strings.Contains(gotSlashEscape, "slash_escape_secret") || !strings.Contains(gotSlashEscape, `[REDACTED]`) {
+			t.Errorf("expected RFC 8259 \\/ inside quoted JSON string to redact api_key, got %q", gotSlashEscape)
 		}
 	})
 
