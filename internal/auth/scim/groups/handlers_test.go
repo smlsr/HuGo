@@ -85,15 +85,18 @@ func newSCIMGroupTestEnv(t *testing.T) *scimGroupTestEnv {
 		t.Fatalf("migrate core store: %v", err)
 	}
 
-	// Create audit_events table for hash-chained audit verification.
+	// Create audit_events table (matching 0004_approvals_audit.sql) for hash-chained audit verification.
 	if err := store.DB().Exec(`CREATE TABLE IF NOT EXISTS audit_events (
 		id char(26) PRIMARY KEY,
 		account_id char(26) NOT NULL,
 		at timestamp NOT NULL,
 		actor text NOT NULL,
-		kind text,
+		bot_id char(26),
+		run_id char(26),
 		action text NOT NULL,
+		kind text,
 		target text,
+		rule_id text,
 		outcome text NOT NULL,
 		hash_prev text NOT NULL,
 		hash text NOT NULL
@@ -1665,14 +1668,16 @@ func TestBugbot7_CanceledIdempotencyWaiterAbortsWithoutMutating(t *testing.T) {
 	// Release the leader without committing anything and verify ZERO groups
 	// were created by the canceled waiter.
 	releaseLeader()
-	var groupCount int64
-	if err := env.store.DB().Table((scimGroupRow{}).TableName()).
-		Where("account_id = ? AND display_name_lower = ?", env.acmeID, "canceled-waiter-group").
-		Count(&groupCount).Error; err != nil {
-		t.Fatalf("count scim_groups: %v", err)
+	recCheck := env.do(http.MethodGet, `/scim/v2/Groups?filter=displayName+eq+%22canceled-waiter-group%22`, &owner, nil, nil)
+	if recCheck.Code != http.StatusOK {
+		t.Fatalf("list after canceled waiter status = %d, want 200; body=%s", recCheck.Code, recCheck.Body.String())
 	}
-	if groupCount != 0 {
-		t.Fatalf("canceled idempotency waiter fell through and created %d group(s), want 0", groupCount)
+	var listAfterCancel gen.ScimGroupListResponse
+	if err := json.Unmarshal(recCheck.Body.Bytes(), &listAfterCancel); err != nil {
+		t.Fatalf("unmarshal list after cancel: %v", err)
+	}
+	if listAfterCancel.TotalResults != 0 {
+		t.Fatalf("canceled idempotency waiter fell through and created %d group(s), want 0", listAfterCancel.TotalResults)
 	}
 
 	// Pre-canceled context on PATCH and DELETE also aborts without mutating.
@@ -1698,4 +1703,323 @@ func TestBugbot7_CanceledIdempotencyWaiterAbortsWithoutMutating(t *testing.T) {
 	if recDelCanceled.Code != http.StatusServiceUnavailable {
 		t.Fatalf("pre-canceled DELETE status = %d, want 503; body=%s", recDelCanceled.Code, recDelCanceled.Body.String())
 	}
+}
+
+// TestBugbotR2_1_SupersedingMappedGroupReconcilesOrphanedGrants verifies Round 2
+// Bugbot finding #1: when POST /scim/v2/Groups supersedes a FromMapping
+// placeholder, hydrated members omitted from the explicit POST have their
+// superseded SSO grants and Casbin groupings revoked (honoring sibling groups
+// and last-owner protection) instead of being permanently orphaned.
+func TestBugbotR2_1_SupersedingMappedGroupReconcilesOrphanedGrants(t *testing.T) {
+	t.Run("omitted hydrated member loses SSO grant and Casbin rule while kept member transitions cleanly", func(t *testing.T) {
+		env := newSCIMGroupTestEnv(t)
+		ctx := context.Background()
+		owner := env.principalFor(env.ownerAcmeID, env.acmeID, "acme")
+		domain := enforcer.DomainForAccount(env.acmeID)
+
+		// Pre-grant memberAcmeID and adminAcmeID sso:okta admin grants (as hydrated
+		// from prior SSO login under the seeded hugo-admins -> admin mapping).
+		syncer, err := grants.New(grants.Config{DB: env.store.DB(), Enforcer: env.enforcer, Clock: env.clock})
+		if err != nil {
+			t.Fatalf("new syncer: %v", err)
+		}
+		for _, uid := range []string{env.memberAcmeID, env.adminAcmeID} {
+			if _, err := syncer.Grant(ctx, corestore.Grant{
+				AccountID: env.acmeID,
+				UserID:    uid,
+				Role:      "admin",
+				ScopeType: "acct",
+				ScopeID:   env.acmeID,
+				GrantedBy: "sso:okta",
+				CreatedAt: env.clock.Now(),
+			}); err != nil {
+				t.Fatalf("seed sso grant for %s: %v", uid, err)
+			}
+		}
+
+		allowedBefore, err := env.enforcer.Enforce(ctx, enforcer.SubjectForUser(env.memberAcmeID), domain, "member", "admin")
+		if err != nil || !allowedBefore {
+			t.Fatalf("expected memberAcmeID allowed member:admin before supersede: allowed=%v err=%v", allowedBefore, err)
+		}
+
+		// Directly POST explicit SCIM group "hugo-admins" containing ONLY adminAcmeID
+		// (omitting hydrated memberAcmeID).
+		recCreate := env.do(http.MethodPost, "/scim/v2/Groups", &owner, map[string]any{
+			"schemas":     []string{scim.SchemaGroup},
+			"displayName": "hugo-admins",
+			"members":     []map[string]any{{"value": env.adminAcmeID}},
+		}, nil)
+		if recCreate.Code != http.StatusCreated {
+			t.Fatalf("POST superseding hugo-admins status = %d, want 201; body=%s", recCreate.Code, recCreate.Body.String())
+		}
+		var created gen.ScimGroup
+		if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal created: %v", err)
+		}
+
+		// Omitted hydrated memberAcmeID MUST lose its orphaned sso:okta admin grant
+		// and Casbin permission immediately, while keeping its manual member grant.
+		if got := env.countGrants(env.acmeID, env.memberAcmeID, "admin", "sso:okta"); got != 0 {
+			t.Fatalf("omitted hydrated memberAcmeID retained orphaned sso:okta admin grant: count=%d, want 0", got)
+		}
+		if got := env.countGrants(env.acmeID, env.memberAcmeID, "member", grants.GrantedByManual); got != 1 {
+			t.Fatalf("memberAcmeID manual member grant count = %d, want 1", got)
+		}
+		allowedAfter, err := env.enforcer.Enforce(ctx, enforcer.SubjectForUser(env.memberAcmeID), domain, "member", "admin")
+		if err != nil {
+			t.Fatalf("enforce after supersede: %v", err)
+		}
+		if allowedAfter {
+			t.Fatalf("omitted hydrated memberAcmeID retained orphaned Casbin member:admin permission")
+		}
+
+		// Retained adminAcmeID keeps sso:okta admin, and deleting the explicit group
+		// cleanly revokes its sso:okta grant (preserving its manual admin grant).
+		if got := env.countGrants(env.acmeID, env.adminAcmeID, "admin", "sso:okta"); got != 1 {
+			t.Fatalf("retained adminAcmeID sso:okta admin grant count = %d, want 1", got)
+		}
+		recDel := env.do(http.MethodDelete, "/scim/v2/Groups/"+created.Id, &owner, nil, nil)
+		if recDel.Code != http.StatusNoContent {
+			t.Fatalf("DELETE explicit hugo-admins status = %d, want 204; body=%s", recDel.Code, recDel.Body.String())
+		}
+		if got := env.countGrants(env.acmeID, env.adminAcmeID, "admin", "sso:okta"); got != 0 {
+			t.Fatalf("adminAcmeID sso:okta admin grant count after delete = %d, want 0", got)
+		}
+		if got := env.countGrants(env.acmeID, env.adminAcmeID, "admin", grants.GrantedByManual); got != 1 {
+			t.Fatalf("adminAcmeID manual admin grant count = %d, want 1", got)
+		}
+	})
+
+	t.Run("omitted hydrated member retains grant when still backed by sibling mapped group", func(t *testing.T) {
+		env := newSCIMGroupTestEnv(t)
+		ctx := context.Background()
+		owner := env.principalFor(env.ownerAcmeID, env.acmeID, "acme")
+
+		opsMapping := corestore.SSOGroupMapping{
+			ID:        corestore.NewULID(),
+			AccountID: env.acmeID,
+			IDP:       "okta",
+			IDPGroup:  "ops-admins",
+			Role:      "admin",
+			ScopeType: "acct",
+			ScopeID:   env.acmeID,
+		}
+		if err := env.store.DB().Create(&opsMapping).Error; err != nil {
+			t.Fatalf("seed ops-admins mapping: %v", err)
+		}
+		syncer, err := grants.New(grants.Config{DB: env.store.DB(), Enforcer: env.enforcer, Clock: env.clock})
+		if err != nil {
+			t.Fatalf("new syncer: %v", err)
+		}
+		if _, err := syncer.Grant(ctx, corestore.Grant{
+			AccountID: env.acmeID,
+			UserID:    env.memberAcmeID,
+			Role:      "admin",
+			ScopeType: "acct",
+			ScopeID:   env.acmeID,
+			GrantedBy: "sso:okta",
+			CreatedAt: env.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed sso grant: %v", err)
+		}
+
+		// Supersede ops-admins with empty members; sibling hugo-admins still backs
+		// memberAcmeID's sso:okta admin grant so it MUST stay.
+		recCreate := env.do(http.MethodPost, "/scim/v2/Groups", &owner, map[string]any{
+			"schemas":     []string{scim.SchemaGroup},
+			"displayName": "ops-admins",
+			"members":     []map[string]any{},
+		}, nil)
+		if recCreate.Code != http.StatusCreated {
+			t.Fatalf("POST superseding ops-admins status = %d, want 201; body=%s", recCreate.Code, recCreate.Body.String())
+		}
+		if got := env.countGrants(env.acmeID, env.memberAcmeID, "admin", "sso:okta"); got != 1 {
+			t.Fatalf("sso:okta admin grant backed by sibling hugo-admins count = %d, want 1", got)
+		}
+	})
+
+	t.Run("superseding owner mapping enforces last-owner protection and allows atomic handoff", func(t *testing.T) {
+		env := newSCIMGroupTestEnv(t)
+		ctx := context.Background()
+		owner := env.principalFor(env.ownerAcmeID, env.acmeID, "acme")
+
+		ownerMapping := corestore.SSOGroupMapping{
+			ID:        corestore.NewULID(),
+			AccountID: env.acmeID,
+			IDP:       "okta",
+			IDPGroup:  "hugo-owners",
+			Role:      "owner",
+			ScopeType: "acct",
+			ScopeID:   env.acmeID,
+		}
+		if err := env.store.DB().Create(&ownerMapping).Error; err != nil {
+			t.Fatalf("seed hugo-owners mapping: %v", err)
+		}
+		syncer, err := grants.New(grants.Config{DB: env.store.DB(), Enforcer: env.enforcer, Clock: env.clock})
+		if err != nil {
+			t.Fatalf("new syncer: %v", err)
+		}
+		if _, err := syncer.Grant(ctx, corestore.Grant{
+			AccountID: env.acmeID,
+			UserID:    env.ownerAcmeID,
+			Role:      "owner",
+			ScopeType: "acct",
+			ScopeID:   env.acmeID,
+			GrantedBy: "sso:okta",
+			CreatedAt: env.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed sso owner grant: %v", err)
+		}
+		// Remove manual owner grant so sso:okta under hugo-owners is sole owner grant.
+		if err := env.store.DB().
+			Where("account_id = ? AND user_id = ? AND role = ? AND granted_by = ?",
+				env.acmeID, env.ownerAcmeID, "owner", grants.GrantedByManual).
+			Delete(&corestore.Grant{}).Error; err != nil {
+			t.Fatalf("remove manual owner grant: %v", err)
+		}
+
+		// 1. Superseding hugo-owners omitting sole owner -> 409 mutability, rolled back.
+		recReject := env.do(http.MethodPost, "/scim/v2/Groups", &owner, map[string]any{
+			"schemas":     []string{scim.SchemaGroup},
+			"displayName": "hugo-owners",
+			"members":     []map[string]any{},
+		}, nil)
+		if recReject.Code != http.StatusConflict {
+			t.Fatalf("POST superseding sole-owner group status = %d, want 409; body=%s", recReject.Code, recReject.Body.String())
+		}
+		if got := env.countGrants(env.acmeID, env.ownerAcmeID, "owner", "sso:okta"); got != 1 {
+			t.Fatalf("sole owner grant lost on rejected supersede: count=%d, want 1", got)
+		}
+
+		// 2. Superseding hugo-owners with memberAcmeID (atomic owner handoff) -> 201 Created.
+		recHandoff := env.do(http.MethodPost, "/scim/v2/Groups", &owner, map[string]any{
+			"schemas":     []string{scim.SchemaGroup},
+			"displayName": "hugo-owners",
+			"members":     []map[string]any{{"value": env.memberAcmeID}},
+		}, nil)
+		if recHandoff.Code != http.StatusCreated {
+			t.Fatalf("POST atomic owner handoff status = %d, want 201; body=%s", recHandoff.Code, recHandoff.Body.String())
+		}
+		if got := env.countGrants(env.acmeID, env.memberAcmeID, "owner", "sso:okta"); got != 1 {
+			t.Fatalf("new owner memberAcmeID grant count = %d, want 1", got)
+		}
+		if got := env.countGrants(env.acmeID, env.ownerAcmeID, "owner", "sso:okta"); got != 0 {
+			t.Fatalf("superseded ownerAcmeID grant count = %d, want 0", got)
+		}
+	})
+}
+
+// TestBugbotR2_2_LazySchemaInitWithOpenLazyAndRetryOnTransientFailure verifies
+// Round 2 Bugbot finding #2: NewHandler and WireApp perform zero eager DB I/O
+// so corestore.OpenLazy succeeds even when PostgreSQL is unreachable at boot,
+// and lazy schema initialization retries cleanly after transient DB errors.
+func TestBugbotR2_2_LazySchemaInitWithOpenLazyAndRetryOnTransientFailure(t *testing.T) {
+	t.Run("OpenLazy unreachable postgres succeeds in NewHandler and WireApp", func(t *testing.T) {
+		ctx := context.Background()
+		lazyStore, err := corestore.OpenLazy(ctx, corestore.Config{
+			Dialect: corestore.DialectPostgres,
+			DSN:     "postgres://hugo:hugo@127.0.0.1:1/hugo?sslmode=disable&connect_timeout=1",
+		})
+		if err != nil {
+			t.Fatalf("OpenLazy unreachable postgres: %v", err)
+		}
+		t.Cleanup(func() { _ = lazyStore.Close() })
+
+		h, err := NewHandler(Config{
+			Store:              lazyStore,
+			SkipHandlerEnforce: true,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler with OpenLazy unreachable postgres failed: %v", err)
+		}
+		if h.schemaReady.Load() {
+			t.Fatal("NewHandler unexpectedly marked schemaReady before any DB access")
+		}
+
+		a := &app.App{
+			Config: app.Config{Role: app.RoleAPI},
+			Repos:  app.NewRepos(),
+		}
+		a.Repos.Register("core.store", lazyStore)
+		WireApp(a)
+		if _, ok := a.Repos.Lookup("auth.scim.groups.handler"); !ok {
+			t.Fatal("WireApp failed to register auth.scim.groups.handler under OpenLazy unreachable postgres")
+		}
+		if a.Server == nil {
+			t.Fatal("WireApp failed to mount SCIM groups server under OpenLazy unreachable postgres")
+		}
+	})
+
+	t.Run("lazy DDL retries after transient failure and initializes safely under race", func(t *testing.T) {
+		env := newSCIMGroupTestEnv(t)
+		ctx := context.Background()
+		owner := env.principalFor(env.ownerAcmeID, env.acmeID, "acme")
+
+		// Immediately after NewHandler, scim_groups MUST NOT exist yet (no eager DDL).
+		var preCount int64
+		if err := env.store.DB().Raw(
+			`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'scim_groups'`,
+		).Scan(&preCount).Error; err != nil {
+			t.Fatalf("inspect sqlite_master: %v", err)
+		}
+		if preCount != 0 {
+			t.Fatalf("scim_groups table already exists right after NewHandler (eager DDL ran)")
+		}
+		if env.handler.schemaReady.Load() {
+			t.Fatal("handler.schemaReady should be false before first DB request")
+		}
+
+		// Simulate transient DB unavailability/read-only failure on first request.
+		if err := env.store.DB().Exec("PRAGMA query_only = ON").Error; err != nil {
+			t.Fatalf("enable query_only: %v", err)
+		}
+		recFail := env.do(http.MethodGet, "/scim/v2/Groups", &owner, nil, nil)
+		if recFail.Code != http.StatusInternalServerError {
+			t.Fatalf("first request during transient DB error status = %d, want 500; body=%s", recFail.Code, recFail.Body.String())
+		}
+		if env.handler.schemaReady.Load() {
+			t.Fatal("schemaReady must remain false after failed lazy schema initialization")
+		}
+
+		// Restore DB reachability and hit the handler concurrently under -race.
+		if err := env.store.DB().Exec("PRAGMA query_only = OFF").Error; err != nil {
+			t.Fatalf("disable query_only: %v", err)
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < 6; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				rec := env.do(http.MethodGet, "/scim/v2/Groups", &owner, nil, nil)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent retry %d status = %d, want 200; body=%s", idx, rec.Code, rec.Body.String())
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		if !env.handler.schemaReady.Load() {
+			t.Fatal("schemaReady should be true after successful retry")
+		}
+
+		// Confirm audit_events was also lazily detected by writing a group and verifying
+		// a real hash-chained audit row exists.
+		recCreate := env.do(http.MethodPost, "/scim/v2/Groups", &owner, map[string]any{
+			"schemas":     []string{scim.SchemaGroup},
+			"displayName": "lazy-boot-group",
+		}, nil)
+		if recCreate.Code != http.StatusCreated {
+			t.Fatalf("POST after lazy init recovery status = %d, want 201; body=%s", recCreate.Code, recCreate.Body.String())
+		}
+		var auditCount int64
+		if err := env.store.DB().Table("audit_events").Where("account_id = ? AND action = ?", env.acmeID, auditActionCreated).Count(&auditCount).Error; err != nil {
+			t.Fatalf("count audit_events: %v", err)
+		}
+		if auditCount != 1 {
+			t.Fatalf("audit_events created count = %d, want 1 (lazy audit table detection failed)", auditCount)
+		}
+		if err := env.auditChain.Verify(ctx, env.acmeID); err != nil {
+			t.Fatalf("audit chain verify failed after lazy init: %v", err)
+		}
+	})
 }

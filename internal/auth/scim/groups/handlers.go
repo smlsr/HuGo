@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ttec-digital-humanify/ssokit/link"
@@ -176,7 +177,6 @@ type Handler struct {
 	store              *corestore.Store
 	db                 *gorm.DB
 	isPostgres         bool
-	hasAuditTable      bool
 	enforcer           *enforcer.Enforcer
 	grantSyncer        *grants.Syncer
 	scopePolicy        *directory.ScopePolicyChecker
@@ -184,6 +184,13 @@ type Handler struct {
 	auditor            enforcer.AuditRecorder
 	clock              ports.Clock
 	logger             *slog.Logger
+
+	// Lazy schema & audit-table readiness guarded by schemaMu so NewHandler and
+	// WireApp never perform eager network/DB I/O during OpenLazy startup, and
+	// transient DB errors retry cleanly on subsequent requests.
+	schemaMu      sync.Mutex
+	schemaReady   atomic.Bool
+	hasAuditTable atomic.Bool
 
 	acctMuLock sync.Mutex
 	acctLocks  map[string]*sync.Mutex
@@ -193,8 +200,10 @@ type Handler struct {
 	idemInflight map[idempotencyKey]*idemCall
 }
 
-// NewHandler validates cfg, ensures the persistent `scim_groups` and
-// `scim_group_members` tables exist, and returns a SCIM 2.0 Groups Handler.
+// NewHandler validates cfg and returns a SCIM 2.0 Groups Handler. Persistent
+// schema setup (`scim_groups` / `scim_group_members`) and audit-table
+// detection are deferred lazily until the first DB access so composition-root
+// wiring (`WireApp` + `corestore.OpenLazy`) succeeds without eager DB I/O.
 func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Store == nil || cfg.Store.DB() == nil {
 		return nil, errors.New("scim/groups: core store must not be nil")
@@ -209,11 +218,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	db := cfg.Store.DB()
 	isPG := cfg.Store.Dialect() == corestore.DialectPostgres || strings.EqualFold(db.Dialector.Name(), "postgres")
-	hasAudit := db.Migrator().HasTable("audit_events")
-
-	if err := ensureSCIMGroupSchema(db, isPG); err != nil {
-		return nil, fmt.Errorf("scim/groups: ensure schema: %w", err)
-	}
 
 	syncer := cfg.Syncer
 	if syncer == nil {
@@ -246,7 +250,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 		store:              cfg.Store,
 		db:                 db,
 		isPostgres:         isPG,
-		hasAuditTable:      hasAudit,
 		enforcer:           cfg.Enforcer,
 		grantSyncer:        syncer,
 		scopePolicy:        sp,
@@ -260,7 +263,56 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}, nil
 }
 
-func ensureSCIMGroupSchema(db *gorm.DB, isPostgres bool) error {
+// ensureReady lazily initializes `scim_groups`, `scim_group_members`, and
+// `hasAuditTable` on first DB access. On any DB/context failure, `schemaReady`
+// stays false so subsequent requests retry once the database becomes reachable.
+func (h *Handler) ensureReady(ctx context.Context) error {
+	if h.schemaReady.Load() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.schemaMu.Lock()
+	defer h.schemaMu.Unlock()
+	if h.schemaReady.Load() {
+		return nil
+	}
+	if err := ensureSCIMGroupSchema(ctx, h.db, h.isPostgres); err != nil {
+		return fmt.Errorf("scim/groups: ensure schema: %w", err)
+	}
+	hasAudit, err := detectAuditTable(ctx, h.db, h.isPostgres)
+	if err != nil {
+		return fmt.Errorf("scim/groups: detect audit_events table: %w", err)
+	}
+	h.hasAuditTable.Store(hasAudit)
+	h.schemaReady.Store(true)
+	return nil
+}
+
+func detectAuditTable(ctx context.Context, db *gorm.DB, isPostgres bool) (bool, error) {
+	var exists bool
+	if isPostgres {
+		if err := db.WithContext(ctx).Raw(
+			`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'audit_events')`,
+		).Scan(&exists).Error; err != nil {
+			return false, err
+		}
+		return exists, nil
+	}
+	var cnt int64
+	if err := db.WithContext(ctx).Raw(
+		`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'`,
+	).Scan(&cnt).Error; err != nil {
+		return false, err
+	}
+	return cnt > 0, nil
+}
+
+func ensureSCIMGroupSchema(ctx context.Context, db *gorm.DB, isPostgres bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	tsType := "timestamp"
 	if isPostgres {
 		tsType = "timestamptz"
@@ -295,15 +347,16 @@ func ensureSCIMGroupSchema(db *gorm.DB, isPostgres bool) error {
 		}
 		return nil
 	}
+	ctxDB := db.WithContext(ctx)
 	if isPostgres {
-		return db.Transaction(func(tx *gorm.DB) error {
+		return ctxDB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "hugo:scim_groups:schema").Error; err != nil {
 				return err
 			}
 			return runStmts(tx)
 		})
 	}
-	return runStmts(db)
+	return runStmts(ctxDB)
 }
 
 // AccountAdvisoryLockKey returns the transaction-scoped PostgreSQL advisory
@@ -559,6 +612,10 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 		}
 
 		// Check name collision against persisted groups (including newly hydrated mappings).
+		var (
+			supersededID      string
+			supersededMembers map[string]struct{}
+		)
 		var existing scimGroupRow
 		lookupErr := tx.Table((scimGroupRow{}).TableName()).
 			Where("account_id = ? AND display_name_lower = ? AND deleted = ?", p.AccountID, lowerName, false).
@@ -568,19 +625,7 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 			if !existing.FromMapping {
 				return errGroupConflict
 			}
-			// Supersede and tombstone the mapping-backed placeholder so it never
-			// resurrects on another replica or collides with the explicit SCIM group.
-			existingID := trimFixedID(existing.ID)
-			if err := tx.Table((scimGroupRow{}).TableName()).
-				Where("id = ? AND account_id = ?", existingID, p.AccountID).
-				Updates(map[string]any{"deleted": true, "last_modified": now}).Error; err != nil {
-				return fmt.Errorf("scim/groups: tombstone superseded mapping group: %w", err)
-			}
-			if err := tx.Table((scimGroupMemberRow{}).TableName()).
-				Where("group_id = ? AND account_id = ?", existingID, p.AccountID).
-				Delete(&scimGroupMemberRow{}).Error; err != nil {
-				return fmt.Errorf("scim/groups: clear superseded mapping members: %w", err)
-			}
+			supersededID = trimFixedID(existing.ID)
 		case errors.Is(lookupErr, gorm.ErrRecordNotFound):
 		default:
 			return fmt.Errorf("scim/groups: check duplicate displayName: %w", lookupErr)
@@ -597,6 +642,41 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 			}
 			if disabled != "" {
 				return errMemberDisabled
+			}
+		}
+
+		if supersededID != "" {
+			// Load hydrated members of the superseded FromMapping placeholder BEFORE
+			// tombstoning/clearing it so any hydrated members omitted from the POST
+			// have their superseded SSO grants reconciled (honoring sibling groups
+			// and last-owner protection).
+			var priorMemberIDs []string
+			if err := tx.Table((scimGroupMemberRow{}).TableName()).
+				Select("user_id").
+				Where("group_id = ? AND account_id = ?", supersededID, p.AccountID).
+				Pluck("user_id", &priorMemberIDs).Error; err != nil {
+				return fmt.Errorf("scim/groups: load superseded mapping members: %w", err)
+			}
+			if len(priorMemberIDs) > 0 {
+				supersededMembers = make(map[string]struct{}, len(priorMemberIDs))
+				for _, uid := range priorMemberIDs {
+					if trimmed := trimFixedID(uid); trimmed != "" {
+						supersededMembers[trimmed] = struct{}{}
+					}
+				}
+			}
+
+			// Supersede and tombstone the mapping-backed placeholder so it never
+			// resurrects on another replica or collides with the explicit SCIM group.
+			if err := tx.Table((scimGroupRow{}).TableName()).
+				Where("id = ? AND account_id = ?", supersededID, p.AccountID).
+				Updates(map[string]any{"deleted": true, "last_modified": now}).Error; err != nil {
+				return fmt.Errorf("scim/groups: tombstone superseded mapping group: %w", err)
+			}
+			if err := tx.Table((scimGroupMemberRow{}).TableName()).
+				Where("group_id = ? AND account_id = ?", supersededID, p.AccountID).
+				Delete(&scimGroupMemberRow{}).Error; err != nil {
+				return fmt.Errorf("scim/groups: clear superseded mapping members: %w", err)
 			}
 		}
 
@@ -617,7 +697,9 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 			}
 			return fmt.Errorf("scim/groups: insert group: %w", err)
 		}
+		newMemberSet := make(map[string]struct{}, len(memberIDs))
 		for _, uid := range memberIDs {
+			newMemberSet[uid] = struct{}{}
 			mRow := scimGroupMemberRow{
 				GroupID:   groupID,
 				AccountID: p.AccountID,
@@ -631,6 +713,40 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 		mappings, err := h.validMappingsTx(r.Context(), tx, p.AccountID, displayName)
 		if err != nil {
 			return err
+		}
+
+		var effectiveRevoke []memberGrantPair
+		if len(supersededMembers) > 0 && len(mappings) > 0 {
+			_, toRevoke := computeGrantDelta(supersededMembers, newMemberSet, mappings, mappings)
+			if len(toRevoke) > 0 {
+				otherGroups, err := loadOtherAccountGroupsTx(tx, p.AccountID, groupID)
+				if err != nil {
+					return err
+				}
+				var retainedBySibling map[memberGrantPair]struct{}
+				if len(otherGroups) > 0 {
+					retainedBySibling, err = h.siblingBackedGrantsTx(r.Context(), tx, p.AccountID, otherGroups)
+					if err != nil {
+						return err
+					}
+				}
+				effectiveRevoke = make([]memberGrantPair, 0, len(toRevoke))
+				for _, pair := range toRevoke {
+					if _, kept := retainedBySibling[pair]; kept {
+						continue
+					}
+					effectiveRevoke = append(effectiveRevoke, pair)
+				}
+			}
+		}
+
+		checkLastOwner := hasOwnerGrantRevocation(effectiveRevoke)
+		var ownersBefore int64
+		if checkLastOwner {
+			ownersBefore, err = countActiveOwnersTx(tx, p.AccountID)
+			if err != nil {
+				return err
+			}
 		}
 
 		for _, uid := range memberIDs {
@@ -654,6 +770,34 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 			}
 		}
 
+		for _, pair := range effectiveRevoke {
+			res, err := h.grantSyncer.Apply(tx, grants.Change{
+				Action: grants.ActionRevoke,
+				Grant: corestore.Grant{
+					AccountID: p.AccountID,
+					UserID:    pair.userID,
+					Role:      pair.tuple.role,
+					ScopeType: pair.tuple.scopeType,
+					ScopeID:   pair.tuple.scopeID,
+					GrantedBy: grants.GrantedBySSOPrefix + pair.tuple.idp,
+				},
+			})
+			if err != nil {
+				return fmt.Errorf("scim/groups: revoke superseded mapping grant: %w", err)
+			}
+			rulesChanged += res.RuleInserted + res.RuleDeleted
+		}
+
+		if checkLastOwner && ownersBefore > 0 {
+			ownersAfter, err := countActiveOwnersTx(tx, p.AccountID)
+			if err != nil {
+				return err
+			}
+			if ownersAfter == 0 {
+				return errLastOwner
+			}
+		}
+
 		if err := h.appendAuditTx(tx, p.AccountID, sanitizeAuditActor(p.Subject), auditActionCreated, groupID, "allow", now); err != nil {
 			return err
 		}
@@ -663,13 +807,10 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 			AccountID:    p.AccountID,
 			DisplayName:  displayName,
 			ExternalID:   externalID,
-			Members:      make(map[string]struct{}, len(memberIDs)),
+			Members:      newMemberSet,
 			CreatedAt:    now,
 			LastModified: now,
 			FromMapping:  false,
-		}
-		for _, uid := range memberIDs {
-			createdRec.Members[uid] = struct{}{}
 		}
 		memberDisplays, err = loadMemberDisplaysTx(tx, p.AccountID, []*scimGroupRecord{createdRec})
 		return err
@@ -684,6 +825,9 @@ func (h *Handler) ScimCreateGroup(w http.ResponseWriter, r *http.Request, params
 		case errors.Is(txErr, errMemberDisabled):
 			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "disabled_member")
 			writeSCIMError(w, r, scim.Bad(scim.InvalidValue, "cannot add inactive user to group"))
+		case errors.Is(txErr, errLastOwner):
+			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "last_owner_conflict")
+			writeSCIMError(w, r, scim.Err(http.StatusConflict, scimTypeMutability, "cannot revoke the last active account owner"))
 		default:
 			h.logEvent(r.Context(), slog.LevelError, p.AccountID, "create_error")
 			writeInternalSCIMError(w, r)
@@ -1584,6 +1728,9 @@ func (h *Handler) handleMissingOrCrossTenantGroup(w http.ResponseWriter, r *http
 }
 
 func (h *Handler) groupExistsInOtherTenant(ctx context.Context, callerAccountID, groupID string) bool {
+	if err := h.ensureReady(ctx); err != nil {
+		return false
+	}
 	var cnt int64
 	if err := h.db.WithContext(ctx).
 		Table((scimGroupRow{}).TableName()).
@@ -1911,6 +2058,9 @@ func (h *Handler) runTx(ctx context.Context, accountID string, fn func(tx *gorm.
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := h.ensureReady(ctx); err != nil {
+		return err
+	}
 	return h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if h.isPostgres && accountID != "" {
 			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; err != nil {
@@ -1922,7 +2072,7 @@ func (h *Handler) runTx(ctx context.Context, accountID string, fn func(tx *gorm.
 }
 
 func (h *Handler) appendAuditTx(tx *gorm.DB, accountID, actor, action, target, outcome string, at time.Time) error {
-	if !h.hasAuditTable {
+	if !h.hasAuditTable.Load() {
 		return nil
 	}
 	acct := trimFixedID(accountID)
