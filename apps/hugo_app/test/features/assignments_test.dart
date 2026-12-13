@@ -23,6 +23,7 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
   final Map<String, Completer<Assignment>> detailCompleters =
       <String, Completer<Assignment>>{};
   Completer<Assignment>? cancelCompleter;
+  Completer<AssignmentListResponse>? listCompleter;
   final List<String?> recordedStatusFilters = <String?>[];
   final List<String?> recordedRootIds = <String?>[];
   final List<String> cancelledIds = <String>[];
@@ -108,6 +109,11 @@ class _FakeAssignmentsDataSource implements AssignmentsDataSource {
       recordedStatusFilters.add(status);
     }
     if (listError != null) throw listError!;
+    if (listCompleter != null && status != null && status.isNotEmpty) {
+      final pending = listCompleter!;
+      listCompleter = null;
+      return pending.future;
+    }
     final filtered = _items.where((Assignment a) {
       if (rootId != null && rootId.isNotEmpty && a.rootId != rootId) {
         return false;
@@ -503,6 +509,62 @@ void main() {
         isFalse,
       );
       expect(dataSource.cancelledIds, <String>['asg_root_01', 'asg_child_02']);
+    },
+  );
+
+  testWidgets(
+    'AC8: cancelAssignment resolving while a status-filter load() is in flight never aborts the filter fetch or stalls loading',
+    (WidgetTester tester) async {
+      final dataSource = _FakeAssignmentsDataSource();
+      await _pumpAssignments(tester, dataSource: dataSource);
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(AssignmentsScreen)),
+      );
+
+      // Start a status-filtered load('done') and hold its response pending.
+      final filterLoadCompleter = Completer<AssignmentListResponse>();
+      dataSource.listCompleter = filterLoadCompleter;
+      final filterLoadFuture = container
+          .read(assignmentsControllerProvider.notifier)
+          .load(statusFilter: 'done');
+      await tester.pump();
+      expect(
+        container.read(assignmentsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+
+      // Complete cancelAssignment('asg_root_01') while load('done') is pending.
+      final cancelled = await container
+          .read(assignmentsControllerProvider.notifier)
+          .cancelAssignment('asg_root_01', reason: 'superseded');
+      expect(cancelled, isTrue);
+      expect(
+        container.read(assignmentsControllerProvider).isCancelling,
+        isFalse,
+      );
+
+      // Resolve the pending 'done' filter fetch (returning pre-cancel snapshot).
+      final doneItem = _FakeAssignmentsDataSource._defaultAssignments()[1];
+      filterLoadCompleter.complete(
+        AssignmentListResponse(
+          items: <Assignment>[doneItem],
+          columns: groupAssignmentsByColumn(
+            _FakeAssignmentsDataSource._defaultAssignments(),
+          ),
+        ),
+      );
+      await filterLoadFuture;
+      await tester.pumpAndSettle();
+
+      final settled = container.read(assignmentsControllerProvider);
+      expect(settled.status, HugoScreenStatus.ready);
+      expect(settled.statusFilter, 'done');
+      expect(settled.items.map((a) => a.id).toList(), <String>['asg_child_02']);
+      expect(
+        settled.resolvedColumns.cancelled.any((a) => a.id == 'asg_root_01'),
+        isTrue,
+      );
     },
   );
 }

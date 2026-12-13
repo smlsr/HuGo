@@ -604,4 +604,115 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'AC8: mutations completing during initial load() or setScopeFilter() never stall loading or discard the new scope',
+    (WidgetTester tester) async {
+      // Part A: createCredential completing during initial load() must not
+      // abort load() or strand the screen in HugoScreenStatus.loading.
+      final initialLoadCompleter = Completer<CredentialList>();
+      final dataSource = _FakeCredentialsDataSource()
+        ..listCompleter = initialLoadCompleter;
+
+      final container = ProviderContainer(
+        overrides: [
+          credentialsDataSourceProvider.overrideWithValue(dataSource),
+          allEventsProvider.overrideWith(
+            (ref) => const Stream<HugoEvent>.empty(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(authStateProvider.notifier).signIn(
+            accountId: '01J0000000000000000000ACME',
+            userId: 'usr_owner',
+          );
+      final sub = container.listen(
+        credentialsControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(sub.close);
+
+      // Allow build()'s initial microtask load() to start and suspend on
+      // initialLoadCompleter.
+      await tester.pump();
+      expect(
+        container.read(credentialsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+
+      final createdDuringLoad = await container
+          .read(credentialsControllerProvider.notifier)
+          .createCredential(
+            name: 'Created During Load',
+            kind: CredentialKind.apiToken,
+            scope: CredentialScope.user,
+            sitePatterns: const <String>['https://during-load.acme.test/*'],
+            secretValue: 'tok_created_during_load',
+          );
+      expect(createdDuringLoad, isTrue);
+      expect(container.read(credentialsControllerProvider).isSaving, isFalse);
+
+      initialLoadCompleter.complete(
+        CredentialList(
+          items: <Credential>[
+            _FakeCredentialsDataSource._defaultCredentials().first,
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final afterLoad = container.read(credentialsControllerProvider);
+      expect(afterLoad.status, HugoScreenStatus.ready);
+      expect(
+        afterLoad.items.any((Credential c) => c.name == 'Created During Load'),
+        isTrue,
+      );
+      expect(
+        afterLoad.items.any((Credential c) => c.id == 'cred_01'),
+        isTrue,
+      );
+
+      // Part B: rotateCredential completing while setScopeFilter(account) is
+      // in flight must not abort the scope switch or leave stale user items.
+      await container
+          .read(credentialsControllerProvider.notifier)
+          .setScopeFilter(CredentialScope.user);
+      final userCred = container
+          .read(credentialsControllerProvider)
+          .items
+          .firstWhere((Credential c) => c.id == 'cred_01');
+
+      final scopeSwitchCompleter = Completer<CredentialList>();
+      dataSource.listCompleter = scopeSwitchCompleter;
+      final scopeSwitchFuture = container
+          .read(credentialsControllerProvider.notifier)
+          .setScopeFilter(CredentialScope.account);
+
+      final rotated = await container
+          .read(credentialsControllerProvider.notifier)
+          .rotateCredential(
+            credential: userCred,
+            newSecretValue: 'RotatedDuringScopeSwitch!1',
+          );
+      expect(rotated, isTrue);
+      expect(container.read(credentialsControllerProvider).isRotating, isFalse);
+
+      final acctCred = _FakeCredentialsDataSource._defaultCredentials()[1];
+      scopeSwitchCompleter.complete(
+        CredentialList(items: <Credential>[acctCred]),
+      );
+      await scopeSwitchFuture;
+
+      final afterScopeSwitch = container.read(credentialsControllerProvider);
+      expect(afterScopeSwitch.status, HugoScreenStatus.ready);
+      expect(afterScopeSwitch.scopeFilter, CredentialScope.account);
+      expect(
+        afterScopeSwitch.items.map((Credential c) => c.id).toList(),
+        <String>['cred_acct_02'],
+      );
+    },
+  );
 }

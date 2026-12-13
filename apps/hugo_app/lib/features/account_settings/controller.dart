@@ -253,13 +253,34 @@ final accountSettingsDataSourceProvider = Provider<AccountSettingsDataSource>(
   ),
 );
 
-/// Unique per-process device push token string so repeated toggle-on calls
-/// within a session reuse `(user, token)` deduplication without colliding
-/// across separate installs/devices (`internal/cloud/api/push/handlers.go`).
-final stableDevicePushTokenProvider = Provider<String>(
-  (ref) =>
-      'hugo-device-token-${resolveClientPlatformLabel()}-${const Uuid().v4()}',
-);
+final _devicePushTokenCacheProvider = Provider<Map<String, String>>((ref) {
+  ref.watch(
+    authStateProvider.select((AuthState a) => (a.status, a.userId)),
+  );
+  return <String, String>{};
+});
+
+/// Per-`(userId, accountId)` device push token string so repeated toggle-on
+/// calls within the same user+account reuse `(account_id, user_id, token)`
+/// deduplication without colliding across accounts, users, or processes on the
+/// global `UNIQUE` index on `push_tokens.token`.
+final stableDevicePushTokenProvider = Provider<String>((ref) {
+  final auth = ref.watch(
+    authStateProvider.select(
+      (AuthState a) => (a.status, a.userId, a.accountId),
+    ),
+  );
+  final activeAccount = ref.watch(activeAccountIdProvider);
+  final effectiveAccount =
+      activeAccount.trim().isNotEmpty ? activeAccount.trim() : auth.$3.trim();
+  final cache = ref.watch(_devicePushTokenCacheProvider);
+  final cacheKey = '${(auth.$2 ?? '').trim()}|$effectiveAccount';
+  return cache.putIfAbsent(
+    cacheKey,
+    () =>
+        'hugo-device-token-${resolveClientPlatformLabel()}-${const Uuid().v4()}',
+  );
+});
 
 /// Supplies a device push token for `registerPushToken` (never logged or
 /// displayed in UI).
@@ -387,6 +408,7 @@ class AccountSettingsState {
 class AccountSettingsController extends Notifier<AccountSettingsState> {
   int _generation = 0;
   int _session = 0;
+  int _pushStateSeq = 0;
 
   @override
   AccountSettingsState build() {
@@ -396,6 +418,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
     ref.watch(activeAccountIdProvider);
     _generation++;
     _session++;
+    _pushStateSeq++;
 
     if (!authState.isSignedIn) {
       return const AccountSettingsState(status: HugoScreenStatus.empty);
@@ -418,6 +441,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
   Future<void> load() async {
     if (!ref.mounted) return;
     final gen = ++_generation;
+    final pushSeqAtLoadStart = _pushStateSeq;
     state = state.copyWith(
       status: HugoScreenStatus.loading,
       clearErrorMessage: true,
@@ -445,6 +469,29 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
       final accountKey = snapshot.me.accountId.trim().isNotEmpty
           ? snapshot.me.accountId.trim()
           : ref.read(activeAccountIdProvider);
+      final preserveNewerPush = _pushStateSeq != pushSeqAtLoadStart;
+
+      if (preserveNewerPush) {
+        final currentTokenId = state.activePushTokenId;
+        if (currentTokenId != null && currentTokenId.trim().isNotEmpty) {
+          ref
+              .read(localPushTokenIdStoreProvider.notifier)
+              .writeFor(accountKey, currentTokenId);
+        } else {
+          ref
+              .read(localPushTokenIdStoreProvider.notifier)
+              .removeFor(accountKey);
+        }
+        state = state.copyWith(
+          status: nextStatus,
+          me: snapshot.me,
+          account: snapshot.account,
+          profile: snapshot.profile,
+          clearErrorMessage: true,
+        );
+        return;
+      }
+
       final storedTokenId =
           ref.read(localPushTokenIdStoreProvider.notifier).readFor(accountKey);
       final resolvedActiveTokenId = snapshot.endpoints.isNotEmpty
@@ -551,7 +598,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
-        _generation++;
+        _pushStateSeq++;
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -591,7 +638,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
               accountId: accountKey,
             );
 
-        _generation++;
+        _pushStateSeq++;
         state = state.copyWith(
           isUpdatingPush: false,
           endpoints: nextEndpoints,
@@ -631,6 +678,7 @@ class AccountSettingsController extends Notifier<AccountSettingsState> {
 
     _session++;
     _generation++;
+    _pushStateSeq++;
     ref.read(localPushTokenIdStoreProvider.notifier).clearAll();
 
     try {

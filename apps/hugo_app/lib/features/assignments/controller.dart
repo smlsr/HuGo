@@ -306,6 +306,9 @@ class AssignmentsController extends Notifier<AssignmentsState> {
   int _generation = 0;
   int _detailGeneration = 0;
   int _session = 0;
+  int _mutationSeq = 0;
+  final Map<String, ({int seq, Assignment assignment})> _recentCancels =
+      <String, ({int seq, Assignment assignment})>{};
 
   @override
   AssignmentsState build() {
@@ -317,6 +320,8 @@ class AssignmentsController extends Notifier<AssignmentsState> {
     _generation++;
     _detailGeneration++;
     _session++;
+    _mutationSeq++;
+    _recentCancels.clear();
 
     if (!authState.isSignedIn) {
       return const AssignmentsState(status: HugoScreenStatus.empty);
@@ -499,7 +504,21 @@ class AssignmentsController extends Notifier<AssignmentsState> {
             runId: updated.rootRunId ?? '',
           );
 
-      _generation++;
+      _recentCancels[updated.id] = (seq: ++_mutationSeq, assignment: updated);
+      if (state.status == HugoScreenStatus.loading) {
+        state = state.copyWith(
+          isCancelling: false,
+          selectedAssignment: state.selectedAssignment?.id == updated.id
+              ? updated
+              : state.selectedAssignment,
+          selectedTreeNodes: nextTreeNodes != null
+              ? List<Assignment>.unmodifiable(nextTreeNodes)
+              : null,
+          feedbackMessage: 'Assignment ${updated.id} cancelled.',
+        );
+        return true;
+      }
+
       state = state.copyWith(
         status: filteredItems.isEmpty
             ? HugoScreenStatus.empty
@@ -542,6 +561,7 @@ class AssignmentsController extends Notifier<AssignmentsState> {
     required int generation,
     required bool refreshUnfilteredColumns,
   }) async {
+    final mutationSeqAtStart = _mutationSeq;
     try {
       final dataSource = ref.read(assignmentsDataSourceProvider);
       AssignmentBoardColumns? unfilteredColumns = state.columns;
@@ -566,12 +586,33 @@ class AssignmentsController extends Notifier<AssignmentsState> {
       ref
           .read(connectivityStatusProvider.notifier)
           .setStatus(ConnectivityStatus.online);
-      final items = List<Assignment>.unmodifiable(response.items);
-      final nextStatus =
-          items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready;
-      final nextColumns = activeFilter.isEmpty
+
+      var mergedItems = List<Assignment>.from(response.items);
+      var nextColumns = activeFilter.isEmpty
           ? response.columns
           : (unfilteredColumns ?? response.columns);
+
+      final newerCancels = _recentCancels.values
+          .where((entry) => entry.seq > mutationSeqAtStart)
+          .toList()
+        ..sort((a, b) => a.seq.compareTo(b.seq));
+      for (final entry in newerCancels) {
+        final cancelled = entry.assignment;
+        mergedItems = mergedItems
+            .map((item) => item.id == cancelled.id ? cancelled : item)
+            .toList(growable: false);
+        if (activeFilter.isNotEmpty) {
+          mergedItems = mergedItems
+              .where((item) => item.status.value == activeFilter)
+              .toList(growable: false);
+        }
+        nextColumns = _replaceInColumns(nextColumns, cancelled);
+      }
+      _recentCancels.removeWhere((_, entry) => entry.seq <= mutationSeqAtStart);
+
+      final items = List<Assignment>.unmodifiable(mergedItems);
+      final nextStatus =
+          items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready;
 
       Assignment? refreshedSelected = state.selectedAssignment;
       if (refreshedSelected != null) {

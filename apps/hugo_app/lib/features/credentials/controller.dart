@@ -275,6 +275,11 @@ Map<String, String> buildCredentialPayload({
 /// Riverpod controller for S32 Credentials & Saved Logins Vault (`CAP-VAULT-FL`).
 class CredentialsController extends Notifier<CredentialsState> {
   int _generation = 0;
+  int _session = 0;
+  int _mutationSeq = 0;
+  final Map<String, ({int seq, Credential credential, bool isCreate})>
+      _recentMutations =
+      <String, ({int seq, Credential credential, bool isCreate})>{};
 
   @override
   CredentialsState build() {
@@ -283,6 +288,9 @@ class CredentialsController extends Notifier<CredentialsState> {
     final authState = ref.watch(authStateProvider);
     ref.watch(activeAccountIdProvider);
     _generation++;
+    _session++;
+    _mutationSeq++;
+    _recentMutations.clear();
 
     if (!authState.isSignedIn) {
       return const CredentialsState(status: HugoScreenStatus.empty);
@@ -326,6 +334,7 @@ class CredentialsController extends Notifier<CredentialsState> {
   }
 
   Future<void> setScopeFilter(CredentialScope? scope) async {
+    if (!ref.mounted) return;
     final gen = ++_generation;
     state = state.copyWith(
       scopeFilter: scope,
@@ -360,7 +369,7 @@ class CredentialsController extends Notifier<CredentialsState> {
     String? usernameHint,
     required String secretValue,
   }) async {
-    if (state.isSaving) return false;
+    if (!ref.mounted || state.isSaving) return false;
     final trimmedName = name.trim();
     if (trimmedName.isEmpty || secretValue.isEmpty) {
       state = state.copyWith(
@@ -369,6 +378,7 @@ class CredentialsController extends Notifier<CredentialsState> {
       return false;
     }
 
+    final session = _session;
     state = state.copyWith(
       isSaving: true,
       clearActionError: true,
@@ -397,16 +407,19 @@ class CredentialsController extends Notifier<CredentialsState> {
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
+
+      _recentMutations[created.id] = (
+        seq: ++_mutationSeq,
+        credential: created,
+        isCreate: true,
+      );
 
       final visible =
           state.scopeFilter == null || state.scopeFilter == created.scope;
-      final nextItems = visible
-          ? List<Credential>.unmodifiable(<Credential>[
-              created,
-              ...state.items.where((item) => item.id != created.id),
-            ])
-          : state.items;
+      final feedback = visible
+          ? 'Credential "${created.name}" sealed (metadata only; plaintext never shown).'
+          : 'Credential "${created.name}" sealed in ${created.scope.value} scope (hidden by current filter).';
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credential created',
@@ -414,20 +427,33 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
-      _generation++;
+      if (state.status == HugoScreenStatus.loading) {
+        state = state.copyWith(
+          selectedId: visible ? created.id : state.selectedId,
+          isSaving: false,
+          feedbackMessage: feedback,
+        );
+        return true;
+      }
+
+      final nextItems = visible
+          ? List<Credential>.unmodifiable(<Credential>[
+              created,
+              ...state.items.where((item) => item.id != created.id),
+            ])
+          : state.items;
+
       state = state.copyWith(
         status:
             nextItems.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready,
         items: nextItems,
         selectedId: visible ? created.id : state.selectedId,
         isSaving: false,
-        feedbackMessage: visible
-            ? 'Credential "${created.name}" sealed (metadata only; plaintext never shown).'
-            : 'Credential "${created.name}" sealed in ${created.scope.value} scope (hidden by current filter).',
+        feedbackMessage: feedback,
       );
       return true;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'vault credential create failed',
@@ -440,6 +466,10 @@ class CredentialsController extends Notifier<CredentialsState> {
         actionError: _describeError(err, offline: offline),
       );
       return false;
+    } finally {
+      if (ref.mounted && session == _session && state.isSaving) {
+        state = state.copyWith(isSaving: false);
+      }
     }
   }
 
@@ -447,7 +477,8 @@ class CredentialsController extends Notifier<CredentialsState> {
     required Credential credential,
     String? newSecretValue,
   }) async {
-    if (state.isRotating) return false;
+    if (!ref.mounted || state.isRotating) return false;
+    final session = _session;
     state = state.copyWith(
       isRotating: true,
       clearActionError: true,
@@ -471,10 +502,12 @@ class CredentialsController extends Notifier<CredentialsState> {
             ),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
 
-      final nextItems = List<Credential>.unmodifiable(
-        state.items.map((item) => item.id == updated.id ? updated : item),
+      _recentMutations[updated.id] = (
+        seq: ++_mutationSeq,
+        credential: updated,
+        isCreate: false,
       );
 
       ref.read(hugoDataEventEmitterProvider).info(
@@ -483,17 +516,21 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
-      _generation++;
+      final nextItems = List<Credential>.unmodifiable(
+        state.items.map((item) => item.id == updated.id ? updated : item),
+      );
+      final visible = nextItems.any((item) => item.id == updated.id);
+
       state = state.copyWith(
         items: nextItems,
-        selectedId: updated.id,
+        selectedId: visible ? updated.id : state.selectedId,
         isRotating: false,
         feedbackMessage:
             'Credential "${updated.name}" rotated to version ${updated.version}.',
       );
       return true;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'vault credential rotate failed',
@@ -506,6 +543,10 @@ class CredentialsController extends Notifier<CredentialsState> {
         actionError: _describeError(err, offline: offline),
       );
       return false;
+    } finally {
+      if (ref.mounted && session == _session && state.isRotating) {
+        state = state.copyWith(isRotating: false);
+      }
     }
   }
 
@@ -513,7 +554,8 @@ class CredentialsController extends Notifier<CredentialsState> {
     required Credential credential,
     required List<String> allowedBotIds,
   }) async {
-    if (state.isSavingGrants) return false;
+    if (!ref.mounted || state.isSavingGrants) return false;
+    final session = _session;
     state = state.copyWith(
       isSavingGrants: true,
       clearActionError: true,
@@ -534,10 +576,12 @@ class CredentialsController extends Notifier<CredentialsState> {
             request: PutCredentialGrantsRequest(allowedBotIds: cleaned),
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
 
-      final nextItems = List<Credential>.unmodifiable(
-        state.items.map((item) => item.id == updated.id ? updated : item),
+      _recentMutations[updated.id] = (
+        seq: ++_mutationSeq,
+        credential: updated,
+        isCreate: false,
       );
 
       ref.read(hugoDataEventEmitterProvider).info(
@@ -546,17 +590,21 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
-      _generation++;
+      final nextItems = List<Credential>.unmodifiable(
+        state.items.map((item) => item.id == updated.id ? updated : item),
+      );
+      final visible = nextItems.any((item) => item.id == updated.id);
+
       state = state.copyWith(
         items: nextItems,
-        selectedId: updated.id,
+        selectedId: visible ? updated.id : state.selectedId,
         isSavingGrants: false,
         feedbackMessage:
             'Updated bot grants for "${updated.name}" (${updated.allowedBotIds.length} bots).',
       );
       return true;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'vault credential grants save failed',
@@ -569,11 +617,16 @@ class CredentialsController extends Notifier<CredentialsState> {
         actionError: _describeError(err, offline: offline),
       );
       return false;
+    } finally {
+      if (ref.mounted && session == _session && state.isSavingGrants) {
+        state = state.copyWith(isSavingGrants: false);
+      }
     }
   }
 
   Future<bool> revokeCredential(Credential credential) async {
-    if (state.isRevoking) return false;
+    if (!ref.mounted || state.isRevoking) return false;
+    final session = _session;
     state = state.copyWith(
       isRevoking: true,
       clearActionError: true,
@@ -585,13 +638,14 @@ class CredentialsController extends Notifier<CredentialsState> {
             credentialId: credential.id,
             idempotencyKey: resolveIdempotencyKey(null),
           );
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
 
       final revokedAt = DateTime.now().toUtc();
       final revokedRecord = credential.copyWith(revokedAt: revokedAt);
-      final nextItems = List<Credential>.unmodifiable(
-        state.items
-            .map((item) => item.id == credential.id ? revokedRecord : item),
+      _recentMutations[credential.id] = (
+        seq: ++_mutationSeq,
+        credential: revokedRecord,
+        isCreate: false,
       );
 
       ref.read(hugoDataEventEmitterProvider).info(
@@ -600,16 +654,21 @@ class CredentialsController extends Notifier<CredentialsState> {
             accountId: ref.read(activeAccountIdProvider),
           );
 
-      _generation++;
+      final nextItems = List<Credential>.unmodifiable(
+        state.items
+            .map((item) => item.id == credential.id ? revokedRecord : item),
+      );
+      final visible = nextItems.any((item) => item.id == credential.id);
+
       state = state.copyWith(
         items: nextItems,
-        selectedId: credential.id,
+        selectedId: visible ? credential.id : state.selectedId,
         isRevoking: false,
         feedbackMessage: 'Credential "${credential.name}" revoked.',
       );
       return true;
     } catch (err) {
-      if (!ref.mounted) return false;
+      if (!ref.mounted || session != _session) return false;
       final offline = isNetworkOfflineError(err);
       ref.read(hugoDataEventEmitterProvider).warn(
             msg: 'vault credential revoke failed',
@@ -622,6 +681,10 @@ class CredentialsController extends Notifier<CredentialsState> {
         actionError: _describeError(err, offline: offline),
       );
       return false;
+    } finally {
+      if (ref.mounted && session == _session && state.isRevoking) {
+        state = state.copyWith(isRevoking: false);
+      }
     }
   }
 
@@ -629,6 +692,7 @@ class CredentialsController extends Notifier<CredentialsState> {
     CredentialScope? scope, {
     required int generation,
   }) async {
+    final mutationSeqAtStart = _mutationSeq;
     try {
       final list = await ref
           .read(credentialsDataSourceProvider)
@@ -638,9 +702,37 @@ class CredentialsController extends Notifier<CredentialsState> {
       ref
           .read(connectivityStatusProvider.notifier)
           .setStatus(ConnectivityStatus.online);
-      final items = List<Credential>.unmodifiable(list.items);
+
+      final merged = List<Credential>.from(list.items);
+      final newerMutations = _recentMutations.values
+          .where((entry) => entry.seq > mutationSeqAtStart)
+          .toList()
+        ..sort((a, b) => a.seq.compareTo(b.seq));
+      for (final entry in newerMutations) {
+        final record = entry.credential;
+        final matchesScope = scope == null || record.scope == scope;
+        final idx = merged.indexWhere((item) => item.id == record.id);
+        if (idx >= 0) {
+          if (matchesScope) {
+            merged[idx] = record;
+          } else {
+            merged.removeAt(idx);
+          }
+        } else if (entry.isCreate && matchesScope) {
+          merged.insert(0, record);
+        }
+      }
+      _recentMutations.removeWhere((_, entry) => entry.seq <= mutationSeqAtStart);
+
+      final items = List<Credential>.unmodifiable(merged);
       final nextStatus =
           items.isEmpty ? HugoScreenStatus.empty : HugoScreenStatus.ready;
+      final existingSelected = state.selectedId;
+      final hasExistingSelected = existingSelected != null &&
+          items.any((item) => item.id == existingSelected);
+      final nextSelectedId = hasExistingSelected
+          ? existingSelected
+          : (items.isNotEmpty ? items.first.id : null);
 
       ref.read(hugoDataEventEmitterProvider).info(
             msg: 'vault credentials loaded',
@@ -651,8 +743,8 @@ class CredentialsController extends Notifier<CredentialsState> {
       state = state.copyWith(
         status: nextStatus,
         items: items,
-        selectedId: state.selectedId ?? (items.isNotEmpty ? items.first.id : null),
-        clearSelectedId: items.isEmpty,
+        selectedId: nextSelectedId,
+        clearSelectedId: nextSelectedId == null,
         clearErrorMessage: true,
       );
     } catch (err) {

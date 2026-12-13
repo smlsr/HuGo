@@ -35,6 +35,7 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
 
   Object? loadError;
   Object? endpointsError;
+  Completer<AccountSettingsSnapshot>? loadCompleter;
   Completer<PushToken>? registerCompleter;
   List<NotificationEndpoint>? customEndpoints;
   VoidCallback? onLogout;
@@ -75,6 +76,11 @@ class _FakeAccountSettingsDataSource implements AccountSettingsDataSource {
   @override
   Future<AccountSettingsSnapshot> load() async {
     if (loadError != null) throw loadError!;
+    if (loadCompleter != null) {
+      final pending = loadCompleter!;
+      loadCompleter = null;
+      return pending.future;
+    }
     List<NotificationEndpoint> endpoints = const <NotificationEndpoint>[];
     if (endpointsError == null) {
       endpoints = _currentEndpoints();
@@ -636,6 +642,123 @@ void main() {
       await tester.pumpAndSettle();
       expect(signedOut, isTrue);
       expect(container.read(localPushTokenIdStoreProvider), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'AC8: togglePushNotifications completing during initial load never stalls loading, and stableDevicePushTokenProvider scopes tokens per (userId, accountId)',
+    (WidgetTester tester) async {
+      // 1. Verify push token scoping across account switches and user switches.
+      final tokenContainer = ProviderContainer();
+      addTearDown(tokenContainer.dispose);
+
+      tokenContainer.read(authStateProvider.notifier).signIn(
+            accountId: '01J0000000000000000000ACME',
+            userId: 'usr_owner',
+          );
+      final acmeOwnerTok1 = tokenContainer.read(stableDevicePushTokenProvider);
+      final acmeOwnerTok2 = tokenContainer.read(stableDevicePushTokenProvider);
+      expect(acmeOwnerTok1, equals(acmeOwnerTok2));
+
+      tokenContainer
+          .read(activeAccountIdProvider.notifier)
+          .setAccountId('01J0000000000000000000GLOB');
+      final globOwnerTok = tokenContainer.read(stableDevicePushTokenProvider);
+      expect(globOwnerTok, isNot(equals(acmeOwnerTok1)));
+
+      tokenContainer
+          .read(activeAccountIdProvider.notifier)
+          .setAccountId('01J0000000000000000000ACME');
+      expect(
+        tokenContainer.read(stableDevicePushTokenProvider),
+        equals(acmeOwnerTok1),
+      );
+
+      tokenContainer.read(authStateProvider.notifier).signOut();
+      tokenContainer.read(authStateProvider.notifier).signIn(
+            accountId: '01J0000000000000000000ACME',
+            userId: 'usr_member',
+          );
+      final acmeMemberTok = tokenContainer.read(stableDevicePushTokenProvider);
+      expect(acmeMemberTok, isNot(equals(acmeOwnerTok1)));
+      expect(acmeMemberTok, isNot(equals(globOwnerTok)));
+
+      // 2. Verify push toggle finishing while initial load() is in flight does
+      // not abort load() or leave the screen stuck in HugoScreenStatus.loading.
+      final loadCompleter = Completer<AccountSettingsSnapshot>();
+      final dataSource = _FakeAccountSettingsDataSource()
+        ..loadCompleter = loadCompleter
+        ..endpointsError =
+            const HugoApiException(statusCode: 501, message: 'planned');
+
+      final container = ProviderContainer(
+        overrides: [
+          authStateProvider.overrideWith(_SignedInAuthController.new),
+          buildInfoProvider.overrideWithValue(_stampedBuild),
+          accountSettingsDataSourceProvider.overrideWithValue(dataSource),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sub = container.listen(
+        accountSettingsControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(sub.close);
+
+      // Allow build()'s initial microtask load() to start and suspend on
+      // loadCompleter.
+      await tester.pump();
+      expect(
+        container.read(accountSettingsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+      expect(container.read(accountSettingsControllerProvider).me, isNull);
+
+      // Complete push registration while initial load() is still awaiting.
+      await container
+          .read(accountSettingsControllerProvider.notifier)
+          .togglePushNotifications();
+      expect(
+        container.read(accountSettingsControllerProvider).status,
+        HugoScreenStatus.loading,
+      );
+      expect(container.read(accountSettingsControllerProvider).me, isNull);
+      expect(
+        container.read(accountSettingsControllerProvider).activePushTokenId,
+        'ptok_01',
+      );
+      expect(
+        container.read(accountSettingsControllerProvider).isUpdatingPush,
+        isFalse,
+      );
+
+      // Now resolve initial load() with pre-toggle empty push state and a
+      // distinct email so only loadCompleter can satisfy the assertion.
+      loadCompleter.complete(
+        AccountSettingsSnapshot(
+          me: Me(
+            id: 'usr_owner',
+            userId: 'usr_owner',
+            sub: 'user:usr_owner',
+            email: 'initial-load@acme.test',
+            displayName: 'Acme Owner',
+            accountId: '01J0000000000000000000ACME',
+            accountSlug: 'acme',
+            acct: '01J0000000000000000000ACME',
+            domain: 'acct:01J0000000000000000000ACME',
+          ),
+          endpoints: const <NotificationEndpoint>[],
+          activePushTokenId: null,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final finalState = container.read(accountSettingsControllerProvider);
+      expect(finalState.status, HugoScreenStatus.ready);
+      expect(finalState.me?.email, 'initial-load@acme.test');
+      expect(finalState.activePushTokenId, 'ptok_01');
     },
   );
 }
