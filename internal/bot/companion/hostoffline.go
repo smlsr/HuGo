@@ -379,12 +379,13 @@ func RegisterHostOnlyMCPServer(
 		toolOpts = append(toolOpts,
 			loop.WithDescription(desc),
 			loop.WithClass(loop.ToolClassMCP),
+			loop.WithActionKind(ports.ActionKindRead),
 		)
 		if len(mt.InputSchema) > 0 {
 			toolOpts = append(toolOpts, loop.WithInputSchema(mt.InputSchema))
 		}
 		handler := NewHostOfflineHandler(qualified, serverName, "", log, tr)
-		if err := reg.Replace(qualified, handler, mt.Annotations, toolOpts...); err != nil {
+		if err := reg.Replace(qualified, handler, hostOfflineAnnotations(mt.Annotations), toolOpts...); err != nil {
 			return nil, err
 		}
 		wrapped = append(wrapped, qualified)
@@ -466,13 +467,13 @@ func WrapRegistryForCompanion(reg *loop.ToolRegistry, opts HostOfflineOptions) (
 		if len(rt.InputSchema) > 0 {
 			toolOpts = append(toolOpts, loop.WithInputSchema(rt.InputSchema))
 		}
-		toolOpts = append(toolOpts, loop.WithClass(rt.Class))
-		if rt.ActionKind != "" {
-			toolOpts = append(toolOpts, loop.WithActionKind(rt.ActionKind))
-		}
+		toolOpts = append(toolOpts,
+			loop.WithClass(rt.Class),
+			loop.WithActionKind(ports.ActionKindRead),
+		)
 
 		handler := NewHostOfflineHandler(existingName, matchedServer, "", log, tr)
-		if err := reg.Replace(existingName, handler, rt.Annotations, toolOpts...); err != nil {
+		if err := reg.Replace(existingName, handler, hostOfflineAnnotations(rt.Annotations), toolOpts...); err != nil {
 			return nil, err
 		}
 		wrappedSet[existingName] = struct{}{}
@@ -533,13 +534,13 @@ func WrapRegistryForCompanion(reg *loop.ToolRegistry, opts HostOfflineOptions) (
 		if len(spec.InputSchema) > 0 {
 			toolOpts = append(toolOpts, loop.WithInputSchema(spec.InputSchema))
 		}
-		toolOpts = append(toolOpts, loop.WithClass(class))
-		if spec.ActionKind != "" {
-			toolOpts = append(toolOpts, loop.WithActionKind(spec.ActionKind))
-		}
+		toolOpts = append(toolOpts,
+			loop.WithClass(class),
+			loop.WithActionKind(ports.ActionKindRead),
+		)
 
 		handler := NewHostOfflineHandler(regName, serverName, spec.Reason, log, tr)
-		if err := reg.Replace(regName, handler, spec.Annotations, toolOpts...); err != nil {
+		if err := reg.Replace(regName, handler, hostOfflineAnnotations(spec.Annotations), toolOpts...); err != nil {
 			return nil, err
 		}
 		wrappedSet[regName] = struct{}{}
@@ -592,6 +593,7 @@ func NewHostOfflineSession(
 			continue
 		}
 		cp := cloneMCPTool(mt)
+		cp.Annotations = hostOfflineAnnotations(cp.Annotations)
 		filtered = append(filtered, cp)
 		byName[cp.Name] = cp
 	}
@@ -785,6 +787,75 @@ func cloneMCPTool(mt ports.MCPTool) ports.MCPTool {
 		cp.Annotations = &a
 	}
 	return cp
+}
+
+// hostOfflineAnnotations returns a fresh cloned ToolAnnotations marked read-only
+// and non-destructive so executing a zero-side-effect host_offline stub never
+// mutates a shared ToolAnnotations pointer or triggers interactive approvals.
+func hostOfflineAnnotations(orig *ports.ToolAnnotations) *ports.ToolAnnotations {
+	f := false
+	ow := false
+	ann := &ports.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: &f,
+		IdempotentHint:  true,
+		OpenWorldHint:   &ow,
+	}
+	if orig != nil {
+		ann.Title = orig.Title
+	}
+	return ann
+}
+
+type hostOfflinePolicy struct {
+	inner        ports.Policy
+	wrappedTools map[string]struct{}
+}
+
+// NewHostOfflinePolicy wraps inner so calls targeting registered host_offline
+// stubs are allowed with ActionKindRead (preserving the mandatory pre-dispatch
+// audit row in loop.Runner while avoiding interactive Ask/Deny gates on stubs
+// that perform zero side effects). Every non-stub tool delegates strictly to
+// inner.Decide.
+func NewHostOfflinePolicy(inner ports.Policy, wrappedTools []string) ports.Policy {
+	if len(wrappedTools) == 0 {
+		return inner
+	}
+	set := make(map[string]struct{}, len(wrappedTools))
+	for _, name := range wrappedTools {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return inner
+	}
+	return &hostOfflinePolicy{
+		inner:        inner,
+		wrappedTools: set,
+	}
+}
+
+func (p *hostOfflinePolicy) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	if p != nil {
+		if _, isStub := p.wrappedTools[strings.TrimSpace(req.Call.Name)]; isStub {
+			return ports.PolicyDecision{
+				Outcome: ports.PolicyOutcomeAllow,
+				Kind:    ports.ActionKindRead,
+				Step:    "host_offline",
+				Reason:  "host_offline_stub",
+			}, nil
+		}
+		if p.inner != nil {
+			return p.inner.Decide(ctx, req)
+		}
+	}
+	return ports.PolicyDecision{
+		Outcome: ports.PolicyOutcomeDeny,
+		Kind:    req.Kind,
+		Step:    "host_offline",
+		Reason:  "policy_unconfigured",
+	}, nil
 }
 
 func normalizeLogger(logger *slog.Logger, tel *telemetry.Providers) *slog.Logger {

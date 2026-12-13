@@ -2,6 +2,9 @@ package companion
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,18 +18,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/internal/engine/xai"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	mcpregistry "github.com/hugo-ai/hugo/internal/mcp/registry"
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
 	routinescloud "github.com/hugo-ai/hugo/internal/routines/cloud"
@@ -339,7 +347,18 @@ type Activator struct {
 	bots       map[botKey]*activeBotEntry
 	botLocksMu sync.Mutex
 	botLocks   map[botKey]*sync.Mutex
+	handlesMu  sync.Mutex
+	handles    map[string]trackedCompanionRun
+	bgWG       sync.WaitGroup
 	closed     bool
+}
+
+type trackedCompanionRun struct {
+	accountID string
+	botID     string
+	entry     *activeBotEntry
+	handle    *loop.RunHandle
+	done      chan struct{}
 }
 
 // NewActivator constructs a validated companion Activator from cfg.
@@ -460,6 +479,7 @@ func NewActivator(cfg ActivatorConfig) (*Activator, error) {
 		tracer:            tracer,
 		bots:              make(map[botKey]*activeBotEntry),
 		botLocks:          make(map[botKey]*sync.Mutex),
+		handles:           make(map[string]trackedCompanionRun),
 	}, nil
 }
 
@@ -698,10 +718,13 @@ func (a *Activator) ApplyActivate(ctx context.Context, cmd ports.Command) (ports
 	}
 
 	// Construct the bot's loop.Runner, loop.Queue, and routines/run.Executor.
+	// Wrap policy with NewHostOfflinePolicy so registered host_offline stubs
+	// pass policy gating with ActionKindRead (preserving the pre-dispatch audit
+	// row) and never stall on approval prompts or deny rules.
 	runner, err := loop.NewRunner(loop.RunnerConfig{
 		Events:         a.eventSink,
 		Tools:          toolReg,
-		Policy:         a.policy,
+		Policy:         NewHostOfflinePolicy(a.policy, wrappedHostTools),
 		Approvals:      a.approvals,
 		Audit:          a.audit,
 		Registry:       a.registry,
@@ -1231,7 +1254,41 @@ func (a *Activator) Bot(accountID, botID string) (*ActivatedBotInfo, bool) {
 	}, true
 }
 
-// Close gracefully closes all activated bot run queues.
+// Registry returns the model engine registry wired onto this Activator.
+func (a *Activator) Registry() *engregistry.Registry {
+	if a == nil {
+		return nil
+	}
+	return a.registry
+}
+
+// HasActiveBot reports whether (accountID, botID) is currently activated on
+// this companion device.
+func (a *Activator) HasActiveBot(accountID, botID string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.getActiveBot(strings.TrimSpace(accountID), strings.TrimSpace(botID))
+	return ok
+}
+
+// HasActiveRun reports whether runID is currently tracked by this Activator.
+func (a *Activator) HasActiveRun(runID string) bool {
+	if a == nil {
+		return false
+	}
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return false
+	}
+	a.handlesMu.Lock()
+	defer a.handlesMu.Unlock()
+	_, ok := a.handles[id]
+	return ok
+}
+
+// Close gracefully closes all activated bot run queues and waits for active
+// completion persistence goroutines to finish.
 func (a *Activator) Close(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -1259,6 +1316,17 @@ func (a *Activator) Close(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		a.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		errs = append(errs, ctx.Err())
 	}
 	return errors.Join(errs...)
 }
@@ -1542,6 +1610,8 @@ func (a *Activator) logOutcome(ctx context.Context, accountID, botID, runID, out
 	a.logger.InfoContext(ctx, LogEvent, attrs...)
 }
 
+const maxCloudPullPages = 200
+
 // HTTPCloudStatePuller pulls a bot's config, instructions, memory, skills,
 // recent conversation history, granted MCP servers, and routines from
 // hugo-cloud's OpenAPI endpoints authenticated with the companion's device
@@ -1553,7 +1623,15 @@ type HTTPCloudStatePuller struct {
 }
 
 // NewHTTPCloudStatePuller constructs an HTTPCloudStatePuller targeting cloudURL.
+// When httpClient is nil, it uses a local-dev-aware HTTP client that trusts
+// Caddy's internal CA on *.localtest.me outside production environments.
 func NewHTTPCloudStatePuller(cloudURL string, secrets ports.Secrets, httpClient *http.Client) (*HTTPCloudStatePuller, error) {
+	return NewHTTPCloudStatePullerWithEnv(cloudURL, os.Getenv(EnvHugoEnv), secrets, httpClient)
+}
+
+// NewHTTPCloudStatePullerWithEnv constructs an HTTPCloudStatePuller targeting
+// cloudURL with an explicit deployment environment name (e.g. "local", "prod").
+func NewHTTPCloudStatePullerWithEnv(cloudURL, env string, secrets ports.Secrets, httpClient *http.Client) (*HTTPCloudStatePuller, error) {
 	base := deriveCloudBaseFromTunnelURL(cloudURL)
 	if base == "" {
 		base = sanitizeBaseURL(cloudURL)
@@ -1566,7 +1644,7 @@ func NewHTTPCloudStatePuller(cloudURL string, secrets ports.Secrets, httpClient 
 	}
 	client := httpClient
 	if client == nil {
-		client = &http.Client{Timeout: DefaultCloudPullHTTPTimeout}
+		client = newLocalAwareHTTPClient(base, env, DefaultCloudPullHTTPTimeout)
 	}
 	return &HTTPCloudStatePuller{
 		baseURL: strings.TrimRight(base, "/"),
@@ -1575,7 +1653,11 @@ func NewHTTPCloudStatePuller(cloudURL string, secrets ports.Secrets, httpClient 
 	}, nil
 }
 
-// PullBotState fetches the bot's synced cloud snapshot over HTTP.
+// PullBotState fetches the bot's synced cloud snapshot over HTTP using the
+// generated OpenAPI response contracts. It pulls every resource completely and
+// fails closed on non-404 HTTP errors, transport errors, JSON decode errors,
+// base64 errors, or SHA-256 verification mismatches before returning so
+// activation never boots a half-hydrated bot.
 func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest) (BotSnapshot, error) {
 	if p == nil || p.baseURL == "" || p.secrets == nil {
 		return BotSnapshot{}, fmt.Errorf("%w: cloud state puller is not configured", ports.ErrInvalidInput)
@@ -1586,246 +1668,647 @@ func (p *HTTPCloudStatePuller) PullBotState(ctx context.Context, req PullRequest
 	}
 	botEsc := url.PathEscape(strings.TrimSpace(req.BotID))
 
-	// 1. Bot configuration (required).
-	var botWire struct {
-		ID           string          `json:"id"`
-		AccountID    string          `json:"account_id"`
-		Name         string          `json:"name"`
-		Avatar       string          `json:"avatar"`
-		Instructions string          `json:"instructions"`
-		Models       json.RawMessage `json:"models"`
-		ComputerID   string          `json:"computer_id"`
-		Placement    string          `json:"placement"`
-		ApprovalMode string          `json:"approval_mode"`
-		MemoryOn     *bool           `json:"memory_on"`
-		Version      int64           `json:"version"`
-		CreatedAt    time.Time       `json:"created_at"`
-	}
-	status, err := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc, &botWire)
+	// 1. Bot configuration (required; gen.Bot).
+	botRaw, status, err := p.getRaw(ctx, cred, "/api/v1/bots/"+botEsc)
 	if err != nil {
 		if status == http.StatusNotFound {
 			return BotSnapshot{}, ports.ErrNotFound
 		}
 		return BotSnapshot{}, err
 	}
-	memOn := true
-	if botWire.MemoryOn != nil {
-		memOn = *botWire.MemoryOn
+	var botGen gen.Bot
+	if err := json.Unmarshal(botRaw, &botGen); err != nil {
+		return BotSnapshot{}, fmt.Errorf("companion: decode cloud pull /api/v1/bots/%s failed", botEsc)
 	}
+	var botExtras struct {
+		AccountID string          `json:"account_id"`
+		Models    json.RawMessage `json:"models"`
+	}
+	_ = json.Unmarshal(botRaw, &botExtras)
+
+	memOn := true
+	if botGen.MemoryOn != nil {
+		memOn = *botGen.MemoryOn
+	}
+	modelsJSON := strings.TrimSpace(string(botExtras.Models))
+	if modelsJSON == "" && botGen.Models != nil {
+		if encoded, mErr := json.Marshal(botGen.Models); mErr == nil {
+			modelsJSON = string(encoded)
+		}
+	}
+	var botCreatedAt time.Time
+	if botGen.CreatedAt != nil {
+		botCreatedAt = *botGen.CreatedAt
+	}
+	var botVersion int64
+	if botGen.Version != nil {
+		botVersion = *botGen.Version
+	}
+
 	snap := BotSnapshot{
 		Bot: app.BotRecord{
-			ID:           firstNonEmpty(botWire.ID, req.BotID),
-			AccountID:    firstNonEmpty(botWire.AccountID, req.AccountID),
-			Name:         firstNonEmpty(botWire.Name, req.BotID),
-			Avatar:       botWire.Avatar,
-			Instructions: botWire.Instructions,
-			ModelsJSON:   string(botWire.Models),
-			ComputerID:   botWire.ComputerID,
-			Placement:    botWire.Placement,
-			ApprovalMode: botWire.ApprovalMode,
+			ID:           firstNonEmpty(derefStr(botGen.Id), req.BotID),
+			AccountID:    firstNonEmpty(botExtras.AccountID, req.AccountID),
+			Name:         firstNonEmpty(derefStr(botGen.Name), req.BotID),
+			Avatar:       derefStr(botGen.Avatar),
+			Instructions: derefStr(botGen.Instructions),
+			ModelsJSON:   modelsJSON,
+			ComputerID:   derefStr(botGen.ComputerId),
+			Placement:    derefStr(botGen.Placement),
+			ApprovalMode: derefStr(botGen.ApprovalMode),
 			MemoryOn:     memOn,
-			Version:      botWire.Version,
-			CreatedAt:    botWire.CreatedAt,
+			Version:      botVersion,
+			CreatedAt:    botCreatedAt,
 		},
-		Instructions:   botWire.Instructions,
+		Instructions:   derefStr(botGen.Instructions),
 		MCPServerTools: make(map[string][]ports.MCPTool),
 	}
 
-	// 2. Standing instructions (SOUL.md) override if endpoint is populated.
+	// 2. Standing instructions (SOUL.md) optional override if endpoint supports GET.
+	// OpenAPI defines PUT /api/v1/bots/{botId}/instructions, so 404/405 are
+	// treated as absent while any other error fails closed.
 	var instrWire struct {
 		Instructions string `json:"instructions"`
 		Content      string `json:"content"`
 	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/instructions", &instrWire); getErr == nil && st == http.StatusOK {
-		if text := firstNonEmpty(instrWire.Instructions, instrWire.Content); text != "" {
-			snap.Instructions = text
-			snap.Bot.Instructions = text
+	st, getErr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/instructions", &instrWire)
+	if getErr != nil {
+		if st != http.StatusNotFound && st != http.StatusMethodNotAllowed {
+			return BotSnapshot{}, getErr
+		}
+	} else if text := firstNonEmpty(instrWire.Instructions, instrWire.Content); text != "" {
+		snap.Instructions = text
+		snap.Bot.Instructions = text
+	}
+
+	// 3. Memory files (bot memory paginated + shared memory).
+	memItems, err := pullPaginated(
+		ctx,
+		"/api/v1/bots/"+botEsc+"/memory",
+		func(ctx context.Context, path string) ([]gen.MemoryFile, string, int, error) {
+			var page gen.ListMemoryFiles200JSONResponse
+			st, err := p.getJSON(ctx, cred, path, &page.Body)
+			if err != nil {
+				return nil, "", st, err
+			}
+			return page.Body.Items, strings.TrimSpace(derefStr(page.Body.NextCursor)), st, nil
+		},
+	)
+	if err != nil {
+		return BotSnapshot{}, err
+	}
+	for _, item := range memItems {
+		itemPath := strings.TrimSpace(derefStr(item.Path))
+		if itemPath == "" {
+			continue
+		}
+		var mf gen.MemoryFile
+		q := url.Values{"path": {itemPath}}
+		if _, ferr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/memory/file?"+q.Encode(), &mf); ferr != nil {
+			return BotSnapshot{}, ferr
+		}
+		var rev int64
+		if mf.Rev != nil {
+			rev = *mf.Rev
+		} else if item.Rev != nil {
+			rev = *item.Rev
+		}
+		snap.MemoryFiles = append(snap.MemoryFiles, MemoryFileSnapshot{
+			Path:    firstNonEmpty(derefStr(mf.Path), itemPath),
+			Content: derefStr(mf.Content),
+			Rev:     rev,
+		})
+	}
+	var sharedMem gen.MemoryFile
+	st, getErr = p.getJSON(ctx, cred, "/api/v1/memory/shared", &sharedMem)
+	if getErr != nil {
+		if st != http.StatusNotFound {
+			return BotSnapshot{}, getErr
+		}
+	} else if sharedContent := derefStr(sharedMem.Content); sharedContent != "" {
+		var rev int64
+		if sharedMem.Rev != nil {
+			rev = *sharedMem.Rev
+		}
+		snap.MemoryFiles = append(snap.MemoryFiles, MemoryFileSnapshot{
+			Path:    memstore.PathSharedMemory,
+			Content: sharedContent,
+			Rev:     rev,
+			Shared:  true,
+		})
+	}
+
+	// 4. Skills attached to the bot (paginated, skip disabled, pin revision,
+	// decode base64, preserve executable 0755 vs 0644, verify sha256).
+	skillItems, err := pullPaginated(
+		ctx,
+		"/api/v1/skills?bot_id="+url.QueryEscape(req.BotID),
+		func(ctx context.Context, path string) ([]gen.Skill, string, int, error) {
+			var page gen.ListSkills200JSONResponse
+			st, err := p.getJSON(ctx, cred, path, &page.Body)
+			if err != nil {
+				return nil, "", st, err
+			}
+			return page.Body.Items, strings.TrimSpace(derefStr(page.Body.NextCursor)), st, nil
+		},
+	)
+	if err != nil {
+		return BotSnapshot{}, err
+	}
+	for _, sk := range skillItems {
+		if sk.Enabled != nil && !*sk.Enabled {
+			continue
+		}
+		if skBotID := strings.TrimSpace(derefStr(sk.BotId)); skBotID != "" && skBotID != req.BotID {
+			continue
+		}
+		skID := strings.TrimSpace(derefStr(sk.Id))
+		skName := strings.TrimSpace(derefStr(sk.Name))
+		if skID == "" || skName == "" {
+			continue
+		}
+		pinnedRev := 0
+		if sk.Revision != nil && *sk.Revision > 0 {
+			pinnedRev = *sk.Revision
+		}
+		skEsc := url.PathEscape(skID)
+		filesBase := "/api/v1/skills/" + skEsc + "/files"
+		if pinnedRev > 0 {
+			filesBase += "?revision=" + strconv.Itoa(pinnedRev)
+		}
+		fileItems, ferr := pullPaginated(
+			ctx,
+			filesBase,
+			func(ctx context.Context, path string) ([]gen.SkillFile, string, int, error) {
+				var page gen.ListSkillFiles200JSONResponse
+				st, err := p.getJSON(ctx, cred, path, &page.Body)
+				if err != nil {
+					return nil, "", st, err
+				}
+				return page.Body.Items, strings.TrimSpace(derefStr(page.Body.NextCursor)), st, nil
+			},
+		)
+		if ferr != nil {
+			return BotSnapshot{}, ferr
+		}
+
+		inputFiles := make([]loader.InputFile, 0, len(fileItems))
+		for _, f := range fileItems {
+			filePath := strings.TrimSpace(derefStr(f.Path))
+			if filePath == "" {
+				continue
+			}
+			q := url.Values{"path": {filePath}}
+			if pinnedRev > 0 {
+				q.Set("revision", strconv.Itoa(pinnedRev))
+			}
+			var contentResp gen.SkillFileContent
+			if _, cerr := p.getJSON(ctx, cred, "/api/v1/skills/"+skEsc+"/files/content?"+q.Encode(), &contentResp); cerr != nil {
+				return BotSnapshot{}, cerr
+			}
+			if pinnedRev > 0 && contentResp.Revision != nil && *contentResp.Revision != pinnedRev {
+				return BotSnapshot{}, fmt.Errorf("companion: skill %q file %q revision mismatch (expected %d, got %d)", skName, filePath, pinnedRev, *contentResp.Revision)
+			}
+
+			rawContent := derefStr(contentResp.Content)
+			enc := ""
+			if contentResp.Encoding != nil {
+				enc = strings.ToLower(strings.TrimSpace(string(*contentResp.Encoding)))
+			}
+			var contentBytes []byte
+			switch enc {
+			case "", string(gen.SkillFileContentEncodingUtf8):
+				contentBytes = []byte(rawContent)
+			case string(gen.SkillFileContentEncodingBase64):
+				decoded, decErr := base64.StdEncoding.DecodeString(rawContent)
+				if decErr != nil {
+					return BotSnapshot{}, fmt.Errorf("companion: decode base64 skill %q file %q: %w", skName, filePath, decErr)
+				}
+				contentBytes = decoded
+			default:
+				return BotSnapshot{}, fmt.Errorf("companion: unsupported encoding %q for skill %q file %q", enc, skName, filePath)
+			}
+
+			expectedSHA := strings.TrimSpace(firstNonEmpty(derefStr(contentResp.Sha256), derefStr(f.Sha256)))
+			if expectedSHA != "" {
+				sum := sha256.Sum256(contentBytes)
+				actualSHA := hex.EncodeToString(sum[:])
+				if !strings.EqualFold(actualSHA, expectedSHA) {
+					return BotSnapshot{}, fmt.Errorf("companion: sha256 mismatch for skill %q file %q", skName, filePath)
+				}
+			}
+
+			executable := false
+			if contentResp.Executable != nil {
+				executable = *contentResp.Executable
+			} else if f.Executable != nil {
+				executable = *f.Executable
+			}
+			mode := uint32(0o644)
+			if executable {
+				mode = 0o755
+			}
+			inputFiles = append(inputFiles, loader.InputFile{
+				Path:    filePath,
+				Content: contentBytes,
+				Mode:    mode,
+			})
+		}
+		if len(inputFiles) > 0 {
+			snap.Skills = append(snap.Skills, SkillBundleSnapshot{
+				Name:  skName,
+				Files: inputFiles,
+			})
 		}
 	}
 
-	// 3. Memory files (bot memory + shared memory).
-	var memList struct {
-		Items []struct {
-			Path string `json:"path"`
-			Rev  int64  `json:"rev"`
-		} `json:"items"`
-	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/memory", &memList); getErr == nil && st == http.StatusOK {
-		for _, item := range memList.Items {
-			if strings.TrimSpace(item.Path) == "" {
-				continue
-			}
-			var mf MemoryFileSnapshot
-			q := url.Values{"path": {item.Path}}
-			if fst, ferr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/memory/file?"+q.Encode(), &mf); ferr == nil && fst == http.StatusOK {
-				if mf.Path == "" {
-					mf.Path = item.Path
-				}
-				snap.MemoryFiles = append(snap.MemoryFiles, mf)
-			}
-		}
-	}
-	var sharedMem MemoryFileSnapshot
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/memory/shared", &sharedMem); getErr == nil && st == http.StatusOK && sharedMem.Content != "" {
-		sharedMem.Path = memstore.PathSharedMemory
-		sharedMem.Shared = true
-		snap.MemoryFiles = append(snap.MemoryFiles, sharedMem)
-	}
-
-	// 4. Skills attached to the bot.
-	var skillList struct {
-		Items []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"items"`
-	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/skills?bot_id="+url.QueryEscape(req.BotID), &skillList); getErr == nil && st == http.StatusOK {
-		for _, sk := range skillList.Items {
-			if strings.TrimSpace(sk.ID) == "" || strings.TrimSpace(sk.Name) == "" {
-				continue
-			}
-			var fileList struct {
-				Items []struct {
-					Path string `json:"path"`
-				} `json:"items"`
-			}
-			skEsc := url.PathEscape(sk.ID)
-			if fst, ferr := p.getJSON(ctx, cred, "/api/v1/skills/"+skEsc+"/files", &fileList); ferr != nil || fst != http.StatusOK {
-				continue
-			}
-			var inputFiles []loader.InputFile
-			for _, f := range fileList.Items {
-				var contentWire struct {
-					Content string `json:"content"`
-				}
-				q := url.Values{"path": {f.Path}}
-				if cst, cerr := p.getJSON(ctx, cred, "/api/v1/skills/"+skEsc+"/files/content?"+q.Encode(), &contentWire); cerr == nil && cst == http.StatusOK {
-					inputFiles = append(inputFiles, loader.InputFile{
-						Path:    f.Path,
-						Content: []byte(contentWire.Content),
-					})
-				}
-			}
-			if len(inputFiles) > 0 {
-				snap.Skills = append(snap.Skills, SkillBundleSnapshot{
-					Name:  sk.Name,
-					Files: inputFiles,
-				})
-			}
-		}
-	}
-
-	// 5. Recent conversations and message history.
+	// 5. Recent conversations and message history (OpenAPI gen.Conversation
+	// projection for both listConversations and listMessages, plus optional rich
+	// blocks/role fields when supplied).
 	histLimit := req.HistoryLimit
 	if histLimit <= 0 {
 		histLimit = DefaultHistoryLimit
 	}
-	var convList struct {
-		Items []app.ConversationRecord `json:"items"`
+	convItems, err := pullPaginated(
+		ctx,
+		"/api/v1/bots/"+botEsc+"/conversations",
+		func(ctx context.Context, path string) ([]gen.Conversation, string, int, error) {
+			var page gen.ListConversations200JSONResponse
+			st, err := p.getJSON(ctx, cred, path, &page.Body)
+			if err != nil {
+				return nil, "", st, err
+			}
+			return page.Body.Items, strings.TrimSpace(derefStr(page.Body.NextCursor)), st, nil
+		},
+	)
+	if err != nil {
+		return BotSnapshot{}, err
 	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/conversations", &convList); getErr == nil && st == http.StatusOK {
-		snap.Conversations = append(snap.Conversations, convList.Items...)
-		for _, conv := range convList.Items {
-			if strings.TrimSpace(conv.ID) == "" {
-				continue
+	for _, convGen := range convItems {
+		convID := strings.TrimSpace(derefStr(convGen.Id))
+		if convID == "" {
+			continue
+		}
+		var convCreatedAt time.Time
+		if convGen.CreatedAt != nil {
+			convCreatedAt = *convGen.CreatedAt
+		}
+		convRec := app.ConversationRecord{
+			ID:        convID,
+			AccountID: req.AccountID,
+			BotID:     firstNonEmpty(derefStr(convGen.BotId), req.BotID),
+			Kind:      derefStr(convGen.Kind),
+			ChannelID: derefStr(convGen.ChannelId),
+			ParentID:  derefStr(convGen.ParentId),
+			Title:     derefStr(convGen.Title),
+			CreatedAt: convCreatedAt,
+		}
+		snap.Conversations = append(snap.Conversations, convRec)
+
+		msgItems, merr := pullPaginatedLimit(
+			ctx,
+			"/api/v1/conversations/"+url.PathEscape(convID)+"/messages?limit="+strconv.Itoa(histLimit),
+			histLimit,
+			func(ctx context.Context, path string) ([]json.RawMessage, string, int, error) {
+				var page struct {
+					Items      []json.RawMessage `json:"items"`
+					NextCursor *string           `json:"next_cursor,omitempty"`
+				}
+				st, err := p.getJSON(ctx, cred, path, &page)
+				if err != nil {
+					return nil, "", st, err
+				}
+				return page.Items, strings.TrimSpace(derefStr(page.NextCursor)), st, nil
+			},
+		)
+		if merr != nil {
+			return BotSnapshot{}, merr
+		}
+		for _, rawItem := range msgItems {
+			rec, decErr := decodeCloudMessageItem(rawItem, req.AccountID, convID)
+			if decErr != nil {
+				return BotSnapshot{}, decErr
 			}
-			var msgList struct {
-				Items []struct {
-					ID             string                  `json:"id"`
-					AccountID      string                  `json:"account_id"`
-					ConversationID string                  `json:"conversation_id"`
-					Role           string                  `json:"role"`
-					Blocks         []gen.EventMessageBlock `json:"blocks"`
-					BlocksJSON     string                  `json:"blocks_json"`
-					RunID          string                  `json:"run_id"`
-					CreatedAt      time.Time               `json:"created_at"`
-				} `json:"items"`
+			if rec.ID != "" {
+				snap.Messages = append(snap.Messages, rec)
 			}
-			msgPath := "/api/v1/conversations/" + url.PathEscape(conv.ID) + "/messages?limit=" + strconv.Itoa(histLimit)
-			if mst, merr := p.getJSON(ctx, cred, msgPath, &msgList); merr == nil && mst == http.StatusOK {
-				for _, m := range msgList.Items {
-					bj := strings.TrimSpace(m.BlocksJSON)
-					if bj == "" && len(m.Blocks) > 0 {
-						encoded, _ := json.Marshal(m.Blocks)
-						bj = string(encoded)
+		}
+	}
+
+	// 6. Granted MCP servers and tool catalogs (paginated via next_cursor).
+	mcpRawItems, err := pullPaginated(
+		ctx,
+		"/api/v1/mcp/servers?bot_id="+url.QueryEscape(req.BotID),
+		func(ctx context.Context, path string) ([]json.RawMessage, string, int, error) {
+			var page struct {
+				Items      []json.RawMessage `json:"items"`
+				NextCursor *string           `json:"next_cursor,omitempty"`
+			}
+			st, err := p.getJSON(ctx, cred, path, &page)
+			if err != nil {
+				return nil, "", st, err
+			}
+			return page.Items, strings.TrimSpace(derefStr(page.NextCursor)), st, nil
+		},
+	)
+	if err != nil {
+		return BotSnapshot{}, err
+	}
+	for _, rawSrv := range mcpRawItems {
+		srv, decErr := decodeCloudMCPServer(rawSrv)
+		if decErr != nil {
+			return BotSnapshot{}, decErr
+		}
+		if !srv.Enabled {
+			continue
+		}
+		if scopedBotID, isBotScoped := srv.ScopeBotID(); isBotScoped && scopedBotID != req.BotID {
+			continue
+		}
+		snap.MCPServers = append(snap.MCPServers, srv)
+		if strings.TrimSpace(srv.ID) != "" {
+			toolItems, terr := pullPaginated(
+				ctx,
+				"/api/v1/mcp/servers/"+url.PathEscape(srv.ID)+"/tools",
+				func(ctx context.Context, path string) ([]ports.MCPTool, string, int, error) {
+					var page struct {
+						Items      []ports.MCPTool `json:"items"`
+						NextCursor *string         `json:"next_cursor,omitempty"`
 					}
-					snap.Messages = append(snap.Messages, app.MessageRecord{
-						ID:             m.ID,
-						AccountID:      firstNonEmpty(m.AccountID, req.AccountID),
-						ConversationID: firstNonEmpty(m.ConversationID, conv.ID),
-						Role:           m.Role,
-						BlocksJSON:     bj,
-						RunID:          m.RunID,
-						CreatedAt:      m.CreatedAt,
-					})
-				}
+					st, err := p.getJSON(ctx, cred, path, &page)
+					if err != nil {
+						return nil, "", st, err
+					}
+					return page.Items, strings.TrimSpace(derefStr(page.NextCursor)), st, nil
+				},
+			)
+			if terr != nil {
+				return BotSnapshot{}, terr
+			}
+			if len(toolItems) > 0 {
+				snap.MCPServerTools[srv.Name] = toolItems
 			}
 		}
 	}
 
-	// 6. Granted MCP servers and tool catalogs.
-	var mcpList struct {
-		Items []mcpregistry.ServerConfig `json:"items"`
+	// 7. Bot routines (paginated flat OpenAPI gen.Routine list).
+	rtnItems, err := pullPaginated(
+		ctx,
+		"/api/v1/bots/"+botEsc+"/routines",
+		func(ctx context.Context, path string) ([]gen.Routine, string, int, error) {
+			var page gen.ListRoutines200JSONResponse
+			st, err := p.getJSON(ctx, cred, path, &page.Body)
+			if err != nil {
+				return nil, "", st, err
+			}
+			return page.Body.Items, strings.TrimSpace(derefStr(page.Body.NextCursor)), st, nil
+		},
+	)
+	if err != nil {
+		return BotSnapshot{}, err
 	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/mcp/servers?bot_id="+url.QueryEscape(req.BotID), &mcpList); getErr == nil && st == http.StatusOK {
-		for _, srv := range mcpList.Items {
-			if !srv.Enabled {
-				continue
-			}
-			if scopedBotID, isBotScoped := srv.ScopeBotID(); isBotScoped && scopedBotID != req.BotID {
-				continue
-			}
-			snap.MCPServers = append(snap.MCPServers, srv)
-			if strings.TrimSpace(srv.ID) != "" {
-				var toolList struct {
-					Items []ports.MCPTool `json:"items"`
-				}
-				if tst, terr := p.getJSON(ctx, cred, "/api/v1/mcp/servers/"+url.PathEscape(srv.ID)+"/tools", &toolList); terr == nil && tst == http.StatusOK && len(toolList.Items) > 0 {
-					snap.MCPServerTools[srv.Name] = toolList.Items
-				}
-			}
+	for _, genRtn := range rtnItems {
+		rs, convErr := genRoutineToSnapshot(genRtn, req.AccountID, req.BotID)
+		if convErr != nil {
+			return BotSnapshot{}, convErr
 		}
-	}
-
-	// 7. Bot routines.
-	var rtnList struct {
-		Items []RoutineSnapshot `json:"items"`
-	}
-	if st, getErr := p.getJSON(ctx, cred, "/api/v1/bots/"+botEsc+"/routines", &rtnList); getErr == nil && st == http.StatusOK {
-		snap.Routines = append(snap.Routines, rtnList.Items...)
+		if rs.Routine.ID != "" {
+			snap.Routines = append(snap.Routines, rs)
+		}
 	}
 
 	return snap, nil
 }
 
-func (p *HTTPCloudStatePuller) getJSON(ctx context.Context, credential, path string, dst any) (int, error) {
+func (p *HTTPCloudStatePuller) getRaw(ctx context.Context, credential, path string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.baseURL+path, nil)
 	if err != nil {
-		return 0, errors.New("companion: build cloud pull request failed")
+		return nil, 0, errors.New("companion: build cloud pull request failed")
 	}
 	req.Header.Set("Authorization", "Bearer "+credential)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, scrubSensitiveError(err, "", credential)
+		return nil, 0, scrubSensitiveError(err, "", credential)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCloudPullRespBytes+1))
 	if err != nil {
-		return resp.StatusCode, errors.New("companion: read cloud pull response failed")
+		return nil, resp.StatusCode, errors.New("companion: read cloud pull response failed")
 	}
 	if len(body) > maxCloudPullRespBytes {
-		return resp.StatusCode, errors.New("companion: cloud pull response exceeds size limit")
+		return nil, resp.StatusCode, errors.New("companion: cloud pull response exceeds size limit")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return resp.StatusCode, fmt.Errorf("companion: cloud pull %s returned status %d", path, resp.StatusCode)
+		return nil, resp.StatusCode, fmt.Errorf("companion: cloud pull %s returned status %d", path, resp.StatusCode)
+	}
+	return body, resp.StatusCode, nil
+}
+
+func (p *HTTPCloudStatePuller) getJSON(ctx context.Context, credential, path string, dst any) (int, error) {
+	body, status, err := p.getRaw(ctx, credential, path)
+	if err != nil {
+		return status, err
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return resp.StatusCode, fmt.Errorf("companion: decode cloud pull %s failed", path)
+		return status, fmt.Errorf("companion: decode cloud pull %s failed", path)
 	}
-	return resp.StatusCode, nil
+	return status, nil
+}
+
+func pullPaginated[T any](
+	ctx context.Context,
+	basePath string,
+	fetch func(ctx context.Context, path string) (items []T, nextCursor string, status int, err error),
+) ([]T, error) {
+	return pullPaginatedLimit(ctx, basePath, 0, fetch)
+}
+
+func pullPaginatedLimit[T any](
+	ctx context.Context,
+	basePath string,
+	maxItems int,
+	fetch func(ctx context.Context, path string) (items []T, nextCursor string, status int, err error),
+) ([]T, error) {
+	var (
+		out         []T
+		cursor      string
+		seenCursors = make(map[string]struct{})
+	)
+	for page := range maxCloudPullPages {
+		reqPath := basePath
+		if cursor != "" {
+			sep := "?"
+			if strings.Contains(basePath, "?") {
+				sep = "&"
+			}
+			reqPath = basePath + sep + "cursor=" + url.QueryEscape(cursor)
+		}
+		items, next, status, err := fetch(ctx, reqPath)
+		if err != nil {
+			if page == 0 && status == http.StatusNotFound {
+				return nil, nil
+			}
+			return nil, err
+		}
+		out = append(out, items...)
+		if maxItems > 0 && len(out) >= maxItems {
+			return out[:maxItems], nil
+		}
+		if next == "" {
+			return out, nil
+		}
+		if _, dup := seenCursors[next]; dup || next == cursor {
+			return nil, fmt.Errorf("companion: cloud pull %s returned repeated next_cursor", basePath)
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+	return nil, fmt.Errorf("companion: cloud pull %s exceeded max page limit (%d)", basePath, maxCloudPullPages)
+}
+
+func decodeCloudMessageItem(raw json.RawMessage, defaultAccountID, defaultConvID string) (app.MessageRecord, error) {
+	var genItem gen.Conversation
+	if err := json.Unmarshal(raw, &genItem); err != nil {
+		return app.MessageRecord{}, fmt.Errorf("companion: decode cloud message item failed")
+	}
+	var rich struct {
+		AccountID      string                  `json:"account_id"`
+		ConversationID string                  `json:"conversation_id"`
+		Role           string                  `json:"role"`
+		Blocks         []gen.EventMessageBlock `json:"blocks"`
+		BlocksJSON     string                  `json:"blocks_json"`
+		RunID          string                  `json:"run_id"`
+	}
+	_ = json.Unmarshal(raw, &rich)
+
+	id := strings.TrimSpace(derefStr(genItem.Id))
+	convID := firstNonEmpty(rich.ConversationID, derefStr(genItem.ParentId), defaultConvID)
+	role := strings.ToLower(firstNonEmpty(rich.Role, derefStr(genItem.Kind), string(ports.RoleUser)))
+
+	blocksJSON := strings.TrimSpace(rich.BlocksJSON)
+	if blocksJSON == "" && len(rich.Blocks) > 0 {
+		encoded, err := json.Marshal(rich.Blocks)
+		if err != nil {
+			return app.MessageRecord{}, fmt.Errorf("companion: encode cloud message blocks: %w", err)
+		}
+		blocksJSON = string(encoded)
+	}
+	if blocksJSON == "" {
+		if title := derefStr(genItem.Title); title != "" {
+			encoded, err := json.Marshal([]gen.EventMessageBlock{{
+				Kind: string(ports.BlockKindText),
+				Text: title,
+			}})
+			if err != nil {
+				return app.MessageRecord{}, fmt.Errorf("companion: encode cloud message text: %w", err)
+			}
+			blocksJSON = string(encoded)
+		}
+	}
+
+	var createdAt time.Time
+	if genItem.CreatedAt != nil {
+		createdAt = *genItem.CreatedAt
+	}
+	return app.MessageRecord{
+		ID:             id,
+		AccountID:      firstNonEmpty(rich.AccountID, defaultAccountID),
+		ConversationID: convID,
+		Role:           role,
+		BlocksJSON:     blocksJSON,
+		RunID:          strings.TrimSpace(rich.RunID),
+		CreatedAt:      createdAt,
+	}, nil
+}
+
+func decodeCloudMCPServer(raw json.RawMessage) (mcpregistry.ServerConfig, error) {
+	var genSrv gen.McpServer
+	if err := json.Unmarshal(raw, &genSrv); err != nil {
+		return mcpregistry.ServerConfig{}, fmt.Errorf("companion: decode cloud MCP server failed")
+	}
+	var srv mcpregistry.ServerConfig
+	if err := json.Unmarshal(raw, &srv); err != nil {
+		return mcpregistry.ServerConfig{}, fmt.Errorf("companion: decode cloud MCP server config failed")
+	}
+	// Populate canonical fields from gen.McpServer to keep strict OpenAPI alignment.
+	if v := strings.TrimSpace(derefStr(genSrv.Id)); v != "" {
+		srv.ID = v
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Name)); v != "" {
+		srv.Name = v
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Transport)); v != "" {
+		srv.Transport = mcpregistry.Transport(v)
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.RunsOn)); v != "" {
+		srv.RunsOn = mcpregistry.Placement(v)
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Scope)); v != "" {
+		srv.Scope = v
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Source)); v != "" {
+		srv.Source = v
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Command)); v != "" {
+		srv.Command = v
+	}
+	if v := strings.TrimSpace(derefStr(genSrv.Url)); v != "" {
+		srv.URL = v
+	}
+	if genSrv.Enabled != nil {
+		srv.Enabled = *genSrv.Enabled
+	}
+	if genSrv.Sampling != nil {
+		srv.Sampling = *genSrv.Sampling
+	}
+	if genSrv.Version != nil {
+		srv.Version = *genSrv.Version
+	}
+	return srv, nil
+}
+
+func genRoutineToSnapshot(r gen.Routine, accountID, botID string) (RoutineSnapshot, error) {
+	id := strings.TrimSpace(derefStr(r.Id))
+	if id == "" {
+		return RoutineSnapshot{}, nil
+	}
+	var modelRaw json.RawMessage
+	if r.Model != nil {
+		encoded, err := json.Marshal(r.Model)
+		if err != nil {
+			return RoutineSnapshot{}, fmt.Errorf("companion: marshal routine %q model: %w", id, err)
+		}
+		modelRaw = encoded
+	}
+	enabled := true
+	if r.Enabled != nil {
+		enabled = *r.Enabled
+	}
+	rememberItems := false
+	if r.RememberItems != nil {
+		rememberItems = *r.RememberItems
+	}
+	var version int64
+	if r.Version != nil {
+		version = *r.Version
+	}
+	return RoutineSnapshot{
+		Routine: fire.Routine{
+			ID:            id,
+			AccountID:     accountID,
+			BotID:         firstNonEmpty(derefStr(r.BotId), botID),
+			Name:          firstNonEmpty(derefStr(r.Name), id),
+			Instruction:   derefStr(r.Instruction),
+			Model:         modelRaw,
+			Enabled:       enabled,
+			RememberItems: rememberItems,
+			Retry:         derefStr(r.Retry),
+			Version:       version,
+		},
+	}, nil
 }
 
 var (
@@ -1852,22 +2335,31 @@ func FromApp(a *app.App) *Activator {
 // returns nil immediately so desktop/server daemons operate untouched.
 //
 // On companion first boot, Wire exchanges HUGO_COMPANION_LINK to register with
-// kind="companion", starts tunnelclient.Wire(a) if no tunnel client was wired
-// before linking, initializes the companion Activator, and registers the
-// bot.activate and routine.fire command appliers on a.Appliers.
+// kind="companion", starts tunnelclient.Wire(a) synchronously if no tunnel
+// client was wired before linking, initializes the companion Activator with
+// xai.RegistryFromApp(a) and the persistent eventlog.FromApp(a), registers the
+// bot.activate and routine.fire command appliers on a.Appliers, and wires
+// localapi SendMessage / CancelRun dispatch on a.Router() so activated
+// companion bots execute conversations end-to-end.
 func Wire(a *app.App) error {
 	if a == nil || a.Secrets == nil {
 		return nil
 	}
 
 	rawEnvLink := strings.TrimSpace(os.Getenv(EnvCompanionLink))
-	envKind := strings.ToLower(strings.TrimSpace(os.Getenv(EnvDeviceKind)))
+	_, envKindIsCompanion := normalizeCompanionDeviceKind(os.Getenv(EnvDeviceKind))
 	existingMeta, hasExistingMeta := readCompanionDeviceFile(a.Config.DataDir)
+	_, existingKindIsCompanion := normalizeCompanionDeviceKind(existingMeta.Kind)
 	isCompanion := rawEnvLink != "" ||
-		envKind == DeviceKind ||
-		(hasExistingMeta && strings.EqualFold(strings.TrimSpace(existingMeta.Kind), DeviceKind))
+		envKindIsCompanion ||
+		(hasExistingMeta && existingKindIsCompanion)
 	if !isCompanion {
 		return nil
+	}
+
+	events := eventlog.FromApp(a)
+	if events == nil {
+		return errors.New("companion wire: persistent eventlog is not initialized on app")
 	}
 
 	ctx := context.Background()
@@ -1876,6 +2368,7 @@ func Wire(a *app.App) error {
 		DataDir:   a.Config.DataDir,
 		Secrets:   a.Secrets,
 		Devices:   a.Repos.Devices,
+		Env:       a.Config.Env,
 		Clock:     a.Clock,
 		Telemetry: a.Telemetry,
 		Logger:    a.Logger,
@@ -1884,19 +2377,35 @@ func Wire(a *app.App) error {
 		return fmt.Errorf("companion wire: init linker: %w", err)
 	}
 	res, err := linker.LinkIfNeeded(ctx)
-	if err != nil && !errors.Is(err, ErrNotConfigured) {
-		return fmt.Errorf("companion wire: %w", err)
-	}
-	if err == nil {
+	switch {
+	case err == nil:
 		linkRes = res
 		// If tunnelclient.Wire ran before first-boot linking completed, wire
-		// the outbound tunnel now that device keys, credential, and device.json
-		// are persisted.
+		// the outbound tunnel synchronously now that device keys, credential,
+		// and device.json are persisted (never from a background goroutine).
 		if tunnelclient.FromApp(a) == nil {
 			if twErr := tunnelclient.Wire(a); twErr != nil {
 				return fmt.Errorf("companion wire: start tunnel client: %w", twErr)
 			}
 		}
+	case errors.Is(err, ErrNotConfigured), errors.Is(err, ErrMissingPrivateKey):
+		// Non-configured or unredeemable container smoke/test stub links (such
+		// as HUGO_COMPANION_LINK=comp_link_... without HUGO_CLOUD_URL or a
+		// bound private_key) defer cleanly without crashing hugod or blocking
+		// /healthz startup. Scrub raw link secrets from process env so child
+		// processes never inherit them.
+		_ = os.Unsetenv(EnvCompanionLink)
+		_ = os.Unsetenv(EnvCompanionPrivateKey)
+		normalizeLogger(a.Logger, a.Telemetry).InfoContext(ctx, LogEvent,
+			slog.String("account_id", ""),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "link_deferred"),
+			slog.String("op", "wire"),
+			slog.String("device_kind", DeviceKind),
+		)
+	default:
+		return fmt.Errorf("companion wire: %w", err)
 	}
 
 	cloudURL := firstNonEmpty(
@@ -1910,7 +2419,7 @@ func Wire(a *app.App) error {
 
 	var puller CloudStatePuller
 	if cloudURL != "" {
-		if hp, hpErr := NewHTTPCloudStatePuller(cloudURL, a.Secrets, nil); hpErr == nil {
+		if hp, hpErr := NewHTTPCloudStatePullerWithEnv(cloudURL, a.Config.Env, a.Secrets, nil); hpErr == nil {
 			puller = hp
 		}
 	}
@@ -1920,18 +2429,23 @@ func Wire(a *app.App) error {
 		memDir = filepath.Join(a.Config.DataDir, "memory")
 	}
 
+	xaiReg := xai.RegistryFromApp(a)
+	driverResolver := companionWireDriverResolver(xaiReg, a.Config.Env, a.Clock)
+
 	act, err := NewActivator(ActivatorConfig{
-		DeviceID:  firstNonEmpty(linkRes.DeviceID, existingMeta.DeviceID),
-		AccountID: firstNonEmpty(linkRes.AccountID, existingMeta.AccountID),
-		DataDir:   memDir,
-		Puller:    puller,
-		Store:     a.Store,
-		Tx:        a.Tx,
-		Repos:     a.Repos,
-		Events:    eventlog.FromApp(a),
-		Clock:     a.Clock,
-		Telemetry: a.Telemetry,
-		Logger:    a.Logger,
+		DeviceID:       firstNonEmpty(linkRes.DeviceID, existingMeta.DeviceID),
+		AccountID:      firstNonEmpty(linkRes.AccountID, existingMeta.AccountID),
+		DataDir:        memDir,
+		Puller:         puller,
+		Store:          a.Store,
+		Tx:             a.Tx,
+		Repos:          a.Repos,
+		Events:         events,
+		Registry:       xaiReg,
+		DriverResolver: driverResolver,
+		Clock:          a.Clock,
+		Telemetry:      a.Telemetry,
+		Logger:         a.Logger,
 	})
 	if err != nil {
 		return fmt.Errorf("companion wire: init activator: %w", err)
@@ -1955,7 +2469,778 @@ func Wire(a *app.App) error {
 		return act.Close(closeCtx)
 	})
 
+	// Connect companion Activator to localapi SendMessage / CancelRun routes on
+	// a.Router(). During app.New, a.Router() is built immediately after all
+	// registrars finish and before the "inf.inf_hugod_skeleton" startup log; we
+	// hook that boundary synchronously on app.New's own goroutine before any
+	// tunnelclient background goroutine reads the router.
+	if a.Router() != nil {
+		mountCompanionLocalAPIRoutes(a, act)
+	} else if a.Logger != nil {
+		triggered := &atomic.Bool{}
+		a.Logger = slog.New(&companionRouterReadyHandler{
+			next:      a.Logger.Handler(),
+			app:       a,
+			triggered: triggered,
+			onReady: func() {
+				mountCompanionLocalAPIRoutes(a, act)
+			},
+		})
+	}
+
 	return nil
+}
+
+func companionWireDriverResolver(xaiReg *engregistry.Registry, env string, clk ports.Clock) loop.DriverResolver {
+	var fakeReg *engregistry.Registry
+	if !isProdEnv(env) {
+		fr := engregistry.New(engregistry.WithClock(clk))
+		if err := fr.RegisterDriver("fake", fake.New()); err == nil {
+			fakeReg = fr
+		}
+	}
+	if xaiReg == nil {
+		if fakeReg != nil {
+			return fakeReg.DriverForRole
+		}
+		return nil
+	}
+	return func(ctx context.Context, roles engregistry.ModelRoles, targetRole engregistry.RoleName) (ports.Driver, engregistry.ResolvedRole, error) {
+		drv, resolved, err := xaiReg.DriverForRole(ctx, roles, targetRole)
+		if err == nil {
+			return drv, resolved, nil
+		}
+		if fakeReg != nil && errors.Is(err, engregistry.ErrEngineNotFound) {
+			if fDrv, fResolved, fErr := fakeReg.DriverForRole(ctx, roles, targetRole); fErr == nil {
+				return fDrv, fResolved, nil
+			}
+		}
+		return nil, engregistry.ResolvedRole{}, err
+	}
+}
+
+type companionRouterReadyHandler struct {
+	next      slog.Handler
+	app       *app.App
+	triggered *atomic.Bool
+	onReady   func()
+}
+
+func (h *companionRouterReadyHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	if !h.triggered.Load() && level == slog.LevelInfo {
+		return true
+	}
+	return h.next.Enabled(ctx, level)
+}
+
+func (h *companionRouterReadyHandler) Handle(ctx context.Context, r slog.Record) error {
+	if !h.triggered.Load() && r.Message == "inf.inf_hugod_skeleton" && companionRecordHasAttr(r, "outcome", "initialized") {
+		if h.triggered.CompareAndSwap(false, true) && h.app != nil && h.app.Router() != nil && h.onReady != nil {
+			h.onReady()
+		}
+	}
+	if !h.next.Enabled(ctx, r.Level) {
+		return nil
+	}
+	return h.next.Handle(ctx, r)
+}
+
+func (h *companionRouterReadyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &companionRouterReadyHandler{
+		next:      h.next.WithAttrs(attrs),
+		app:       h.app,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
+}
+
+func (h *companionRouterReadyHandler) WithGroup(name string) slog.Handler {
+	return &companionRouterReadyHandler{
+		next:      h.next.WithGroup(name),
+		app:       h.app,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
+}
+
+func companionRecordHasAttr(rec slog.Record, key, want string) bool {
+	found := false
+	rec.Attrs(func(a slog.Attr) bool {
+		if a.Key == key && a.Value.Kind() == slog.KindString && a.Value.String() == want {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func mountCompanionLocalAPIRoutes(a *app.App, act *Activator) {
+	if a == nil || act == nil {
+		return
+	}
+	r := a.Router()
+	if r == nil {
+		return
+	}
+	var planned map[gen.OperationKey]gen.PlannedOperation
+	if a.Config.OpenAPISpec != nil {
+		planned = gen.PlannedOperationsFromSpec(a.Config.OpenAPISpec)
+	}
+	localSrv := localapi.FromApp(a)
+
+	wrap := func(h http.Handler) http.Handler {
+		if localSrv != nil {
+			h = localSrv.IdempotencyMiddleware()(h)
+			h = localSrv.IdentityMiddleware()(h)
+		} else {
+			h = localapi.IdentityMiddleware(localapi.DefaultAccountID, a.Logger)(h)
+		}
+		h = app.InstallTokenMiddleware(a.InstallToken(), a.Logger)(h)
+		return h
+	}
+
+	sendKey := gen.OperationKey{Method: http.MethodPost, Path: "/api/v1/conversations/{conversationId}/messages"}
+	if _, isPlanned := planned[sendKey]; !isPlanned {
+		r.Method(http.MethodPost, sendKey.Path, wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			handleCompanionSendMessageHTTP(w, req, a, localSrv, act)
+		})))
+	}
+
+	cancelKey := gen.OperationKey{Method: http.MethodPost, Path: "/api/v1/runs/{runId}/cancel"}
+	if _, isPlanned := planned[cancelKey]; !isPlanned {
+		r.Method(http.MethodPost, cancelKey.Path, wrap(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			handleCompanionCancelRunHTTP(w, req, a, localSrv, act)
+		})))
+	}
+}
+
+func handleCompanionSendMessageHTTP(w http.ResponseWriter, r *http.Request, a *app.App, localSrv *localapi.Server, act *Activator) {
+	convID := strings.TrimSpace(chi.URLParam(r, "conversationId"))
+	var (
+		ident localapi.Identity
+		err   error
+	)
+	if localSrv != nil {
+		ident, err = localSrv.Authorize(r.Context(), "conversation", "write")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+	} else {
+		var ok bool
+		ident, ok = localapi.IdentityFromContext(r.Context())
+		if !ok || strings.TrimSpace(ident.AccountID) == "" {
+			httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("missing caller identity"))
+			return
+		}
+	}
+
+	ctx := ports.WithAccount(r.Context(), ident.AccountID)
+	conv, convErr := a.Repos.Conversations.Get(ctx, convID)
+	if convErr != nil || !act.HasActiveBot(ident.AccountID, conv.BotID) {
+		if localSrv != nil {
+			localSrv.SendMessage(w, r, convID, gen.SendMessageParams{})
+			return
+		}
+		if convErr != nil {
+			httpx.FromError(w, r, convErr)
+			return
+		}
+		httpx.FromError(w, r, ErrBotNotActivated)
+		return
+	}
+
+	body, ok := decodeCompanionJSONBody(w, r, a.Config.MaxBodyBytes, false)
+	if !ok {
+		return
+	}
+	blocks, fieldErrs := parseCompanionMessageBlocks(body)
+	if len(fieldErrs) > 0 {
+		writeCompanionValidationError(w, r, fieldErrs)
+		return
+	}
+
+	origin := "user"
+	if rawOrigin, exists := body["origin"]; exists && rawOrigin != nil {
+		o, okStr := rawOrigin.(string)
+		if !okStr {
+			writeCompanionValidationError(w, r, []httpx.FieldError{{Field: "/origin", Message: "origin must be a string"}})
+			return
+		}
+		if trimmed := strings.TrimSpace(o); trimmed != "" {
+			origin = trimmed
+		}
+	}
+
+	parentRun := ""
+	if rawParent, exists := body["parent_run"]; exists && rawParent != nil {
+		p, okStr := rawParent.(string)
+		if !okStr {
+			writeCompanionValidationError(w, r, []httpx.FieldError{{Field: "/parent_run", Message: "parent_run must be a string"}})
+			return
+		}
+		parentRun = strings.TrimSpace(p)
+	}
+
+	runID, userMsgID, enqErr := act.EnqueueConversationMessage(ctx, ident.AccountID, conv, blocks, origin, parentRun)
+	if enqErr != nil {
+		if errors.Is(enqErr, loop.ErrQueueClosed) {
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, enqErr)
+			return
+		}
+		httpx.FromError(w, r, enqErr)
+		return
+	}
+
+	w.Header().Set(localapi.HeaderRunID, runID)
+	w.Header().Set(localapi.HeaderMessageID, userMsgID)
+	_ = (gen.SendMessage200JSONResponse{Body: companionConvRecordToGen(conv)}).VisitSendMessageResponse(w)
+}
+
+func handleCompanionCancelRunHTTP(w http.ResponseWriter, r *http.Request, a *app.App, localSrv *localapi.Server, act *Activator) {
+	runID := strings.TrimSpace(chi.URLParam(r, "runId"))
+	var (
+		ident localapi.Identity
+		err   error
+	)
+	if localSrv != nil {
+		ident, err = localSrv.Authorize(r.Context(), "run", "write")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+	} else {
+		var ok bool
+		ident, ok = localapi.IdentityFromContext(r.Context())
+		if !ok || strings.TrimSpace(ident.AccountID) == "" {
+			httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("missing caller identity"))
+			return
+		}
+	}
+
+	if !act.HasActiveRun(runID) {
+		if localSrv != nil {
+			localSrv.CancelRun(w, r, runID, gen.CancelRunParams{})
+			return
+		}
+		httpx.FromError(w, r, ports.ErrNotFound)
+		return
+	}
+
+	body, ok := decodeCompanionJSONBody(w, r, a.Config.MaxBodyBytes, true)
+	if !ok {
+		return
+	}
+	reason := "cancelled_by_user"
+	if rawReason, exists := body["reason"]; exists && rawReason != nil {
+		rs, okStr := rawReason.(string)
+		if !okStr {
+			writeCompanionValidationError(w, r, []httpx.FieldError{{Field: "/reason", Message: "reason must be a string"}})
+			return
+		}
+		if trimmed := strings.TrimSpace(rs); trimmed != "" {
+			reason = trimmed
+		}
+	}
+
+	ctx := ports.WithAccount(r.Context(), ident.AccountID)
+	updated, cancelErr := act.CancelTrackedRun(ctx, ident.AccountID, runID, ident.Actor, reason)
+	if cancelErr != nil {
+		httpx.FromError(w, r, cancelErr)
+		return
+	}
+	_ = (gen.CancelRun200JSONResponse{Body: companionRunRecordToGen(updated)}).VisitCancelRunResponse(w)
+}
+
+// EnqueueConversationMessage persists the incoming user message and queued run,
+// appends message.created to the persistent event log, and dispatches the run
+// asynchronously onto the activated companion bot's queue (hydrating memory,
+// skills, host_offline tool wrappers, and the active lease fence).
+func (a *Activator) EnqueueConversationMessage(
+	ctx context.Context,
+	accountID string,
+	conv app.ConversationRecord,
+	blocks []gen.EventMessageBlock,
+	origin string,
+	parentRun string,
+) (runID string, userMsgID string, err error) {
+	if a == nil {
+		return "", "", fmt.Errorf("%w: companion activator is not initialized", ports.ErrInvalidInput)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	accountID = strings.TrimSpace(accountID)
+	botID := strings.TrimSpace(conv.BotID)
+	if accountID == "" || botID == "" || strings.TrimSpace(conv.ID) == "" {
+		return "", "", fmt.Errorf("%w: account_id, bot_id, and conversation_id are required", ports.ErrInvalidInput)
+	}
+
+	entry, ok := a.getActiveBot(accountID, botID)
+	if !ok {
+		return "", "", ErrBotNotActivated
+	}
+	acctCtx := ports.WithAccount(ctx, accountID)
+
+	if strings.TrimSpace(origin) == "" {
+		origin = "user"
+	}
+	now := a.clock.Now().UTC()
+	userMsgID = storedevices.NewULID(now)
+	runID = storedevices.NewULID(now)
+
+	blocksBytes, err := json.Marshal(blocks)
+	if err != nil {
+		return "", "", fmt.Errorf("companion: encode user message blocks: %w", err)
+	}
+	userMsg := app.MessageRecord{
+		ID:             userMsgID,
+		AccountID:      accountID,
+		ConversationID: conv.ID,
+		Role:           string(ports.RoleUser),
+		BlocksJSON:     string(blocksBytes),
+		RunID:          runID,
+		CreatedAt:      now,
+	}
+	runRec := app.RunRecord{
+		ID:             runID,
+		AccountID:      accountID,
+		BotID:          botID,
+		ConversationID: conv.ID,
+		Origin:         origin,
+		ParentRun:      strings.TrimSpace(parentRun),
+		Status:         string(loop.StatusQueued),
+		Fence:          entry.fence,
+		StartedAt:      now,
+	}
+
+	var history []ports.Message
+	if err := a.inTx(acctCtx, func(txCtx context.Context) error {
+		if a.repos.Messages != nil {
+			if putErr := a.repos.Messages.Put(txCtx, userMsg); putErr != nil {
+				return putErr
+			}
+		}
+		if a.repos.Runs != nil {
+			if putErr := a.repos.Runs.Put(txCtx, runRec); putErr != nil {
+				return putErr
+			}
+		}
+		var histErr error
+		history, histErr = a.loadConversationHistory(txCtx, conv.ID)
+		return histErr
+	}); err != nil {
+		return "", "", err
+	}
+
+	if a.events != nil {
+		fenceVal := entry.fence
+		if _, evErr := a.events.Append(acctCtx, eventlog.AppendRequest{
+			Event: gen.MessageCreatedEvent{
+				ID:             userMsgID,
+				Role:           string(ports.RoleUser),
+				Blocks:         blocks,
+				ConversationID: conv.ID,
+				CreatedAt:      now.Format(time.RFC3339Nano),
+				RunID:          runID,
+			},
+			BotID:          botID,
+			ConversationID: conv.ID,
+			RunID:          runID,
+			Fence:          &fenceVal,
+			At:             now,
+		}); evErr != nil {
+			a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+			return "", "", evErr
+		}
+	}
+
+	botRec := entry.bot
+	if a.repos.Bots != nil {
+		if latest, getErr := a.repos.Bots.Get(acctCtx, botID); getErr == nil {
+			botRec = latest
+		}
+	}
+	fenceCopy := entry.fence
+	runReq := &loop.Run{
+		ID:             runID,
+		AccountID:      accountID,
+		BotID:          botID,
+		ConversationID: conv.ID,
+		ParentRunID:    strings.TrimSpace(parentRun),
+		Origin:         origin,
+		PolicyMode:     resolvePolicyMode(botRec.ApprovalMode),
+		Models:         parseBotModels(botRec.ModelsJSON, a.defaultModelRef),
+		Soul:           botRec.Instructions,
+		MemoryOn:       botRec.MemoryOn,
+		History:        history,
+		MaxSteps:       a.maxSteps,
+		Fence:          &fenceCopy,
+	}
+	if entry.skills != nil && entry.skills.Len() > 0 {
+		runReq.Skills = entry.skills.Summaries()
+	}
+	if a.memToolset != nil {
+		if err := a.memToolset.ApplyToRun(acctCtx, entry.tools, runReq); err != nil {
+			a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+			return "", "", fmt.Errorf("companion: hydrate run memory: %w", err)
+		}
+	}
+
+	a.mu.RLock()
+	if a.closed {
+		a.mu.RUnlock()
+		a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+		return "", "", loop.ErrQueueClosed
+	}
+	handle, enqErr := entry.queue.Enqueue(acctCtx, runReq)
+	if enqErr != nil {
+		a.mu.RUnlock()
+		a.persistCompanionRunOutcome(acctCtx, runRec, loop.StatusFailed, nil)
+		return "", "", enqErr
+	}
+	doneCh := make(chan struct{})
+	a.handlesMu.Lock()
+	a.handles[runID] = trackedCompanionRun{
+		accountID: accountID,
+		botID:     botID,
+		entry:     entry,
+		handle:    handle,
+		done:      doneCh,
+	}
+	a.handlesMu.Unlock()
+	a.bgWG.Add(1)
+	a.mu.RUnlock()
+
+	go func() {
+		defer a.bgWG.Done()
+		defer close(doneCh)
+		defer func() {
+			a.handlesMu.Lock()
+			delete(a.handles, runID)
+			a.handlesMu.Unlock()
+		}()
+
+		runRes, runErr := handle.Wait(context.Background())
+		finalStatus := loop.StatusDone
+		if runRes != nil && runRes.Status != "" {
+			finalStatus = runRes.Status
+		} else if runErr != nil {
+			if errors.Is(runErr, loop.ErrRunCancelled) || errors.Is(runErr, context.Canceled) {
+				finalStatus = loop.StatusCancelled
+			} else {
+				finalStatus = loop.StatusFailed
+			}
+		}
+		var finalMsg *ports.Message
+		if runRes != nil {
+			finalMsg = runRes.FinalMessage
+		}
+		bgCtx := ports.WithAccount(context.Background(), accountID)
+		a.persistCompanionRunOutcome(bgCtx, runRec, finalStatus, finalMsg)
+		if runRes == nil && finalStatus == loop.StatusCancelled && a.events != nil {
+			fenceVal := runRec.Fence
+			now := a.clock.Now().UTC()
+			_, _ = a.events.Append(bgCtx, eventlog.AppendRequest{
+				Event: gen.RunCancelledEvent{
+					RunID:   runRec.ID,
+					Status:  string(loop.StatusCancelled),
+					EndedAt: now.Format(time.RFC3339Nano),
+					Reason:  "cancelled",
+				},
+				BotID:          runRec.BotID,
+				ConversationID: runRec.ConversationID,
+				RunID:          runRec.ID,
+				Fence:          &fenceVal,
+				At:             now,
+			})
+		}
+	}()
+
+	a.logOutcome(acctCtx, accountID, botID, runID, "run_enqueued", "send_message", entry.fence)
+	return runID, userMsgID, nil
+}
+
+// CancelTrackedRun cancels an active companion-dispatched run and persists the
+// cancelled RunRecord and run.cancelled event if needed.
+func (a *Activator) CancelTrackedRun(ctx context.Context, accountID, runID, actor, reason string) (app.RunRecord, error) {
+	acctCtx := ports.WithAccount(ctx, accountID)
+	rec, err := a.repos.Runs.Get(acctCtx, runID)
+	if err != nil {
+		return app.RunRecord{}, err
+	}
+	curStatus := loop.RunStatus(rec.Status)
+	if curStatus == loop.StatusCancelled {
+		return rec, nil
+	}
+	if curStatus.IsTerminal() {
+		return app.RunRecord{}, fmt.Errorf("%w: run is already in terminal state %q", ports.ErrConflict, curStatus)
+	}
+
+	a.handlesMu.Lock()
+	tracked, ok := a.handles[runID]
+	a.handlesMu.Unlock()
+	if !ok || tracked.entry == nil || tracked.entry.queue == nil || tracked.accountID != accountID {
+		latest, getErr := a.repos.Runs.Get(acctCtx, runID)
+		if getErr != nil {
+			return app.RunRecord{}, getErr
+		}
+		switch st := loop.RunStatus(latest.Status); {
+		case st == loop.StatusCancelled:
+			return latest, nil
+		case st.IsTerminal():
+			return app.RunRecord{}, fmt.Errorf("%w: run is already in terminal state %q", ports.ErrConflict, st)
+		default:
+			return app.RunRecord{}, ports.ErrNotFound
+		}
+	}
+
+	tracked.entry.queue.Cancel(runID)
+	waitCtx, cancel := context.WithTimeout(acctCtx, 2*time.Second)
+	defer cancel()
+	if tracked.done != nil {
+		select {
+		case <-tracked.done:
+		case <-waitCtx.Done():
+		}
+	} else if tracked.handle != nil {
+		_, _ = tracked.handle.Wait(waitCtx)
+	}
+
+	updated, err := a.repos.Runs.Get(acctCtx, runID)
+	if err != nil {
+		return app.RunRecord{}, err
+	}
+	if loop.RunStatus(updated.Status) != loop.StatusCancelled && loop.RunStatus(updated.Status).IsTerminal() {
+		return app.RunRecord{}, fmt.Errorf("%w: run completed as %q before cancellation took effect", ports.ErrConflict, updated.Status)
+	}
+	now := a.clock.Now().UTC()
+	if loop.RunStatus(updated.Status) != loop.StatusCancelled {
+		updated.Status = string(loop.StatusCancelled)
+		updated.EndedAt = &now
+		if putErr := a.repos.Runs.Put(acctCtx, updated); putErr != nil {
+			return app.RunRecord{}, putErr
+		}
+		if a.events != nil {
+			fenceVal := updated.Fence
+			_, _ = a.events.Append(acctCtx, eventlog.AppendRequest{
+				Event: gen.RunCancelledEvent{
+					RunID:       updated.ID,
+					Status:      string(loop.StatusCancelled),
+					CancelledBy: actor,
+					EndedAt:     now.Format(time.RFC3339Nano),
+					Reason:      reason,
+				},
+				BotID:          updated.BotID,
+				ConversationID: updated.ConversationID,
+				RunID:          updated.ID,
+				Fence:          &fenceVal,
+				At:             now,
+			})
+		}
+	}
+	return updated, nil
+}
+
+func (a *Activator) persistCompanionRunOutcome(ctx context.Context, runRec app.RunRecord, finalStatus loop.RunStatus, finalMsg *ports.Message) {
+	endedAt := a.clock.Now().UTC()
+	_ = a.inTx(ctx, func(txCtx context.Context) error {
+		if a.repos.Runs != nil {
+			rec := runRec
+			rec.Status = string(finalStatus)
+			rec.EndedAt = &endedAt
+			_ = a.repos.Runs.Put(txCtx, rec)
+		}
+		if finalMsg != nil && a.repos.Messages != nil {
+			asstBlocks, marshalErr := json.Marshal(portBlocksToEventBlocks(finalMsg.Blocks))
+			if marshalErr == nil {
+				_ = a.repos.Messages.Put(txCtx, app.MessageRecord{
+					ID:             storedevices.NewULID(endedAt),
+					AccountID:      runRec.AccountID,
+					ConversationID: runRec.ConversationID,
+					Role:           string(ports.RoleAssistant),
+					BlocksJSON:     string(asstBlocks),
+					RunID:          runRec.ID,
+					CreatedAt:      endedAt,
+				})
+			}
+		}
+		return nil
+	})
+}
+
+func writeCompanionValidationError(w http.ResponseWriter, r *http.Request, errs []httpx.FieldError) {
+	detail := "validation failed"
+	pointer := ""
+	if len(errs) > 0 {
+		pointer = errs[0].Field
+		if errs[0].Message != "" {
+			detail = errs[0].Message
+		}
+	}
+	httpx.WriteProblem(w, httpx.Problem{
+		Type:    httpx.DefaultProblemType,
+		Title:   http.StatusText(http.StatusUnprocessableEntity),
+		Status:  http.StatusUnprocessableEntity,
+		Code:    httpx.CodeValidationFailed,
+		Detail:  detail,
+		Pointer: pointer,
+		TraceID: httpx.TraceIDFromContext(r.Context()),
+	})
+}
+
+func decodeCompanionJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool) (map[string]any, bool) {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("failed to read request body"))
+		return nil, false
+	}
+	if int64(len(raw)) > maxBytes {
+		httpx.ErrorContext(w, r.Context(), http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("request body exceeds size limit"))
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		if allowEmpty {
+			return map[string]any{}, true
+		}
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body is required"))
+		return nil, false
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil || out == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("invalid JSON request body"))
+		return nil, false
+	}
+	return out, true
+}
+
+func parseCompanionMessageBlocks(body map[string]any) ([]gen.EventMessageBlock, []httpx.FieldError) {
+	if rawBlocks, exists := body["blocks"]; exists && rawBlocks != nil {
+		arr, ok := rawBlocks.([]any)
+		if !ok {
+			return nil, []httpx.FieldError{{Field: "/blocks", Message: "blocks must be an array"}}
+		}
+		var (
+			out       = make([]gen.EventMessageBlock, 0, len(arr))
+			fieldErrs []httpx.FieldError
+		)
+		for i, elem := range arr {
+			m, ok := elem.(map[string]any)
+			if !ok {
+				fieldErrs = append(fieldErrs, httpx.FieldError{Field: fmt.Sprintf("/blocks/%d", i), Message: "block must be an object"})
+				continue
+			}
+			kind, _ := m["kind"].(string)
+			text, _ := m["text"].(string)
+			mime, _ := m["mime_type"].(string)
+			ref, _ := m["ref"].(string)
+			kind = strings.TrimSpace(kind)
+			if kind == "" && text != "" {
+				kind = "text"
+			}
+			if kind == "" {
+				fieldErrs = append(fieldErrs, httpx.FieldError{Field: fmt.Sprintf("/blocks/%d/kind", i), Message: "block kind is required"})
+				continue
+			}
+			out = append(out, gen.EventMessageBlock{
+				Kind:     kind,
+				Text:     text,
+				MIMEType: strings.TrimSpace(mime),
+				Ref:      strings.TrimSpace(ref),
+			})
+		}
+		if len(fieldErrs) > 0 {
+			return nil, fieldErrs
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	for _, key := range []string{"content", "text"} {
+		if raw, exists := body[key]; exists && raw != nil {
+			text, ok := raw.(string)
+			if !ok {
+				return nil, []httpx.FieldError{{Field: "/" + key, Message: key + " must be a string"}}
+			}
+			if strings.TrimSpace(text) != "" {
+				return []gen.EventMessageBlock{{Kind: "text", Text: text}}, nil
+			}
+		}
+	}
+
+	return nil, []httpx.FieldError{{Field: "/content", Message: "message content or non-empty blocks is required"}}
+}
+
+func companionConvRecordToGen(rec app.ConversationRecord) gen.Conversation {
+	id := rec.ID
+	out := gen.Conversation{Id: &id}
+	if rec.BotID != "" {
+		v := rec.BotID
+		out.BotId = &v
+	}
+	if rec.ChannelID != "" {
+		v := rec.ChannelID
+		out.ChannelId = &v
+	}
+	if rec.Kind != "" {
+		v := rec.Kind
+		out.Kind = &v
+	}
+	if rec.ParentID != "" {
+		v := rec.ParentID
+		out.ParentId = &v
+	}
+	if rec.Title != "" {
+		v := rec.Title
+		out.Title = &v
+	}
+	if !rec.CreatedAt.IsZero() {
+		t := rec.CreatedAt.UTC()
+		out.CreatedAt = &t
+	}
+	return out
+}
+
+func companionRunRecordToGen(rec app.RunRecord) gen.Run {
+	id := rec.ID
+	out := gen.Run{Id: &id}
+	if rec.BotID != "" {
+		v := rec.BotID
+		out.BotId = &v
+	}
+	if rec.ConversationID != "" {
+		v := rec.ConversationID
+		out.ConversationId = &v
+	}
+	if rec.Origin != "" {
+		v := rec.Origin
+		out.Origin = &v
+	}
+	if rec.ParentRun != "" {
+		v := rec.ParentRun
+		out.ParentRun = &v
+	}
+	if rec.Status != "" {
+		v := rec.Status
+		out.Status = &v
+	}
+	fence := rec.Fence
+	out.Fence = &fence
+	if !rec.StartedAt.IsZero() {
+		t := rec.StartedAt.UTC()
+		out.StartedAt = &t
+	}
+	if rec.EndedAt != nil && !rec.EndedAt.IsZero() {
+		t := rec.EndedAt.UTC()
+		out.EndedAt = &t
+	}
+	return out
 }
 
 type companionDefaultPolicy struct{}

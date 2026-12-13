@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -15,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,14 +29,17 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/companion"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	engregistry "github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/internal/engine/xai"
 	mcpregistry "github.com/hugo-ai/hugo/internal/mcp/registry"
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
+	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
 	routinescloud "github.com/hugo-ai/hugo/internal/routines/cloud"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/skills/loader"
@@ -99,6 +105,14 @@ func (d *scriptedDriver) Models(_ context.Context) ([]ports.ModelInfo, error) {
 		ContextWindow: 128000,
 	}, {
 		ID:            "atlas-ac2",
+		ToolCalls:     true,
+		ContextWindow: 128000,
+	}, {
+		ID:            "r1a1",
+		ToolCalls:     true,
+		ContextWindow: 128000,
+	}, {
+		ID:            "grok-check",
 		ToolCalls:     true,
 		ContextWindow: 128000,
 	}}, nil
@@ -525,7 +539,20 @@ func TestAC1_CompanionActivatesNeverSeenBotAndAnswersWithHostMemoryWithin30s(t *
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/routines":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []companion.RoutineSnapshot{routineSnap}})
+			rtnID := routineSnap.Routine.ID
+			rtnBotID := routineSnap.Routine.BotID
+			rtnName := routineSnap.Routine.Name
+			rtnInstr := routineSnap.Routine.Instruction
+			rtnEnabled := routineSnap.Routine.Enabled
+			var resp gen.ListRoutines200JSONResponse
+			resp.Body.Items = []gen.Routine{{
+				Id:          &rtnID,
+				BotId:       &rtnBotID,
+				Name:        &rtnName,
+				Instruction: &rtnInstr,
+				Enabled:     &rtnEnabled,
+			}}
+			_ = json.NewEncoder(w).Encode(resp.Body)
 
 		default:
 			http.NotFound(w, r)
@@ -1315,10 +1342,21 @@ func TestAC3_CompanionLinkSecurityFencingIdempotencyConcurrencyAndWire(t *testin
 			}, nil
 		})
 
+		_, testPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		testPrivDER, err := x509.MarshalPKCS8PrivateKey(testPriv)
+		if err != nil {
+			t.Fatalf("MarshalPKCS8PrivateKey: %v", err)
+		}
+		testPrivPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: testPrivDER}))
+
 		const oneTimeCode = "dlink_one_time_only_secret_xyz"
 		env := map[string]string{
-			companion.EnvCompanionLink: oneTimeCode,
-			companion.EnvCloudURL:      "https://api.hugo.example",
+			companion.EnvCompanionLink:       oneTimeCode,
+			companion.EnvCompanionPrivateKey: testPrivPEM,
+			companion.EnvCloudURL:            "https://api.hugo.example",
 		}
 		linker, err := companion.NewLinker(companion.LinkConfig{
 			DataDir:      dir,
@@ -1666,4 +1704,1518 @@ func TestAC3_CompanionLinkSecurityFencingIdempotencyConcurrencyAndWire(t *testin
 			t.Fatalf("expected >= 3 production Go files in internal/bot/companion/, checked %d", checked)
 		}
 	})
+}
+
+// TestR1a_1_HostOfflineStubsPassPolicyAndKeepAuditWithoutMutatingAnnotations
+// verifies R1a Finding #1 & Caution #5: non-read-only host_offline stubs
+// (write_file, delete_file, host_shell, send_email) clone ToolAnnotations
+// without mutating caller pointers, pass both companionDefaultPolicy and the
+// real policy/engine.Engine in PolicyModeAsk without prompting/denying, write
+// the mandatory pre-dispatch audit row, and still enforce real policy on
+// non-stub tools.
+func TestR1a_1_HostOfflineStubsPassPolicyAndKeepAuditWithoutMutatingAnnotations(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
+
+	// Original shared pointer must NOT be mutated by host_offline stub wrapping.
+	destructive := true
+	openWorld := true
+	sharedWriteAnn := &ports.ToolAnnotations{
+		Title:           "Write Host File",
+		ReadOnlyHint:    false,
+		DestructiveHint: &destructive,
+		OpenWorldHint:   &openWorld,
+	}
+
+	reg := loop.NewToolRegistry()
+	if err := reg.Register("host_shell", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+		t.Error("host_shell real handler must never run on companion")
+		return loop.ToolResult{}, nil
+	}, sharedWriteAnn, loop.WithActionKind(ports.ActionKindExec)); err != nil {
+		t.Fatalf("Register host_shell: %v", err)
+	}
+
+	wrapped, err := companion.WrapRegistryForCompanion(reg, companion.HostOfflineOptions{
+		Servers: []mcpregistry.ServerConfig{{
+			ID:        "srv-host-fs",
+			AccountID: testAccountAcme,
+			Name:      "local-files",
+			Transport: mcpregistry.TransportStdio,
+			RunsOn:    mcpregistry.RunsOnHost,
+			Enabled:   true,
+			Tools: map[string]mcpregistry.ToolPolicy{
+				"write_file":  mcpregistry.ToolPolicyAsk,
+				"delete_file": mcpregistry.ToolPolicyAsk,
+			},
+		}},
+		ServerTools: map[string][]ports.MCPTool{
+			"local-files": {
+				{Name: "write_file", Description: "Write local file", Annotations: sharedWriteAnn},
+				{Name: "delete_file", Description: "Delete local file", Annotations: sharedWriteAnn},
+			},
+		},
+		Tools: []companion.HostOnlyToolSpec{{
+			Name:        "send_email",
+			ServerName:  "local-mail",
+			ActionKind:  ports.ActionKindSend,
+			Annotations: sharedWriteAnn,
+		}},
+		IncludeDefaultBuiltins: true,
+	})
+	if err != nil {
+		t.Fatalf("WrapRegistryForCompanion: %v", err)
+	}
+
+	// Verify original caller pointer was NOT mutated.
+	if sharedWriteAnn.ReadOnlyHint {
+		t.Fatal("WrapRegistryForCompanion mutated caller's shared ToolAnnotations.ReadOnlyHint")
+	}
+	if sharedWriteAnn.DestructiveHint == nil || !*sharedWriteAnn.DestructiveHint {
+		t.Fatal("WrapRegistryForCompanion mutated caller's shared ToolAnnotations.DestructiveHint")
+	}
+
+	// Verify registered stubs carry cloned ReadOnlyHint=true & ActionKindRead.
+	for _, toolName := range []string{"host_shell", "local-files__write_file", "local-files__delete_file", "local-mail__send_email"} {
+		rt, ok := reg.Lookup(toolName)
+		if !ok {
+			t.Fatalf("expected wrapped tool %q in registry", toolName)
+		}
+		if rt.Annotations == nil || !rt.Annotations.ReadOnlyHint {
+			t.Fatalf("stub %q missing ReadOnlyHint=true: %+v", toolName, rt.Annotations)
+		}
+		if rt.Annotations == sharedWriteAnn {
+			t.Fatalf("stub %q aliased caller's ToolAnnotations pointer", toolName)
+		}
+		if rt.ActionKind != ports.ActionKindRead {
+			t.Fatalf("stub %q ActionKind = %q, want %q", toolName, rt.ActionKind, ports.ActionKindRead)
+		}
+	}
+
+	// Run through a REAL internal/policy/engine.Engine in PolicyModeAsk + Activator
+	// calling all four destructive/exec/send host_offline stubs, verifying ZERO
+	// approval prompts/denials AND mandatory pre-dispatch audit rows written!
+	realPolicy := policyengine.New()
+	auditRec := loop.NewMemoryAuditRecorder()
+	compDir := filepath.Join(t.TempDir(), "r1a-1")
+	store, err := app.OpenSQLiteStore(ctx, filepath.Join(compDir, "hugod.db"), nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	evLog, err := eventlog.New(ctx, store.DB(), eventlog.Config{DeviceID: "dev-r1a1", Clock: clk})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+	defer func() { _ = evLog.Close() }()
+
+	var toolOutputs []string
+	stubCalls := []ports.ToolCall{
+		{ID: "c1", Name: "local-files__write_file", Arguments: json.RawMessage(`{"path":"/tmp/x"}`)},
+		{ID: "c2", Name: "local-files__delete_file", Arguments: json.RawMessage(`{"path":"/tmp/x"}`)},
+		{ID: "c3", Name: "host_shell", Arguments: json.RawMessage(`{"cmd":"ls"}`)},
+		{ID: "c4", Name: "local-mail__send_email", Arguments: json.RawMessage(`{"to":"ops@acme.test"}`)},
+	}
+	drv := &scriptedDriver{
+		steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				blocks := make([]ports.ContentBlock, 0, len(stubCalls))
+				for _, tc := range stubCalls {
+					blocks = append(blocks, ports.ToolCallBlock(tc))
+				}
+				return &ports.Message{Role: ports.RoleAssistant, Model: req.Model, Blocks: blocks}, nil
+			},
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				for _, m := range req.Messages {
+					for _, b := range m.Blocks {
+						if b.Kind == ports.BlockKindToolResult && b.ToolOutput != nil {
+							toolOutputs = append(toolOutputs, b.ToolOutput.Content)
+						}
+					}
+				}
+				return &ports.Message{
+					Role:   ports.RoleAssistant,
+					Model:  req.Model,
+					Blocks: []ports.ContentBlock{ports.TextBlock("Host is offline for all four tools.")},
+				}, nil
+			},
+		},
+	}
+	engReg := engregistry.New(engregistry.WithClock(clk))
+	if err := engReg.RegisterDriver("scripted", drv); err != nil {
+		t.Fatalf("RegisterDriver: %v", err)
+	}
+
+	act, err := companion.NewActivator(companion.ActivatorConfig{
+		DeviceID:  "dev-r1a1",
+		AccountID: testAccountAcme,
+		DataDir:   filepath.Join(compDir, "memory"),
+		Puller: companion.CloudStatePullerFunc(func(_ context.Context, req companion.PullRequest) (companion.BotSnapshot, error) {
+			return companion.BotSnapshot{
+				Bot: app.BotRecord{
+					ID:           req.BotID,
+					AccountID:    req.AccountID,
+					Name:         "Atlas",
+					Instructions: "Strict ask mode bot.",
+					ApprovalMode: "ask",
+					MemoryOn:     true,
+					ModelsJSON:   `{"main":{"engine":"scripted","model":"r1a1"}}`,
+					Version:      1,
+				},
+				MCPServers: []mcpregistry.ServerConfig{{
+					ID:        "srv-host-fs",
+					AccountID: req.AccountID,
+					Name:      "local-files",
+					Transport: mcpregistry.TransportStdio,
+					RunsOn:    mcpregistry.RunsOnHost,
+					Enabled:   true,
+					Tools: map[string]mcpregistry.ToolPolicy{
+						"write_file":  mcpregistry.ToolPolicyAsk,
+						"delete_file": mcpregistry.ToolPolicyAsk,
+					},
+				}},
+				MCPServerTools: map[string][]ports.MCPTool{
+					"local-files": {
+						{Name: "write_file", Description: "Write", Annotations: sharedWriteAnn},
+						{Name: "delete_file", Description: "Delete", Annotations: sharedWriteAnn},
+					},
+				},
+				HostOnlyTools: []companion.HostOnlyToolSpec{{
+					Name:        "send_email",
+					ServerName:  "local-mail",
+					ActionKind:  ports.ActionKindSend,
+					Annotations: sharedWriteAnn,
+				}},
+			}, nil
+		}),
+		Store:    store,
+		Events:   evLog,
+		Registry: engReg,
+		Policy:   realPolicy,
+		Audit:    auditRec,
+		Clock:    clk,
+		BaseTools: func(_ context.Context, _ string, r *loop.ToolRegistry) error {
+			return r.Register("host_shell", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+				t.Error("host_shell real handler must never run on companion")
+				return loop.ToolResult{}, nil
+			}, sharedWriteAnn, loop.WithActionKind(ports.ActionKindExec))
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewActivator: %v", err)
+	}
+	defer func() { _ = act.Close(ctx) }()
+
+	p, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-r1a1", Fence: 1})
+	if res, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: p}); err != nil || res.Rejected {
+		t.Fatalf("ApplyActivate: res=%+v err=%v", res, err)
+	}
+
+	msgRes, err := act.RunMessage(ctx, companion.MessageRequest{
+		AccountID:      testAccountAcme,
+		BotID:          testBotAtlas,
+		ConversationID: "conv-r1a1",
+		Text:           "Try destructive host tools.",
+	})
+	if err != nil {
+		t.Fatalf("RunMessage under PolicyModeAsk failed (stub blocked by policy gate?): %v", err)
+	}
+	if !strings.Contains(msgRes.Text, "Host is offline") {
+		t.Fatalf("unexpected reply: %q", msgRes.Text)
+	}
+	if len(toolOutputs) < 4 {
+		t.Fatalf("expected 4 host_offline tool outputs, got %d: %v", len(toolOutputs), toolOutputs)
+	}
+	for _, out := range toolOutputs {
+		if !strings.Contains(out, companion.CodeHostOffline) {
+			t.Fatalf("expected host_offline output, got %q", out)
+		}
+	}
+
+	// Verify mandatory pre-dispatch audit rows were recorded for every stub call.
+	entries := auditRec.Entries()
+	if len(entries) < 4 {
+		t.Fatalf("expected >=4 pre-dispatch audit entries for host_offline stubs, got %d", len(entries))
+	}
+
+	// Verify non-stub destructive tool STILL goes through inner realPolicy -> PolicyOutcomeAsk!
+	wrappedPol := companion.NewHostOfflinePolicy(realPolicy, wrapped)
+	dec, decErr := wrappedPol.Decide(ctx, ports.PolicyRequest{
+		AccountID: testAccountAcme,
+		BotID:     testBotAtlas,
+		Mode:      ports.PolicyModeAsk,
+		Call:      ports.ToolCall{ID: "non-stub", Name: "companion_delete_file", Arguments: json.RawMessage(`{}`)},
+		Kind:      ports.ActionKindDelete,
+	})
+	if decErr != nil {
+		t.Fatalf("wrappedPol.Decide(non-stub): %v", decErr)
+	}
+	if dec.Outcome != ports.PolicyOutcomeAsk {
+		t.Fatalf("expected non-stub delete tool to trigger PolicyOutcomeAsk, got %q", dec.Outcome)
+	}
+}
+
+// TestR1a_2_WireConnectsActivatorToLocalAPISendMessageAndXAIRegistry verifies
+// R1a Finding #2 & Caution #8: companion.Wire requires persistent eventlog,
+// wires xai.RegistryFromApp(a) into Activator, and connects localapi's
+// POST /api/v1/conversations/{conversationId}/messages + CancelRun routes to
+// the activated companion bot runtime end-to-end.
+func TestR1a_2_WireConnectsActivatorToLocalAPISendMessageAndXAIRegistry(t *testing.T) {
+	t.Setenv("HUGO_DISABLE_OS_KEYCHAIN", "1")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv(companion.EnvDeviceKind, companion.DeviceKind)
+	t.Setenv(companion.EnvCompanionLink, "")
+	t.Setenv(companion.EnvCloudURL, "")
+
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+	// Caution #8: companion.Wire MUST fail closed if eventlog.Wire was not registered.
+	noEvDir := filepath.Join(t.TempDir(), "no-eventlog")
+	_, err := app.New(ctx, app.Config{
+		DataDir:          noEvDir,
+		DisableTelemetry: true,
+		Registrars:       []func(*app.App) error{companion.Wire},
+	})
+	if err == nil {
+		t.Fatal("expected companion.Wire to fail when eventlog.FromApp(a) is nil")
+	}
+
+	// Stand up cloud endpoints for linking + bot pull.
+	linkSvc, rawBundle, _, _ := newApprovedCompanionLink(t, clk, testAccountAcme)
+	var mintedCred atomic.Value
+	convID := "conv-wired-e2e-1"
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/devices/link/poll":
+			var req gen.PollDeviceLinkJSONRequestBody
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			resp, pErr := linkSvc.PollDeviceLink(r.Context(), req)
+			if pErr != nil {
+				http.Error(w, `{"code":"invalid_credentials"}`, http.StatusUnauthorized)
+				return
+			}
+			if resp.Credential != nil {
+				mintedCred.Store(*resp.Credential)
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas:
+			id := testBotAtlas
+			name := "Atlas Wired"
+			instr := "Wired companion instructions."
+			mode := "auto"
+			memOn := true
+			ver := int64(2)
+			_ = json.NewEncoder(w).Encode(gen.Bot{
+				Id:           &id,
+				Name:         &name,
+				Instructions: &instr,
+				ApprovalMode: &mode,
+				MemoryOn:     &memOn,
+				Version:      &ver,
+				Models:       map[string]any{"main": map[string]string{"engine": "wired-xai-check", "model": "grok-check"}},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/instructions":
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/memory":
+			p := memstore.PathMemoryIndex
+			rev := int64(1)
+			var resp gen.ListMemoryFiles200JSONResponse
+			resp.Body.Items = []gen.MemoryFile{{Path: &p, Rev: &rev}}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/memory/file":
+			p := memstore.PathMemoryIndex
+			content := "# Memory\n- Companion HTTP SendMessage fact: blue-falcon-99.\n"
+			rev := int64(1)
+			_ = json.NewEncoder(w).Encode(gen.MemoryFile{Path: &p, Content: &content, Rev: &rev})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/memory/shared":
+			http.NotFound(w, r)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/skills":
+			_ = json.NewEncoder(w).Encode(gen.ListSkills200JSONResponse{}.Body)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/conversations":
+			botID := testBotAtlas
+			kind := "direct"
+			title := "Wired chat"
+			ts := clk.Now().Add(-time.Minute)
+			var resp gen.ListConversations200JSONResponse
+			resp.Body.Items = []gen.Conversation{{Id: &convID, BotId: &botID, Kind: &kind, Title: &title, CreatedAt: &ts}}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/conversations/"+convID+"/messages":
+			_ = json.NewEncoder(w).Encode(gen.ListMessages200JSONResponse{}.Body)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/servers":
+			_ = json.NewEncoder(w).Encode(gen.ListMcpServers200JSONResponse{}.Body)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/routines":
+			_ = json.NewEncoder(w).Encode(gen.ListRoutines200JSONResponse{}.Body)
+
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	t.Setenv(companion.EnvCompanionLink, rawBundle)
+	t.Setenv(companion.EnvCloudURL, cloudSrv.URL)
+
+	appliers := newMemoryAppliers()
+	compDir := filepath.Join(t.TempDir(), "wire-e2e")
+	compApp, err := app.New(ctx, app.Config{
+		DataDir:          compDir,
+		DisableTelemetry: true,
+		Appliers:         appliers,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			localapi.Wire,
+			xai.Wire,
+			tunnelclient.Wire,
+			companion.Wire,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = compApp.Close(ctx) }()
+
+	act := companion.FromApp(compApp)
+	if act == nil {
+		t.Fatal("expected companion.FromApp != nil")
+	}
+	xaiReg := xai.RegistryFromApp(compApp)
+	if xaiReg == nil {
+		t.Fatal("expected xai.RegistryFromApp != nil")
+	}
+	if act.Registry() != xaiReg {
+		t.Fatal("expected Activator.Registry() to be xai.RegistryFromApp(a)")
+	}
+
+	// Register a scripted driver directly on xai.RegistryFromApp(a) to prove
+	// HTTP SendMessage executes through Activator + xai.RegistryFromApp(a) + hydrated memory.
+	var sawHydratedMemory atomic.Bool
+	if err := xaiReg.RegisterDriver("wired-xai-check", &scriptedDriver{
+		steps: []func(ctx context.Context, req ports.TurnRequest) (*ports.Message, error){
+			func(_ context.Context, req ports.TurnRequest) (*ports.Message, error) {
+				for _, blk := range req.System {
+					if strings.Contains(blk.Text, "blue-falcon-99") {
+						sawHydratedMemory.Store(true)
+					}
+				}
+				return &ports.Message{
+					Role:   ports.RoleAssistant,
+					Model:  req.Model,
+					Blocks: []ports.ContentBlock{ports.TextBlock("Confirmed blue-falcon-99 via companion activator.")},
+				}, nil
+			},
+		},
+	}); err != nil {
+		t.Fatalf("xaiReg.RegisterDriver: %v", err)
+	}
+
+	// Activate bot atlas at fence 7.
+	actPayload, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, Fence: 7})
+	actRes, err := appliers.Dispatch(ports.WithAccount(ctx, testAccountAcme), ports.Command{
+		AccountID: testAccountAcme,
+		Type:      companion.CommandTypeBotActivate,
+		Payload:   actPayload,
+	})
+	if err != nil || actRes.Rejected {
+		t.Fatalf("bot.activate dispatch failed: res=%+v err=%v", actRes, err)
+	}
+
+	// Send a real HTTP POST /api/v1/conversations/{conversationId}/messages through compApp.Router().
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+convID+"/messages", strings.NewReader(`{"text":"Recall codename"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(app.HeaderInstallToken, compApp.InstallToken())
+	req.Header.Set("X-Hugo-Account", testAccountAcme)
+	rec := httptest.NewRecorder()
+	compApp.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST sendMessage status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	runID := rec.Header().Get(localapi.HeaderRunID)
+	msgID := rec.Header().Get(localapi.HeaderMessageID)
+	if runID == "" || msgID == "" {
+		t.Fatalf("missing run/message headers: runID=%q msgID=%q", runID, msgID)
+	}
+
+	// Poll GET /api/v1/runs/{runId} until done.
+	deadline := time.Now().Add(5 * time.Second)
+	var finalRun gen.Run
+	for time.Now().Before(deadline) {
+		getReq := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+runID, nil)
+		getReq.Header.Set(app.HeaderInstallToken, compApp.InstallToken())
+		getReq.Header.Set("X-Hugo-Account", testAccountAcme)
+		getRec := httptest.NewRecorder()
+		compApp.Router().ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET run status = %d; body=%s", getRec.Code, getRec.Body.String())
+		}
+		if err := json.Unmarshal(getRec.Body.Bytes(), &finalRun); err != nil {
+			t.Fatalf("decode run: %v", err)
+		}
+		if finalRun.Status != nil && *finalRun.Status == string(loop.StatusDone) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if finalRun.Status == nil || *finalRun.Status != string(loop.StatusDone) {
+		t.Fatalf("expected run status done, got %+v", finalRun)
+	}
+	if finalRun.Fence == nil || *finalRun.Fence != 7 {
+		t.Fatalf("expected run fence 7, got %v", finalRun.Fence)
+	}
+	if !sawHydratedMemory.Load() {
+		t.Fatal("expected HTTP SendMessage to execute through Activator with hydrated MEMORY.md and xai.RegistryFromApp")
+	}
+
+	// Verify assistant reply was persisted in SQLite.
+	msgs, err := compApp.Repos.Messages.List(ports.WithAccount(ctx, testAccountAcme), ports.ListOpts{
+		Limit:  20,
+		Filter: map[string]string{"conversation_id": convID},
+	})
+	if err != nil {
+		t.Fatalf("Messages.List: %v", err)
+	}
+	var foundAssistant bool
+	for _, m := range msgs.Items {
+		if m.Role == "assistant" && strings.Contains(m.BlocksJSON, "Confirmed blue-falcon-99") {
+			foundAssistant = true
+		}
+	}
+	if !foundAssistant {
+		t.Fatalf("expected persisted assistant message from companion run, got %+v", msgs.Items)
+	}
+
+	// Verify GET /api/v1/conversations/{conversationId}/messages still routes to
+	// localapi (POST override on the same path must not shadow GET).
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/conversations/"+convID+"/messages", nil)
+	listReq.Header.Set(app.HeaderInstallToken, compApp.InstallToken())
+	listReq.Header.Set("X-Hugo-Account", testAccountAcme)
+	listRec := httptest.NewRecorder()
+	compApp.Router().ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET listMessages status = %d, want 200; body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	// Verify POST /api/v1/runs/{runId}/cancel returns 409 Conflict for a completed run.
+	cancelDoneReq := httptest.NewRequest(http.MethodPost, "/api/v1/runs/"+runID+"/cancel", strings.NewReader(`{"reason":"too_late"}`))
+	cancelDoneReq.Header.Set("Content-Type", "application/json")
+	cancelDoneReq.Header.Set(app.HeaderInstallToken, compApp.InstallToken())
+	cancelDoneReq.Header.Set("X-Hugo-Account", testAccountAcme)
+	cancelDoneRec := httptest.NewRecorder()
+	compApp.Router().ServeHTTP(cancelDoneRec, cancelDoneReq)
+	if cancelDoneRec.Code != http.StatusConflict {
+		t.Fatalf("POST cancel on completed run status = %d, want 409; body=%s", cancelDoneRec.Code, cancelDoneRec.Body.String())
+	}
+}
+
+// TestR1a_3_HTTPCloudStatePullerFailsClosedWithoutHalfHydratedState verifies
+// R1a Finding #3 & Caution #6: non-404 errors (500/403/invalid JSON) on ANY
+// resource after /bots/{botId} fail closed and leave ZERO local SQLite or
+// memstore mutations, while legitimate 404 empty collections succeed.
+func TestR1a_3_HTTPCloudStatePullerFailsClosedWithoutHalfHydratedState(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 15, 0, 0, time.UTC))
+
+	failingEndpoints := []struct {
+		name     string
+		failPath string
+		status   int
+		body     string
+	}{
+		{"instructions_500", "/api/v1/bots/" + testBotAtlas + "/instructions", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"memory_list_503", "/api/v1/bots/" + testBotAtlas + "/memory", http.StatusServiceUnavailable, `{"code":"unavailable"}`},
+		{"memory_file_404_listed", "/api/v1/bots/" + testBotAtlas + "/memory/file", http.StatusNotFound, `{"code":"not_found"}`},
+		{"shared_memory_403", "/api/v1/memory/shared", http.StatusForbidden, `{"code":"forbidden"}`},
+		{"skills_500", "/api/v1/skills", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"skill_files_500", "/api/v1/skills/skl-1/files", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"skill_content_500", "/api/v1/skills/skl-1/files/content", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"conversations_403", "/api/v1/bots/" + testBotAtlas + "/conversations", http.StatusForbidden, `{"code":"forbidden"}`},
+		{"messages_bad_json", "/api/v1/conversations/conv-1/messages", http.StatusOK, `{not-json`},
+		{"mcp_servers_500", "/api/v1/mcp/servers", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"mcp_tools_500", "/api/v1/mcp/servers/srv-1/tools", http.StatusInternalServerError, `{"code":"internal"}`},
+		{"routines_500", "/api/v1/bots/" + testBotAtlas + "/routines", http.StatusInternalServerError, `{"code":"internal"}`},
+	}
+
+	for _, tc := range failingEndpoints {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.failPath {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				switch r.URL.Path {
+				case "/api/v1/bots/" + testBotAtlas:
+					id := testBotAtlas
+					name := "Atlas"
+					_ = json.NewEncoder(w).Encode(gen.Bot{Id: &id, Name: &name})
+				case "/api/v1/bots/" + testBotAtlas + "/instructions":
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				case "/api/v1/bots/" + testBotAtlas + "/memory":
+					p := memstore.PathMemoryIndex
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.MemoryFile{{Path: &p}}})
+				case "/api/v1/bots/" + testBotAtlas + "/memory/file":
+					p := memstore.PathMemoryIndex
+					c := "# ok\n"
+					_ = json.NewEncoder(w).Encode(gen.MemoryFile{Path: &p, Content: &c})
+				case "/api/v1/memory/shared":
+					http.NotFound(w, r)
+				case "/api/v1/skills":
+					id := "skl-1"
+					name := "ops-skill"
+					en := true
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.Skill{{Id: &id, Name: &name, Enabled: &en}}})
+				case "/api/v1/skills/skl-1/files":
+					p := "SKILL.md"
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.SkillFile{{Path: &p}}})
+				case "/api/v1/skills/skl-1/files/content":
+					c := "---\nname: ops-skill\ndescription: Ops\n---\nBody\n"
+					_ = json.NewEncoder(w).Encode(gen.SkillFileContent{Content: &c})
+				case "/api/v1/bots/" + testBotAtlas + "/conversations":
+					id := "conv-1"
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.Conversation{{Id: &id}}})
+				case "/api/v1/conversations/conv-1/messages":
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.Conversation{}})
+				case "/api/v1/mcp/servers":
+					id := "srv-1"
+					name := "host-fs"
+					en := true
+					runsOn := "host"
+					tr := "stdio"
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.McpServer{{Id: &id, Name: &name, Enabled: &en, RunsOn: &runsOn, Transport: &tr}}})
+				case "/api/v1/mcp/servers/srv-1/tools":
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []ports.MCPTool{}})
+				case "/api/v1/bots/" + testBotAtlas + "/routines":
+					_ = json.NewEncoder(w).Encode(map[string]any{"items": []gen.Routine{}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			dir := filepath.Join(t.TempDir(), "failclosed")
+			secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+			_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, "cred-token")
+			store, err := app.OpenSQLiteStore(ctx, filepath.Join(dir, "hugod.db"), nil)
+			if err != nil {
+				t.Fatalf("OpenSQLiteStore: %v", err)
+			}
+			defer func() { _ = store.Close() }()
+
+			puller, err := companion.NewHTTPCloudStatePuller(srv.URL, secrets, srv.Client())
+			if err != nil {
+				t.Fatalf("NewHTTPCloudStatePuller: %v", err)
+			}
+			act, err := companion.NewActivator(companion.ActivatorConfig{
+				DeviceID:  "dev-fc",
+				AccountID: testAccountAcme,
+				DataDir:   filepath.Join(dir, "memory"),
+				Puller:    puller,
+				Store:     store,
+				Clock:     clk,
+			})
+			if err != nil {
+				t.Fatalf("NewActivator: %v", err)
+			}
+			defer func() { _ = act.Close(ctx) }()
+
+			payload, _ := json.Marshal(gen.BotActivateEvent{BotID: testBotAtlas, DeviceID: "dev-fc", Fence: 1})
+			if _, err := act.ApplyActivate(ctx, ports.Command{AccountID: testAccountAcme, Type: companion.CommandTypeBotActivate, Payload: payload}); err == nil {
+				t.Fatalf("expected fail-closed error when %s returned %d", tc.failPath, tc.status)
+			}
+			// Verify zero local SQLite or memory mutations occurred.
+			if _, err := store.Repos().Bots.Get(ctx, testBotAtlas); !errors.Is(err, ports.ErrNotFound) {
+				t.Fatalf("expected no bot row persisted after failed pull, got err=%v", err)
+			}
+			if _, ok := act.Bot(testAccountAcme, testBotAtlas); ok {
+				t.Fatal("expected bot not activated after failed pull")
+			}
+		})
+	}
+
+	// Legitimate 404 empty collections + 405 GET /instructions MUST succeed.
+	t.Run("legitimate_404_empty_collections_succeed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/bots/"+testBotAtlas {
+				id := testBotAtlas
+				name := "Atlas Minimal"
+				_ = json.NewEncoder(w).Encode(gen.Bot{Id: &id, Name: &name})
+				return
+			}
+			if r.URL.Path == "/api/v1/bots/"+testBotAtlas+"/instructions" {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		dir := filepath.Join(t.TempDir(), "empty404")
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, "cred-token")
+		puller, err := companion.NewHTTPCloudStatePuller(srv.URL, secrets, srv.Client())
+		if err != nil {
+			t.Fatalf("NewHTTPCloudStatePuller: %v", err)
+		}
+		snap, err := puller.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas})
+		if err != nil {
+			t.Fatalf("expected 404 empty collections to succeed, got %v", err)
+		}
+		if snap.Bot.Name != "Atlas Minimal" {
+			t.Fatalf("unexpected bot name: %q", snap.Bot.Name)
+		}
+	})
+}
+
+// TestR1a_4_HTTPCloudStatePullerSkipsDisabledSkillsDecodesBase64ExecutablePinRevAndSHA256
+// verifies R1a Finding #4 & Caution #6: disabled skills are skipped, revision is
+// pinned on file list + content fetches, base64 encoding is decoded, executable
+// mode bits (0755 vs 0644) are preserved, and SHA-256 / base64 / revision
+// mismatches fail closed.
+func TestR1a_4_HTTPCloudStatePullerSkipsDisabledSkillsDecodesBase64ExecutablePinRevAndSHA256(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	skillMD := "---\nname: deploy-helper\ndescription: Helper with executable script.\n---\nRun scripts/run.sh.\n"
+	scriptRaw := []byte("#!/bin/sh\necho deploy-ok\n")
+	scriptB64 := base64.StdEncoding.EncodeToString(scriptRaw)
+
+	sumMD := sha256.Sum256([]byte(skillMD))
+	shaMD := hex.EncodeToString(sumMD[:])
+	sumScript := sha256.Sum256(scriptRaw)
+	shaScript := hex.EncodeToString(sumScript[:])
+
+	var disabledFetched atomic.Bool
+	var sawFilesRev, sawContentRev atomic.Bool
+
+	newServer := func(tamperSHA, tamperB64, tamperRev bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/bots/" + testBotAtlas:
+				id := testBotAtlas
+				name := "Atlas"
+				_ = json.NewEncoder(w).Encode(gen.Bot{Id: &id, Name: &name})
+			case "/api/v1/skills":
+				enID, enName, enFlag, enRev := "skl-en", "deploy-helper", true, 3
+				disID, disName, disFlag, disRev := "skl-dis", "disabled-skill", false, 1
+				var resp gen.ListSkills200JSONResponse
+				resp.Body.Items = []gen.Skill{
+					{Id: &disID, Name: &disName, Enabled: &disFlag, Revision: &disRev},
+					{Id: &enID, Name: &enName, Enabled: &enFlag, Revision: &enRev},
+				}
+				_ = json.NewEncoder(w).Encode(resp.Body)
+			case "/api/v1/skills/skl-dis/files":
+				disabledFetched.Store(true)
+				http.Error(w, "should never fetch disabled skill", http.StatusInternalServerError)
+			case "/api/v1/skills/skl-en/files":
+				if r.URL.Query().Get("revision") == "3" {
+					sawFilesRev.Store(true)
+				}
+				p1, exec1 := "SKILL.md", false
+				p2, exec2 := "scripts/run.sh", true
+				var resp gen.ListSkillFiles200JSONResponse
+				resp.Body.Items = []gen.SkillFile{
+					{Path: &p1, Executable: &exec1, Sha256: &shaMD},
+					{Path: &p2, Executable: &exec2, Sha256: &shaScript},
+				}
+				_ = json.NewEncoder(w).Encode(resp.Body)
+			case "/api/v1/skills/skl-en/files/content":
+				if r.URL.Query().Get("revision") == "3" {
+					sawContentRev.Store(true)
+				}
+				p := r.URL.Query().Get("path")
+				rev := 3
+				if tamperRev {
+					rev = 4
+				}
+				if p == "SKILL.md" {
+					enc := gen.SkillFileContentEncodingUtf8
+					execFlag := false
+					_ = json.NewEncoder(w).Encode(gen.SkillFileContent{
+						Path:       &p,
+						Revision:   &rev,
+						Encoding:   &enc,
+						Executable: &execFlag,
+						Sha256:     &shaMD,
+						Content:    &skillMD,
+					})
+					return
+				}
+				if p == "scripts/run.sh" {
+					enc := gen.SkillFileContentEncodingBase64
+					execFlag := true
+					body := scriptB64
+					if tamperB64 {
+						body = "!!!not-valid-base64!!!"
+					}
+					sha := shaScript
+					if tamperSHA {
+						sha = strings.Repeat("0", 64)
+					}
+					_ = json.NewEncoder(w).Encode(gen.SkillFileContent{
+						Path:       &p,
+						Revision:   &rev,
+						Encoding:   &enc,
+						Executable: &execFlag,
+						Sha256:     &sha,
+						Content:    &body,
+					})
+					return
+				}
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	srv := newServer(false, false, false)
+	defer srv.Close()
+
+	dir := filepath.Join(t.TempDir(), "r1a4")
+	secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+	_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, "cred-token")
+
+	puller, err := companion.NewHTTPCloudStatePuller(srv.URL, secrets, srv.Client())
+	if err != nil {
+		t.Fatalf("NewHTTPCloudStatePuller: %v", err)
+	}
+	snap, err := puller.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas})
+	if err != nil {
+		t.Fatalf("PullBotState: %v", err)
+	}
+	if disabledFetched.Load() {
+		t.Fatal("disabled skill files endpoint must not be fetched")
+	}
+	if !sawFilesRev.Load() || !sawContentRev.Load() {
+		t.Fatalf("expected revision=3 pinned on both files (%v) and content (%v)", sawFilesRev.Load(), sawContentRev.Load())
+	}
+	if len(snap.Skills) != 1 || snap.Skills[0].Name != "deploy-helper" {
+		t.Fatalf("expected exactly 1 enabled skill deploy-helper, got %+v", snap.Skills)
+	}
+	filesByPath := map[string]loader.InputFile{}
+	for _, f := range snap.Skills[0].Files {
+		filesByPath[f.Path] = f
+	}
+	mdFile := filesByPath["SKILL.md"]
+	if mdFile.Mode != 0o644 || string(mdFile.Content) != skillMD {
+		t.Fatalf("SKILL.md mismatch: mode=%o content=%q", mdFile.Mode, string(mdFile.Content))
+	}
+	shFile := filesByPath["scripts/run.sh"]
+	if shFile.Mode != 0o755 || !bytes.Equal(shFile.Content, scriptRaw) {
+		t.Fatalf("scripts/run.sh mismatch: mode=%o content=%q", shFile.Mode, string(shFile.Content))
+	}
+
+	// Verify sha256 mismatch, invalid base64, and revision drift all fail closed.
+	for name, args := range map[string][3]bool{
+		"sha256_mismatch": {true, false, false},
+		"invalid_base64":  {false, true, false},
+		"revision_drift":  {false, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			badSrv := newServer(args[0], args[1], args[2])
+			defer badSrv.Close()
+			bp, _ := companion.NewHTTPCloudStatePuller(badSrv.URL, secrets, badSrv.Client())
+			if _, err := bp.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas}); err == nil {
+				t.Fatalf("expected %s to fail closed", name)
+			}
+		})
+	}
+}
+
+// TestR1a_5_HTTPCloudStatePullerOpenAPICompatibleRoutinesMessagesAndPagination
+// verifies R1a Finding #5 & Caution #6: flat gen.Routine list, OpenAPI
+// listMessages ([]gen.Conversation with kind/parent_id/title), and multi-page
+// next_cursor pagination for MCP servers & routines.
+func TestR1a_5_HTTPCloudStatePullerOpenAPICompatibleRoutinesMessagesAndPagination(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+	ts := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	convID := "conv-openapi-1"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/bots/" + testBotAtlas:
+			id := testBotAtlas
+			name := "Atlas"
+			_ = json.NewEncoder(w).Encode(gen.Bot{Id: &id, Name: &name})
+		case "/api/v1/bots/" + testBotAtlas + "/conversations":
+			botID := testBotAtlas
+			var resp gen.ListConversations200JSONResponse
+			resp.Body.Items = []gen.Conversation{{Id: &convID, BotId: &botID, CreatedAt: &ts}}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+		case "/api/v1/conversations/" + convID + "/messages":
+			// Strict OpenAPI ListMessages200JSONResponse shape: []gen.Conversation
+			// where Id=msgID, Kind=role, ParentId=conversationID, Title=text.
+			m1ID, m1Kind, m1Text := "msg-oa-1", "user", "Check Q4 invoice."
+			m2ID, m2Kind, m2Text := "msg-oa-2", "assistant", "Invoice INV-42 verified."
+			var resp gen.ListMessages200JSONResponse
+			resp.Body.Items = []gen.Conversation{
+				{Id: &m1ID, Kind: &m1Kind, ParentId: &convID, Title: &m1Text, CreatedAt: &ts},
+				{Id: &m2ID, Kind: &m2Kind, ParentId: &convID, Title: &m2Text, CreatedAt: &ts},
+			}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+		case "/api/v1/mcp/servers":
+			cursor := r.URL.Query().Get("cursor")
+			en := true
+			tr := "stdio"
+			runsOn := "host"
+			var resp gen.ListMcpServers200JSONResponse
+			if cursor == "" {
+				id1, n1, next := "srv-p1", "host-page-1", "cur-page-2"
+				resp.Body.Items = []gen.McpServer{{Id: &id1, Name: &n1, Enabled: &en, Transport: &tr, RunsOn: &runsOn}}
+				resp.Body.NextCursor = &next
+			} else if cursor == "cur-page-2" {
+				id2, n2 := "srv-p2", "host-page-2"
+				resp.Body.Items = []gen.McpServer{{Id: &id2, Name: &n2, Enabled: &en, Transport: &tr, RunsOn: &runsOn}}
+			}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+		case "/api/v1/bots/" + testBotAtlas + "/routines":
+			rID, rBot, rName, rInstr, rRetry := "rtn-flat-1", testBotAtlas, "Morning Check", "Summarize alerts.", "exponential"
+			rEn, rRem := true, true
+			rVer := int64(4)
+			var resp gen.ListRoutines200JSONResponse
+			resp.Body.Items = []gen.Routine{{
+				Id:            &rID,
+				BotId:         &rBot,
+				Name:          &rName,
+				Instruction:   &rInstr,
+				Enabled:       &rEn,
+				RememberItems: &rRem,
+				Retry:         &rRetry,
+				Version:       &rVer,
+				Model:         map[string]any{"engine": "xai", "model": "grok-4"},
+			}}
+			_ = json.NewEncoder(w).Encode(resp.Body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := filepath.Join(t.TempDir(), "r1a5")
+	secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+	_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, "cred-token")
+
+	puller, err := companion.NewHTTPCloudStatePuller(srv.URL, secrets, srv.Client())
+	if err != nil {
+		t.Fatalf("NewHTTPCloudStatePuller: %v", err)
+	}
+	snap, err := puller.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas})
+	if err != nil {
+		t.Fatalf("PullBotState: %v", err)
+	}
+
+	// Verify OpenAPI listMessages decoding.
+	if len(snap.Messages) != 2 {
+		t.Fatalf("expected 2 OpenAPI messages, got %d", len(snap.Messages))
+	}
+	if snap.Messages[0].ID != "msg-oa-1" || snap.Messages[0].Role != "user" || snap.Messages[0].ConversationID != convID || !strings.Contains(snap.Messages[0].BlocksJSON, "Check Q4 invoice.") {
+		t.Fatalf("unexpected message[0]: %+v", snap.Messages[0])
+	}
+	if snap.Messages[1].ID != "msg-oa-2" || snap.Messages[1].Role != "assistant" || !strings.Contains(snap.Messages[1].BlocksJSON, "INV-42 verified.") {
+		t.Fatalf("unexpected message[1]: %+v", snap.Messages[1])
+	}
+
+	// Verify 2-page MCP server pagination.
+	if len(snap.MCPServers) != 2 || snap.MCPServers[0].Name != "host-page-1" || snap.MCPServers[1].Name != "host-page-2" {
+		t.Fatalf("expected 2 paginated MCP servers, got %+v", snap.MCPServers)
+	}
+
+	// Verify flat gen.Routine decoding.
+	if len(snap.Routines) != 1 {
+		t.Fatalf("expected 1 flat routine, got %d", len(snap.Routines))
+	}
+	gotR := snap.Routines[0].Routine
+	if gotR.ID != "rtn-flat-1" || gotR.Name != "Morning Check" || gotR.Instruction != "Summarize alerts." || !gotR.Enabled || !gotR.RememberItems || gotR.Version != 4 || !strings.Contains(string(gotR.Model), "grok-4") {
+		t.Fatalf("unexpected decoded routine: %+v", gotR)
+	}
+}
+
+// TestR1b_6_OpaqueLinkWithoutCloudURLDefersCleanlyWithoutCrashingHugod verifies
+// R1b Finding #6 & Caution #1: when HUGO_COMPANION_LINK is an opaque test stub
+// (as in tests/infra/computer_image_test.sh) with HUGO_CLOUD_URL unset, hugod
+// boots cleanly within <1s, serves /healthz 200 OK, emits zero WARN/ERROR log
+// lines, and never leaks the secret link code.
+func TestR1b_6_OpaqueLinkWithoutCloudURLDefersCleanlyWithoutCrashingHugod(t *testing.T) {
+	const secretStub = "comp_link_ac3_secret_do_not_log_445566"
+
+	t.Setenv("HUGO_DISABLE_OS_KEYCHAIN", "1")
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv(companion.EnvCompanionLink, secretStub)
+	t.Setenv(companion.EnvCloudURL, "")
+	t.Setenv(companion.EnvAPIURL, "")
+	t.Setenv(companion.EnvAPIBaseURL, "")
+	t.Setenv(companion.EnvTunnelURL, "")
+	t.Setenv(companion.EnvDeviceKind, "")
+
+	ctx := context.Background()
+	var logBuf syncBuffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	// 1. Direct LinkIfNeeded returns ErrCloudURLNotConfigured (wrapping ErrNotConfigured).
+	dir := filepath.Join(t.TempDir(), "direct-defer")
+	linker, err := companion.NewLinker(companion.LinkConfig{
+		DataDir: dir,
+		Secrets: app.NewKeychainStore(dir, app.WithKeychainBackend(nil)),
+		Logger:  logger,
+		Getenv: func(k string) string {
+			if k == companion.EnvCompanionLink {
+				return secretStub
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLinker: %v", err)
+	}
+	if _, err := linker.LinkIfNeeded(ctx); !errors.Is(err, companion.ErrNotConfigured) || !errors.Is(err, companion.ErrCloudURLNotConfigured) {
+		t.Fatalf("expected ErrCloudURLNotConfigured wrapping ErrNotConfigured, got %v", err)
+	}
+
+	// 2. Full app.New with companion.Wire boots quickly (<2s), serves /healthz 200 OK,
+	//    emits zero WARN/ERROR logs, and never logs secretStub.
+	logBuf.buf.Reset()
+	wireDir := filepath.Join(t.TempDir(), "wire-defer")
+	start := time.Now()
+	a, err := app.New(ctx, app.Config{
+		DataDir:          wireDir,
+		DisableTelemetry: true,
+		Logger:           logger,
+		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, companion.Wire},
+	})
+	if err != nil {
+		t.Fatalf("app.New crashed on opaque HUGO_COMPANION_LINK without HUGO_CLOUD_URL: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("companion boot took %v (>2s healthcheck budget)", elapsed)
+	}
+
+	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	hzRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(hzRec, hzReq)
+	if hzRec.Code != http.StatusOK {
+		t.Fatalf("GET /healthz = %d, want 200", hzRec.Code)
+	}
+
+	logs := logBuf.String()
+	if strings.Contains(logs, secretStub) {
+		t.Fatal("companion startup logs leaked HUGO_COMPANION_LINK secret value")
+	}
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil {
+			if rec.Level == "WARN" || rec.Level == "ERROR" {
+				t.Fatalf("unexpected %s log line during opaque-link boot: %s", rec.Level, line)
+			}
+		}
+	}
+
+	// 3. Even if HUGO_CLOUD_URL is set alongside an unredeemable bare test stub
+	//    (no private_key), Wire defers cleanly without crashing or polling.
+	t.Setenv(companion.EnvCompanionLink, "comp_link_test_stub_no_key")
+	t.Setenv(companion.EnvCloudURL, "https://hugo.localtest.me")
+	wireDir2 := filepath.Join(t.TempDir(), "wire-stub-with-url")
+	start2 := time.Now()
+	a2, err := app.New(ctx, app.Config{
+		DataDir:          wireDir2,
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, companion.Wire},
+	})
+	if err != nil {
+		t.Fatalf("app.New crashed on bare stub with HUGO_CLOUD_URL set: %v", err)
+	}
+	defer func() { _ = a2.Close(ctx) }()
+	if elapsed := time.Since(start2); elapsed > 2*time.Second {
+		t.Fatalf("companion boot with bare stub took %v (>2s budget)", elapsed)
+	}
+}
+
+// TestR1b_7_EndToEndDevicesServiceEnrollmentJSONURLAndEnvKeyAndMissingKeyFailClosed
+// verifies R1b Finding #7 & Caution #3 against a REAL internal/auth/devices.Service:
+// JSON bundle, URL with private_key query param, and opaque code + env key all
+// complete enrollment and mint verifiable EdDSA device credentials, while a
+// link missing private_key fails closed with ErrMissingPrivateKey.
+func TestR1b_7_EndToEndDevicesServiceEnrollmentJSONURLAndEnvKeyAndMissingKeyFailClosed(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 30, 0, 0, time.UTC))
+
+	makeDeviceSrv := func(t *testing.T) (ed25519.PublicKey, *httptest.Server, string, ed25519.PrivateKey) {
+		t.Helper()
+		svc, _, rawCode, privPEM := newApprovedCompanionLink(t, clk, testAccountAcme)
+		priv, err := tunnelclient.ParsePrivateKey(privPEM)
+		if err != nil {
+			t.Fatalf("ParsePrivateKey: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/devices/link/poll" {
+				http.NotFound(w, r)
+				return
+			}
+			var req gen.PollDeviceLinkJSONRequestBody
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad json", http.StatusBadRequest)
+				return
+			}
+			resp, pErr := svc.PollDeviceLink(r.Context(), req)
+			if pErr != nil {
+				http.Error(w, `{"code":"invalid_credentials"}`, http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		t.Cleanup(srv.Close)
+		return svc.SigningPublicKey(), srv, rawCode, priv
+	}
+
+	t.Run("url_with_private_key_succeeds_end_to_end", func(t *testing.T) {
+		signingPub, srv, rawCode, priv := makeDeviceSrv(t)
+		seedB64 := base64.RawURLEncoding.EncodeToString(priv.Seed())
+		linkURL := fmt.Sprintf("%s/api/v1/devices/link/poll?code=%s&private_key=%s&computer_id=cmp-url-1&name=URL+Box",
+			srv.URL, url.QueryEscape(rawCode), url.QueryEscape(seedB64))
+
+		dir := filepath.Join(t.TempDir(), "url-e2e")
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		env := map[string]string{companion.EnvCompanionLink: linkURL}
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir: dir,
+			Secrets: secrets,
+			Clock:   clk,
+			Getenv:  func(k string) string { return env[k] },
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		res, err := linker.LinkIfNeeded(ctx)
+		if err != nil {
+			t.Fatalf("LinkIfNeeded(URL): %v", err)
+		}
+		if res.DeviceID == "" || res.AccountID != testAccountAcme || res.Kind != companion.DeviceKind || res.ComputerID != "cmp-url-1" {
+			t.Fatalf("unexpected LinkResult: %+v", res)
+		}
+		if strings.Contains(res.CloudURL, rawCode) || strings.Contains(res.CloudURL, seedB64) {
+			t.Fatalf("CloudURL leaked secret query params: %q", res.CloudURL)
+		}
+		cred, err := secrets.Get(ctx, tunnelclient.DeviceCredentialSecretRef)
+		if err != nil {
+			t.Fatalf("Secrets.Get credential: %v", err)
+		}
+		if _, err := authdevices.VerifyDeviceCredential(signingPub, cred, clk.Now()); err != nil {
+			t.Fatalf("real devices.VerifyDeviceCredential rejected minted companion JWT: %v", err)
+		}
+	})
+
+	t.Run("opaque_code_plus_env_private_key_succeeds_and_scrubs_both", func(t *testing.T) {
+		signingPub, srv, rawCode, priv := makeDeviceSrv(t)
+		seedB64 := base64.RawURLEncoding.EncodeToString(priv.Seed())
+
+		dir := filepath.Join(t.TempDir(), "envkey-e2e")
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		env := map[string]string{
+			companion.EnvCompanionLink:       rawCode,
+			companion.EnvCompanionPrivateKey: seedB64,
+			companion.EnvCloudURL:            srv.URL,
+		}
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir:  dir,
+			Secrets:  secrets,
+			Clock:    clk,
+			Getenv:   func(k string) string { return env[k] },
+			Unsetenv: func(k string) error { delete(env, k); return nil },
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		res, err := linker.LinkIfNeeded(ctx)
+		if err != nil {
+			t.Fatalf("LinkIfNeeded(env key): %v", err)
+		}
+		if res.DeviceID == "" || res.Kind != companion.DeviceKind {
+			t.Fatalf("unexpected LinkResult: %+v", res)
+		}
+		if env[companion.EnvCompanionLink] != "" || env[companion.EnvCompanionPrivateKey] != "" {
+			t.Fatalf("expected both env secrets scrubbed, got %v", env)
+		}
+		cred, _ := secrets.Get(ctx, tunnelclient.DeviceCredentialSecretRef)
+		if _, err := authdevices.VerifyDeviceCredential(signingPub, cred, clk.Now()); err != nil {
+			t.Fatalf("VerifyDeviceCredential rejected minted JWT: %v", err)
+		}
+	})
+
+	t.Run("missing_private_key_fails_closed_without_calling_cloud", func(t *testing.T) {
+		var cloudCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			cloudCalls.Add(1)
+			http.Error(w, "should not be called", http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+
+		for name, raw := range map[string]string{
+			"url_without_key":  srv.URL + "/link?code=dlink_no_key_1234",
+			"json_without_key": fmt.Sprintf(`{"device_code":"dlink_no_key_1234","cloud_url":%q}`, srv.URL),
+			"opaque_with_url":  "dlink_no_key_1234",
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), name)
+				env := map[string]string{
+					companion.EnvCompanionLink: raw,
+					companion.EnvCloudURL:      srv.URL,
+				}
+				linker, err := companion.NewLinker(companion.LinkConfig{
+					DataDir: dir,
+					Secrets: app.NewKeychainStore(dir, app.WithKeychainBackend(nil)),
+					Getenv:  func(k string) string { return env[k] },
+				})
+				if err != nil {
+					t.Fatalf("NewLinker: %v", err)
+				}
+				_, err = linker.LinkIfNeeded(ctx)
+				if !errors.Is(err, companion.ErrInvalidCompanionLink) || !errors.Is(err, companion.ErrMissingPrivateKey) {
+					t.Fatalf("expected ErrMissingPrivateKey wrapping ErrInvalidCompanionLink, got %v", err)
+				}
+			})
+		}
+		if cloudCalls.Load() != 0 {
+			t.Fatalf("expected 0 cloud poll calls when private_key is missing, got %d", cloudCalls.Load())
+		}
+	})
+}
+
+// TestR1b_8_HTTPLinkExchangerAndPullerLocaltestMeTLS verifies R1b Finding #8 &
+// Caution #7: default HTTP clients trust self-signed local dev TLS certificates
+// on localhost/127.0.0.1/*.localtest.me outside production, and enforce strict
+// TLS verification in production.
+func TestR1b_8_HTTPLinkExchangerAndPullerLocaltestMeTLS(t *testing.T) {
+	ctx := context.Background()
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/devices/link/poll" {
+			devID, acctID, cred := "dev-tls-1", testAccountAcme, "jwt-tls"
+			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
+				Status:     gen.Linked,
+				DeviceId:   &devID,
+				AccountId:  &acctID,
+				Credential: &cred,
+			})
+			return
+		}
+		if r.URL.Path == "/api/v1/bots/"+testBotAtlas {
+			id, name := testBotAtlas, "TLS Bot"
+			_ = json.NewEncoder(w).Encode(gen.Bot{Id: &id, Name: &name})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tlsSrv.Close()
+
+	// 1. Local env: nil httpClient succeeds against self-signed loopback TLS cert!
+	exLocal, err := companion.NewHTTPLinkExchangerWithEnv(tlsSrv.URL, "local", nil)
+	if err != nil {
+		t.Fatalf("NewHTTPLinkExchangerWithEnv(local): %v", err)
+	}
+	resp, err := exLocal.Exchange(ctx, gen.PollDeviceLinkJSONRequestBody{"device_code": "dc-1"})
+	if err != nil || resp.Status != gen.Linked {
+		t.Fatalf("local self-signed TLS link poll failed: resp=%+v err=%v", resp, err)
+	}
+
+	dir := filepath.Join(t.TempDir(), "tls-pull")
+	secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+	_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, "jwt-tls")
+	pullLocal, err := companion.NewHTTPCloudStatePullerWithEnv(tlsSrv.URL, "local", secrets, nil)
+	if err != nil {
+		t.Fatalf("NewHTTPCloudStatePullerWithEnv(local): %v", err)
+	}
+	snap, err := pullLocal.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas})
+	if err != nil || snap.Bot.Name != "TLS Bot" {
+		t.Fatalf("local self-signed TLS cloud pull failed: snap=%+v err=%v", snap, err)
+	}
+
+	// 2. Prod env: nil httpClient MUST reject self-signed TLS cert!
+	exProd, err := companion.NewHTTPLinkExchangerWithEnv(tlsSrv.URL, "prod", nil)
+	if err != nil {
+		t.Fatalf("NewHTTPLinkExchangerWithEnv(prod): %v", err)
+	}
+	if _, err := exProd.Exchange(ctx, gen.PollDeviceLinkJSONRequestBody{"device_code": "dc-1"}); err == nil {
+		t.Fatal("expected prod HTTPLinkExchanger to reject self-signed TLS certificate")
+	}
+	pullProd, err := companion.NewHTTPCloudStatePullerWithEnv(tlsSrv.URL, "prod", secrets, nil)
+	if err != nil {
+		t.Fatalf("NewHTTPCloudStatePullerWithEnv(prod): %v", err)
+	}
+	if _, err := pullProd.PullBotState(ctx, companion.PullRequest{AccountID: testAccountAcme, BotID: testBotAtlas}); err == nil {
+		t.Fatal("expected prod HTTPCloudStatePuller to reject self-signed TLS certificate")
+	}
+}
+
+// TestR1b_9_LoadExistingLinkRecoveryWithoutDeviceJSONAndKindValidation verifies
+// R1b Finding #9 & Caution #4: when device.json is absent (or DataDir == ""),
+// LinkIfNeeded recovers idempotently from Secrets JWT claims (verifying
+// pk_sha256) and backfills device.json, while rejecting non-companion or empty
+// Kind in device.json and normalizing "cli" -> "companion".
+func TestR1b_9_LoadExistingLinkRecoveryWithoutDeviceJSONAndKindValidation(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 19, 0, 0, 0, time.UTC))
+
+	// Mint a REAL device credential via internal/auth/devices.Service.
+	svc, _, rawCode, privPEM := newApprovedCompanionLink(t, clk, testAccountAcme)
+	priv, err := tunnelclient.ParsePrivateKey(privPEM)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+	proof, err := authdevices.SignPollProof(priv, rawCode)
+	if err != nil {
+		t.Fatalf("SignPollProof: %v", err)
+	}
+	pollResp, err := svc.PollDeviceLink(ctx, gen.PollDeviceLinkJSONRequestBody{
+		"device_code": rawCode,
+		"signature":   proof,
+		"kind":        companion.DeviceKind,
+	})
+	if err != nil || pollResp.Status != gen.Linked || pollResp.Credential == nil || pollResp.DeviceId == nil {
+		t.Fatalf("PollDeviceLink setup failed: resp=%+v err=%v", pollResp, err)
+	}
+	realDevID := *pollResp.DeviceId
+	realCred := *pollResp.Credential
+
+	// 1. device.json missing on disk -> recovers from Secrets JWT claims + verifies pk_sha256 + backfills device.json!
+	t.Run("recovers_without_device_json_and_backfills", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "missing-device-json")
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+		_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, realCred)
+
+		var exchangeCalls atomic.Int32
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir: dir,
+			Secrets: secrets,
+			Exchanger: companion.LinkExchangerFunc(func(_ context.Context, _ gen.PollDeviceLinkJSONRequestBody) (gen.DeviceLinkPollResponse, error) {
+				exchangeCalls.Add(1)
+				return gen.DeviceLinkPollResponse{}, errors.New("must not re-redeem consumed link")
+			}),
+			Getenv: func(k string) string {
+				if k == companion.EnvCompanionLink {
+					return "consumed_code"
+				}
+				return ""
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		res, err := linker.LinkIfNeeded(ctx)
+		if err != nil {
+			t.Fatalf("LinkIfNeeded recovery failed: %v", err)
+		}
+		if !res.AlreadyLinked || res.DeviceID != realDevID || res.AccountID != testAccountAcme || res.Kind != companion.DeviceKind {
+			t.Fatalf("unexpected recovered LinkResult: %+v", res)
+		}
+		if exchangeCalls.Load() != 0 {
+			t.Fatalf("expected 0 exchanger calls during recovery, got %d", exchangeCalls.Load())
+		}
+		// Verify device.json was backfilled on disk with 0600 permissions.
+		fi, statErr := os.Stat(filepath.Join(dir, tunnelclient.DeviceConfigFile))
+		if statErr != nil {
+			t.Fatalf("expected backfilled device.json: %v", statErr)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("backfilled device.json mode = %o, want 0600", fi.Mode().Perm())
+		}
+	})
+
+	// 2. Empty DataDir still recovers idempotently from Secrets!
+	t.Run("recovers_with_empty_datadir", func(t *testing.T) {
+		secDir := filepath.Join(t.TempDir(), "empty-datadir-secrets")
+		secrets := app.NewKeychainStore(secDir, app.WithKeychainBackend(nil))
+		_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+		_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, realCred)
+
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir: "",
+			Secrets: secrets,
+			Getenv:  func(string) string { return "" },
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		res, err := linker.LinkIfNeeded(ctx)
+		if err != nil {
+			t.Fatalf("LinkIfNeeded(empty DataDir): %v", err)
+		}
+		if !res.AlreadyLinked || res.DeviceID != realDevID || res.AccountID != testAccountAcme {
+			t.Fatalf("unexpected recovered LinkResult: %+v", res)
+		}
+	})
+
+	// 3. Mismatched private key (pk_sha256 mismatch) does NOT falsely recover.
+	t.Run("pk_sha256_mismatch_does_not_recover", func(t *testing.T) {
+		_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+		otherDER, _ := x509.MarshalPKCS8PrivateKey(otherPriv)
+		otherPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherDER}))
+
+		dir := filepath.Join(t.TempDir(), "pk-mismatch")
+		secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+		_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, otherPEM)
+		_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, realCred)
+
+		linker, err := companion.NewLinker(companion.LinkConfig{
+			DataDir: dir,
+			Secrets: secrets,
+			Getenv:  func(string) string { return "" },
+		})
+		if err != nil {
+			t.Fatalf("NewLinker: %v", err)
+		}
+		if _, err := linker.LinkIfNeeded(ctx); !errors.Is(err, companion.ErrNotConfigured) {
+			t.Fatalf("expected ErrNotConfigured when pk_sha256 mismatches and no link env, got %v", err)
+		}
+	})
+
+	// 4. device.json with non-companion ("desktop") or empty Kind rejects with ErrKindMismatch;
+	//    legacy "cli" Kind normalizes to "companion".
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		wantErr  error
+		wantKind string
+	}{
+		{"desktop_rejected", "desktop", companion.ErrKindMismatch, ""},
+		{"empty_kind_rejected", "", companion.ErrKindMismatch, ""},
+		{"cli_normalized_to_companion", "cli", nil, companion.DeviceKind},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tc.name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatalf("MkdirAll: %v", err)
+			}
+			secrets := app.NewKeychainStore(dir, app.WithKeychainBackend(nil))
+			_ = secrets.Put(ctx, tunnelclient.DevicePrivateKeySecretRef, privPEM)
+			_ = secrets.Put(ctx, tunnelclient.DeviceCredentialSecretRef, realCred)
+			metaBytes, _ := json.Marshal(map[string]string{
+				"device_id":  realDevID,
+				"account_id": testAccountAcme,
+				"cloud_url":  "https://hugo.localtest.me",
+				"kind":       tc.kind,
+			})
+			if err := os.WriteFile(filepath.Join(dir, tunnelclient.DeviceConfigFile), metaBytes, 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			linker, err := companion.NewLinker(companion.LinkConfig{
+				DataDir: dir,
+				Secrets: secrets,
+				Getenv:  func(string) string { return "" },
+			})
+			if err != nil {
+				t.Fatalf("NewLinker: %v", err)
+			}
+			res, err := linker.LinkIfNeeded(ctx)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected %v, got res=%+v err=%v", tc.wantErr, res, err)
+				}
+				return
+			}
+			if err != nil || !res.AlreadyLinked || res.Kind != tc.wantKind {
+				t.Fatalf("expected AlreadyLinked with kind=%q, got res=%+v err=%v", tc.wantKind, res, err)
+			}
+		})
+	}
+}
+
+// TestR1b_10_PollUntilLinkedHonorsServerBackoffAnd429RetryAfter verifies R1b
+// Finding #10: server IntervalSeconds > PollInterval increases sleep duration
+// (capped by remaining PollTimeout) and HTTP 429 Retry-After triggers backoff
+// retry instead of aborting immediately.
+func TestR1b_10_PollUntilLinkedHonorsServerBackoffAnd429RetryAfter(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 19, 30, 0, 0, time.UTC))
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	seedB64 := base64.RawURLEncoding.EncodeToString(priv.Seed())
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := calls.Add(1)
+		switch n {
+		case 1:
+			// Server requests 5s poll interval (larger than 1s default PollInterval).
+			interval := 5
+			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
+				Status:          gen.Pending,
+				IntervalSeconds: &interval,
+			})
+		case 2:
+			// Server returns 429 Too Many Requests with Retry-After: 3.
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":"RATE_LIMITED"}`))
+		default:
+			devID, acctID, cred, kind := "dev-backoff-1", testAccountAcme, "jwt-backoff", companion.DeviceKind
+			_ = json.NewEncoder(w).Encode(gen.DeviceLinkPollResponse{
+				Status:     gen.Linked,
+				DeviceId:   &devID,
+				AccountId:  &acctID,
+				Credential: &cred,
+				Device:     &gen.Device{Id: &devID, Kind: &kind},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	var sleeps []time.Duration
+	dir := filepath.Join(t.TempDir(), "r1b10")
+	env := map[string]string{
+		companion.EnvCompanionLink:       "dlink_backoff_code_99",
+		companion.EnvCompanionPrivateKey: seedB64,
+		companion.EnvCloudURL:            srv.URL,
+	}
+	linker, err := companion.NewLinker(companion.LinkConfig{
+		DataDir:      dir,
+		Secrets:      app.NewKeychainStore(dir, app.WithKeychainBackend(nil)),
+		PollInterval: 1 * time.Second,
+		PollTimeout:  30 * time.Second,
+		Clock:        clk,
+		Getenv:       func(k string) string { return env[k] },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			clk.Advance(d)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLinker: %v", err)
+	}
+	res, err := linker.LinkIfNeeded(ctx)
+	if err != nil {
+		t.Fatalf("LinkIfNeeded: %v", err)
+	}
+	if res.DeviceID != "dev-backoff-1" {
+		t.Fatalf("unexpected LinkResult: %+v", res)
+	}
+	if len(sleeps) != 2 {
+		t.Fatalf("expected 2 backoff sleeps (5s pending + 3s 429), got %v", sleeps)
+	}
+	if sleeps[0] != 5*time.Second {
+		t.Fatalf("sleep[0] = %v, want 5s (server IntervalSeconds must NOT be ignored)", sleeps[0])
+	}
+	if sleeps[1] != 3*time.Second {
+		t.Fatalf("sleep[1] = %v, want 3s (429 Retry-After must back off and retry)", sleeps[1])
+	}
 }

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,10 +15,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -42,6 +44,15 @@ const (
 	// creation (docs/spec/CONFIG-KEYS.md, images/computer/start.sh).
 	// It is a secret and MUST NEVER be logged or echoed in errors.
 	EnvCompanionLink = "HUGO_COMPANION_LINK"
+
+	// EnvCompanionPrivateKey optionally carries the Ed25519 private key paired
+	// with a pre-created device link when HUGO_COMPANION_LINK is an opaque code
+	// or URL without a private_key query parameter. It is a secret and MUST NEVER
+	// be logged or echoed in errors.
+	EnvCompanionPrivateKey = "HUGO_COMPANION_PRIVATE_KEY"
+
+	// EnvHugoEnv carries the runtime deployment environment (e.g. local, prod).
+	EnvHugoEnv = "HUGO_ENV"
 
 	// EnvComputerID carries the companion computer identifier set at create.
 	EnvComputerID = "HUGO_COMPUTER_ID"
@@ -89,12 +100,22 @@ const (
 
 var (
 	// ErrNotConfigured indicates neither an existing linked companion identity
-	// nor HUGO_COMPANION_LINK is present.
+	// nor a redeemable companion link configuration is present.
 	ErrNotConfigured = errors.New("companion: link not configured")
+
+	// ErrCloudURLNotConfigured indicates HUGO_COMPANION_LINK is an opaque code
+	// with no cloud URL configured yet; it wraps ErrNotConfigured so companion
+	// startup defers linking cleanly without crashing hugod.
+	ErrCloudURLNotConfigured = fmt.Errorf("%w: cloud URL is not configured", ErrNotConfigured)
 
 	// ErrInvalidCompanionLink indicates HUGO_COMPANION_LINK is empty or malformed.
 	// Errors wrapping this sentinel MUST NEVER echo the raw link value.
 	ErrInvalidCompanionLink = fmt.Errorf("%w: invalid companion link", ports.ErrInvalidInput)
+
+	// ErrMissingPrivateKey indicates a companion link cannot be polled against
+	// internal/auth/devices because no bound Ed25519 private key was supplied
+	// in the bundle, URL, HUGO_COMPANION_PRIVATE_KEY, or pre-existing Secrets.
+	ErrMissingPrivateKey = fmt.Errorf("%w: bound Ed25519 private_key is required", ErrInvalidCompanionLink)
 
 	// ErrLinkRejected indicates hugo-cloud rejected the one-time link code
 	// (expired, already consumed, or unauthorized).
@@ -103,7 +124,7 @@ var (
 	// ErrLinkPendingTimeout indicates the cloud link remained pending past timeout.
 	ErrLinkPendingTimeout = errors.New("companion: link timed out while pending")
 
-	// ErrKindMismatch indicates hugo-cloud registered the device with a kind
+	// ErrKindMismatch indicates a device record or cloud registration has a kind
 	// other than "companion".
 	ErrKindMismatch = errors.New("companion: registered device kind mismatch")
 )
@@ -166,15 +187,39 @@ type HTTPLinkExchanger struct {
 	client   *http.Client
 }
 
+type linkRateLimitError struct {
+	retryAfter time.Duration
+	code       string
+}
+
+func (e *linkRateLimitError) Error() string {
+	if e == nil {
+		return "companion: link poll rate limited"
+	}
+	if e.code != "" {
+		return fmt.Sprintf("companion: link poll rate limited: status=429 code=%s", e.code)
+	}
+	return "companion: link poll rate limited: status=429"
+}
+
 // NewHTTPLinkExchanger constructs an HTTPLinkExchanger targeting cloudURL.
+// When httpClient is nil, it uses a local-dev-aware HTTP client that trusts
+// Caddy's internal CA on *.localtest.me outside production environments while
+// enforcing strict system root verification in production and for remote hosts.
 func NewHTTPLinkExchanger(cloudURL string, httpClient *http.Client) (*HTTPLinkExchanger, error) {
+	return NewHTTPLinkExchangerWithEnv(cloudURL, os.Getenv(EnvHugoEnv), httpClient)
+}
+
+// NewHTTPLinkExchangerWithEnv constructs an HTTPLinkExchanger targeting
+// cloudURL with an explicit deployment environment name (e.g. "local", "prod").
+func NewHTTPLinkExchangerWithEnv(cloudURL, env string, httpClient *http.Client) (*HTTPLinkExchanger, error) {
 	endpoint, err := buildLinkPollURL(cloudURL)
 	if err != nil {
 		return nil, err
 	}
 	client := httpClient
 	if client == nil {
-		client = &http.Client{Timeout: DefaultLinkHTTPTimeout}
+		client = newLocalAwareHTTPClient(endpoint, env, DefaultLinkHTTPTimeout)
 	}
 	return &HTTPLinkExchanger{
 		endpoint: endpoint,
@@ -231,6 +276,11 @@ func (e *HTTPLinkExchanger) Exchange(ctx context.Context, req gen.PollDeviceLink
 			return gen.DeviceLinkPollResponse{}, errors.New("companion: decode link poll response failed")
 		}
 		return out, nil
+	case http.StatusTooManyRequests:
+		return gen.DeviceLinkPollResponse{}, &linkRateLimitError{
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+			code:       extractProblemCode(respBytes),
+		}
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone:
 		code := extractProblemCode(respBytes)
 		if code != "" {
@@ -269,6 +319,10 @@ type LinkConfig struct {
 	// CloudURL supplies a fallback hugo-cloud API base URL when HUGO_COMPANION_LINK
 	// is a plain one-time code rather than a URL or JSON bundle.
 	CloudURL string
+
+	// Env carries the deployment environment name (e.g. "local", "prod") used to
+	// decide whether *.localtest.me dev TLS roots are trusted. Defaults to HUGO_ENV.
+	Env string
 
 	// TunnelURL optionally overrides the WebSocket tunnel URL stored in device.json.
 	TunnelURL string
@@ -479,6 +533,14 @@ func parseLinkSpecURL(raw string) (LinkSpec, error) {
 	if code == "" || containsSpaceOrControl(code) {
 		return LinkSpec{}, ErrInvalidCompanionLink
 	}
+	var priv ed25519.PrivateKey
+	if rawPriv := strings.TrimSpace(firstNonEmpty(q.Get("private_key"), q.Get("key"))); rawPriv != "" {
+		parsedPriv, parseErr := tunnelclient.ParsePrivateKey(rawPriv)
+		if parseErr != nil {
+			return LinkSpec{}, ErrInvalidCompanionLink
+		}
+		priv = parsedPriv
+	}
 	// Strip secrets/credentials (userinfo, query, fragment) before deriving base CloudURL.
 	base := &url.URL{
 		Scheme: strings.ToLower(u.Scheme),
@@ -491,6 +553,7 @@ func parseLinkSpecURL(raw string) (LinkSpec, error) {
 		ServerName: strings.TrimSpace(q.Get("server_name")),
 		ComputerID: strings.TrimSpace(q.Get("computer_id")),
 		Name:       strings.TrimSpace(q.Get("name")),
+		PrivateKey: priv,
 	}, nil
 }
 
@@ -542,7 +605,21 @@ func (l *Linker) LinkIfNeeded(ctx context.Context) (LinkResult, error) {
 
 	// Check idempotent already-linked state first so container restarts never
 	// fail trying to reuse a consumed one-time HUGO_COMPANION_LINK.
-	if existing, ok := l.loadExistingLink(ctx); ok {
+	existing, ok, existingErr := l.loadExistingLink(ctx)
+	if existingErr != nil {
+		span.RecordError(existingErr)
+		span.SetStatus(codes.Error, "existing_kind_mismatch")
+		l.logger.ErrorContext(ctx, LogEvent,
+			slog.String("account_id", ""),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "kind_mismatch"),
+			slog.String("op", "link"),
+			slog.String("device_kind", DeviceKind),
+		)
+		return LinkResult{}, existingErr
+	}
+	if ok {
 		l.clearEnvLink()
 		span.SetStatus(codes.Ok, "already_linked")
 		l.logger.InfoContext(ctx, LogEvent,
@@ -578,23 +655,10 @@ func (l *Linker) LinkIfNeeded(ctx context.Context) (LinkResult, error) {
 		return LinkResult{}, err
 	}
 
-	priv := spec.PrivateKey
-	var pub ed25519.PublicKey
-	if len(priv) == ed25519.PrivateKeySize {
-		pub = priv.Public().(ed25519.PublicKey)
-	} else {
-		var genErr error
-		pub, priv, genErr = ed25519.GenerateKey(rand.Reader)
-		if genErr != nil {
-			span.RecordError(genErr)
-			span.SetStatus(codes.Error, "keygen_failed")
-			return LinkResult{}, fmt.Errorf("companion: generate device key: %w", genErr)
-		}
-	}
-
 	computerID := firstNonEmpty(l.cfg.ComputerID, spec.ComputerID, l.getenv(EnvComputerID))
 	deviceName := resolveCompanionName(l.cfg.DeviceName, spec.Name, l.getenv(EnvCompanionName), computerID)
 	version := firstNonEmpty(l.cfg.Version, buildinfo.FullVersion())
+	envName := firstNonEmpty(l.cfg.Env, l.getenv(EnvHugoEnv))
 
 	cloudURL := firstNonEmpty(
 		spec.CloudURL,
@@ -608,27 +672,50 @@ func (l *Linker) LinkIfNeeded(ctx context.Context) (LinkResult, error) {
 	exchanger := l.cfg.Exchanger
 	if exchanger == nil {
 		if cloudURL == "" {
-			err := fmt.Errorf("%w: cloud URL is required to exchange companion link", ErrInvalidCompanionLink)
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "missing_cloud_url")
-			l.logger.ErrorContext(ctx, LogEvent,
+			// An opaque HUGO_COMPANION_LINK without a cloud URL (for example in
+			// container smoke/healthcheck runs where HUGO_CLOUD_URL is unset)
+			// defers linking cleanly at INFO level without crashing hugod or
+			// leaking the link token.
+			l.clearEnvLink()
+			span.SetStatus(codes.Ok, "deferred_no_cloud_url")
+			l.logger.InfoContext(ctx, LogEvent,
 				slog.String("account_id", ""),
 				slog.String("bot_id", ""),
 				slog.String("run_id", ""),
-				slog.String("outcome", "missing_cloud_url"),
+				slog.String("outcome", "deferred_no_cloud_url"),
 				slog.String("op", "link"),
 				slog.String("device_kind", DeviceKind),
 			)
-			return LinkResult{}, err
+			return LinkResult{}, ErrCloudURLNotConfigured
 		}
 		var exErr error
-		exchanger, exErr = NewHTTPLinkExchanger(cloudURL, l.cfg.HTTPClient)
+		exchanger, exErr = NewHTTPLinkExchangerWithEnv(cloudURL, envName, l.cfg.HTTPClient)
 		if exErr != nil {
 			span.RecordError(exErr)
 			span.SetStatus(codes.Error, "invalid_cloud_url")
 			return LinkResult{}, exErr
 		}
 	}
+
+	// Resolve the bound Ed25519 private key matching device_links.public_key on
+	// hugo-cloud. PollDeviceLink verifies the signature against the public key
+	// stored when the link was created, so a freshly generated random keypair
+	// can never succeed and must fail closed instead.
+	priv, keyErr := l.resolveBoundPrivateKey(ctx, spec.PrivateKey)
+	if keyErr != nil {
+		span.RecordError(keyErr)
+		span.SetStatus(codes.Error, "missing_private_key")
+		l.logger.InfoContext(ctx, LogEvent,
+			slog.String("account_id", ""),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "missing_private_key"),
+			slog.String("op", "link"),
+			slog.String("device_kind", DeviceKind),
+		)
+		return LinkResult{}, keyErr
+	}
+	pub := priv.Public().(ed25519.PublicKey)
 
 	proof, err := devices.SignPollProof(priv, spec.DeviceCode)
 	if err != nil {
@@ -682,20 +769,22 @@ func (l *Linker) LinkIfNeeded(ctx context.Context) (LinkResult, error) {
 		return LinkResult{}, err
 	}
 	if resp.Device != nil {
-		if respKind := strings.TrimSpace(derefStr(resp.Device.Kind)); respKind != "" && respKind != DeviceKind {
-			err := fmt.Errorf("%w: expected %q, got %q", ErrKindMismatch, DeviceKind, respKind)
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "kind_mismatch")
-			l.logger.ErrorContext(ctx, LogEvent,
-				slog.String("account_id", accountID),
-				slog.String("bot_id", ""),
-				slog.String("run_id", ""),
-				slog.String("outcome", "kind_mismatch"),
-				slog.String("op", "link"),
-				slog.String("device_id", deviceID),
-				slog.String("device_kind", respKind),
-			)
-			return LinkResult{}, err
+		if respKind := strings.TrimSpace(derefStr(resp.Device.Kind)); respKind != "" {
+			if _, okKind := normalizeCompanionDeviceKind(respKind); !okKind {
+				err := fmt.Errorf("%w: expected %q, got %q", ErrKindMismatch, DeviceKind, respKind)
+				span.RecordError(err)
+				span.SetStatus(codes.Error, "kind_mismatch")
+				l.logger.ErrorContext(ctx, LogEvent,
+					slog.String("account_id", accountID),
+					slog.String("bot_id", ""),
+					slog.String("run_id", ""),
+					slog.String("outcome", "kind_mismatch"),
+					slog.String("op", "link"),
+					slog.String("device_id", deviceID),
+					slog.String("device_kind", respKind),
+				)
+				return LinkResult{}, err
+			}
 		}
 		if respName := strings.TrimSpace(derefStr(resp.Device.Name)); respName != "" {
 			deviceName = respName
@@ -805,6 +894,27 @@ func (l *Linker) pollUntilLinked(
 		}
 		resp, err := exchanger.Exchange(ctx, req)
 		if err != nil {
+			var rlErr *linkRateLimitError
+			if errors.As(err, &rlErr) {
+				if !l.clock.Now().Before(deadline) {
+					return gen.DeviceLinkPollResponse{}, ErrLinkPendingTimeout
+				}
+				wait := l.cfg.PollInterval
+				if rlErr.retryAfter > wait {
+					wait = rlErr.retryAfter
+				}
+				remaining := deadline.Sub(l.clock.Now())
+				if remaining <= 0 {
+					return gen.DeviceLinkPollResponse{}, ErrLinkPendingTimeout
+				}
+				if wait > remaining {
+					wait = remaining
+				}
+				if sleepErr := l.sleep(ctx, wait); sleepErr != nil {
+					return gen.DeviceLinkPollResponse{}, sleepErr
+				}
+				continue
+			}
 			return gen.DeviceLinkPollResponse{}, scrubSensitiveError(err, rawCode, "")
 		}
 		switch resp.Status {
@@ -817,7 +927,7 @@ func (l *Linker) pollUntilLinked(
 			wait := l.cfg.PollInterval
 			if resp.IntervalSeconds != nil && *resp.IntervalSeconds > 0 {
 				suggested := time.Duration(*resp.IntervalSeconds) * time.Second
-				if suggested < wait {
+				if suggested > wait {
 					wait = suggested
 				}
 			}
@@ -837,46 +947,148 @@ func (l *Linker) pollUntilLinked(
 	}
 }
 
-func (l *Linker) loadExistingLink(ctx context.Context) (LinkResult, bool) {
+func (l *Linker) resolveBoundPrivateKey(ctx context.Context, specKey ed25519.PrivateKey) (ed25519.PrivateKey, error) {
+	if len(specKey) == ed25519.PrivateKeySize {
+		return specKey, nil
+	}
+	if rawEnvKey := strings.TrimSpace(l.getenv(EnvCompanionPrivateKey)); rawEnvKey != "" {
+		priv, err := tunnelclient.ParsePrivateKey(rawEnvKey)
+		if err != nil {
+			return nil, ErrInvalidCompanionLink
+		}
+		return priv, nil
+	}
+	if rawStoredKey, err := l.cfg.Secrets.Get(ctx, tunnelclient.DevicePrivateKeySecretRef); err == nil && !isEmptyOrRevoked(rawStoredKey) {
+		if priv, parseErr := tunnelclient.ParsePrivateKey(rawStoredKey); parseErr == nil {
+			return priv, nil
+		}
+	}
+	return nil, ErrMissingPrivateKey
+}
+
+func (l *Linker) loadExistingLink(ctx context.Context) (LinkResult, bool, error) {
 	rawKey, err := l.cfg.Secrets.Get(ctx, tunnelclient.DevicePrivateKeySecretRef)
 	if err != nil || isEmptyOrRevoked(rawKey) {
-		return LinkResult{}, false
+		return LinkResult{}, false, nil
 	}
-	if _, err := tunnelclient.ParsePrivateKey(rawKey); err != nil {
-		return LinkResult{}, false
+	priv, err := tunnelclient.ParsePrivateKey(rawKey)
+	if err != nil {
+		return LinkResult{}, false, nil
 	}
 	rawCred, err := l.cfg.Secrets.Get(ctx, tunnelclient.DeviceCredentialSecretRef)
 	if err != nil || isEmptyOrRevoked(rawCred) {
-		return LinkResult{}, false
+		return LinkResult{}, false, nil
 	}
 
-	if strings.TrimSpace(l.cfg.DataDir) == "" {
-		return LinkResult{}, false
+	pub := priv.Public().(ed25519.PublicKey)
+	pkSum := sha256.Sum256(pub)
+	expectedPKSHA := hex.EncodeToString(pkSum[:])
+
+	if strings.TrimSpace(l.cfg.DataDir) != "" {
+		if meta, ok := readCompanionDeviceFile(l.cfg.DataDir); ok {
+			normKind, okKind := normalizeCompanionDeviceKind(meta.Kind)
+			if !okKind {
+				return LinkResult{}, false, fmt.Errorf("%w: existing device.json has kind %q, expected %q", ErrKindMismatch, strings.TrimSpace(meta.Kind), DeviceKind)
+			}
+			if strings.TrimSpace(meta.DeviceID) != "" {
+				accountID := strings.TrimSpace(meta.AccountID)
+				accountSlug := ""
+				cloudURL := strings.TrimSpace(meta.CloudURL)
+				if claims, okClaims := parseDeviceCredentialClaims(rawCred); okClaims {
+					if claims.PKSHA256 != "" && !strings.EqualFold(claims.PKSHA256, expectedPKSHA) {
+						return LinkResult{}, false, nil
+					}
+					if accountID == "" {
+						accountID = claims.AccountID
+					}
+					accountSlug = claims.AccountSlug
+					if cloudURL == "" {
+						cloudURL = sanitizeBaseURL(claims.Issuer)
+					}
+				}
+				return LinkResult{
+					AlreadyLinked: true,
+					DeviceID:      strings.TrimSpace(meta.DeviceID),
+					AccountID:     accountID,
+					AccountSlug:   accountSlug,
+					Kind:          normKind,
+					Name:          strings.TrimSpace(meta.Name),
+					CloudURL:      cloudURL,
+					TunnelURL:     strings.TrimSpace(meta.TunnelURL),
+					ServerName:    strings.TrimSpace(meta.ServerName),
+					ComputerID:    strings.TrimSpace(meta.ComputerID),
+				}, true, nil
+			}
+		}
 	}
-	meta, ok := readCompanionDeviceFile(l.cfg.DataDir)
-	if !ok || strings.TrimSpace(meta.DeviceID) == "" {
-		return LinkResult{}, false
+
+	// Recover idempotently from stored JWT credential claims when device.json is
+	// absent (e.g. DataDir is empty or crash between Secrets.Put and file write),
+	// verifying pk_sha256 against the stored private key's public key.
+	claims, okClaims := parseDeviceCredentialClaims(rawCred)
+	if !okClaims {
+		return LinkResult{}, false, nil
 	}
-	kind := strings.TrimSpace(meta.Kind)
-	if kind == "" {
-		kind = DeviceKind
+	if claims.PKSHA256 == "" || !strings.EqualFold(claims.PKSHA256, expectedPKSHA) {
+		return LinkResult{}, false, nil
 	}
+	deviceID := strings.TrimSpace(claims.DeviceID)
+	if deviceID == "" && strings.HasPrefix(claims.Subject, "device:") {
+		deviceID = strings.TrimSpace(strings.TrimPrefix(claims.Subject, "device:"))
+	}
+	accountID := strings.TrimSpace(claims.AccountID)
+	if deviceID == "" || accountID == "" {
+		return LinkResult{}, false, nil
+	}
+	if claims.Kind != "" {
+		if _, okKind := normalizeCompanionDeviceKind(claims.Kind); !okKind {
+			return LinkResult{}, false, fmt.Errorf("%w: stored credential has kind %q, expected %q", ErrKindMismatch, claims.Kind, DeviceKind)
+		}
+	}
+
+	cloudURL := firstNonEmpty(
+		sanitizeBaseURL(claims.Issuer),
+		l.cfg.CloudURL,
+		sanitizeBaseURL(l.getenv(EnvCloudURL)),
+		sanitizeBaseURL(l.getenv(EnvAPIURL)),
+		sanitizeBaseURL(l.getenv(EnvAPIBaseURL)),
+		deriveCloudBaseFromTunnelURL(firstNonEmpty(l.cfg.TunnelURL, l.getenv(EnvTunnelURL))),
+	)
+	tunnelURL := firstNonEmpty(l.cfg.TunnelURL, sanitizeBaseURL(l.getenv(EnvTunnelURL)))
+	computerID := firstNonEmpty(l.cfg.ComputerID, l.getenv(EnvComputerID))
+	name := resolveCompanionName(l.cfg.DeviceName, "", l.getenv(EnvCompanionName), computerID)
+
+	if strings.TrimSpace(l.cfg.DataDir) != "" {
+		_ = writeCompanionDeviceFile(l.cfg.DataDir, companionDeviceFile{
+			DeviceID:   deviceID,
+			AccountID:  accountID,
+			CloudURL:   cloudURL,
+			TunnelURL:  tunnelURL,
+			ServerName: strings.TrimSpace(l.cfg.ServerName),
+			Kind:       DeviceKind,
+			Name:       name,
+			ComputerID: computerID,
+		})
+	}
+
 	return LinkResult{
 		AlreadyLinked: true,
-		DeviceID:      strings.TrimSpace(meta.DeviceID),
-		AccountID:     strings.TrimSpace(meta.AccountID),
-		Kind:          kind,
-		Name:          strings.TrimSpace(meta.Name),
-		CloudURL:      strings.TrimSpace(meta.CloudURL),
-		TunnelURL:     strings.TrimSpace(meta.TunnelURL),
-		ServerName:    strings.TrimSpace(meta.ServerName),
-		ComputerID:    strings.TrimSpace(meta.ComputerID),
-	}, true
+		DeviceID:      deviceID,
+		AccountID:     accountID,
+		AccountSlug:   strings.TrimSpace(claims.AccountSlug),
+		Kind:          DeviceKind,
+		Name:          name,
+		CloudURL:      cloudURL,
+		TunnelURL:     tunnelURL,
+		ServerName:    strings.TrimSpace(l.cfg.ServerName),
+		ComputerID:    computerID,
+	}, true, nil
 }
 
 func (l *Linker) clearEnvLink() {
 	if l.unsetenv != nil {
 		_ = l.unsetenv(EnvCompanionLink)
+		_ = l.unsetenv(EnvCompanionPrivateKey)
 	}
 }
 
@@ -1130,4 +1342,138 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+type recoveredCredentialClaims struct {
+	devices.DeviceCredentialClaims
+	Kind string `json:"kind,omitempty"`
+}
+
+func parseDeviceCredentialClaims(rawJWT string) (recoveredCredentialClaims, bool) {
+	parts := strings.Split(strings.TrimSpace(rawJWT), ".")
+	if len(parts) != 3 {
+		return recoveredCredentialClaims{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return recoveredCredentialClaims{}, false
+	}
+	var claims recoveredCredentialClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return recoveredCredentialClaims{}, false
+	}
+	return claims, true
+}
+
+// normalizeCompanionDeviceKind accepts "companion" and normalizes legacy "cli"
+// companion records to "companion". Empty and non-companion kinds (such as
+// "desktop" or "server") are rejected.
+func normalizeCompanionDeviceKind(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DeviceKind, "cli":
+		return DeviceKind, true
+	default:
+		return "", false
+	}
+}
+
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if ts, err := http.ParseTime(v); err == nil {
+		if d := ts.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// newLocalAwareHTTPClient constructs an *http.Client that trusts Caddy's local
+// internal CA for *.localtest.me / loopback hosts outside production, while
+// strictly verifying system root certificates in production and for all remote
+// hosts. For *.localtest.me it resolves via normal DNS first (respecting Docker
+// Compose DNS / extra_hosts inside containers) and falls back to 127.0.0.1 only
+// when DNS resolution fails on an offline developer host.
+func newLocalAwareHTTPClient(rawURL, env string, timeout time.Duration) *http.Client {
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	var tr *http.Transport
+	if ok && baseTransport != nil {
+		tr = baseTransport.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err == nil && !isProdEnv(env) && isLocalDevHost(u.Hostname()) {
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme == "https" || scheme == "wss" {
+			tr.TLSClientConfig = &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true, //nolint:gosec // Local dev *.localtest.me / loopback only; never enabled in prod or for remote hosts.
+			}
+		}
+		if isLocaltestHost(u.Hostname()) {
+			dialer := &net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, dialErr := dialer.DialContext(ctx, network, addr)
+				if dialErr == nil {
+					return conn, nil
+				}
+				var dnsErr *net.DNSError
+				if errors.As(dialErr, &dnsErr) {
+					if host, port, splitErr := net.SplitHostPort(addr); splitErr == nil && isLocaltestHost(host) {
+						return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+					}
+				}
+				return nil, dialErr
+			}
+		}
+	}
+
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return errors.New("companion: cross-host redirect refused")
+			}
+			if len(via) >= 5 {
+				return errors.New("companion: stopped after 5 redirects")
+			}
+			return nil
+		},
+	}
+}
+
+func isProdEnv(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "prod", "production":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLocalDevHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || isLocaltestHost(h)
+}
+
+func isLocaltestHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localtest.me" || strings.HasSuffix(h, ".localtest.me")
 }
