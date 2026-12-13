@@ -122,6 +122,7 @@ type fakeDeviceTransport struct {
 	closedSources    map[string]int64 // sourceDeviceID:runID -> toFence
 	cancelledSources map[string]int   // sourceDeviceID:runID -> count
 	resumeErr        error
+	onPark           func(tx xferstore.RunTransfer)
 }
 
 func newFakeDeviceTransport(packSHA string) *fakeDeviceTransport {
@@ -135,6 +136,12 @@ func newFakeDeviceTransport(packSHA string) *fakeDeviceTransport {
 }
 
 func (t *fakeDeviceTransport) ParkAndExport(_ context.Context, sourceDeviceID string, tx xferstore.RunTransfer, _, _ bool) (transfer.ExportedSnapshot, error) {
+	t.mu.Lock()
+	hook := t.onPark
+	t.mu.Unlock()
+	if hook != nil {
+		hook(tx)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	b := park.TransferBundle{
@@ -704,5 +711,157 @@ func TestMoveTaskPolicyGateAndDecorator(t *testing.T) {
 	})
 	if err != nil || otherDec.Outcome != ports.PolicyOutcomeAllow {
 		t.Fatalf("GatePolicy(other tool) = %+v err=%v, want allow from base", otherDec, err)
+	}
+
+	// Tracker-backed taint checker (Tainted / IsTainted) denies move_task under
+	// PolicyModeFull even when req.Tainted == false, fails closed on lookup error,
+	// and is forwarded through GatePolicy.
+	trackerPol := &fakeTrackerPolicy{taintedRuns: map[string]bool{"run_tainted": true}}
+	decTracker, err := transfer.MoveTaskPolicyGate(ctx, trackerPol, ports.PolicyRequest{
+		RunID:   "run_tainted",
+		Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+		Mode:    ports.PolicyModeFull,
+		Tainted: false,
+	})
+	if err != nil || decTracker.Outcome != ports.PolicyOutcomeDeny {
+		t.Fatalf("tracker-tainted move_task in full mode = %+v err=%v, want deny", decTracker, err)
+	}
+	trackerPol.err = errors.New("taint tracker unavailable")
+	decTrackerErr, err := transfer.MoveTaskPolicyGate(ctx, trackerPol, ports.PolicyRequest{
+		RunID:   "run_clean",
+		Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+		Mode:    ports.PolicyModeFull,
+		Tainted: false,
+	})
+	if err != nil || decTrackerErr.Outcome != ports.PolicyOutcomeDeny {
+		t.Fatalf("tracker error move_task = %+v err=%v, want fail-closed deny", decTrackerErr, err)
+	}
+	trackerPol.err = nil
+	gatedTracker := transfer.GatePolicy(trackerPol)
+	tc, ok := gatedTracker.(interface {
+		Tainted(context.Context, string) (bool, error)
+		IsTainted(context.Context, string) (bool, error)
+	})
+	if !ok {
+		t.Fatalf("GatePolicy must forward Tainted and IsTainted")
+	}
+	if isTainted, err := tc.Tainted(ctx, "run_tainted"); err != nil || !isTainted {
+		t.Fatalf("gatedTracker.Tainted(run_tainted) = (%v, %v), want (true, nil)", isTainted, err)
+	}
+	if isTainted, err := tc.IsTainted(ctx, "run_clean"); err != nil || isTainted {
+		t.Fatalf("gatedTracker.IsTainted(run_clean) = (%v, %v), want (false, nil)", isTainted, err)
+	}
+
+	isTaintedPol := &fakeIsTaintedPolicy{taintedRuns: map[string]bool{"run_iso": true}}
+	decIsTainted, err := transfer.MoveTaskPolicyGate(ctx, isTaintedPol, ports.PolicyRequest{
+		RunID:   "run_iso",
+		Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+		Mode:    ports.PolicyModeFull,
+		Tainted: false,
+	})
+	if err != nil || decIsTainted.Outcome != ports.PolicyOutcomeDeny {
+		t.Fatalf("IsTainted policy move_task = %+v err=%v, want deny", decIsTainted, err)
+	}
+}
+
+type fakeTrackerPolicy struct {
+	taintedRuns map[string]bool
+	err         error
+}
+
+func (f *fakeTrackerPolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, Kind: req.Kind}, nil
+}
+
+func (f *fakeTrackerPolicy) Tainted(_ context.Context, runID string) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
+	return f.taintedRuns[runID], nil
+}
+
+type fakeIsTaintedPolicy struct {
+	taintedRuns map[string]bool
+}
+
+func (f *fakeIsTaintedPolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, Kind: req.Kind}, nil
+}
+
+func (f *fakeIsTaintedPolicy) IsTainted(_ context.Context, runID string) (bool, error) {
+	return f.taintedRuns[runID], nil
+}
+
+func TestBatchTransferClaimGrantFailureRollsBackRemainingParkedRuns(t *testing.T) {
+	h := newHarness(t, devHost, nil, 0)
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+
+	// Force Phase 2a ClaimGrant on item 0 to fail with a non-cancellation error
+	// AFTER both item 0 and item 1 have been parked.
+	var firstTxID string
+	var parkCalls int
+	h.transport.onPark = func(tx xferstore.RunTransfer) {
+		parkCalls++
+		if parkCalls == 1 {
+			firstTxID = tx.ID
+			return
+		}
+		if parkCalls == 2 && firstTxID != "" {
+			// Item 0 is already committed in status='parked'. Move it to 'resumed'
+			// so Phase 2a ClaimGrant(item 0) returns ErrInvalidTransition while
+			// item 1 is still parked.
+			_ = h.dbExec("UPDATE run_transfers SET status = 'resumed' WHERE id = '" + firstTxID + "'")
+		}
+	}
+
+	batch, err := h.svc.TransferBotTasks(ctx, botAtlas, transfer.BatchTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err == nil {
+		t.Fatalf("expected ClaimGrant failure from TransferBotTasks, got nil (batch=%+v)", batch)
+	}
+	if len(batch.Items) != 2 {
+		t.Fatalf("batch.Items len = %d, want 2 (both item 0 and remaining parked item 1)", len(batch.Items))
+	}
+
+	// Verify item 1 was rolled back out of 'parked' to 'failed' (never stranded).
+	var item1ID string
+	for _, it := range batch.Items {
+		if it.ID != firstTxID {
+			item1ID = it.ID
+		}
+	}
+	if item1ID == "" {
+		t.Fatalf("expected second transfer item in batch.Items: %+v", batch.Items)
+	}
+	gotItem1, err := h.svc.Get(ctx, item1ID)
+	if err != nil {
+		t.Fatalf("Get(item1): %v", err)
+	}
+	if gotItem1.Status != xferstore.StatusFailed {
+		t.Fatalf("item1 status = %q, want failed (must not be stranded in parked)", gotItem1.Status)
+	}
+
+	// Both runs must be resumed on sourceDev via ResumeSourceAfterCancel.
+	h.transport.mu.Lock()
+	resumedRun1 := h.transport.cancelledSources[devHost+":"+runOne]
+	resumedRun2 := h.transport.cancelledSources[devHost+":"+runTwo]
+	h.transport.mu.Unlock()
+	if resumedRun1 != 1 || resumedRun2 != 1 {
+		t.Fatalf("ResumeSourceAfterCancel counts = (runOne:%d, runTwo:%d), want (1, 1)", resumedRun1, resumedRun2)
+	}
+
+	// Future transfer on runTwo must NOT be blocked by a stranded in-flight row.
+	h.transport.onPark = nil
+	followUp, err := h.svc.CreateRunTransfer(ctx, runTwo, transfer.CreateTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err != nil {
+		t.Fatalf("follow-up CreateRunTransfer(runTwo) failed (stranded in-flight?): %v", err)
+	}
+	if followUp.Status != xferstore.StatusResumed {
+		t.Fatalf("follow-up status = %q, want resumed", followUp.Status)
 	}
 }

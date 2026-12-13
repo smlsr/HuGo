@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -59,6 +60,7 @@ func (b *strictBridge) CancelRunTransfer(ctx context.Context, req gen.CancelRunT
 type transfersServer struct {
 	gen.ServerInterface
 	strict      gen.ServerInterface
+	handler     *Handler
 	idempotency *httpx.IdempotencyMiddleware
 	base        gen.ServerInterface
 	app         *cloudapp.App
@@ -91,7 +93,7 @@ func newTransfersServer(base gen.ServerInterface, h *Handler, a *cloudapp.App) *
 	if h != nil {
 		idem = h.idempotency
 	}
-	return &transfersServer{strict: strict, idempotency: idem, base: base, app: a}
+	return &transfersServer{strict: strict, handler: h, idempotency: idem, base: base, app: a}
 }
 
 func (s *transfersServer) resolve() {
@@ -122,7 +124,7 @@ func (s *transfersServer) resolveMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *transfersServer) CreateRunTransfer(w http.ResponseWriter, r *http.Request, runId string, params gen.CreateRunTransferParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "createRunTransfer", actTransfer, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.CreateRunTransfer(w, r, runId, params)
 	})
 }
@@ -130,7 +132,7 @@ func (s *transfersServer) ListRunTransfers(w http.ResponseWriter, r *http.Reques
 	s.strict.ListRunTransfers(w, r, runId, params)
 }
 func (s *transfersServer) TransferBotTasks(w http.ResponseWriter, r *http.Request, botId string, params gen.TransferBotTasksParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "transferBotTasks", actTransfer, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.TransferBotTasks(w, r, botId, params)
 	})
 }
@@ -138,7 +140,7 @@ func (s *transfersServer) GetRunTransfer(w http.ResponseWriter, r *http.Request,
 	s.strict.GetRunTransfer(w, r, transferId)
 }
 func (s *transfersServer) CancelRunTransfer(w http.ResponseWriter, r *http.Request, transferId string, params gen.CancelRunTransferParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "cancelRunTransfer", actTransfer, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.CancelRunTransfer(w, r, transferId, params)
 	})
 }
@@ -148,14 +150,32 @@ func isPrintableIdempotencyKey(key string) bool {
 		return false
 	}
 	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
+		if key[i] < 0x21 || key[i] > 0x7e {
 			return false
 		}
 	}
 	return true
 }
 
-func withPrincipalIdempotency(mw *httpx.IdempotencyMiddleware, w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+func writeProblemResponse(w http.ResponseWriter, status int, prob gen.Problem) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(prob)
+}
+
+// withAuthorizedIdempotency evaluates Casbin authorization and refusal auditing
+// strictly BEFORE idempotency cache lookup, replay, or storage so 401/403
+// refusals are never cached and permission revocation takes effect immediately.
+func withAuthorizedIdempotency(h *Handler, mw *httpx.IdempotencyMiddleware, op, act string, w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if h != nil {
+		auth, status, prob := h.authorize(r.Context(), op, act)
+		if status != 0 {
+			writeProblemResponse(w, status, prob)
+			return
+		}
+		ctx := context.WithValue(auth.ctx, preAuthorizedKey{}, preAuthorized{op: op, act: act, auth: auth})
+		r = r.WithContext(ctx)
+	}
 	if mw == nil {
 		next(w, r)
 		return
@@ -171,7 +191,6 @@ func withPrincipalIdempotency(mw *httpx.IdempotencyMiddleware, w http.ResponseWr
 		if hasPrincipal && strings.TrimSpace(p.AccountID) != "" {
 			ctx = ports.WithAccount(ctx, strings.TrimSpace(p.AccountID))
 		} else {
-			// Let the handler produce its canonical 401 Problem response.
 			next(w, r)
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -72,6 +73,7 @@ func (b *strictBridge) GetRoutineRunOutput(ctx context.Context, req gen.GetRouti
 type attachmentsServer struct {
 	gen.ServerInterface
 	strict      gen.ServerInterface
+	handler     *Handler
 	idempotency *httpx.IdempotencyMiddleware
 	base        gen.ServerInterface
 	app         *cloudapp.App
@@ -104,7 +106,7 @@ func newAttachmentsServer(base gen.ServerInterface, h *Handler, a *cloudapp.App)
 	if h != nil {
 		idem = h.idempotency
 	}
-	return &attachmentsServer{strict: strict, idempotency: idem, base: base, app: a}
+	return &attachmentsServer{strict: strict, handler: h, idempotency: idem, base: base, app: a}
 }
 
 func (s *attachmentsServer) resolve() {
@@ -141,7 +143,7 @@ func (s *attachmentsServer) GetAttachment(w http.ResponseWriter, r *http.Request
 	s.strict.GetAttachment(w, r, attachmentId)
 }
 func (s *attachmentsServer) DeleteAttachment(w http.ResponseWriter, r *http.Request, attachmentId string, params gen.DeleteAttachmentParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "deleteAttachment", actWrite, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.DeleteAttachment(w, r, attachmentId, params)
 	})
 }
@@ -152,12 +154,12 @@ func (s *attachmentsServer) ListRunAttachments(w http.ResponseWriter, r *http.Re
 	s.strict.ListRunAttachments(w, r, runId, params)
 }
 func (s *attachmentsServer) AddRunAttachment(w http.ResponseWriter, r *http.Request, runId string, params gen.AddRunAttachmentParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "addRunAttachment", actWrite, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.AddRunAttachment(w, r, runId, params)
 	})
 }
 func (s *attachmentsServer) AddConversationAttachment(w http.ResponseWriter, r *http.Request, conversationId string, params gen.AddConversationAttachmentParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "addConversationAttachment", actWrite, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.AddConversationAttachment(w, r, conversationId, params)
 	})
 }
@@ -165,7 +167,7 @@ func (s *attachmentsServer) ListRoutineAttachments(w http.ResponseWriter, r *htt
 	s.strict.ListRoutineAttachments(w, r, routineId, params)
 }
 func (s *attachmentsServer) PutRoutineAttachments(w http.ResponseWriter, r *http.Request, routineId string, params gen.PutRoutineAttachmentsParams) {
-	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+	withAuthorizedIdempotency(s.handler, s.idempotency, "putRoutineAttachments", actWrite, w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.strict.PutRoutineAttachments(w, r, routineId, params)
 	})
 }
@@ -178,14 +180,32 @@ func isPrintableIdempotencyKey(key string) bool {
 		return false
 	}
 	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
+		if key[i] < 0x21 || key[i] > 0x7e {
 			return false
 		}
 	}
 	return true
 }
 
-func withPrincipalIdempotency(mw *httpx.IdempotencyMiddleware, w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+func writeProblemResponse(w http.ResponseWriter, status int, prob gen.Problem) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(prob)
+}
+
+// withAuthorizedIdempotency evaluates Casbin authorization and refusal auditing
+// strictly BEFORE idempotency cache lookup, replay, or storage so 401/403
+// refusals are never cached and permission revocation takes effect immediately.
+func withAuthorizedIdempotency(h *Handler, mw *httpx.IdempotencyMiddleware, op, act string, w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if h != nil {
+		auth, status, prob := h.authorize(r.Context(), op, act)
+		if status != 0 {
+			writeProblemResponse(w, status, prob)
+			return
+		}
+		ctx := context.WithValue(auth.ctx, preAuthorizedKey{}, preAuthorized{op: op, act: act, auth: auth})
+		r = r.WithContext(ctx)
+	}
 	if mw == nil {
 		next(w, r)
 		return

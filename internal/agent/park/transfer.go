@@ -20,6 +20,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -287,6 +288,11 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 	if cp.Status == loop.StatusWaitingApproval {
 		return nil, ErrOpenApprovalForTransfer
 	}
+	switch cp.Status {
+	case "", loop.StatusRunning, StatusTransferring, loop.StatusWaitingUser:
+	default:
+		return nil, fmt.Errorf("%w: unsupported checkpoint status %q for transfer import", ports.ErrInvalidInput, cp.Status)
+	}
 
 	// Strictly verify pinned models and auth types before mutating target state.
 	pinned, pinErr := m.resolvePinnedDriversStrict(ctx, cp)
@@ -313,7 +319,8 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 		return nil, fmt.Errorf("park: restore transferred context: %w", err)
 	}
 
-	envelope := strings.TrimSpace(req.TransferEnvelope)
+	scrub := newSecretScrubber(req.Secrets)
+	envelope := scrub(strings.TrimSpace(req.TransferEnvelope))
 	cp.Context = tc.Snapshot()
 	cp.UpdatedAt = m.clock.Now().UTC()
 
@@ -374,7 +381,6 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 	)
 	defer rootSpan.End()
 
-	scrub := newSecretScrubber(req.Secrets)
 	state := &execState{
 		runID:         cp.RunID,
 		accountID:     acct,
@@ -661,10 +667,128 @@ func scrubJSONValue(v any, scrub func(string) string) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, elem := range x {
-			out[scrub(k)] = scrubJSONValue(elem, scrub)
+			cleanKey := scrub(k)
+			if isSensitiveJSONKey(k) {
+				out[cleanKey] = redactJSONLeaves(elem)
+				continue
+			}
+			out[cleanKey] = scrubJSONValue(elem, scrub)
 		}
 		return out
 	default:
 		return v
 	}
+}
+
+func redactJSONLeaves(v any) any {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = redactJSONLeaves(elem)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, elem := range x {
+			out[k] = redactJSONLeaves(elem)
+		}
+		return out
+	default:
+		return telemetry.RedactedPlaceholder
+	}
+}
+
+var nonSecretTokenKeys = map[string]struct{}{
+	"max_tokens":            {},
+	"max_output_tokens":     {},
+	"max_input_tokens":      {},
+	"input_tokens":          {},
+	"output_tokens":         {},
+	"total_tokens":          {},
+	"prompt_tokens":         {},
+	"completion_tokens":     {},
+	"cached_tokens":         {},
+	"cache_tokens":          {},
+	"cache_read_tokens":     {},
+	"cache_creation_tokens": {},
+	"reasoning_tokens":      {},
+	"token_count":           {},
+	"token_limit":           {},
+	"token_budget":          {},
+	"tokens_used":           {},
+}
+
+func normalizeSensitiveKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	prevUnderscore := true
+	prevLower := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			if prevLower && !prevUnderscore {
+				b.WriteByte('_')
+			}
+			b.WriteByte(c + ('a' - 'A'))
+			prevUnderscore = false
+			prevLower = false
+		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+			b.WriteByte(c)
+			prevUnderscore = false
+			prevLower = c >= 'a' && c <= 'z'
+		default:
+			if !prevUnderscore {
+				b.WriteByte('_')
+				prevUnderscore = true
+			}
+			prevLower = false
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+func isSensitiveJSONKey(raw string) bool {
+	norm := normalizeSensitiveKey(raw)
+	if norm == "" {
+		return false
+	}
+	if _, benign := nonSecretTokenKeys[norm]; benign {
+		return false
+	}
+	switch norm {
+	case "password", "passwords", "passwd", "passphrase", "pwd", "pin",
+		"secret", "secrets", "client_secret", "webhook_secret", "shared_secret",
+		"api_key", "apikey", "x_api_key", "private_key", "signing_key",
+		"encryption_key", "master_key", "kms_key", "admin_key", "access_key",
+		"apns_key", "key_material", "authorization", "proxy_authorization",
+		"credential", "credentials", "fcm_credentials", "cookie", "set_cookie",
+		"x_bf_vk", "token", "tokens", "pkce_verifier", "code_verifier",
+		"vapid_private", "bifrost_admin":
+		return true
+	}
+	parts := strings.Split(norm, "_")
+	for _, p := range parts {
+		switch p {
+		case "password", "passwords", "passwd", "passphrase", "pwd",
+			"secret", "secrets", "apikey", "credential", "credentials",
+			"authorization", "cookie", "cookies":
+			return true
+		}
+	}
+	if strings.HasSuffix(norm, "_token") || strings.HasSuffix(norm, "_tokens") ||
+		strings.HasSuffix(norm, "_api_key") || strings.HasSuffix(norm, "_private_key") ||
+		strings.HasSuffix(norm, "_signing_key") || strings.HasSuffix(norm, "_access_key") ||
+		strings.HasSuffix(norm, "_secret_key") || strings.HasSuffix(norm, "_encryption_key") ||
+		strings.HasSuffix(norm, "_master_key") {
+		return true
+	}
+	return false
 }

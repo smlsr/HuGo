@@ -596,3 +596,378 @@ func TestTransferStateMachineRunningWaitingUserRoundTripAndTerminalGuards(t *tes
 		t.Fatalf("ResumeAfterTransferCancel notified %v, want [waiting_user]", statusRec.statuses)
 	}
 }
+
+func TestTransferEnvelopePreservedAcrossReParkDuringRemainingCalls(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	store := openParkSQLite(t)
+	events := &sliceEventSink{}
+
+	baseDrv := newScriptedDriver("fake", ports.KindAPI, []string{"fake-smart"},
+		&ports.Message{
+			Role:   ports.RoleAssistant,
+			Model:  "fake-smart",
+			Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "All remaining calls complete"}},
+		},
+	)
+	capDrv := &capturingDriver{Driver: baseDrv}
+	resolver := func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+		return capDrv, registry.ResolvedRole{Ref: roles.Main}, nil
+	}
+
+	reg := loop.NewToolRegistry()
+	_ = reg.Register("ask_user", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+		return loop.ToolResult{Content: "asked"}, nil
+	}, &ports.ToolAnnotations{ReadOnlyHint: true})
+	_ = reg.Register("risky_action", func(_ context.Context, _ loop.ToolContext) (loop.ToolResult, error) {
+		return loop.ToolResult{Content: "risky_done"}, nil
+	}, &ports.ToolAnnotations{ReadOnlyHint: false}, loop.WithActionKind(ports.ActionKindChange))
+
+	askRiskyPolicy := policyFunc(func(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+		if req.Call.Name == "risky_action" {
+			return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Kind: ports.ActionKindChange, Reason: "needs approval"}, nil
+		}
+		return ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, Kind: req.Kind}, nil
+	})
+
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:          store,
+		Events:         events,
+		Tools:          reg,
+		Policy:         askRiskyPolicy,
+		Audit:          loop.NewMemoryAuditRecorder(),
+		DriverResolver: resolver,
+		MaxSteps:       8,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	fence := int64(30)
+	cp := park.Checkpoint{
+		RunID:          "run_repark_env",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Origin:         "user",
+		PolicyMode:     ports.PolicyModeAsk,
+		Fence:          &fence,
+		Status:         loop.StatusWaitingUser,
+		State:          park.StateParked,
+		WaitID:         "wait_user_repark",
+		WaitKind:       park.WaitKindAskUser,
+		Context: contextasm.Snapshot{
+			AccountID: acctAcme,
+			BotID:     botAtlas,
+			RunID:     "run_repark_env",
+			Model:     "fake-smart",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Do both tools"}}},
+				{
+					Role: ports.RoleAssistant,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "tc_ask", Name: "ask_user", Arguments: json.RawMessage(`{"question":"ready?"}`)}},
+						{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "tc_risky", Name: "risky_action", Arguments: json.RawMessage(`{"target":"prod"}`)}},
+					},
+				},
+			},
+		},
+		PendingCall:      ports.ToolCall{ID: "tc_ask", Name: "ask_user", Arguments: json.RawMessage(`{"question":"ready?"}`)},
+		PendingCallIndex: 0,
+		RemainingCalls: []ports.ToolCall{
+			{ID: "tc_risky", Name: "risky_action", Arguments: json.RawMessage(`{"target":"prod"}`)},
+		},
+		TransferEnvelope: "[envelope.transfer] preserved-across-repark",
+		PinnedModels:     registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		AuthType:         string(ports.KindAPI),
+		Step:             1,
+		StepsExecuted:    1,
+		MaxSteps:         8,
+		StartedAt:        time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC),
+	}
+	if err := store.Save(ctx, cp); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	// First Resume answers ask_user; RemainingCalls[0] (risky_action) re-parks for approval.
+	res1, err := mgr.Resume(ctx, park.ResumeRequest{
+		WaitID:         "wait_user_repark",
+		IdempotencyKey: "ans-repark-1",
+		User:           &park.UserAnswer{Text: "yes"},
+	})
+	if err != nil {
+		t.Fatalf("first Resume: %v", err)
+	}
+	if res1.Status != loop.StatusWaitingApproval || res1.WaitID == "" {
+		t.Fatalf("first Resume status=%q waitID=%q, want waiting_approval", res1.Status, res1.WaitID)
+	}
+	saved, err := store.Get(ctx, "run_repark_env")
+	if err != nil {
+		t.Fatalf("store.Get after re-park: %v", err)
+	}
+	if saved.TransferEnvelope != "[envelope.transfer] preserved-across-repark" {
+		t.Fatalf("re-parked checkpoint dropped TransferEnvelope: got %q", saved.TransferEnvelope)
+	}
+
+	// Second Resume approves risky_action; TransferEnvelope must be appended once after both tool_results.
+	res2, err := mgr.Resume(ctx, park.ResumeRequest{
+		WaitID:         res1.WaitID,
+		IdempotencyKey: "ans-repark-2",
+		Approval:       &ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true},
+	})
+	if err != nil || res2.Status != loop.StatusDone {
+		t.Fatalf("second Resume = %+v err=%v, want done", res2, err)
+	}
+	if len(capDrv.requests) == 0 {
+		t.Fatalf("expected driver call after second Resume")
+	}
+	msgs := capDrv.requests[len(capDrv.requests)-1].Messages
+	var tcAskResIdx, tcRiskyResIdx, envIdx, envCount = -1, -1, -1, 0
+	for i, m := range msgs {
+		for _, blk := range m.Blocks {
+			if blk.Kind == ports.BlockKindToolResult && blk.ToolOutput != nil {
+				if blk.ToolOutput.ToolCallID == "tc_ask" {
+					tcAskResIdx = i
+				}
+				if blk.ToolOutput.ToolCallID == "tc_risky" {
+					tcRiskyResIdx = i
+				}
+			}
+			if blk.Kind == ports.BlockKindText && strings.Contains(blk.Text, "preserved-across-repark") {
+				envIdx = i
+				envCount++
+			}
+		}
+	}
+	if envCount != 1 || tcAskResIdx < 0 || tcRiskyResIdx < 0 || envIdx <= tcRiskyResIdx {
+		t.Fatalf("expected TransferEnvelope once after both tool_results; ask=%d risky=%d env=%d count=%d", tcAskResIdx, tcRiskyResIdx, envIdx, envCount)
+	}
+}
+
+func TestImportScrubsTransferEnvelopeAndRejectsInvalidStatuses(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	store := openParkSQLite(t)
+	events := &sliceEventSink{}
+
+	baseDrv := newScriptedDriver("fake", ports.KindAPI, []string{"fake-smart"},
+		&ports.Message{Role: ports.RoleAssistant, Model: "fake-smart", Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "ok"}}},
+	)
+	capDrv := &capturingDriver{Driver: baseDrv}
+	resolver := func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+		return capDrv, registry.ResolvedRole{Ref: roles.Main}, nil
+	}
+
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:          store,
+		Events:         events,
+		Tools:          loop.NewToolRegistry(),
+		Policy:         ports.AllowAllPolicy{},
+		DriverResolver: resolver,
+		MaxSteps:       8,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	makeBundle := func(runID string, status loop.RunStatus) park.TransferBundle {
+		fence := int64(5)
+		return park.TransferBundle{
+			Version:        park.TransferBundleVersion,
+			TransferID:     "tx_" + runID,
+			RunID:          runID,
+			AccountID:      acctAcme,
+			BotID:          botAtlas,
+			ConversationID: convOne,
+			FromFence:      fence,
+			PromptPackSHA:  strings.Repeat("a", 64),
+			PinnedModels:   registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+			AuthType:       string(ports.KindAPI),
+			Checkpoint: park.Checkpoint{
+				RunID:          runID,
+				AccountID:      acctAcme,
+				BotID:          botAtlas,
+				ConversationID: convOne,
+				Fence:          &fence,
+				Status:         status,
+				WaitID:         "wait_" + runID,
+				WaitKind:       park.WaitKindAskUser,
+				PendingCall:    ports.ToolCall{ID: "tc_" + runID, Name: "ask_user", Arguments: json.RawMessage(`{"question":"ok?"}`)},
+				Context: contextasm.Snapshot{
+					AccountID: acctAcme,
+					BotID:     botAtlas,
+					RunID:     runID,
+					Model:     "fake-smart",
+					Messages:  []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "hi"}}}},
+				},
+				PinnedModels: registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+				AuthType:     string(ports.KindAPI),
+			},
+		}
+	}
+
+	// #8: TransferEnvelope must be scrubbed before saving in BOTH waiting_user and !AutoRun paths.
+	rawEnv := "moved with Bearer secret_bearer_xyz999 and named_secret_val_42"
+	secrets := []contextasm.NamedSecret{{Name: "api_key", Value: "named_secret_val_42"}}
+
+	if _, err := mgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+		Bundle:           makeBundle("run_scrub_wait", loop.StatusWaitingUser),
+		ToFence:          6,
+		TransferEnvelope: rawEnv,
+		Secrets:          secrets,
+		AutoRun:          true,
+	}); err != nil {
+		t.Fatalf("Import waiting_user: %v", err)
+	}
+	savedWait, err := store.Get(ctx, "run_scrub_wait")
+	if err != nil {
+		t.Fatalf("Get waiting_user: %v", err)
+	}
+	if strings.Contains(savedWait.TransferEnvelope, "secret_bearer_xyz999") || strings.Contains(savedWait.TransferEnvelope, "named_secret_val_42") {
+		t.Fatalf("waiting_user saved unscrubbed TransferEnvelope: %q", savedWait.TransferEnvelope)
+	}
+
+	if _, err := mgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+		Bundle:           makeBundle("run_scrub_norun", loop.StatusRunning),
+		ToFence:          6,
+		TransferEnvelope: rawEnv,
+		Secrets:          secrets,
+		AutoRun:          false,
+	}); err != nil {
+		t.Fatalf("Import !AutoRun: %v", err)
+	}
+	savedNoRun, err := store.Get(ctx, "run_scrub_norun")
+	if err != nil {
+		t.Fatalf("Get !AutoRun: %v", err)
+	}
+	if strings.Contains(savedNoRun.TransferEnvelope, "secret_bearer_xyz999") || strings.Contains(savedNoRun.TransferEnvelope, "named_secret_val_42") {
+		t.Fatalf("!AutoRun saved unscrubbed TransferEnvelope: %q", savedNoRun.TransferEnvelope)
+	}
+
+	// #9: Reject terminal and unknown checkpoint statuses with ports.ErrInvalidInput.
+	for _, badStatus := range []loop.RunStatus{
+		loop.StatusDone,
+		loop.StatusFailed,
+		loop.StatusCancelled,
+		loop.StatusInterrupted,
+		loop.RunStatus("bogus_status"),
+	} {
+		_, err := mgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+			Bundle:  makeBundle("run_bad_"+string(badStatus), badStatus),
+			ToFence: 6,
+			AutoRun: false,
+		})
+		if !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Import(status=%q) err = %v, want ports.ErrInvalidInput", badStatus, err)
+		}
+	}
+}
+
+func TestExportForTransferScrubsSensitiveJSONKeyValues(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	store := openParkSQLite(t)
+
+	baseDrv := newScriptedDriver("fake", ports.KindAPI, []string{"fake-smart"})
+	mgr, err := park.NewManager(park.ManagerConfig{
+		Store:  store,
+		Events: &sliceEventSink{},
+		Tools:  loop.NewToolRegistry(),
+		Policy: ports.AllowAllPolicy{},
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return baseDrv, registry.ResolvedRole{Ref: roles.Main}, nil
+		},
+		MaxSteps: 8,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	argsJSON := json.RawMessage(`{
+		"password": "raw-plain-password",
+		"api_key": "raw-plain-apikey",
+		"apiKey": "raw-camel-apikey",
+		"authorization": "custom-auth-scheme-xyz",
+		"nested": {
+			"client_secret": "raw-client-secret",
+			"refresh_token": "raw-refresh-tok"
+		},
+		"credentials": {
+			"user": "alice",
+			"pass": "raw-nested-pass"
+		},
+		"max_tokens": 512,
+		"safe": "hello-world"
+	}`)
+	fence := int64(3)
+	cp := park.Checkpoint{
+		RunID:          "run_json_scrub",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Fence:          &fence,
+		Status:         loop.StatusRunning,
+		State:          park.StateParked,
+		WaitID:         "wait_json_scrub",
+		WaitKind:       park.WaitKindTransfer,
+		Context: contextasm.Snapshot{
+			AccountID: acctAcme,
+			BotID:     botAtlas,
+			RunID:     "run_json_scrub",
+			Model:     "fake-smart",
+			Messages: []ports.Message{
+				{
+					Role: ports.RoleAssistant,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "tc_1", Name: "http_post", Arguments: argsJSON}},
+					},
+				},
+			},
+		},
+		PendingCall:  ports.ToolCall{ID: "tc_2", Name: "http_post", Arguments: argsJSON},
+		PinnedModels: registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		AuthType:     string(ports.KindAPI),
+	}
+	if err := store.Save(ctx, cp); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	bundle, _, err := mgr.ExportForTransfer(ctx, park.ExportTransferRequest{
+		TransferID: "tx_json_scrub",
+		RunID:      "run_json_scrub",
+		FromFence:  fence,
+	})
+	if err != nil {
+		t.Fatalf("ExportForTransfer: %v", err)
+	}
+
+	checkArgs := func(label string, raw json.RawMessage) {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("%s invalid JSON after scrub: %v (raw=%s)", label, err, string(raw))
+		}
+		for _, leaked := range []string{
+			"raw-plain-password",
+			"raw-plain-apikey",
+			"raw-camel-apikey",
+			"custom-auth-scheme-xyz",
+			"raw-client-secret",
+			"raw-refresh-tok",
+			"raw-nested-pass",
+		} {
+			if strings.Contains(string(raw), leaked) {
+				t.Errorf("%s leaked unnamed secret %q in %s", label, leaked, string(raw))
+			}
+		}
+		if m["password"] != "[REDACTED]" || m["api_key"] != "[REDACTED]" || m["apiKey"] != "[REDACTED]" || m["authorization"] != "[REDACTED]" {
+			t.Errorf("%s sensitive top-level fields not redacted: %+v", label, m)
+		}
+		if m["safe"] != "hello-world" {
+			t.Errorf("%s safe field altered: %v", label, m["safe"])
+		}
+		if m["max_tokens"] != float64(512) {
+			t.Errorf("%s max_tokens altered: %v", label, m["max_tokens"])
+		}
+	}
+
+	checkArgs("PendingCall.Arguments", bundle.Checkpoint.PendingCall.Arguments)
+	checkArgs("HistoryToolCall.Arguments", bundle.Checkpoint.Context.Messages[0].Blocks[0].ToolCall.Arguments)
+}

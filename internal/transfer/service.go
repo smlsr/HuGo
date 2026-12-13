@@ -880,7 +880,7 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 
 	// Phase 2a: Atomically claim grant for every parked row before calling Pin.
 	claimed := make([]parkedRun, 0, len(parked))
-	for _, p := range parked {
+	for i, p := range parked {
 		row, claimErr := s.store.ClaimGrant(ctx, p.tx.ID)
 		if claimErr != nil {
 			if errors.Is(claimErr, xferstore.ErrTransferCancelled) {
@@ -891,6 +891,10 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 			items = append(items, failed)
 			for _, prev := range claimed {
 				f, _ := s.failAfterPark(ctx, prev.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, prev.startedAt, claimErr, false)
+				items = append(items, f)
+			}
+			for _, rem := range parked[i+1:] {
+				f, _ := s.failAfterPark(ctx, rem.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, rem.startedAt, claimErr, false)
 				items = append(items, f)
 			}
 			return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, claimErr

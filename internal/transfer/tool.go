@@ -54,14 +54,61 @@ type moveTaskArgs struct {
 	PinPlacement    bool   `json:"pin_placement,omitempty"`
 }
 
+type taintChecker interface {
+	Tainted(ctx context.Context, runID string) (bool, error)
+}
+
+type isTaintedErrChecker interface {
+	IsTainted(ctx context.Context, runID string) (bool, error)
+}
+
+type isTaintedBoolChecker interface {
+	IsTainted(runID string) bool
+}
+
+func policyRunTainted(ctx context.Context, pol ports.Policy, runID string) (bool, error) {
+	runID = strings.TrimSpace(runID)
+	if pol == nil || runID == "" {
+		return false, nil
+	}
+	if tc, ok := pol.(taintChecker); ok {
+		return tc.Tainted(ctx, runID)
+	}
+	if tc, ok := pol.(isTaintedErrChecker); ok {
+		return tc.IsTainted(ctx, runID)
+	}
+	if tc, ok := pol.(isTaintedBoolChecker); ok {
+		return tc.IsTainted(runID), nil
+	}
+	return false, nil
+}
+
 // MoveTaskPolicyGate enforces F35 §1 policy rules for bot-initiated `move_task`:
-// tainted runs are denied in EVERY policy mode (including PolicyModeFull);
-// untainted runs delegate to pol.Decide and floor Allow to Ask unless PolicyModeFull.
+// tainted runs (either req.Tainted or tracker-backed via Tainted/IsTainted) are
+// denied in EVERY policy mode (including PolicyModeFull), failing closed on
+// taint lookup errors; untainted runs delegate to pol.Decide and floor Allow
+// to Ask unless PolicyModeFull.
 func MoveTaskPolicyGate(ctx context.Context, pol ports.Policy, req ports.PolicyRequest) (ports.PolicyDecision, error) {
 	if req.Tainted {
 		return ports.PolicyDecision{
 			Outcome: ports.PolicyOutcomeDeny,
 			Kind:    ports.ActionKindChange,
+			Step:    "taint",
+			Reason:  "tainted runs cannot invoke move_task without human confirmation",
+		}, nil
+	}
+	if tainted, err := policyRunTainted(ctx, pol, req.RunID); err != nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    ports.ActionKindChange,
+			Step:    "taint",
+			Reason:  "tainted run check failed; refusing move_task",
+		}, nil
+	} else if tainted {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    ports.ActionKindChange,
+			Step:    "taint",
 			Reason:  "tainted runs cannot invoke move_task without human confirmation",
 		}, nil
 	}
@@ -78,6 +125,14 @@ func MoveTaskPolicyGate(ctx context.Context, pol ports.Policy, req ports.PolicyR
 	dec, err := pol.Decide(ctx, req)
 	if err != nil {
 		return dec, err
+	}
+	if strings.EqualFold(strings.TrimSpace(dec.Step), "taint") {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    ports.ActionKindChange,
+			Step:    "taint",
+			Reason:  "tainted runs cannot invoke move_task without human confirmation",
+		}, nil
 	}
 	if dec.Outcome == ports.PolicyOutcomeAllow && req.Mode != ports.PolicyModeFull {
 		dec.Outcome = ports.PolicyOutcomeAsk
@@ -110,6 +165,16 @@ func (g gatedPolicy) Decide(ctx context.Context, req ports.PolicyRequest) (ports
 		}, nil
 	}
 	return g.base.Decide(ctx, req)
+}
+
+// Tainted forwards tracker-backed taint checks to the wrapped policy when supported.
+func (g gatedPolicy) Tainted(ctx context.Context, runID string) (bool, error) {
+	return policyRunTainted(ctx, g.base, runID)
+}
+
+// IsTainted forwards tracker-backed taint checks to the wrapped policy when supported.
+func (g gatedPolicy) IsTainted(ctx context.Context, runID string) (bool, error) {
+	return policyRunTainted(ctx, g.base, runID)
 }
 
 // RegisterTools registers the `move_task` tool on reg, backed by svc.

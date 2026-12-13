@@ -45,11 +45,26 @@ const (
 	fireBrief  = "fire_brief_01"
 )
 
+type countingRefusalAuditor struct {
+	inner  enforcer.AuditRecorder
+	events []enforcer.RefusalAuditEvent
+}
+
+func (c *countingRefusalAuditor) RecordAuthzRefusal(ctx context.Context, ev enforcer.RefusalAuditEvent) error {
+	c.events = append(c.events, ev)
+	if c.inner != nil {
+		return c.inner.RecordAuthzRefusal(ctx, ev)
+	}
+	return nil
+}
+
 type apiHarness struct {
-	mux   http.Handler
-	svc   *attpkg.Service
-	blobs *fakes.MemoryBlobs
-	clk   *fakes.FakeClock
+	mux     http.Handler
+	svc     *attpkg.Service
+	blobs   *fakes.MemoryBlobs
+	clk     *fakes.FakeClock
+	enf     *enforcer.Enforcer
+	auditor *countingRefusalAuditor
 }
 
 func newAPIHarness(t *testing.T, maxBytes int64) *apiHarness {
@@ -150,10 +165,11 @@ func newAPIHarness(t *testing.T, maxBytes int64) *apiHarness {
 	if err != nil {
 		t.Fatalf("attpkg.NewService: %v", err)
 	}
+	auditor := &countingRefusalAuditor{inner: enforcer.NewAuditChainAdapter(appStore.AuditChain())}
 	h, err := attachmentsapi.NewHandler(attachmentsapi.Config{
 		Service:  svc,
 		Enforcer: enf,
-		Auditor:  enforcer.NewAuditChainAdapter(appStore.AuditChain()),
+		Auditor:  auditor,
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -161,7 +177,7 @@ func newAPIHarness(t *testing.T, maxBytes int64) *apiHarness {
 
 	r := chi.NewRouter()
 	gen.HandlerFromMux(attachmentsapi.WrapServer(gen.Unimplemented{}, h), r)
-	return &apiHarness{mux: r, svc: svc, blobs: blobs, clk: clk}
+	return &apiHarness{mux: r, svc: svc, blobs: blobs, clk: clk, enf: enf, auditor: auditor}
 }
 
 func doReq(t *testing.T, mux http.Handler, method, target string, body any, principal *enforcer.Principal, extraHeaders map[string]string) *httptest.ResponseRecorder {
@@ -572,5 +588,93 @@ func TestWireHugodAuthErrorsBotTaintAndBusEvent(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Errorf("expected %s event published on hugod a.Bus (L)", attpkg.TopicAttachmentAdded)
+	}
+}
+
+func TestAuthzBeforeIdempotencySpaceKeyAndRevocation(t *testing.T) {
+	h := newAPIHarness(t, 4096)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acctAcme)
+
+	blob, err := h.blobs.Put(acmeCtx, bytes.NewReader([]byte("authz-idem-payload")), "text/plain")
+	if err != nil {
+		t.Fatalf("blobs.Put: %v", err)
+	}
+	payload := map[string]any{
+		"sha256":     blob.SHA256,
+		"filename":   "note.txt",
+		"mime_type":  "text/plain",
+		"size_bytes": blob.Size,
+		"role":       "input",
+	}
+
+	viewer := principalOf(userViewer, acctAcme)
+	owner := principalOf(userOwner, acctAcme)
+
+	// 1. Denied 403 with Idempotency-Key MUST NOT be cached and MUST write refusal audit on every attempt.
+	rec1 := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", payload, viewer, map[string]string{
+		"Idempotency-Key": "att-deny-key-1",
+	})
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("viewer attempt 1 = %d, want 403: %s", rec1.Code, rec1.Body.String())
+	}
+	rec2 := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", payload, viewer, map[string]string{
+		"Idempotency-Key": "att-deny-key-1",
+	})
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("viewer attempt 2 = %d, want 403: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Verify 2 distinct refusal audit rows were recorded (second 403 was not replayed from idempotency cache).
+	refusalCount := 0
+	for _, ev := range h.auditor.events {
+		if ev.Outcome == "deny" && ev.Actor == viewer.Subject {
+			refusalCount++
+		}
+	}
+	if refusalCount != 2 {
+		t.Fatalf("refusal audit count = %d, want 2 (403 must not be cached by idempotency)", refusalCount)
+	}
+
+	// 2. Grant viewer write role; retrying the SAME Idempotency-Key must now succeed with 201 (proving 403 was never cached).
+	dom := enforcer.DomainForAccount(acctAcme)
+	if _, err := h.enf.AddGroupingPolicy(ctx, viewer.Subject, "role:member", dom); err != nil {
+		t.Fatalf("grant member role: %v", err)
+	}
+	rec3 := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", payload, viewer, map[string]string{
+		"Idempotency-Key": "att-deny-key-1",
+	})
+	if rec3.Code != http.StatusCreated {
+		t.Fatalf("viewer after grant retry = %d, want 201: %s", rec3.Code, rec3.Body.String())
+	}
+
+	// 3. Revoke viewer's write role; retrying the SAME Idempotency-Key MUST return 403 (never replay cached 201).
+	if _, err := h.enf.RemoveGroupingPolicy(ctx, viewer.Subject, "role:member", dom); err != nil {
+		t.Fatalf("revoke member role: %v", err)
+	}
+	rec4 := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", payload, viewer, map[string]string{
+		"Idempotency-Key": "att-deny-key-1",
+	})
+	if rec4.Code != http.StatusForbidden {
+		t.Fatalf("viewer after revoke retry = %d, want 403 (must not replay cached 201): %s", rec4.Code, rec4.Body.String())
+	}
+
+	// 4. Unauthenticated request with account in context and Idempotency-Key MUST return 401 and never cache.
+	reqNoPrincipal := httptest.NewRequest(http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", bytes.NewBufferString(`{}`))
+	reqNoPrincipal.Header.Set("Content-Type", "application/json")
+	reqNoPrincipal.Header.Set("Idempotency-Key", "unauth-key-1")
+	reqNoPrincipal = reqNoPrincipal.WithContext(ports.WithAccount(reqNoPrincipal.Context(), acctAcme))
+	recUnauth := httptest.NewRecorder()
+	h.mux.ServeHTTP(recUnauth, reqNoPrincipal)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated with account+idem = %d, want 401", recUnauth.Code)
+	}
+
+	// 5. Idempotency-Key containing ASCII space (0x20) with authenticated principal MUST return 400 Bad Request (#5).
+	recSpace := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", payload, owner, map[string]string{
+		"Idempotency-Key": "bad key with space",
+	})
+	if recSpace.Code != http.StatusBadRequest {
+		t.Fatalf("space Idempotency-Key = %d, want 400: %s", recSpace.Code, recSpace.Body.String())
 	}
 }

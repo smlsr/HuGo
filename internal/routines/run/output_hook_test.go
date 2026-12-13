@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/engine/registry"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
@@ -221,5 +222,100 @@ func TestOutputHookStandingTaintPropagatesUntrustedBlock(t *testing.T) {
 	}
 	if !observedBlock.Untrusted || observedBlock.Source != "attachment" {
 		t.Errorf("standing attachment block = %+v, want Untrusted=true Source=attachment", observedBlock)
+	}
+}
+
+func TestOutputHookTrustedStandingAttachmentDoesNotTaintContext(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+
+	runCase := func(t *testing.T, tainted bool) ([]ports.Message, ports.ContentBlock) {
+		t.Helper()
+		var capturedHistory []ports.Message
+		var found ports.ContentBlock
+		loopExec := &stubLoopExecutor{
+			handler: func(_ context.Context, r *loop.Run) (*loop.RunResult, error) {
+				capturedHistory = append([]ports.Message(nil), r.History...)
+				for _, msg := range r.History {
+					for _, blk := range msg.Blocks {
+						if strings.Contains(blk.Text, "standing doc body") {
+							found = blk
+						}
+					}
+				}
+				return &loop.RunResult{
+					RunID:        r.ID,
+					Status:       loop.StatusDone,
+					FinalMessage: &ports.Message{Role: ports.RoleAssistant, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "ok"}}},
+				}, nil
+			},
+		}
+		hook := &fakeOutputHook{
+			standing: run.StandingAttachments{
+				Text:    "## Turn Attachments\nstanding doc body",
+				Tainted: tainted,
+			},
+		}
+		exec, err := run.NewExecutor(run.Config{
+			Loop:       loopExec,
+			OutputHook: hook,
+		})
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		res, err := exec.Execute(ctx, run.Request{
+			FireID: "fire_standing_case",
+			Routine: fire.Routine{
+				ID:        routineID1,
+				AccountID: acctAcme,
+				BotID:     botAtlas,
+				Name:      "standing-routine",
+				Enabled:   true,
+				Version:   1,
+			},
+			Trigger:    fire.Trigger{ID: triggerID1, AccountID: acctAcme, RoutineID: routineID1, Kind: fire.TriggerSchedule},
+			BaseModels: registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "m1"}},
+		})
+		if err != nil || res.Status != fire.StatusDone {
+			t.Fatalf("Execute(tainted=%v): res=%+v err=%v", tainted, res, err)
+		}
+		return capturedHistory, found
+	}
+
+	trustedHistory, trustedBlk := runCase(t, false)
+	if trustedBlk.Untrusted || trustedBlk.Source != "owner" {
+		t.Fatalf("trusted standing block = %+v, want Untrusted=false Source=owner", trustedBlk)
+	}
+	tcTrusted, err := contextasm.Assemble(ctx, contextasm.Input{
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: creatingChat1,
+		RunID:          "run_trusted_standing",
+		Model:          "m1",
+		History:        trustedHistory,
+	})
+	if err != nil {
+		t.Fatalf("contextasm.Assemble(trusted): %v", err)
+	}
+	if tcTrusted.Tainted() {
+		t.Fatalf("trusted standing attachment MUST NOT taint assembled routine context")
+	}
+
+	untrustedHistory, untrustedBlk := runCase(t, true)
+	if !untrustedBlk.Untrusted || untrustedBlk.Source != "attachment" {
+		t.Fatalf("untrusted standing block = %+v, want Untrusted=true Source=attachment", untrustedBlk)
+	}
+	tcUntrusted, err := contextasm.Assemble(ctx, contextasm.Input{
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: creatingChat1,
+		RunID:          "run_untrusted_standing",
+		Model:          "m1",
+		History:        untrustedHistory,
+	})
+	if err != nil {
+		t.Fatalf("contextasm.Assemble(untrusted): %v", err)
+	}
+	if !tcUntrusted.Tainted() {
+		t.Fatalf("untrusted standing attachment MUST taint assembled routine context")
 	}
 }

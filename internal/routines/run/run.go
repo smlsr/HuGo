@@ -832,11 +832,15 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 				return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: render standing attachments: %w", slotErr))
 			}
 		} else if strings.TrimSpace(standing.Text) != "" {
+			attSource := "owner"
+			if standing.Tainted {
+				attSource = "attachment"
+			}
 			attBlock := ports.ContentBlock{
 				Kind:      ports.BlockKindText,
 				Text:      standing.Text,
 				Untrusted: standing.Tainted,
-				Source:    "attachment",
+				Source:    attSource,
 			}
 			if len(history) == 0 {
 				history = append(history, ports.Message{

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -23,7 +24,6 @@ import (
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/internal/transfer"
 	"github.com/hugo-ai/hugo/pkg/ports"
-	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
@@ -33,6 +33,8 @@ const (
 	objRun      = "run"
 	actRead     = "read"
 	actTransfer = "transfer"
+
+	maxFallbackIdempotencyEntries = 4096
 )
 
 // Config configures the cloud/local transfers HTTP handler.
@@ -76,10 +78,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	idemRepo := cfg.IdempotencyRepo
 	if idemRepo == nil {
-		idemRepo = corefakes.NewMemoryRepo[httpx.IdempotencyRecord](
-			httpx.IdempotencyRecordID,
-			corefakes.WithClone(httpx.CloneIdempotencyRecord),
-		)
+		idemRepo = newBoundedIdempotencyRepo(maxFallbackIdempotencyEntries, clk)
 	}
 	return &Handler{
 		svc:      cfg.Service,
@@ -94,6 +93,165 @@ func NewHandler(cfg Config) (*Handler, error) {
 		logger:       l,
 		skipEnforcer: cfg.SkipEnforcer,
 	}, nil
+}
+
+type boundedIdempotencyKey struct {
+	accountID string
+	id        string
+}
+
+type boundedIdempotencyRepo struct {
+	mu      sync.Mutex
+	maxSize int
+	clock   ports.Clock
+	entries map[boundedIdempotencyKey]httpx.IdempotencyRecord
+	order   []boundedIdempotencyKey
+}
+
+func newBoundedIdempotencyRepo(maxSize int, clk ports.Clock) *boundedIdempotencyRepo {
+	if maxSize <= 0 {
+		maxSize = maxFallbackIdempotencyEntries
+	}
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &boundedIdempotencyRepo{
+		maxSize: maxSize,
+		clock:   clk,
+		entries: make(map[boundedIdempotencyKey]httpx.IdempotencyRecord),
+	}
+}
+
+func (r *boundedIdempotencyRepo) now() time.Time {
+	if r.clock != nil {
+		return r.clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (r *boundedIdempotencyRepo) pruneExpiredLocked(now time.Time) {
+	if len(r.order) == 0 {
+		return
+	}
+	kept := r.order[:0]
+	for _, k := range r.order {
+		rec, ok := r.entries[k]
+		if !ok {
+			continue
+		}
+		if !rec.ExpiresAt.IsZero() && !now.Before(rec.ExpiresAt) {
+			delete(r.entries, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	r.order = kept
+}
+
+func (r *boundedIdempotencyRepo) removeKeyOrderLocked(target boundedIdempotencyKey) {
+	for i, k := range r.order {
+		if k == target {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			return
+		}
+	}
+}
+
+func (r *boundedIdempotencyRepo) Get(ctx context.Context, id string) (httpx.IdempotencyRecord, error) {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return httpx.IdempotencyRecord{}, err
+	}
+	k := boundedIdempotencyKey{accountID: acctID, id: id}
+	now := r.now()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	rec, ok := r.entries[k]
+	if !ok {
+		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+	}
+	if !rec.ExpiresAt.IsZero() && !now.Before(rec.ExpiresAt) {
+		delete(r.entries, k)
+		r.removeKeyOrderLocked(k)
+		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+	}
+	return httpx.CloneIdempotencyRecord(rec), nil
+}
+
+func (r *boundedIdempotencyRepo) Put(ctx context.Context, item httpx.IdempotencyRecord) error {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	rec := httpx.CloneIdempotencyRecord(item)
+	rec.AccountID = acctID
+	k := boundedIdempotencyKey{accountID: acctID, id: rec.ID}
+	now := r.now()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.pruneExpiredLocked(now)
+	if _, exists := r.entries[k]; exists {
+		r.entries[k] = rec
+		r.removeKeyOrderLocked(k)
+		r.order = append(r.order, k)
+		return nil
+	}
+	for len(r.entries) >= r.maxSize && len(r.order) > 0 {
+		oldest := r.order[0]
+		r.order = r.order[1:]
+		delete(r.entries, oldest)
+	}
+	r.entries[k] = rec
+	r.order = append(r.order, k)
+	return nil
+}
+
+func (r *boundedIdempotencyRepo) Delete(ctx context.Context, id string) error {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	k := boundedIdempotencyKey{accountID: acctID, id: id}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if _, ok := r.entries[k]; !ok {
+		return ports.ErrNotFound
+	}
+	delete(r.entries, k)
+	r.removeKeyOrderLocked(k)
+	return nil
+}
+
+func (r *boundedIdempotencyRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[httpx.IdempotencyRecord], error) {
+	acctID, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Page[httpx.IdempotencyRecord]{}, err
+	}
+	now := r.now()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.pruneExpiredLocked(now)
+	items := make([]httpx.IdempotencyRecord, 0)
+	for _, k := range r.order {
+		if k.accountID != acctID {
+			continue
+		}
+		if rec, ok := r.entries[k]; ok {
+			items = append(items, httpx.CloneIdempotencyRecord(rec))
+			if opts.Limit > 0 && len(items) >= opts.Limit {
+				break
+			}
+		}
+	}
+	return ports.Page[httpx.IdempotencyRecord]{Items: items}, nil
 }
 
 func newUnavailableHandler(reason string, logger *slog.Logger) *Handler {
@@ -112,6 +270,14 @@ type authResult struct {
 	actor     transfer.Actor
 }
 
+type preAuthorizedKey struct{}
+
+type preAuthorized struct {
+	op   string
+	act  string
+	auth authResult
+}
+
 func (h *Handler) now() time.Time {
 	if h.clock != nil {
 		return h.clock.Now().UTC()
@@ -120,6 +286,9 @@ func (h *Handler) now() time.Time {
 }
 
 func (h *Handler) authorize(ctx context.Context, op, act string) (authResult, int, gen.Problem) {
+	if pre, ok := ctx.Value(preAuthorizedKey{}).(preAuthorized); ok && pre.op == op && pre.act == act {
+		return pre.auth, 0, gen.Problem{}
+	}
 	if h.unavailable != "" {
 		return authResult{}, http.StatusServiceUnavailable, newProblem(ctx, http.StatusServiceUnavailable, "service_unavailable", h.unavailable, "")
 	}

@@ -387,6 +387,70 @@ func TestAC1_AC2_AC3_AC4_TransfersHTTPAll5OpsAuthzCrossTenantOfflineAndCancel(t 
 	if batch.BatchId == "" || len(batch.Items) != 2 {
 		t.Fatalf("batch = %+v, want batch_id and 2 items", batch)
 	}
+
+	// 10. Authz runs strictly BEFORE idempotency:
+	//   - 403 refusal is NEVER cached and writes refusal audit on every attempt;
+	//   - granting role lets the same Idempotency-Key succeed;
+	//   - revoking role returns 403 instead of replaying cached 202;
+	//   - space-containing Idempotency-Key (0x20) returns 400 Bad Request.
+	beforeAudits := len(auditor.events)
+	xferBody := map[string]any{
+		"target_placement": "companion",
+		"mode":             "checkpoint",
+	}
+	rDeny1 := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", xferBody, viewer, map[string]string{
+		"Idempotency-Key": "xfer-authz-idem-1",
+	})
+	if rDeny1.Code != http.StatusForbidden {
+		t.Fatalf("viewer transfer attempt 1 = %d, want 403: %s", rDeny1.Code, rDeny1.Body.String())
+	}
+	rDeny2 := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", xferBody, viewer, map[string]string{
+		"Idempotency-Key": "xfer-authz-idem-1",
+	})
+	if rDeny2.Code != http.StatusForbidden {
+		t.Fatalf("viewer transfer attempt 2 = %d, want 403: %s", rDeny2.Code, rDeny2.Body.String())
+	}
+	if len(auditor.events) != beforeAudits+2 {
+		t.Fatalf("refusal audit delta = %d, want 2 (403 must not be cached)", len(auditor.events)-beforeAudits)
+	}
+
+	dom := enforcer.DomainForAccount(acctAcme)
+	if _, err := enf.AddGroupingPolicy(ctx, viewer.Subject, "role:owner", dom); err != nil {
+		t.Fatalf("grant owner role to viewer: %v", err)
+	}
+	// Reset in-flight/parked state on runAcme1? batch created active rows — cancel the active transfer on runAcme1 first.
+	for _, it := range batch.Items {
+		if it.RunId == runAcme1 && it.Status == gen.RunTransferStatusRequested {
+			_ = doReq(t, mux, http.MethodPost, "/api/v1/transfers/"+it.Id+"/cancel", nil, owner, nil)
+		}
+	}
+	rAllow := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", xferBody, viewer, map[string]string{
+		"Idempotency-Key": "xfer-authz-idem-1",
+	})
+	if rAllow.Code != http.StatusAccepted {
+		t.Fatalf("viewer after grant retry = %d, want 202: %s", rAllow.Code, rAllow.Body.String())
+	}
+
+	if _, err := enf.RemoveGroupingPolicy(ctx, viewer.Subject, "role:owner", dom); err != nil {
+		t.Fatalf("revoke owner role from viewer: %v", err)
+	}
+	rRevoked := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", xferBody, viewer, map[string]string{
+		"Idempotency-Key": "xfer-authz-idem-1",
+	})
+	if rRevoked.Code != http.StatusForbidden {
+		t.Fatalf("viewer after revoke retry = %d, want 403 (must not replay cached 202): %s", rRevoked.Code, rRevoked.Body.String())
+	}
+	if len(auditor.events) != beforeAudits+3 {
+		t.Fatalf("refusal audit after revoke = %d, want +3", len(auditor.events)-beforeAudits)
+	}
+
+	// Space-containing Idempotency-Key (0x20) with authenticated principal -> 400 Bad Request.
+	rSpace := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", xferBody, owner, map[string]string{
+		"Idempotency-Key": "bad key with space",
+	})
+	if rSpace.Code != http.StatusBadRequest {
+		t.Fatalf("space Idempotency-Key = %d, want 400: %s", rSpace.Code, rSpace.Body.String())
+	}
 }
 
 func TestWireHugodAuthErrorsAndPrincipalPropagation(t *testing.T) {
