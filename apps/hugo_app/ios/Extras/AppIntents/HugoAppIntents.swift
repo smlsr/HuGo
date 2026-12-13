@@ -1,12 +1,13 @@
+// Target membership: Runner (main app) only — AppShortcutsProvider and openAppWhenRun intents cannot run in an extension.
 import AppIntents
 import Foundation
 
 /// Siri / iOS Shortcuts App Intent for asking a HUGO bot directly.
 @available(iOS 16.0, *)
 struct AskHugoBotIntent: AppIntent {
-    static var title: LocalizedStringResource = "Ask HUGO Bot"
-    static var description = IntentDescription("Send a prompt to a HUGO bot.")
-    static var openAppWhenRun: Bool = true
+    static let title: LocalizedStringResource = "Ask HUGO Bot"
+    static let description = IntentDescription("Send a prompt to a HUGO bot.")
+    static let openAppWhenRun: Bool = true
 
     @Parameter(title: "Bot")
     var botSlug: String?
@@ -25,9 +26,9 @@ struct AskHugoBotIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct OpenHugoApprovalsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open HUGO Approvals"
-    static var description = IntentDescription("Jump straight to pending HUGO approvals.")
-    static var openAppWhenRun: Bool = true
+    static let title: LocalizedStringResource = "Open HUGO Approvals"
+    static let description = IntentDescription("Jump straight to pending HUGO approvals.")
+    static let openAppWhenRun: Bool = true
 
     func perform() async throws -> some IntentResult {
         if let defaults = UserDefaults(suiteName: "group.ai.hugo.app") {

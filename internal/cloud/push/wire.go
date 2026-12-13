@@ -8,6 +8,7 @@ import (
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -46,7 +47,7 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	enf := resolveEnforcer(a)
+	enf, _ := resolveEnforcer(a)
 
 	// Keep nil-safe platform endpoint-kind fallback unless an explicit
 	// DeviceMetaLookup is registered (corestore.PushToken has no device_id
@@ -85,41 +86,53 @@ func WireApp(a *app.App) {
 	}
 }
 
-func resolveEnforcer(a *app.App) EntitlementChecker {
+func resolveEnforcer(a *app.App) (EntitlementChecker, app.RoleRunner) {
 	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
 		if e, ok := raw.(*authzenforcer.Enforcer); ok && e != nil {
-			return e
+			return e, nil
 		}
 		if e, ok := raw.(EntitlementChecker); ok && e != nil {
-			return e
+			return e, nil
 		}
 	}
 	if a.Enforcer != nil {
 		if e, ok := a.Enforcer.(EntitlementChecker); ok {
-			return e
+			return e, nil
 		}
 	}
 	// Worker fallback: construct a local lazy-loaded Casbin enforcer backed by
-	// core.store so Service.isEntitled fails closed without silencing valid pushes.
+	// core.store with Postgres LISTEN/NOTIFY watcher so Service.isEntitled fails
+	// closed and reloads casbin_rule mutations without silencing valid pushes.
 	rawStore, ok := a.Repos.Lookup("core.store")
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	store, ok := rawStore.(*corestore.Store)
 	if !ok || store == nil || store.DB() == nil {
-		return nil
+		return nil, nil
+	}
+	pgDSN := ""
+	if store.Dialect() == corestore.DialectPostgres {
+		pgDSN = strings.TrimSpace(a.Config.DatabaseURL)
+	}
+	var decisions telemetry.Int64Counter
+	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
+		decisions = a.Telemetry.Instruments.AuthzDecisions
 	}
 	enf, err := authzenforcer.New(authzenforcer.Config{
-		DB:       store.DB(),
-		Logger:   a.Logger,
-		Clock:    a.Clock,
-		LazyLoad: true,
+		DB:               store.DB(),
+		PostgresDSN:      pgDSN,
+		DecisionsCounter: decisions,
+		Logger:           a.Logger,
+		Clock:            a.Clock,
+		LazyLoad:         true,
 	})
 	if err != nil {
-		return nil
+		return nil, nil
 	}
+	a.AddRoleRunner(a.Config.Role, enf.RunWatcher)
 	a.AddCloser(enf.Close)
-	return enf
+	return enf, enf.RunWatcher
 }
 
 func buildRouterFromEnv(a *app.App, lookupEnv func(string) (string, bool)) *Router {

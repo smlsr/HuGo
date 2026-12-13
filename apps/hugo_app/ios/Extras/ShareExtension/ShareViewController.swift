@@ -83,7 +83,9 @@ final class ShareViewController: SLComposeServiceViewController {
                         defer { group.leave() }
                         if let text = raw as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             stateQueue.sync {
-                                collectedText = text
+                                if collectedText?.isEmpty ?? true {
+                                    collectedText = text
+                                }
                             }
                         }
                     }
@@ -140,23 +142,28 @@ final class ShareViewController: SLComposeServiceViewController {
             completion()
             return
         }
-        guard let context = extensionContext else {
-            completion()
-            return
-        }
-        context.open(url) { [weak self] opened in
-            if !opened, let self = self {
-                let selector = NSSelectorFromString("openURL:")
-                var responder: UIResponder? = self
-                while let current = responder {
-                    if current.responds(to: selector) {
-                        _ = current.perform(selector, with: url)
-                        break
-                    }
-                    responder = current.next
-                }
+        DispatchQueue.main.async { [weak self] in
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UIApplication) {
+                responder = current.next
             }
-            completion()
+            let selector = NSSelectorFromString("openURL:options:completionHandler:")
+            guard let app = responder as? UIApplication,
+                  app.responds(to: selector),
+                  let imp = app.method(for: selector) else {
+                completion()
+                return
+            }
+            typealias OpenURL = @convention(c) (
+                AnyObject,
+                Selector,
+                NSURL,
+                NSDictionary,
+                (@convention(block) (Bool) -> Void)?
+            ) -> Void
+            unsafeBitCast(imp, to: OpenURL.self)(app, selector, url as NSURL, NSDictionary()) { _ in
+                DispatchQueue.main.async { completion() }
+            }
         }
     }
 

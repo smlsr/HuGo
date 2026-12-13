@@ -41,13 +41,41 @@ enum HugoDeepLinkKind {
   approvals,
   approvalDetail,
   settingsDevices,
+  settingsProfile,
   settings,
   routines,
+  skills,
+  plugins,
+  mcp,
+  companions,
+  models,
   audit,
+  health,
+  link,
+  channel,
+  computer,
   share,
   voice,
   notFound,
 }
+
+const Map<String, (String, HugoDeepLinkKind)> _singleSegmentRoutes =
+    <String, (String, HugoDeepLinkKind)>{
+  'roster': (HugoRoutes.roster, HugoDeepLinkKind.roster),
+  'routines': (HugoRoutes.routines, HugoDeepLinkKind.routines),
+  'skills': (HugoRoutes.skills, HugoDeepLinkKind.skills),
+  'plugins': (HugoRoutes.plugins, HugoDeepLinkKind.plugins),
+  'mcp': (HugoRoutes.mcp, HugoDeepLinkKind.mcp),
+  'companions': (HugoRoutes.companions, HugoDeepLinkKind.companions),
+  'devices': (HugoRoutes.devices, HugoDeepLinkKind.settingsDevices),
+  'models': (HugoRoutes.models, HugoDeepLinkKind.models),
+  'audit': (HugoRoutes.audit, HugoDeepLinkKind.audit),
+  'health': (HugoRoutes.health, HugoDeepLinkKind.health),
+  'settings': (HugoRoutes.settings, HugoDeepLinkKind.settings),
+  'link': (HugoRoutes.link, HugoDeepLinkKind.link),
+  'share': (HugoRoutes.roster, HugoDeepLinkKind.share),
+  'voice': (HugoRoutes.roster, HugoDeepLinkKind.voice),
+};
 
 bool _hasRawPathInjection(String raw) {
   if (raw.isEmpty ||
@@ -90,89 +118,161 @@ HugoDeepLinkTarget _mapAllowedSegments(
   }
   final suffix = validFrag != null ? '#$validFrag' : '';
 
-  if (segments[0] == 'roster' && segments.length == 1) {
-    return HugoDeepLinkTarget(
-      route: '${HugoRoutes.roster}$suffix',
-      kind: HugoDeepLinkKind.roster,
-      fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'share' && segments.length == 1) {
+  if (segments.length == 1) {
+    if (segments[0] == 'approvals') {
+      final qId = queryParameters['approval_id'];
+      if (qId != null && qId.isNotEmpty) {
+        if (!isSafeRouteSegment(qId)) {
+          return const HugoDeepLinkTarget(
+            route: '/not-found',
+            kind: HugoDeepLinkKind.notFound,
+          );
+        }
+        return HugoDeepLinkTarget(
+          route:
+              '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(qId)}$suffix',
+          kind: HugoDeepLinkKind.approvalDetail,
+          approvalId: qId,
+          fragment: validFrag,
+        );
+      }
+      return HugoDeepLinkTarget(
+        route: '${HugoRoutes.approvals}$suffix',
+        kind: HugoDeepLinkKind.approvals,
+        fragment: validFrag,
+      );
+    }
+    final single = _singleSegmentRoutes[segments[0]];
+    if (single != null) {
+      return HugoDeepLinkTarget(
+        route: '${single.$1}$suffix',
+        kind: single.$2,
+        fragment: validFrag,
+      );
+    }
     return const HugoDeepLinkTarget(
-      route: HugoRoutes.roster,
-      kind: HugoDeepLinkKind.share,
+      route: '/not-found',
+      kind: HugoDeepLinkKind.notFound,
     );
   }
-  if (segments[0] == 'voice' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.roster,
-      kind: HugoDeepLinkKind.voice,
-    );
-  }
-  if (segments[0] == 'voice' && segments.length == 2) {
-    final botSlug = segments[1];
-    if (botSlug.toLowerCase() == 'new') {
-      return const HugoDeepLinkTarget(
-        route: '/not-found',
-        kind: HugoDeepLinkKind.notFound,
-      );
-    }
-    return HugoDeepLinkTarget(
-      route: '${HugoRoutes.botPanelPath(botSlug)}$suffix',
-      kind: HugoDeepLinkKind.voice,
-      botId: botSlug,
-      fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'bots' && segments.length == 2) {
-    final botId = segments[1];
-    // Reject `new` so bot deep links cannot collide with the `/bots/new` wizard.
-    if (botId.toLowerCase() == 'new') {
-      return const HugoDeepLinkTarget(
-        route: '/not-found',
-        kind: HugoDeepLinkKind.notFound,
-      );
-    }
-    return HugoDeepLinkTarget(
-      route: '${HugoRoutes.botPanelPath(botId)}$suffix',
-      kind: HugoDeepLinkKind.bot,
-      botId: botId,
-      fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'bots' && segments.length == 3) {
-    final botId = segments[1];
-    if (botId.toLowerCase() == 'new') {
-      return const HugoDeepLinkTarget(
-        route: '/not-found',
-        kind: HugoDeepLinkKind.notFound,
-      );
-    }
-    switch (segments[2]) {
-      case 'panel':
+
+  if (segments.length == 2) {
+    switch (segments[0]) {
+      case 'voice':
+        final botSlug = segments[1];
+        if (botSlug.toLowerCase() == 'new') {
+          return const HugoDeepLinkTarget(
+            route: '/not-found',
+            kind: HugoDeepLinkKind.notFound,
+          );
+        }
+        return HugoDeepLinkTarget(
+          route: '${HugoRoutes.botPanelPath(botSlug)}$suffix',
+          kind: HugoDeepLinkKind.voice,
+          botId: botSlug,
+          fragment: validFrag,
+        );
+      case 'bots':
+        final botId = segments[1];
+        // Reject `new` so bot deep links cannot collide with the `/bots/new` wizard.
+        if (botId.toLowerCase() == 'new') {
+          return const HugoDeepLinkTarget(
+            route: '/not-found',
+            kind: HugoDeepLinkKind.notFound,
+          );
+        }
         return HugoDeepLinkTarget(
           route: '${HugoRoutes.botPanelPath(botId)}$suffix',
           kind: HugoDeepLinkKind.bot,
           botId: botId,
           fragment: validFrag,
         );
-      case 'teach':
+      case 'approvals':
+        final approvalId = segments[1];
         return HugoDeepLinkTarget(
-          route: '${HugoRoutes.teachPath(botId)}$suffix',
-          kind: HugoDeepLinkKind.bot,
-          botId: botId,
+          route:
+              '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(approvalId)}$suffix',
+          kind: HugoDeepLinkKind.approvalDetail,
+          approvalId: approvalId,
           fragment: validFrag,
         );
-      case 'memory':
+      case 'settings':
+        if (segments[1] == 'devices') {
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.devices}$suffix',
+            kind: HugoDeepLinkKind.settingsDevices,
+            fragment: validFrag,
+          );
+        }
+        if (segments[1] == 'profile') {
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.settingsProfile}$suffix',
+            kind: HugoDeepLinkKind.settingsProfile,
+            fragment: validFrag,
+          );
+        }
+      case 'channels':
         return HugoDeepLinkTarget(
-          route: '${HugoRoutes.botMemoryPath(botId)}$suffix',
-          kind: HugoDeepLinkKind.bot,
-          botId: botId,
+          route: '${HugoRoutes.channelPath(segments[1])}$suffix',
+          kind: HugoDeepLinkKind.channel,
           fragment: validFrag,
         );
     }
   }
-  if (segments[0] == 'bots' && segments.length == 4 && segments[2] == 'c') {
+
+  if (segments.length == 3) {
+    if (segments[0] == 'bots') {
+      final botId = segments[1];
+      if (botId.toLowerCase() == 'new') {
+        return const HugoDeepLinkTarget(
+          route: '/not-found',
+          kind: HugoDeepLinkKind.notFound,
+        );
+      }
+      switch (segments[2]) {
+        case 'panel':
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.botPanelPath(botId)}$suffix',
+            kind: HugoDeepLinkKind.bot,
+            botId: botId,
+            fragment: validFrag,
+          );
+        case 'teach':
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.teachPath(botId)}$suffix',
+            kind: HugoDeepLinkKind.bot,
+            botId: botId,
+            fragment: validFrag,
+          );
+        case 'memory':
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.botMemoryPath(botId)}$suffix',
+            kind: HugoDeepLinkKind.bot,
+            botId: botId,
+            fragment: validFrag,
+          );
+      }
+    }
+    if (segments[0] == 'computers') {
+      final computerId = segments[1];
+      switch (segments[2]) {
+        case 'live':
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.liveComputerPath(computerId)}$suffix',
+            kind: HugoDeepLinkKind.computer,
+            fragment: validFrag,
+          );
+        case 'tools':
+          return HugoDeepLinkTarget(
+            route: '${HugoRoutes.computerToolsPath(computerId)}$suffix',
+            kind: HugoDeepLinkKind.computer,
+            fragment: validFrag,
+          );
+      }
+    }
+  }
+
+  if (segments.length == 4 && segments[0] == 'bots' && segments[2] == 'c') {
     final botId = segments[1];
     final convId = segments[3];
     if (botId.toLowerCase() == 'new') {
@@ -187,69 +287,6 @@ HugoDeepLinkTarget _mapAllowedSegments(
       botId: botId,
       conversationId: convId,
       fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'approvals' && segments.length == 1) {
-    final qId = queryParameters['approval_id'];
-    if (qId != null && qId.isNotEmpty) {
-      if (!isSafeRouteSegment(qId)) {
-        return const HugoDeepLinkTarget(
-          route: '/not-found',
-          kind: HugoDeepLinkKind.notFound,
-        );
-      }
-      return HugoDeepLinkTarget(
-        route: '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(qId)}$suffix',
-        kind: HugoDeepLinkKind.approvalDetail,
-        approvalId: qId,
-        fragment: validFrag,
-      );
-    }
-    return HugoDeepLinkTarget(
-      route: '${HugoRoutes.approvals}$suffix',
-      kind: HugoDeepLinkKind.approvals,
-      fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'approvals' && segments.length == 2) {
-    final approvalId = segments[1];
-    return HugoDeepLinkTarget(
-      route: '${HugoRoutes.approvals}?approval_id=${Uri.encodeQueryComponent(approvalId)}$suffix',
-      kind: HugoDeepLinkKind.approvalDetail,
-      approvalId: approvalId,
-      fragment: validFrag,
-    );
-  }
-  if (segments[0] == 'devices' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.devices,
-      kind: HugoDeepLinkKind.settingsDevices,
-    );
-  }
-  if (segments[0] == 'settings' &&
-      segments.length == 2 &&
-      segments[1] == 'devices') {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.devices,
-      kind: HugoDeepLinkKind.settingsDevices,
-    );
-  }
-  if (segments[0] == 'settings' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.settings,
-      kind: HugoDeepLinkKind.settings,
-    );
-  }
-  if (segments[0] == 'routines' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.routines,
-      kind: HugoDeepLinkKind.routines,
-    );
-  }
-  if (segments[0] == 'audit' && segments.length == 1) {
-    return const HugoDeepLinkTarget(
-      route: HugoRoutes.audit,
-      kind: HugoDeepLinkKind.audit,
     );
   }
 

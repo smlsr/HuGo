@@ -229,5 +229,193 @@ void main() {
       expect(hkCtrl.isRegistered, isFalse);
       expect(hkCtrl.activeChord, isNull);
     });
+
+    test('AC13a: seeded approval cleared by approval.answered', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(
+          pendingApprovals: 1,
+          targets: <AttentionTarget>[
+            AttentionTarget(
+              kind: AttentionTargetKind.approval,
+              id: 'app-seeded-1',
+              route: '/approvals',
+            ),
+          ],
+        ),
+      );
+      expect(tray.snapshot.state, AttentionState.attentionNeeded);
+      expect(tray.snapshot.badgeCount, 1);
+
+      final next = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'approval.answered',
+          data: <String, Object?>{'approval_id': 'app-seeded-1'},
+        ),
+      );
+      expect(next.snapshot.state, AttentionState.idle);
+      expect(next.snapshot.badgeCount, 0);
+      expect(next.snapshot.primaryTarget, isNull);
+    });
+
+    test('AC13b: placeholder replaced (not double-counted) by approval.requested for unseen id', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(pendingApprovals: 1),
+      );
+      expect(tray.snapshot.badgeCount, 1);
+
+      final next = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'approval.requested',
+          data: <String, Object?>{'approval_id': 'app-live-2'},
+        ),
+      );
+      expect(next.snapshot.state, AttentionState.attentionNeeded);
+      expect(next.snapshot.badgeCount, 1);
+      expect(next.snapshot.primaryTarget?.id, 'app-live-2');
+    });
+
+    test('AC13c: placeholder dropped by approval.answered for unseen id', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(pendingApprovals: 1),
+      );
+      expect(tray.snapshot.badgeCount, 1);
+
+      final next = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'approval.answered',
+          data: <String, Object?>{'approval_id': 'app-unknown'},
+        ),
+      );
+      expect(next.snapshot.state, AttentionState.idle);
+      expect(next.snapshot.badgeCount, 0);
+    });
+
+    test('AC13d: run.started clears seeded failed_run target', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(
+          failedRuns: 1,
+          targets: <AttentionTarget>[
+            AttentionTarget(
+              kind: AttentionTargetKind.failedRun,
+              id: 'run-fail-1',
+              route: '/bots/atlas/c/c1',
+            ),
+          ],
+        ),
+      );
+      expect(tray.snapshot.state, AttentionState.urgent);
+      expect(tray.snapshot.primaryTarget?.id, 'run-fail-1');
+
+      final next = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'run.started',
+          runId: 'run-fail-1',
+        ),
+      );
+      expect(next.snapshot.state, AttentionState.working);
+      expect(next.snapshot.badgeCount, 1);
+      expect(next.snapshot.primaryTarget, isNull);
+    });
+
+    test('AC13e: seeded run target never becomes stale primary', () async {
+      final tray = HugoDesktopTrayController(
+        adapter: FakeHugoTrayAdapter(),
+        onNavigate: (_) {},
+      );
+      await tray.updateFromSignals(
+        const AttentionSignals(
+          activeRuns: 2,
+          targets: <AttentionTarget>[
+            AttentionTarget(
+              kind: AttentionTargetKind.run,
+              id: 'run-active-1',
+              route: '/bots/atlas/c/c1',
+            ),
+          ],
+        ),
+      );
+      expect(tray.snapshot.state, AttentionState.working);
+      expect(tray.snapshot.badgeCount, 2);
+      expect(tray.snapshot.primaryTarget, isNull);
+
+      final next = await tray.applyStreamEvent(
+        const AttentionStreamEvent(
+          type: 'run.finished',
+          runId: 'run-active-1',
+        ),
+      );
+      expect(next.snapshot.state, AttentionState.working);
+      expect(next.snapshot.badgeCount, 1);
+      expect(next.snapshot.primaryTarget, isNull);
+    });
+
+    test('AC14: sanitizeInternalAppRoute accepts every registered HugoRoutes path and rejects invalid/excluded routes', () {
+      const allowedCases = <(String, String)>[
+        ('/', '/'),
+        ('/roster', '/'),
+        ('/approvals', '/approvals'),
+        ('/approvals?approval_id=app_1', '/approvals?approval_id=app_1'),
+        ('/approvals/app_2#card', '/approvals?approval_id=app_2#card'),
+        ('/routines', '/routines'),
+        ('/skills', '/skills'),
+        ('/plugins', '/plugins'),
+        ('/mcp', '/mcp'),
+        ('/companions', '/companions'),
+        ('/devices', '/devices'),
+        ('/models', '/models'),
+        ('/audit', '/audit'),
+        ('/health', '/health'),
+        ('/settings', '/settings'),
+        ('/settings/devices', '/devices'),
+        ('/settings/profile', '/settings/profile'),
+        ('/link', '/link'),
+        ('/channels/ch_123', '/channels/ch_123'),
+        ('/computers/comp_1/live', '/computers/comp_1/live'),
+        ('/computers/comp_1/tools', '/computers/comp_1/tools'),
+        ('/bots/atlas/panel', '/bots/atlas/panel'),
+        ('/bots/atlas/teach', '/bots/atlas/teach'),
+        ('/bots/atlas/memory', '/bots/atlas/memory'),
+        ('/bots/atlas/c/conv_1#card', '/bots/atlas/c/conv_1#card'),
+        ('/skills?ignored=1#top', '/skills#top'),
+        ('hugo://mcp#top', '/mcp#top'),
+        ('hugo://settings/profile', '/settings/profile'),
+        ('hugo://channels/ch_123', '/channels/ch_123'),
+        ('hugo://computers/comp_1/live', '/computers/comp_1/live'),
+        ('hugo://computers/comp_1/tools', '/computers/comp_1/tools'),
+      ];
+      for (final (input, expected) in allowedCases) {
+        expect(sanitizeInternalAppRoute(input), expected, reason: 'input=$input');
+      }
+
+      const rejectedCases = <String>[
+        '/bots/new',
+        '/login',
+        '/assignments',
+        '/credentials',
+        '/channels/..%2fadmin',
+        '/computers/comp_1/unknown',
+        'hugo://login',
+        'hugo://assignments',
+      ];
+      for (final bad in rejectedCases) {
+        expect(sanitizeInternalAppRoute(bad), isNull, reason: 'bad=$bad');
+      }
+    });
   });
 }

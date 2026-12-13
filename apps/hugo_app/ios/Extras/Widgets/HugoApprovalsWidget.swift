@@ -56,6 +56,19 @@ struct HugoApprovalsProvider: TimelineProvider {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func hugoWidgetBackground() -> some View {
+        if #available(iOSApplicationExtension 17.0, *) {
+            containerBackground(for: .widget) {
+                Color(uiColor: .systemBackground)
+            }
+        } else {
+            padding().background(Color(uiColor: .systemBackground))
+        }
+    }
+}
+
 struct HugoApprovalsWidgetView: View {
     var entry: HugoApprovalsEntry
 
@@ -75,7 +88,7 @@ struct HugoApprovalsWidgetView: View {
             Text("Approvals: \(entry.pendingApprovals) • Active: \(entry.activeRuns)")
                 .font(.caption2)
         }
-        .padding()
+        .hugoWidgetBackground()
         .widgetURL(deepLinkURL)
     }
 }

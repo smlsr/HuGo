@@ -102,6 +102,16 @@ class FakeHugoTrayAdapter implements HugoTrayAdapter {
   }
 }
 
+enum _TraySignalCategory {
+  activeRun,
+  failedRun,
+  approval,
+  mfa,
+  signIn,
+  question,
+  discovery,
+}
+
 /// Desktop system-tray / menu-bar controller wired to `packages/hugo_attention`.
 ///
 /// Renders deterministic 5-state icons (`urgent`, `attention_needed`, `working`,
@@ -126,23 +136,34 @@ class HugoDesktopTrayController {
   int _maxBadgeCount = defaultMaxBadgeCount;
   HugoTrayRenderState? _current;
 
+  final Map<_TraySignalCategory, Set<String>> _realIds =
+      <_TraySignalCategory, Set<String>>{
+    for (final cat in _TraySignalCategory.values) cat: <String>{},
+  };
+  final Map<_TraySignalCategory, List<String>> _placeholders =
+      <_TraySignalCategory, List<String>>{
+    for (final cat in _TraySignalCategory.values) cat: <String>[],
+  };
+
   HugoTrayRenderState? get current => _current;
   AttentionSnapshot get snapshot =>
       _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount);
 
   /// Computes and applies a fresh tray state from [signals] and synchronizes
   /// the internal event tracker so subsequent `setOnline` or `applyStreamEvent`
-  /// calls preserve the latest signal state instead of clobbering it.
+  /// calls reconcile real IDs and placeholders without clobbering or double-counting.
   Future<HugoTrayRenderState> updateFromSignals(AttentionSignals signals) async {
     _maxBadgeCount = signals.maxBadgeCount;
-    _tracker = _trackerFromSignals(signals);
-    final snap = computeAttentionState(signals);
-    return _publishSnapshot(snap);
+    _tracker = _seedTrackerFromSignals(signals);
+    return _publishSnapshot(
+      _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount),
+    );
   }
 
   /// Applies an AsyncAPI [AttentionStreamEvent] and refreshes the tray icon,
   /// badge, and status menu item deterministically.
   Future<HugoTrayRenderState> applyStreamEvent(AttentionStreamEvent event) async {
+    _reconcileBeforeEvent(event);
     _tracker = _tracker.applyEvent(event);
     return _publishSnapshot(
       _tracker.toSnapshot(maxBadgeCount: _maxBadgeCount),
@@ -157,32 +178,256 @@ class HugoDesktopTrayController {
     );
   }
 
-  static Set<String> _syntheticIds(String prefix, int count) {
-    if (count <= 0) return const <String>{};
-    return <String>{for (var i = 0; i < count; i++) '$prefix:$i'};
+  static String? _trackerKey(AttentionTargetKind kind, String id) =>
+      switch (kind) {
+        AttentionTargetKind.failedRun => 'failed_run:$id',
+        AttentionTargetKind.approval => 'approval:$id',
+        AttentionTargetKind.mfa => 'mfa:$id',
+        AttentionTargetKind.signIn => 'sign_in:$id',
+        AttentionTargetKind.question => 'question:$id',
+        AttentionTargetKind.discoveryConsent => 'discovery:$id',
+        AttentionTargetKind.urgentAlert => 'urgent_alert:$id',
+        AttentionTargetKind.run => null,
+      };
+
+  static String? _readEventString(Map<String, Object?> data, String key) {
+    final val = data[key];
+    if (val is String && val.trim().isNotEmpty) {
+      return val.trim();
+    }
+    return null;
   }
 
-  static AttentionEventTracker _trackerFromSignals(AttentionSignals signals) {
-    final targetsByKey = <String, AttentionTarget>{};
-    for (var i = 0; i < signals.targets.length; i++) {
-      final t = signals.targets[i];
-      targetsByKey['signal:${t.kind.name}:${t.id}:$i'] = t;
+  static int _nonNegative(int value) => value <= 0 ? 0 : value;
+
+  Set<String> _buildCategoryIdSet(
+    _TraySignalCategory category,
+    String prefix,
+    int totalCount,
+  ) {
+    final real = _realIds[category]!;
+    final placeholders = _placeholders[category]!;
+    final remainder = _nonNegative(totalCount) - real.length;
+    for (var i = 0; i < remainder; i++) {
+      placeholders.add('~$prefix#$i');
     }
-    final urgentCount =
-        (signals.failedRuns < 0 ? 0 : signals.failedRuns) +
-        (signals.urgentAlerts < 0 ? 0 : signals.urgentAlerts);
+    return <String>{...real, ...placeholders};
+  }
+
+  AttentionEventTracker _seedTrackerFromSignals(AttentionSignals signals) {
+    for (final cat in _TraySignalCategory.values) {
+      _realIds[cat]!.clear();
+      _placeholders[cat]!.clear();
+    }
+
+    final targetsByKey = <String, AttentionTarget>{};
+    for (final target in signals.targets) {
+      final id = target.id.trim();
+      if (id.isEmpty) continue;
+      final key = _trackerKey(target.kind, id);
+      switch (target.kind) {
+        case AttentionTargetKind.failedRun:
+          _realIds[_TraySignalCategory.failedRun]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.urgentAlert:
+          _realIds[_TraySignalCategory.failedRun]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.approval:
+          _realIds[_TraySignalCategory.approval]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.mfa:
+          _realIds[_TraySignalCategory.mfa]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.signIn:
+          _realIds[_TraySignalCategory.signIn]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.question:
+          _realIds[_TraySignalCategory.question]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.discoveryConsent:
+          _realIds[_TraySignalCategory.discovery]!.add(id);
+          targetsByKey[key!] = target;
+        case AttentionTargetKind.run:
+          // Run targets belong in activeRunIds only — never targetsByKey — because
+          // run.finished does not evict targetsByKey entries.
+          _realIds[_TraySignalCategory.activeRun]!.add(id);
+      }
+    }
+
+    final urgentTotal =
+        _nonNegative(signals.failedRuns) + _nonNegative(signals.urgentAlerts);
+
     return AttentionEventTracker(
-      activeRunIds: _syntheticIds('signal_active', signals.activeRuns),
-      failedRunIds: _syntheticIds('signal_urgent', urgentCount),
-      approvalIds: _syntheticIds('signal_approval', signals.pendingApprovals),
-      mfaIds: _syntheticIds('signal_mfa', signals.pendingMfaPrompts),
-      signInIds: _syntheticIds('signal_signin', signals.pendingSignInRequests),
-      questionIds: _syntheticIds('signal_question', signals.pendingQuestions),
-      discoveryIds:
-          _syntheticIds('signal_discovery', signals.pendingDiscoveryConsents),
+      activeRunIds: _buildCategoryIdSet(
+        _TraySignalCategory.activeRun,
+        'run',
+        signals.activeRuns,
+      ),
+      failedRunIds: _buildCategoryIdSet(
+        _TraySignalCategory.failedRun,
+        'failed_run',
+        urgentTotal,
+      ),
+      approvalIds: _buildCategoryIdSet(
+        _TraySignalCategory.approval,
+        'approval',
+        signals.pendingApprovals,
+      ),
+      mfaIds: _buildCategoryIdSet(
+        _TraySignalCategory.mfa,
+        'mfa',
+        signals.pendingMfaPrompts,
+      ),
+      signInIds: _buildCategoryIdSet(
+        _TraySignalCategory.signIn,
+        'sign_in',
+        signals.pendingSignInRequests,
+      ),
+      questionIds: _buildCategoryIdSet(
+        _TraySignalCategory.question,
+        'question',
+        signals.pendingQuestions,
+      ),
+      discoveryIds: _buildCategoryIdSet(
+        _TraySignalCategory.discovery,
+        'discovery',
+        signals.pendingDiscoveryConsents,
+      ),
       targetsByKey: targetsByKey,
       online: signals.online,
     );
+  }
+
+  void _popAndClearPlaceholder(_TraySignalCategory category) {
+    final list = _placeholders[category]!;
+    if (list.isEmpty) return;
+    final ph = list.removeLast();
+    switch (category) {
+      case _TraySignalCategory.approval:
+        _tracker = _tracker.applyEvent(
+          AttentionStreamEvent(
+            type: 'approval.answered',
+            data: <String, Object?>{'approval_id': ph},
+          ),
+        );
+      case _TraySignalCategory.question:
+        _tracker = _tracker.applyEvent(
+          AttentionStreamEvent(
+            type: 'question.answered',
+            data: <String, Object?>{'question_id': ph},
+          ),
+        );
+      case _TraySignalCategory.mfa:
+      case _TraySignalCategory.signIn:
+        _tracker = _tracker.applyEvent(
+          AttentionStreamEvent(
+            type: 'signin.finished',
+            data: <String, Object?>{'request_id': ph},
+          ),
+        );
+      case _TraySignalCategory.activeRun:
+        _tracker = _tracker.applyEvent(
+          AttentionStreamEvent(
+            type: 'run.finished',
+            data: <String, Object?>{'run_id': ph},
+          ),
+        );
+      case _TraySignalCategory.failedRun:
+        _tracker = _tracker.acknowledgeFailedRun(ph);
+      case _TraySignalCategory.discovery:
+        // Discovery has no clearing event in AttentionEventTracker; discovery
+        // placeholders are reconciled on the next updateFromSignals call.
+        break;
+    }
+  }
+
+  void _reconcileBeforeEvent(AttentionStreamEvent event) {
+    switch (event.type) {
+      case 'approval.requested':
+        final id = _readEventString(event.data, 'approval_id') ??
+            _readEventString(event.data, 'id') ??
+            'approval';
+        if (_realIds[_TraySignalCategory.approval]!.add(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.approval);
+        }
+      case 'approval.answered':
+        final id = _readEventString(event.data, 'approval_id') ??
+            _readEventString(event.data, 'id') ??
+            'approval';
+        if (!_realIds[_TraySignalCategory.approval]!.remove(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.approval);
+        }
+      case 'question.asked':
+        final id = _readEventString(event.data, 'question_id') ??
+            _readEventString(event.data, 'id') ??
+            'question';
+        if (_realIds[_TraySignalCategory.question]!.add(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.question);
+        }
+      case 'question.answered':
+        final id = _readEventString(event.data, 'question_id') ??
+            _readEventString(event.data, 'id') ??
+            'question';
+        if (!_realIds[_TraySignalCategory.question]!.remove(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.question);
+        }
+      case 'signin.requested':
+        final id = _readEventString(event.data, 'request_id') ??
+            _readEventString(event.data, 'id') ??
+            'signin';
+        final cat = _readEventString(event.data, 'kind') == 'mfa'
+            ? _TraySignalCategory.mfa
+            : _TraySignalCategory.signIn;
+        if (_realIds[cat]!.add(id)) {
+          _popAndClearPlaceholder(cat);
+        }
+      case 'signin.finished':
+        final id = _readEventString(event.data, 'request_id') ??
+            _readEventString(event.data, 'id') ??
+            'signin';
+        final removedMfa = _realIds[_TraySignalCategory.mfa]!.remove(id);
+        final removedSignIn = _realIds[_TraySignalCategory.signIn]!.remove(id);
+        if (!removedMfa && !removedSignIn) {
+          if (_placeholders[_TraySignalCategory.mfa]!.isNotEmpty) {
+            _popAndClearPlaceholder(_TraySignalCategory.mfa);
+          } else {
+            _popAndClearPlaceholder(_TraySignalCategory.signIn);
+          }
+        }
+      case 'run.started':
+        final id =
+            _readEventString(event.data, 'run_id') ?? event.runId ?? 'run';
+        _realIds[_TraySignalCategory.failedRun]!.remove(id);
+        if (_realIds[_TraySignalCategory.activeRun]!.add(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.activeRun);
+        }
+      case 'run.finished':
+      case 'run.cancelled':
+      case 'run.interrupted':
+        final id =
+            _readEventString(event.data, 'run_id') ?? event.runId ?? 'run';
+        if (!_realIds[_TraySignalCategory.activeRun]!.remove(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.activeRun);
+        }
+      case 'run.failed':
+        final id =
+            _readEventString(event.data, 'run_id') ?? event.runId ?? 'run';
+        if (!_realIds[_TraySignalCategory.activeRun]!.remove(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.activeRun);
+        }
+        if (_realIds[_TraySignalCategory.failedRun]!.add(id)) {
+          _popAndClearPlaceholder(_TraySignalCategory.failedRun);
+        }
+      case 'mcp.reconnect.needed':
+        final id = _readEventString(event.data, 'server_id') ??
+            _readEventString(event.data, 'id') ??
+            'mcp';
+        // Discovery has no clearing event in AttentionEventTracker; discovery
+        // placeholders are reconciled on the next updateFromSignals call.
+        _realIds[_TraySignalCategory.discovery]!.add(id);
+      default:
+        break;
+    }
   }
 
   /// Handles clicking the tray icon or selecting the primary attention item:

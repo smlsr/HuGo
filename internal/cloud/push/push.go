@@ -1677,12 +1677,13 @@ type Service struct {
 	clock        ports.Clock
 	logger       *slog.Logger
 
-	mu        sync.Mutex
-	runCtx    context.Context
-	cancel    context.CancelFunc
-	subs      []ports.Subscription
-	mfaSeen   map[string]time.Time
-	mfaTopics map[string]struct{}
+	mu          sync.Mutex
+	runCtx      context.Context
+	cancel      context.CancelFunc
+	subs        []ports.Subscription
+	mfaSeen     map[string]time.Time
+	mfaAccounts map[string]struct{}
+	mfaSubs     map[string]ports.Subscription
 }
 
 // NewService constructs a MOB-PUSH Service.
@@ -2073,20 +2074,30 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.runCtx = runCtx
 	s.cancel = cancel
-	s.subs = subs
+	s.subs = append(s.subs, subs...)
 	if s.mfaSeen == nil {
 		s.mfaSeen = make(map[string]time.Time)
 	}
-	if s.mfaTopics == nil {
-		s.mfaTopics = make(map[string]struct{})
+	if s.mfaAccounts == nil {
+		s.mfaAccounts = make(map[string]struct{})
+	}
+	if s.mfaSubs == nil {
+		s.mfaSubs = make(map[string]ports.Subscription)
+	}
+	for acct := range s.mfaAccounts {
+		if err := s.subscribeMFALocked(acct); err != nil {
+			s.logOutcome(runCtx, acct, "mfa_subscribe_failed", "mfa", "", 0)
+		}
 	}
 	return nil
 }
 
-// SubscribeAccountMFA attaches a per-account subscription for `mfa.<accountID>`
-// matching `internal/mfa.EventTopic(accountID)` so flat MFAEvent publications
-// are fanned out when a live ports.Bus is configured.
-func (s *Service) SubscribeAccountMFA(ctx context.Context, accountID string) error {
+// SubscribeAccountMFA records accountID in the desired per-account MFA topic
+// set (`mfa.<accountID>` matching `internal/mfa.EventTopic(accountID)`). If
+// Start has not yet been called, attachment is deferred until Start runs so
+// subscriptions are always bound to the service's runCtx rather than a
+// transient caller context.
+func (s *Service) SubscribeAccountMFA(_ context.Context, accountID string) error {
 	if s.bus == nil {
 		return nil
 	}
@@ -2094,44 +2105,55 @@ func (s *Service) SubscribeAccountMFA(ctx context.Context, accountID string) err
 	if acct == "" {
 		return ports.ErrInvalidInput
 	}
-	topic := "mfa." + acct
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.mfaTopics == nil {
-		s.mfaTopics = make(map[string]struct{})
+	if s.mfaAccounts == nil {
+		s.mfaAccounts = make(map[string]struct{})
 	}
-	if _, exists := s.mfaTopics[topic]; exists {
+	s.mfaAccounts[acct] = struct{}{}
+	if s.runCtx == nil {
 		return nil
 	}
-	subCtx := s.runCtx
-	if subCtx == nil {
-		subCtx = ctx
+	return s.subscribeMFALocked(acct)
+}
+
+func (s *Service) subscribeMFALocked(acct string) error {
+	topic := "mfa." + acct
+	if s.mfaSubs == nil {
+		s.mfaSubs = make(map[string]ports.Subscription)
 	}
-	sub, err := s.bus.Subscribe(subCtx, topic)
+	if _, exists := s.mfaSubs[topic]; exists {
+		return nil
+	}
+	sub, err := s.bus.Subscribe(s.runCtx, topic)
 	if err != nil {
 		return fmt.Errorf("push service: subscribe %s: %w", topic, err)
 	}
-	s.subs = append(s.subs, sub)
-	s.mfaTopics[topic] = struct{}{}
-	go s.consumeLoop(subCtx, topic, sub)
+	s.mfaSubs[topic] = sub
+	go s.consumeLoop(s.runCtx, topic, sub)
 	return nil
 }
 
-// Stop closes all bus subscriptions started by Start or SubscribeAccountMFA.
+// Stop closes all bus subscriptions started by Start or SubscribeAccountMFA,
+// clearing live mfaSubs while preserving desired mfaAccounts for restart.
 func (s *Service) Stop() error {
 	s.mu.Lock()
 	cancel := s.cancel
-	subs := s.subs
+	toClose := make([]ports.Subscription, 0, len(s.subs)+len(s.mfaSubs))
+	toClose = append(toClose, s.subs...)
+	for _, sub := range s.mfaSubs {
+		toClose = append(toClose, sub)
+	}
 	s.runCtx = nil
 	s.cancel = nil
 	s.subs = nil
-	s.mfaTopics = nil
+	s.mfaSubs = nil
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	var firstErr error
-	for _, sub := range subs {
+	for _, sub := range toClose {
 		if err := sub.Unsubscribe(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -2147,6 +2169,11 @@ func (s *Service) consumeLoop(ctx context.Context, topic string, sub ports.Subsc
 			return
 		case msg, ok := <-ch:
 			if !ok {
+				s.mu.Lock()
+				if s.mfaSubs != nil && s.mfaSubs[topic] == sub {
+					delete(s.mfaSubs, topic)
+				}
+				s.mu.Unlock()
 				return
 			}
 			s.dispatchBusMessage(ctx, topic, msg.Payload)

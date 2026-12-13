@@ -61,21 +61,46 @@ for rel in (
     "apps/hugo_app/ios/Extras/ShareExtension/ShareViewController.swift",
     "apps/hugo_app/ios/Extras/Widgets/HugoApprovalsWidget.swift",
     "apps/hugo_app/ios/Extras/Widgets/HugoLiveActivity.swift",
-    "apps/hugo_app/ios/Extras/Widgets/HugoAppIntents.swift",
+    "apps/hugo_app/ios/Extras/AppIntents/HugoAppIntents.swift",
 ):
     full = os.path.join(root, rel)
     assert os.path.isfile(full) and os.path.getsize(full) > 0, f"missing or empty {rel}"
 
+assert not os.path.exists(
+    os.path.join(root, "apps/hugo_app/ios/Extras/Widgets/HugoAppIntents.swift")
+), "HugoAppIntents.swift must live under ios/Extras/AppIntents/ (Runner target), not Widgets/"
+
 widget_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/Widgets/HugoApprovalsWidget.swift"), encoding="utf-8").read()
 assert "Context()" not in widget_swift, "HugoApprovalsWidget.swift must not call inaccessible Context()"
 assert "@main" in widget_swift and "WidgetBundle" in widget_swift, "HugoApprovalsWidget.swift must declare @main WidgetBundle"
+assert "containerBackground(for: .widget)" in widget_swift, "HugoApprovalsWidget.swift must apply containerBackground(for: .widget) for iOS 17+"
+assert "AppShortcutsProvider" not in widget_swift, "HugoApprovalsWidget.swift must not contain AppShortcutsProvider"
 
-intents_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/Widgets/HugoAppIntents.swift"), encoding="utf-8").read()
-assert "\\(.$botSlug)" not in intents_swift, "HugoAppIntents.swift must not interpolate open-ended String? in AppShortcut phrase"
+intents_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/AppIntents/HugoAppIntents.swift"), encoding="utf-8").read()
+assert r"\(\.$botSlug)" not in intents_swift, "HugoAppIntents.swift must not interpolate open-ended String? in AppShortcut phrase"
 
 share_swift = open(os.path.join(root, "apps/hugo_app/ios/Extras/ShareExtension/ShareViewController.swift"), encoding="utf-8").read()
 assert share_swift.index("UTType.fileURL") < share_swift.index("UTType.url"), "ShareViewController must check UTType.fileURL before UTType.url"
 assert "containerURL(forSecurityApplicationGroupIdentifier:" in share_swift, "ShareViewController must copy files into App Group container"
+assert "openURL:options:completionHandler:" in share_swift, "ShareViewController must open host app via openURL:options:completionHandler: selector"
+assert "collectedText?.isEmpty ?? true" in share_swift, "ShareViewController must preserve user-edited contentText"
+
+# Android Gradle signing + Kotlin share lifecycle invariants
+gradle_kts = open(os.path.join(root, "apps/hugo_app/android/app/build.gradle.kts"), encoding="utf-8").read()
+assert 'create("release")' in gradle_kts, "android/app/build.gradle.kts must define release signingConfig"
+assert "ANDROID_KEYSTORE_PATH" in gradle_kts, "android/app/build.gradle.kts must read ANDROID_KEYSTORE_PATH"
+
+fastfile_text = open(os.path.join(root, "apps/hugo_app/fastlane/Fastfile"), encoding="utf-8").read()
+for token in ("setup_ci", "app_store_connect_api_key", "match(", "ANDROID_KEYSTORE_PATH", "CN=Android Debug"):
+    assert token in fastfile_text, f"Fastfile missing release signing guard: {token}"
+
+bridge_kt = open(os.path.join(root, "apps/hugo_app/android/app/src/main/kotlin/ai/hugo/hugo_app/HugoNativeBridge.kt"), encoding="utf-8").read()
+assert "text.ifEmpty { subject }" in bridge_kt, "HugoNativeBridge.kt must preserve EXTRA_SUBJECT when EXTRA_TEXT is empty"
+assert "pendingSharePayload === payload" in bridge_kt, "HugoNativeBridge.kt must clear pendingSharePayload on MethodChannel.Result success"
+
+main_activity_kt = open(os.path.join(root, "apps/hugo_app/android/app/src/main/kotlin/ai/hugo/hugo_app/MainActivity.kt"), encoding="utf-8").read()
+for token in ("FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY", "restoredFromState", "consumeShareIntent"):
+    assert token in main_activity_kt, f"MainActivity.kt missing share replay guard: {token}"
 
 # AndroidManifest.xml + shortcuts.xml + strings.xml + widget layout & info
 android_manifest = os.path.join(root, "apps/hugo_app/android/app/src/main/AndroidManifest.xml")
@@ -140,7 +165,30 @@ assert "WINDOWS_SIGN_PFX_BASE64" in raw, "windows job must pass WINDOWS_SIGN_PFX
 
 lin_run = "\n".join(str(s.get("run", "")) for s in jobs["linux"]["steps"])
 assert "--deb " in lin_run and "--appimage " in lin_run and "--apt-dir " in lin_run, "linux verify.sh must pass --deb/--appimage/--apt-dir"
+assert "libgtk-3-dev" in lin_run, "linux job must install libgtk-3-dev and Linux build deps"
+assert "APPIMAGETOOL" in lin_run, "linux job must install appimagetool and export APPIMAGETOOL"
+assert "--enable-linux-desktop" in lin_run, "linux job must run flutter config --enable-linux-desktop"
 assert "HUGO_APT_GPG_KEY_ID" in raw, "linux job must pass HUGO_APT_GPG_KEY_ID"
+
+import os
+repo_root = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+has_gemfile_lock = os.path.isfile(os.path.join(repo_root, "apps/hugo_app/Gemfile.lock"))
+for mobile_job in ("ios", "android"):
+    steps = jobs[mobile_job]["steps"]
+    uses_list = [str(s.get("uses", "")) for s in steps]
+    run_text = "\n".join(str(s.get("run", "")) for s in steps)
+    assert any("ruby/setup-ruby" in u for u in uses_list), f"{mobile_job} job must set up Ruby via ruby/setup-ruby"
+    if not has_gemfile_lock:
+        assert "bundle exec" not in run_text, f"{mobile_job} job must not invoke bundle exec without apps/hugo_app/Gemfile.lock"
+
+and_run = "\n".join(str(s.get("run", "")) for s in jobs["android"]["steps"])
+assert "ANDROID_KEYSTORE_PATH" in and_run, "android job must decode keystore and export ANDROID_KEYSTORE_PATH"
+
+ios_envs = {}
+for s in jobs["ios"]["steps"]:
+    ios_envs.update(s.get("env") or {})
+for req_env in ("APP_STORE_CONNECT_API_KEY_ID", "APP_STORE_CONNECT_ISSUER_ID", "MATCH_GIT_URL", "MATCH_PASSWORD"):
+    assert req_env in ios_envs, f"ios job must pass {req_env} via step env"
 
 mac_run = "\n".join(str(s.get("run", "")) for s in jobs["macos"]["steps"])
 assert "security create-keychain" in mac_run, "macos job must import Developer ID certificate into ephemeral keychain"

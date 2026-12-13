@@ -96,7 +96,15 @@ class HugoNativeBridge(
     fun handleShareIntent(intent: Intent?) {
         val payload = extractSharePayload(intent) ?: return
         pendingSharePayload = payload
-        shareChannel.invokeMethod("onSharePayload", payload)
+        shareChannel.invokeMethod("onSharePayload", payload, object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                if (pendingSharePayload === payload) pendingSharePayload = null
+            }
+
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {}
+
+            override fun notImplemented() {}
+        })
     }
 
     companion object {
@@ -160,7 +168,7 @@ class HugoNativeBridge(
             } else {
                 ""
             }
-            val extractedText = if (extractedUrl.isNotEmpty()) subject else text
+            val extractedText = if (extractedUrl.isNotEmpty()) subject else text.ifEmpty { subject }
 
             return mapOf(
                 "text" to extractedText,

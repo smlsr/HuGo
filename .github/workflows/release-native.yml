@@ -258,6 +258,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Linux desktop and packaging dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            dpkg-dev gnupg file curl
+
       - name: Set up Go 1.26.12
         uses: actions/setup-go@v5
         with:
@@ -270,6 +278,14 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Install appimagetool
+        run: |
+          set -euo pipefail
+          tool_path="${RUNNER_TEMP}/appimagetool"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o "$tool_path"
+          chmod 0755 "$tool_path"
+          echo "APPIMAGETOOL=${tool_path}" >> "$GITHUB_ENV"
+
       - name: Build, GPG-sign, and verify Linux package
         env:
           HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
@@ -278,6 +294,7 @@ jobs:
           HUGO_APT_GPG_PASSPHRASE: ${{ secrets.HUGO_APT_GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
+          flutter config --enable-linux-desktop
           (cd apps/hugo_app && flutter pub get)
           if [ "${DRY_RUN}" = "1" ]; then
             bash apps/hugo_app/packaging/linux/build.sh \
@@ -345,18 +362,31 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Set up Ruby 3.3
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Install Fastlane
+        if: ${{ !inputs.dry_run }}
+        run: gem install fastlane -v 2.228.0 --no-document
+
       - name: Build signed iOS .ipa via Fastlane
         env:
           APPLE_STORE_CONNECT_APPLE_ID: ${{ secrets.APPLE_STORE_CONNECT_APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY_B64 }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
         run: |
           set -euo pipefail
           mkdir -p dist/native/ios
           if [ "${DRY_RUN}" = "1" ]; then
             printf 'hugo-ios-dry-run %s\n' "$VERSION" > "dist/native/ios/HUGO-${VERSION}-ios.ipa"
           else
-            (cd apps/hugo_app && flutter pub get && bundle exec fastlane ios build_ipa)
+            (cd apps/hugo_app && flutter pub get && fastlane ios build_ipa)
             cp apps/hugo_app/build/ios/ipa/*.ipa "dist/native/ios/HUGO-${VERSION}-ios.ipa"
           fi
 
@@ -393,9 +423,32 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Build signed Android .aab via Fastlane
+      - name: Set up Ruby 3.3
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Install Fastlane
+        if: ${{ !inputs.dry_run }}
+        run: gem install fastlane -v 2.228.0 --no-document
+
+      - name: Decode Android upload keystore
+        if: ${{ !inputs.dry_run }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "error: ANDROID_KEYSTORE_BASE64 is required for signed Android release builds" >&2
+            exit 1
+          fi
+          keystore_path="${RUNNER_TEMP}/upload.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          echo "ANDROID_KEYSTORE_PATH=${keystore_path}" >> "$GITHUB_ENV"
+
+      - name: Build signed Android .aab via Fastlane
+        env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -405,9 +458,13 @@ jobs:
           if [ "${DRY_RUN}" = "1" ]; then
             printf 'hugo-android-dry-run %s\n' "$VERSION" > "dist/native/android/HUGO-${VERSION}-android.aab"
           else
-            (cd apps/hugo_app && flutter pub get && bundle exec fastlane android build_aab)
+            (cd apps/hugo_app && flutter pub get && fastlane android build_aab)
             cp apps/hugo_app/build/app/outputs/bundle/release/app-release.aab "dist/native/android/HUGO-${VERSION}-android.aab"
           fi
+
+      - name: Clean up Android upload keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/upload.jks"
 
       - name: Upload Android native artifact
         if: ${{ !inputs.dry_run }}

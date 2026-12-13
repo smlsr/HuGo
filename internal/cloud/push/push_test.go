@@ -1044,3 +1044,277 @@ func TestBugbotR1_FailClosedEnforcerWorkerWiringAndFlatMFAAndOTPScrub(t *testing
 		t.Fatalf("ScrubMetadata kept sensitive key otp_secret")
 	}
 }
+
+type countingBus struct {
+	inner *corefakes.MemoryBus
+	mu    sync.Mutex
+	open  map[string]int
+}
+
+func newCountingBus(clk ports.Clock) *countingBus {
+	return &countingBus{
+		inner: corefakes.NewMemoryBus(clk),
+		open:  make(map[string]int),
+	}
+}
+
+func (b *countingBus) Publish(ctx context.Context, topic string, payload []byte) error {
+	return b.inner.Publish(ctx, topic, payload)
+}
+
+func (b *countingBus) Subscribe(ctx context.Context, topic string) (ports.Subscription, error) {
+	sub, err := b.inner.Subscribe(ctx, topic)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	b.open[topic]++
+	b.mu.Unlock()
+	cs := &countingSub{parent: b, topic: topic, inner: sub}
+	if ctx.Done() != nil {
+		go func() {
+			<-ctx.Done()
+			cs.markClosed()
+		}()
+	}
+	return cs, nil
+}
+
+func (b *countingBus) topicCount(topic string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.open[topic]
+}
+
+func (b *countingBus) totalOpen() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	total := 0
+	for _, n := range b.open {
+		total += n
+	}
+	return total
+}
+
+type countingSub struct {
+	parent *countingBus
+	topic  string
+	inner  ports.Subscription
+	once   sync.Once
+}
+
+func (s *countingSub) Messages() <-chan ports.BusMessage { return s.inner.Messages() }
+
+func (s *countingSub) Unsubscribe() error {
+	err := s.inner.Unsubscribe()
+	s.markClosed()
+	return err
+}
+
+func (s *countingSub) markClosed() {
+	s.once.Do(func() {
+		s.parent.mu.Lock()
+		if s.parent.open[s.topic] > 0 {
+			s.parent.open[s.topic]--
+		}
+		s.parent.mu.Unlock()
+	})
+}
+
+func TestAC1_WorkerFallbackEnforcerRunsPolicyWatcher(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 13, 6, 0, 0, 0, time.UTC))
+
+	dbPath := filepath.Join(t.TempDir(), "worker_watcher.db")
+	store, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	if _, err := authzload.NewLoader(store, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+
+	workerApp, err := app.New(
+		ctx,
+		app.Config{Role: app.RoleWorker, Env: "local", ListenAddr: "127.0.0.1:0"},
+		app.WithClock(clk),
+		app.WithRegistrations(func(a *app.App) {
+			a.Repos.Register("core.store", store)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("app.New(RoleWorker): %v", err)
+	}
+	t.Cleanup(func() { _ = workerApp.Close(context.Background()) })
+
+	enf, runner := cloudpush.ResolveEnforcerForTest(workerApp)
+	if enf == nil {
+		t.Fatalf("expected worker fallback enforcer, got nil")
+	}
+	if runner == nil {
+		t.Fatalf("expected non-nil policy watcher RoleRunner for worker fallback enforcer")
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- runner(runCtx) }()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("policy watcher returned unexpected error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("policy watcher runner did not return cleanly after context cancellation")
+	}
+}
+
+func TestAC5_SubscribeAccountMFABeforeStartIsDeferred(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 13, 6, 5, 0, 0, time.UTC))
+	repo := newMemoryTokenRepo()
+	_ = repo.Put(ctx, corestore.PushToken{
+		ID: "01JPT000000000000000000060", AccountID: testAcmeAccountID, UserID: testOwnerID,
+		Platform: string(ports.PushPlatformAPNs), Token: "apns-owner-defer", CreatedAt: clk.Now(),
+	})
+
+	bus := newCountingBus(clk)
+	fakePush := miscfakes.NewPush()
+	svc, err := cloudpush.NewService(cloudpush.ServiceConfig{
+		Push: fakePush, Tokens: repo, Enforcer: newTestEnforcer(t), Bus: bus, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	mfaTopic := "mfa." + testAcmeAccountID
+	if err := svc.SubscribeAccountMFA(ctx, testAcmeAccountID); err != nil {
+		t.Fatalf("SubscribeAccountMFA before Start: %v", err)
+	}
+	if got := bus.topicCount(mfaTopic); got != 0 {
+		t.Fatalf("expected 0 bus subscriptions before Start, got %d", got)
+	}
+
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = svc.Stop() }()
+
+	if got := bus.topicCount(mfaTopic); got != 1 {
+		t.Fatalf("expected exactly 1 MFA bus subscription after Start, got %d", got)
+	}
+
+	flatMFA, _ := json.Marshal(map[string]any{
+		"type": cloudpush.TopicMFAHITLRequested, "account_id": testAcmeAccountID,
+		"domain": "sso.acme.test", "sign_in_request_id": "01JSI_DEFER", "challenge_id": "01JCHG_DEFER",
+	})
+	_ = bus.Publish(ctx, mfaTopic, flatMFA)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(fakePush.Sent()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(fakePush.Sent()) != 1 {
+		t.Fatalf("expected 1 push delivered on deferred MFA subscription, got %d", len(fakePush.Sent()))
+	}
+}
+
+func TestAC5_CallerContextCancelDoesNotDetachMFA(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 13, 6, 10, 0, 0, time.UTC))
+	repo := newMemoryTokenRepo()
+	_ = repo.Put(ctx, corestore.PushToken{
+		ID: "01JPT000000000000000000061", AccountID: testAcmeAccountID, UserID: testOwnerID,
+		Platform: string(ports.PushPlatformAPNs), Token: "apns-owner-ctx", CreatedAt: clk.Now(),
+	})
+
+	bus := newCountingBus(clk)
+	fakePush := miscfakes.NewPush()
+	svc, err := cloudpush.NewService(cloudpush.ServiceConfig{
+		Push: fakePush, Tokens: repo, Enforcer: newTestEnforcer(t), Bus: bus, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = svc.Stop() }()
+
+	callerCtx, callerCancel := context.WithCancel(ctx)
+	if err := svc.SubscribeAccountMFA(callerCtx, testAcmeAccountID); err != nil {
+		t.Fatalf("SubscribeAccountMFA: %v", err)
+	}
+	callerCancel()
+	time.Sleep(30 * time.Millisecond)
+
+	mfaTopic := "mfa." + testAcmeAccountID
+	if got := bus.topicCount(mfaTopic); got != 1 {
+		t.Fatalf("caller context cancel detached MFA subscription: count=%d, want 1", got)
+	}
+
+	flatMFA, _ := json.Marshal(map[string]any{
+		"type": cloudpush.TopicMFAHITLRequested, "account_id": testAcmeAccountID,
+		"domain": "auth.acme.test", "sign_in_request_id": "01JSI_CTX", "challenge_id": "01JCHG_CTX",
+	})
+	_ = bus.Publish(ctx, mfaTopic, flatMFA)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(fakePush.Sent()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(fakePush.Sent()) != 1 {
+		t.Fatalf("expected MFA push after caller context cancel, got %d", len(fakePush.Sent()))
+	}
+}
+
+func TestAC5_StopReleasesStartAndMFASubscriptions(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcmeAccountID)
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 13, 6, 15, 0, 0, time.UTC))
+	repo := newMemoryTokenRepo()
+	_ = repo.Put(ctx, corestore.PushToken{
+		ID: "01JPT000000000000000000062", AccountID: testAcmeAccountID, UserID: testOwnerID,
+		Platform: string(ports.PushPlatformAPNs), Token: "apns-owner-stop", CreatedAt: clk.Now(),
+	})
+
+	bus := newCountingBus(clk)
+	fakePush := miscfakes.NewPush()
+	svc, err := cloudpush.NewService(cloudpush.ServiceConfig{
+		Push: fakePush, Tokens: repo, Enforcer: newTestEnforcer(t), Bus: bus, Clock: clk,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.SubscribeAccountMFA(ctx, testAcmeAccountID); err != nil {
+		t.Fatalf("SubscribeAccountMFA: %v", err)
+	}
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	mfaTopic := "mfa." + testAcmeAccountID
+	if got := bus.topicCount(mfaTopic); got != 1 {
+		t.Fatalf("expected 1 MFA sub after Start, got %d", got)
+	}
+	if bus.totalOpen() < 2 {
+		t.Fatalf("expected Start + MFA subscriptions open, got %d", bus.totalOpen())
+	}
+
+	if err := svc.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if got := bus.totalOpen(); got != 0 {
+		t.Fatalf("expected 0 open subscriptions after Stop, got %d", got)
+	}
+
+	// Restart must re-attach the desired MFA topic automatically.
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("restart Start: %v", err)
+	}
+	defer func() { _ = svc.Stop() }()
+	if got := bus.topicCount(mfaTopic); got != 1 {
+		t.Fatalf("expected MFA topic re-attached on restart, got %d", got)
+	}
+}
