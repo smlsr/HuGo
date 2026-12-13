@@ -53,6 +53,9 @@ manifests:
   - file: 165-knowledge.yaml
     owner: CAP-KNOWLEDGE-API
     description: Seeded layered knowledge entries (global/agent/task + pending proposal) and revision history for acme and globex
+  - file: 170-research-bundles.yaml
+    owner: CAP-RESEARCH-GATHERER
+    description: Completed sample Acme atlas Research Bundle (Q4 Competitive Landscape) with 4 sub-questions, 8 tainted sources, and contradiction check.
   - file: 210-devices.yaml
     owner: SEED-OPS
     description: One host device (acme-host-01) and one companion device (acme-companion-01) for acme.

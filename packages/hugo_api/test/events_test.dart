@@ -51,6 +51,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       PluginRevokedEvent(:final data) => 'plugin.revoked:${data.name}',
       QuestionAnsweredEvent(:final data) => 'question.answered:${data.kind}',
       QuestionAskedEvent(:final data) => 'question.asked:${data.kind}',
+      ResearchBundleUpdatedEvent(:final data) =>
+        'research.bundle.updated:${data.bundleId}:${data.status}',
       RoutineFiredEvent(:final data) => 'routine.fired:${data.fireId}',
       RoutinePausedEvent(:final data) => 'routine.paused:${data.routineId}',
       RoutineRunFinishedEvent(:final data) =>
@@ -79,8 +81,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 53 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(53));
+    test('registers all 54 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(54));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });

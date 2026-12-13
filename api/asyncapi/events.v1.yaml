@@ -122,6 +122,8 @@ channels:
         $ref: '#/components/messages/KnowledgeProposed'
       KnowledgeApproved:
         $ref: '#/components/messages/KnowledgeApproved'
+      ResearchBundleUpdated:
+        $ref: '#/components/messages/ResearchBundleUpdated'
 
 operations:
   receiveEvents:
@@ -1843,6 +1845,61 @@ components:
           type: string
           format: date-time
 
+    ResearchBundleUpdatedData:
+      type: object
+      description: Payload for research.bundle.updated emitted across the Research Mode Gatherer lifecycle (strictly metadata; zero raw page HTML or secrets).
+      required:
+        - bundle_id
+        - status
+        - sources_count
+        - notes_count
+        - sub_questions_done
+        - sub_questions_total
+        - artifact_format
+      properties:
+        bundle_id:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+          enum:
+            - decomposing
+            - gathering
+            - synthesizing
+            - done
+            - failed
+        sources_count:
+          type: integer
+          format: int32
+        notes_count:
+          type: integer
+          format: int32
+        sub_questions_done:
+          type: integer
+          format: int32
+        sub_questions_total:
+          type: integer
+          format: int32
+        contradictions_count:
+          type: integer
+          format: int32
+        artifact_format:
+          type: string
+          enum:
+            - md
+            - html
+            - pdf
+        artifact_blob_sha:
+          type: string
+        storage_tier:
+          type: string
+          enum:
+            - cloud
+            - host
+        error:
+          type: string
+
   messages:
     MessageCreated:
       name: message.created
@@ -2905,3 +2962,40 @@ components:
             actor: 01J00000000000000000000002
             approved_by: 01J00000000000000000000002
             approved_at: "2026-12-10T15:16:00Z"
+
+    ResearchBundleUpdated:
+      name: research.bundle.updated
+      title: Research Bundle Updated
+      summary: Emitted by bot or cloud as a Special Research Mode Gatherer bundle decomposes, gathers sources, cross-checks contradictions, compiles deliverables, or fails.
+      x-publisher: bot or cloud
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/ResearchBundleUpdatedData'
+      examples:
+        - name: default
+          summary: Research bundle actively gathering sources across sub-questions
+          payload:
+            bundle_id: 01J00000000000000000000020
+            title: Q4 Competitive Landscape
+            status: gathering
+            sources_count: 4
+            notes_count: 8
+            sub_questions_done: 2
+            sub_questions_total: 4
+            contradictions_count: 0
+            artifact_format: md
+            storage_tier: cloud
+        - name: completed
+          summary: Research bundle compiled cited Markdown deliverable with flagged contradiction
+          payload:
+            bundle_id: 01J00000000000000000000020
+            title: Q4 Competitive Landscape
+            status: done
+            sources_count: 8
+            notes_count: 16
+            sub_questions_done: 4
+            sub_questions_total: 4
+            contradictions_count: 1
+            artifact_format: md
+            artifact_blob_sha: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+            storage_tier: cloud

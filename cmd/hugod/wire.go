@@ -16,6 +16,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/selection"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	synccommands "github.com/hugo-ai/hugo/internal/sync/commands"
@@ -70,4 +71,5 @@ func init() {
 	register(selfupdate.Wire)
 	register(teachsession.WireHugod)
 	register(companion.Wire)
+	register(gatherer.Wire)
 }
