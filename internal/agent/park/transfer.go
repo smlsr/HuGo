@@ -179,7 +179,7 @@ func (m *Manager) ExportForTransfer(ctx context.Context, req ExportTransferReque
 	if cp.Status == loop.StatusWaitingApproval {
 		return TransferBundle{}, nil, ErrOpenApprovalForTransfer
 	}
-	if cp.State == StateCancelled || cp.State == StateDone || cp.State == StateFailed {
+	if isTerminalCheckpointState(cp.State) {
 		return TransferBundle{}, nil, fmt.Errorf("%w: run %q is terminal (%s)", ports.ErrConflict, runID, cp.State)
 	}
 
@@ -284,6 +284,10 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 	newFence := req.ToFence
 	cp.Fence = &newFence
 
+	if cp.Status == loop.StatusWaitingApproval {
+		return nil, ErrOpenApprovalForTransfer
+	}
+
 	// Strictly verify pinned models and auth types before mutating target state.
 	pinned, pinErr := m.resolvePinnedDriversStrict(ctx, cp)
 	if pinErr != nil {
@@ -310,20 +314,55 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 	}
 
 	envelope := strings.TrimSpace(req.TransferEnvelope)
-	if envelope != "" {
-		envMsg := ports.Message{
-			Role: ports.RoleUser,
-			Blocks: []ports.ContentBlock{
-				{Kind: ports.BlockKindText, Text: envelope},
-			},
-		}
-		if err := tc.Append(ctx, envMsg); err != nil {
-			return nil, fmt.Errorf("park: append transfer envelope: %w", err)
-		}
-	}
-
 	cp.Context = tc.Snapshot()
 	cp.UpdatedAt = m.clock.Now().UTC()
+
+	// Case 1: waiting_user preserves its original wait_id/pending_call/remaining_calls
+	// and ignores AutoRun=true so the human answers the original wait prompt.
+	// TransferEnvelope is deferred until Resume appends all tool_result blocks (#18).
+	if cp.Status == loop.StatusWaitingUser {
+		cp.TransferEnvelope = envelope
+		cp.State = StateParked
+		if err := m.store.Save(ctx, cp); err != nil {
+			return nil, fmt.Errorf("park: save transferred waiting_user checkpoint: %w", err)
+		}
+		m.notifyStatus(ctx, cp.RunID, cp.Status, cp.Usage, nil)
+		return &Result{
+			RunID:      cp.RunID,
+			Status:     cp.Status,
+			WaitID:     cp.WaitID,
+			WaitKind:   cp.WaitKind,
+			Steps:      cp.StepsExecuted,
+			Usage:      cp.Usage,
+			Checkpoint: &cp,
+		}, nil
+	}
+
+	// Case 2: running/transferring/empty normalizes to StatusTransferring (#17).
+	cp.Status = StatusTransferring
+	if !req.AutoRun {
+		if tid := strings.TrimSpace(b.TransferID); tid != "" {
+			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", tid, newFence)
+		} else {
+			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", cp.RunID, newFence)
+		}
+		cp.WaitKind = WaitKindTransfer
+		cp.TransferEnvelope = envelope
+		cp.State = StateParked
+		if err := m.store.Save(ctx, cp); err != nil {
+			return nil, fmt.Errorf("park: save transferred checkpoint: %w", err)
+		}
+		m.notifyStatus(ctx, cp.RunID, cp.Status, cp.Usage, nil)
+		return &Result{
+			RunID:      cp.RunID,
+			Status:     cp.Status,
+			WaitID:     cp.WaitID,
+			WaitKind:   cp.WaitKind,
+			Steps:      cp.StepsExecuted,
+			Usage:      cp.Usage,
+			Checkpoint: &cp,
+		}, nil
+	}
 
 	ctx, rootSpan := m.tracer.Start(ctx, "run.transfer_resume",
 		trace.WithAttributes(
@@ -359,53 +398,54 @@ func (m *Manager) ImportAndResumeFromTransfer(ctx context.Context, req ImportTra
 		state.maxSteps = m.maxSteps
 	}
 
-	if envelope != "" {
-		now := m.clock.Now().UTC()
-		if status, code, errMsg, evErr := m.appendEventOrFail(ctx, state, gen.MessageCreatedEvent{
-			ID:             fmt.Sprintf("%s-xfer-%d", cp.RunID, newFence),
-			Role:           string(ports.RoleUser),
-			Blocks:         []gen.EventMessageBlock{{Kind: "text", Text: scrub(envelope)}},
-			ConversationID: cp.ConversationID,
-			RunID:          cp.RunID,
-			CreatedAt:      now.Format(time.RFC3339Nano),
-		}); evErr != nil {
-			return m.finalizeTerminal(ctx, rootSpan, state, status, code, code, errMsg, nil, evErr)
-		}
-	}
-
-	if !req.AutoRun {
-		if cp.Status == "" {
-			cp.Status = StatusTransferring
-		}
-		// Always mint a fresh per-transfer wait_id so round-trip transfers back to a
-		// prior device (host -> companion -> host) never collide with archived waits
-		// in run_checkpoint_waits.
-		if tid := strings.TrimSpace(b.TransferID); tid != "" {
-			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", tid, newFence)
-		} else {
-			cp.WaitID = fmt.Sprintf("xfer_%s_f%d", cp.RunID, newFence)
-		}
-		if cp.WaitKind == "" {
-			cp.WaitKind = WaitKindTransfer
-		}
-		cp.State = StateParked
-		if err := m.store.Save(ctx, cp); err != nil {
-			return nil, fmt.Errorf("park: save transferred checkpoint: %w", err)
-		}
-		m.notifyStatus(ctx, cp.RunID, cp.Status, cp.Usage, nil)
-		return &Result{
-			RunID:      cp.RunID,
-			Status:     cp.Status,
-			WaitID:     cp.WaitID,
-			WaitKind:   cp.WaitKind,
-			Steps:      cp.StepsExecuted,
-			Usage:      cp.Usage,
-			Checkpoint: &cp,
-		}, nil
+	if res, envErr := m.appendTransferEnvelope(ctx, rootSpan, state, tc, envelope); envErr != nil {
+		return res, envErr
 	}
 
 	m.notifyStatus(ctx, cp.RunID, loop.StatusRunning, state.usage, nil)
 	return m.runSteps(ctx, rootSpan, state, pinned.main, tc, cp.Step+1)
+}
+
+func (m *Manager) appendTransferEnvelope(
+	ctx context.Context,
+	rootSpan trace.Span,
+	state *execState,
+	tc *contextasm.TurnContext,
+	rawEnvelope string,
+) (*Result, error) {
+	envelope := strings.TrimSpace(rawEnvelope)
+	if envelope == "" {
+		return nil, nil
+	}
+	scrubbed := envelope
+	if state != nil && state.scrub != nil {
+		scrubbed = state.scrub(envelope)
+	}
+	envMsg := ports.Message{
+		Role: ports.RoleUser,
+		Blocks: []ports.ContentBlock{
+			{Kind: ports.BlockKindText, Text: scrubbed},
+		},
+	}
+	if err := tc.Append(ctx, envMsg); err != nil {
+		return m.finalizeTerminal(ctx, rootSpan, state, loop.StatusFailed, "context_append_failed", "context_append_failed", err.Error(), nil, fmt.Errorf("park: append transfer envelope: %w", err))
+	}
+	var fenceVal int64
+	if state != nil && state.fence != nil {
+		fenceVal = *state.fence
+	}
+	now := m.clock.Now().UTC()
+	if status, code, errMsg, evErr := m.appendEventOrFail(ctx, state, gen.MessageCreatedEvent{
+		ID:             fmt.Sprintf("%s-xfer-%d", state.runID, fenceVal),
+		Role:           string(ports.RoleUser),
+		Blocks:         []gen.EventMessageBlock{{Kind: "text", Text: scrubbed}},
+		ConversationID: state.convID,
+		RunID:          state.runID,
+		CreatedAt:      now.Format(time.RFC3339Nano),
+	}); evErr != nil {
+		return m.finalizeTerminal(ctx, rootSpan, state, status, code, code, errMsg, nil, evErr)
+	}
+	return nil, nil
 }
 
 // CloseTransferredSource marks a source device's local copy of runID closed
@@ -430,7 +470,10 @@ func (m *Manager) CloseTransferredSource(ctx context.Context, runID, targetDevic
 		Usage:     cp.Usage,
 		ErrorCode: "transferred",
 	}
-	if err := m.store.Complete(ctx, cp.RunID, cp.WaitID, fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence), loop.StatusInterrupted, res); err != nil {
+	// Pass empty answeredWaitID so unanswered wait_ids are NOT archived in
+	// run_checkpoint_waits; round-trip host -> companion -> host transfers
+	// preserve the original wait_id without colliding (B4).
+	if err := m.store.Complete(ctx, cp.RunID, "", fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence), loop.StatusInterrupted, res); err != nil {
 		return err
 	}
 	m.notifyStatus(ctx, cp.RunID, loop.StatusInterrupted, cp.Usage, nil)
@@ -444,8 +487,8 @@ func (m *Manager) CloseTransferredSource(ctx context.Context, runID, targetDevic
 	return nil
 }
 
-// ResumeAfterTransferCancel returns a source-side checkpoint parked in StatusTransferring
-// back to an active/resumable state when a transfer is cancelled before lease grant.
+// ResumeAfterTransferCancel returns a source-side checkpoint parked for transfer
+// back to its resumable parked state when a transfer is cancelled before lease grant.
 func (m *Manager) ResumeAfterTransferCancel(ctx context.Context, runID string) (Checkpoint, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -455,7 +498,7 @@ func (m *Manager) ResumeAfterTransferCancel(ctx context.Context, runID string) (
 	if err != nil {
 		return Checkpoint{}, err
 	}
-	if cp.State == StateCancelled || cp.State == StateDone || cp.State == StateInterrupted {
+	if isTerminalCheckpointState(cp.State) {
 		return Checkpoint{}, fmt.Errorf("%w: run %q cannot resume after transfer cancel (state=%s)", ports.ErrConflict, runID, cp.State)
 	}
 	cp.State = StateParked
@@ -463,7 +506,11 @@ func (m *Manager) ResumeAfterTransferCancel(ctx context.Context, runID string) (
 	if err := m.store.Save(ctx, cp); err != nil {
 		return Checkpoint{}, err
 	}
-	m.notifyStatus(ctx, cp.RunID, loop.StatusRunning, cp.Usage, nil)
+	status := cp.Status
+	if status == "" {
+		status = loop.StatusRunning
+	}
+	m.notifyStatus(ctx, cp.RunID, status, cp.Usage, nil)
 	m.logger.InfoContext(ctx, "run.transfer_cancel_resumed",
 		slog.String("account_id", acct),
 		slog.String("bot_id", cp.BotID),
@@ -472,17 +519,152 @@ func (m *Manager) ResumeAfterTransferCancel(ctx context.Context, runID string) (
 	return cp, nil
 }
 
+func isTerminalCheckpointState(st CheckpointState) bool {
+	switch st {
+	case StateCancelled, StateDone, StateFailed, StateInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
 func scrubCheckpointForTransfer(cp *Checkpoint, scrub func(string) string) {
 	if cp == nil || scrub == nil {
 		return
 	}
 	cp.PendingSummary = scrub(cp.PendingSummary)
-	for i := range cp.Context.System {
-		cp.Context.System[i].Text = scrub(cp.Context.System[i].Text)
-	}
-	for i := range cp.Context.Messages {
-		for j := range cp.Context.Messages[i].Blocks {
-			cp.Context.Messages[i].Blocks[j].Text = scrub(cp.Context.Messages[i].Blocks[j].Text)
+	cp.TransferEnvelope = scrub(cp.TransferEnvelope)
+	if len(cp.WaitMetadata) > 0 {
+		wm := make(map[string]string, len(cp.WaitMetadata))
+		for k, v := range cp.WaitMetadata {
+			wm[k] = scrub(v)
 		}
+		cp.WaitMetadata = wm
+	}
+	if cp.PendingDecision != nil {
+		dec := *cp.PendingDecision
+		dec.Reason = scrub(dec.Reason)
+		cp.PendingDecision = &dec
+	}
+	cp.PendingCall = scrubToolCall(cp.PendingCall, scrub)
+	if len(cp.RemainingCalls) > 0 {
+		rem := make([]ports.ToolCall, len(cp.RemainingCalls))
+		for i, c := range cp.RemainingCalls {
+			rem[i] = scrubToolCall(c, scrub)
+		}
+		cp.RemainingCalls = rem
+	}
+	if len(cp.Context.Metadata) > 0 {
+		md := make(map[string]string, len(cp.Context.Metadata))
+		for k, v := range cp.Context.Metadata {
+			md[k] = scrub(v)
+		}
+		cp.Context.Metadata = md
+	}
+	if len(cp.Context.System) > 0 {
+		sys := make([]ports.ContentBlock, len(cp.Context.System))
+		for i, blk := range cp.Context.System {
+			sys[i] = scrubContentBlock(blk, scrub)
+		}
+		cp.Context.System = sys
+	}
+	if len(cp.Context.Messages) > 0 {
+		msgs := make([]ports.Message, len(cp.Context.Messages))
+		for i, msg := range cp.Context.Messages {
+			mCopy := msg
+			if len(msg.Blocks) > 0 {
+				blks := make([]ports.ContentBlock, len(msg.Blocks))
+				for j, blk := range msg.Blocks {
+					blks[j] = scrubContentBlock(blk, scrub)
+				}
+				mCopy.Blocks = blks
+			}
+			msgs[i] = mCopy
+		}
+		cp.Context.Messages = msgs
+	}
+}
+
+func scrubToolCall(tc ports.ToolCall, scrub func(string) string) ports.ToolCall {
+	out := cloneToolCall(tc)
+	if len(out.Arguments) > 0 {
+		out.Arguments = scrubJSONRawMessage(out.Arguments, scrub)
+	}
+	return out
+}
+
+func scrubContentBlock(blk ports.ContentBlock, scrub func(string) string) ports.ContentBlock {
+	out := blk
+	out.Text = scrub(out.Text)
+	out.URL = scrub(out.URL)
+	if blk.ToolCall != nil {
+		c := scrubToolCall(*blk.ToolCall, scrub)
+		out.ToolCall = &c
+	}
+	if blk.ToolOutput != nil {
+		to := *blk.ToolOutput
+		to.Content = scrub(to.Content)
+		out.ToolOutput = &to
+	}
+	if len(blk.Data) > 0 {
+		if isTextBlockMediaType(blk.MediaType) {
+			out.Data = []byte(scrub(string(blk.Data)))
+		} else {
+			out.Data = slices.Clone(blk.Data)
+		}
+	}
+	return out
+}
+
+func isTextBlockMediaType(mt string) bool {
+	lower := strings.ToLower(strings.TrimSpace(mt))
+	if idx := strings.IndexByte(lower, ';'); idx >= 0 {
+		lower = strings.TrimSpace(lower[:idx])
+	}
+	if strings.HasPrefix(lower, "text/") {
+		return true
+	}
+	switch lower {
+	case "application/json", "application/xml", "application/yaml", "application/x-yaml":
+		return true
+	default:
+		return false
+	}
+}
+
+func scrubJSONRawMessage(raw json.RawMessage, scrub func(string) string) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return json.RawMessage(scrub(string(raw)))
+	}
+	scrubbed := scrubJSONValue(decoded, scrub)
+	encoded, err := json.Marshal(scrubbed)
+	if err != nil {
+		return json.RawMessage(scrub(string(raw)))
+	}
+	return json.RawMessage(encoded)
+}
+
+func scrubJSONValue(v any, scrub func(string) string) any {
+	switch x := v.(type) {
+	case string:
+		return scrub(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = scrubJSONValue(elem, scrub)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, elem := range x {
+			out[scrub(k)] = scrubJSONValue(elem, scrub)
+		}
+		return out
+	default:
+		return v
 	}
 }

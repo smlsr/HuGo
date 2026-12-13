@@ -149,3 +149,11 @@ Deterministic offline accessibility-tree state-machine fixtures exercised by `in
   - `otel_clean.jsonl` / `otel_dirty.jsonl` — OTLP ProtoJSON `LogsData` envelopes and flat JSONL records for `.local/otel/logs.jsonl` verification.
   - `gcp_clean.json` / `gcp_dirty.json` — Google Cloud Logging JSON arrays proving non-HuGo `kube-system` noise (even mentioning `"hugo"` in `textPayload`) is excluded while HuGo-owned service errors fail with `gcp:<service>` attribution.
   - `allowlist.yaml` — explicit structured allowlist fixture (`version: 1`, source-scoped `entries`) not loaded by default so the gate stays fail-closed unless opted into via `--allowlist-file` / `CLEAN_LOGS_ALLOWLIST_FILE`.
+
+## Task attachment seed fixtures (`fixtures/data/attachments/`, `CAP-TASK-TRANSFER-ATTACH-03`, `CR-018`)
+
+- Deterministic offline payloads backing the 4 seeded `task_attachments` rows in `seed/manifests/294-attachments-transfers.yaml` (verified for exact `blob_sha256` and `size_bytes` parity by `tests/e2e/transfer/transfer_e2e_test.go` `TestSeedFixturesAndPlanPathParamsMatchManifests`):
+  - `report.md` (338 bytes) — routine output attachment `01J0000000000000000000AF01` on `morning-brief` fire `01J0000000000000000000FR01`.
+  - `morning-brief-context.md` (286 bytes) — standing rubric attachment `01J0000000000000000000AF02` on `morning-brief` (`01J0SEED000000000000RTN001`).
+  - `leads-input.csv` (269 bytes) — person-uploaded input attachment `01J0000000000000000000AF03` on `atlas` run `01J0SEED000000000000RVN001`.
+  - `leads-summary.md` (231 bytes) — tool output attachment `01J0000000000000000000AF04` on `atlas` run `01J0SEED000000000000RVN001`.

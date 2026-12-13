@@ -170,13 +170,14 @@ func (s *Store) Create(ctx context.Context, att TaskAttachment) (TaskAttachment,
 	if err := ValidateAttachment(&att); err != nil {
 		return TaskAttachment{}, err
 	}
-	if err := s.dbFor(ctx).Create(&att).Error; err != nil {
+	row := toAttachmentRow(att)
+	if err := s.dbFor(ctx).Create(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return TaskAttachment{}, fmt.Errorf("%w: attachment id already exists", ports.ErrConflict)
 		}
 		return TaskAttachment{}, fmt.Errorf("store/attachments: create: %w", err)
 	}
-	return att, nil
+	return row.toDomain(), nil
 }
 
 // Get returns one non-deleted attachment scoped to the caller's tenant account.
@@ -190,7 +191,7 @@ func (s *Store) Get(ctx context.Context, id string) (TaskAttachment, error) {
 	if id == "" {
 		return TaskAttachment{}, ports.ErrNotFound
 	}
-	var row TaskAttachment
+	var row taskAttachmentRow
 	err = s.dbFor(ctx).
 		Where("id = ? AND account_id = ? AND deleted_at IS NULL", id, acct).
 		First(&row).Error
@@ -200,8 +201,7 @@ func (s *Store) Get(ctx context.Context, id string) (TaskAttachment, error) {
 		}
 		return TaskAttachment{}, fmt.Errorf("store/attachments: get: %w", err)
 	}
-	row.CreatedAt = row.CreatedAt.UTC()
-	return row, nil
+	return row.toDomain(), nil
 }
 
 // SoftDelete marks an attachment deleted_at = now within the caller's tenant account.
@@ -215,8 +215,8 @@ func (s *Store) SoftDelete(ctx context.Context, id string) error {
 	if id == "" {
 		return ports.ErrNotFound
 	}
-	now := s.now()
-	res := s.dbFor(ctx).Model(&TaskAttachment{}).
+	now := utcTimestamp(s.now())
+	res := s.dbFor(ctx).Model(&taskAttachmentRow{}).
 		Where("id = ? AND account_id = ? AND deleted_at IS NULL", id, acct).
 		Update("deleted_at", now)
 	if res.Error != nil {
@@ -264,7 +264,7 @@ func (s *Store) List(ctx context.Context, f ListFilter) (ListPage, error) {
 		limit = MaxListLimit
 	}
 
-	q := s.dbFor(ctx).Model(&TaskAttachment{}).Where("account_id = ?", acct)
+	q := s.dbFor(ctx).Model(&taskAttachmentRow{}).Where("account_id = ?", acct)
 	if !f.IncludeDeleted {
 		q = q.Where("deleted_at IS NULL")
 	}
@@ -317,17 +317,18 @@ func (s *Store) List(ctx context.Context, f ListFilter) (ListPage, error) {
 		q = q.Where("standing = ?", *f.Standing)
 	}
 	if f.Since != nil {
-		q = q.Where("created_at >= ?", f.Since.UTC())
+		q = q.Where("created_at >= ?", formatTime(f.Since.UTC()))
 	}
 	if strings.TrimSpace(f.Cursor) != "" {
 		curTime, curID, err := decodeCursor(f.Cursor)
 		if err != nil {
 			return ListPage{}, err
 		}
-		q = q.Where("(created_at < ? OR (created_at = ? AND id < ?))", curTime, curTime, curID)
+		ts := formatTime(curTime)
+		q = q.Where("(created_at < ? OR (created_at = ? AND id < ?))", ts, ts, curID)
 	}
 
-	var rows []TaskAttachment
+	var rows []taskAttachmentRow
 	if err := q.Order("created_at DESC, id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
 		return ListPage{}, fmt.Errorf("store/attachments: list: %w", err)
 	}
@@ -335,16 +336,14 @@ func (s *Store) List(ctx context.Context, f ListFilter) (ListPage, error) {
 	var nextCursor string
 	if len(rows) > limit {
 		rows = rows[:limit]
-		last := rows[len(rows)-1]
+		last := rows[len(rows)-1].toDomain()
 		nextCursor = encodeCursor(last.CreatedAt, last.ID)
 	}
-	for i := range rows {
-		rows[i].CreatedAt = rows[i].CreatedAt.UTC()
+	items := make([]TaskAttachment, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, r.toDomain())
 	}
-	if rows == nil {
-		rows = []TaskAttachment{}
-	}
-	return ListPage{Items: rows, NextCursor: nextCursor}, nil
+	return ListPage{Items: items, NextCursor: nextCursor}, nil
 }
 
 // ReplaceRoutineStanding atomically soft-deletes previous standing input
@@ -365,9 +364,9 @@ func (s *Store) ReplaceRoutineStanding(ctx context.Context, routineID, botID str
 	var inserted []TaskAttachment
 	err = s.InTx(ctx, func(txCtx context.Context) error {
 		now := s.now()
-		if err := s.dbFor(txCtx).Model(&TaskAttachment{}).
+		if err := s.dbFor(txCtx).Model(&taskAttachmentRow{}).
 			Where("account_id = ? AND routine_id = ? AND standing = ? AND deleted_at IS NULL", acct, routineID, true).
-			Update("deleted_at", now).Error; err != nil {
+			Update("deleted_at", utcTimestamp(now)).Error; err != nil {
 			return fmt.Errorf("store/attachments: clear standing: %w", err)
 		}
 
@@ -401,10 +400,11 @@ func (s *Store) ReplaceRoutineStanding(ctx context.Context, routineID, botID str
 			if err := ValidateAttachment(&item); err != nil {
 				return err
 			}
-			if err := s.dbFor(txCtx).Create(&item).Error; err != nil {
+			row := toAttachmentRow(item)
+			if err := s.dbFor(txCtx).Create(&row).Error; err != nil {
 				return fmt.Errorf("store/attachments: insert standing: %w", err)
 			}
-			inserted = append(inserted, item)
+			inserted = append(inserted, row.toDomain())
 		}
 		return nil
 	})
@@ -430,15 +430,15 @@ func (s *Store) ListRoutineStanding(ctx context.Context, routineID string) ([]Ta
 }
 
 type routineRunRow struct {
-	RoutineID       string     `gorm:"column:routine_id"`
-	FireID          string     `gorm:"column:fire_id"`
-	AccountID       string     `gorm:"column:account_id"`
-	RunID           *string    `gorm:"column:run_id"`
-	ReplySentinel   string     `gorm:"column:reply_sentinel"`
-	OutputMessageID *string    `gorm:"column:output_message_id"`
-	OutputSummary   *string    `gorm:"column:output_summary"`
-	DeliveredTo     string     `gorm:"column:delivered_to"`
-	CompletedAt     *time.Time `gorm:"column:completed_at"`
+	RoutineID       string        `gorm:"column:routine_id"`
+	FireID          string        `gorm:"column:fire_id"`
+	AccountID       string        `gorm:"column:account_id"`
+	RunID           *string       `gorm:"column:run_id"`
+	ReplySentinel   string        `gorm:"column:reply_sentinel"`
+	OutputMessageID *string       `gorm:"column:output_message_id"`
+	OutputSummary   *string       `gorm:"column:output_summary"`
+	DeliveredTo     string        `gorm:"column:delivered_to"`
+	CompletedAt     *utcTimestamp `gorm:"column:completed_at"`
 }
 
 // GetRoutineRunOutput loads the settled output of one scheduled routine fire
@@ -480,28 +480,28 @@ func (s *Store) GetRoutineRunOutput(ctx context.Context, routineID, fireID strin
 	}
 
 	// Collect output artifacts linked directly to this routine fire, plus any linked to its run_id.
-	var atts []TaskAttachment
-	attQuery := s.dbFor(ctx).Model(&TaskAttachment{}).
+	var attRows []taskAttachmentRow
+	attQuery := s.dbFor(ctx).Model(&taskAttachmentRow{}).
 		Where("account_id = ? AND deleted_at IS NULL AND direction = ?", acct, "output")
 	if row.RunID != nil && strings.TrimSpace(*row.RunID) != "" {
 		attQuery = attQuery.Where("((routine_id = ? AND routine_fire_id = ?) OR run_id = ?)", routineID, fireID, strings.TrimSpace(*row.RunID))
 	} else {
 		attQuery = attQuery.Where("routine_id = ? AND routine_fire_id = ?", routineID, fireID)
 	}
-	if err := attQuery.Order("created_at DESC, id DESC").Find(&atts).Error; err != nil {
+	if err := attQuery.Order("created_at DESC, id DESC").Find(&attRows).Error; err != nil {
 		return RoutineRunOutput{}, fmt.Errorf("store/attachments: list routine output attachments: %w", err)
 	}
-	for i := range atts {
-		atts[i].CreatedAt = atts[i].CreatedAt.UTC()
-	}
-	if atts == nil {
-		atts = []TaskAttachment{}
+	atts := make([]TaskAttachment, 0, len(attRows))
+	for _, r := range attRows {
+		atts = append(atts, r.toDomain())
 	}
 
 	var completedAt *time.Time
 	if row.CompletedAt != nil {
-		t := row.CompletedAt.UTC()
-		completedAt = &t
+		t := time.Time(*row.CompletedAt).UTC()
+		if !t.IsZero() {
+			completedAt = &t
+		}
 	}
 	return RoutineRunOutput{
 		AccountID:       row.AccountID,
@@ -556,7 +556,7 @@ func (s *Store) SaveRoutineRunOutput(ctx context.Context, out RoutineRunOutput) 
 		"output_message_id": out.OutputMessageID,
 		"output_summary":    out.Summary,
 		"delivered_to":      string(deliveredJSON),
-		"completed_at":      completedAt,
+		"completed_at":      utcTimestamp(completedAt.UTC()),
 	}
 	if out.RunID != nil && strings.TrimSpace(*out.RunID) != "" {
 		updates["run_id"] = strings.TrimSpace(*out.RunID)

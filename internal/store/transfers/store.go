@@ -457,8 +457,46 @@ func (s *Store) UpdateProgress(ctx context.Context, id string, bytesMoved int64)
 	return out, err
 }
 
-// TransitionGranted atomically moves a transfer from `parked` -> `granted` with toFence.
-func (s *Store) TransitionGranted(ctx context.Context, id string, toFence int64) (RunTransfer, error) {
+// ClaimGrant atomically claims the grant commit point (`parked` -> `granted`, to_fence still NULL)
+// BEFORE the lease is moved to the target device. This closes the cancel-vs-grant race:
+//   - If a concurrent cancellation won first, ClaimGrant returns (cancelledRow, ErrTransferCancelled).
+//   - Once ClaimGrant commits, CancelTransfer deterministically returns ErrCannotCancel (409).
+func (s *Store) ClaimGrant(ctx context.Context, id string) (RunTransfer, error) {
+	id = strings.TrimSpace(id)
+	var out RunTransfer
+	err := s.withTenantTx(ctx, func(tx *gorm.DB, acct string) error {
+		nowStr := formatTime(s.now())
+		res := tx.Model(&runTransferRow{}).
+			Where("id = ? AND account_id = ? AND status = ?", id, acct, StatusParked).
+			Updates(map[string]any{
+				"status":     StatusGranted,
+				"updated_at": nowStr,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("transfers: claim grant: %w", res.Error)
+		}
+		var row runTransferRow
+		if err := tx.Where("id = ? AND account_id = ?", id, acct).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ports.ErrNotFound
+			}
+			return fmt.Errorf("transfers: load after claim grant: %w", err)
+		}
+		out = row.toDomain()
+		if res.RowsAffected == 0 {
+			if row.Status == StatusCancelled {
+				return ErrTransferCancelled
+			}
+			return fmt.Errorf("%w: expected %q, got %q", ErrInvalidTransition, StatusParked, row.Status)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// RecordGrantFence persists the authoritative target fencing token returned by lease.Pin
+// onto a row previously claimed via ClaimGrant (`status = 'granted' AND to_fence IS NULL`).
+func (s *Store) RecordGrantFence(ctx context.Context, id string, toFence int64) (RunTransfer, error) {
 	id = strings.TrimSpace(id)
 	var out RunTransfer
 	err := s.withTenantTx(ctx, func(tx *gorm.DB, acct string) error {
@@ -467,24 +505,23 @@ func (s *Store) TransitionGranted(ctx context.Context, id string, toFence int64)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ports.ErrNotFound
 			}
-			return fmt.Errorf("transfers: load for grant: %w", err)
+			return fmt.Errorf("transfers: load for record fence: %w", err)
 		}
-		if row.Status != StatusParked {
-			return fmt.Errorf("%w: expected %q, got %q", ErrInvalidTransition, StatusParked, row.Status)
+		if row.Status != StatusGranted {
+			return fmt.Errorf("%w: expected %q, got %q", ErrInvalidTransition, StatusGranted, row.Status)
 		}
 		if toFence <= row.FromFence {
 			return fmt.Errorf("%w: to_fence (%d) must exceed from_fence (%d)", ports.ErrConflict, toFence, row.FromFence)
 		}
 		nowStr := formatTime(s.now())
 		res := tx.Model(&runTransferRow{}).
-			Where("id = ? AND account_id = ? AND status = ?", id, acct, StatusParked).
+			Where("id = ? AND account_id = ? AND status = ? AND to_fence IS NULL", id, acct, StatusGranted).
 			Updates(map[string]any{
-				"status":     StatusGranted,
 				"to_fence":   toFence,
 				"updated_at": nowStr,
 			})
 		if res.Error != nil {
-			return fmt.Errorf("transfers: transition granted: %w", res.Error)
+			return fmt.Errorf("transfers: record grant fence: %w", res.Error)
 		}
 		if res.RowsAffected == 0 {
 			return ErrInvalidTransition

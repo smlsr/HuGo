@@ -8,13 +8,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	attstore "github.com/hugo-ai/hugo/internal/store/attachments"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
-// DefaultMaxExtractBytes caps extracted text rendered per attachment in turn.attachments.
-const DefaultMaxExtractBytes = 4096
+const (
+	// DefaultMaxExtractBytes caps extracted text rendered per attachment in turn.attachments.
+	DefaultMaxExtractBytes = 4096
+
+	// scrubLookaheadBytes reads beyond the truncation limit before scrubbing so
+	// multi-line secrets (such as PEM private keys) or known secrets straddling
+	// the truncation boundary are fully redacted before the final cut.
+	scrubLookaheadBytes = 16 * 1024
+)
 
 // TurnAttachmentEntry is the structured manifest item rendered in the
 // `turn.attachments` slot (docs/spec/PROMPTS.md, D-081).
@@ -30,6 +38,7 @@ type TurnAttachmentEntry struct {
 
 // RenderOptions configures `turn.attachments` rendering.
 type RenderOptions struct {
+	Service         *Service
 	Blobs           ports.Blobs
 	MaxExtractBytes int
 	KnownSecrets    []string
@@ -86,19 +95,26 @@ func RenderTurnAttachments(ctx context.Context, items []attstore.TaskAttachment,
 			Trust: trust,
 		}
 
-		if opts.Blobs != nil && isExtractableTextMime(att.MimeType, att.Filename) {
-			if rc, _, err := opts.Blobs.Get(ctx, att.BlobSHA256); err == nil && rc != nil {
-				raw, _ := io.ReadAll(io.LimitReader(rc, int64(maxExtract)+1))
+		if isExtractableTextMime(att.MimeType, att.Filename) {
+			var rc io.ReadCloser
+			if opts.Service != nil {
+				if content, err := opts.Service.ReadContent(ctx, att.ID, int64(maxExtract)+scrubLookaheadBytes+1); err == nil {
+					rc = content.Body
+				}
+			} else if opts.Blobs != nil {
+				if r, _, err := opts.Blobs.Get(ctx, att.BlobSHA256); err == nil {
+					rc = r
+				}
+			}
+			if rc != nil {
+				cleaned, truncated, readErr := scrubbedExtract(rc, maxExtract, opts.KnownSecrets)
 				_ = rc.Close()
-				truncated := len(raw) > maxExtract
-				if truncated {
-					raw = raw[:maxExtract]
+				if readErr == nil {
+					if truncated {
+						cleaned += "\n...[truncated]"
+					}
+					entry.Extract = cleaned
 				}
-				cleaned := ScrubSecrets(string(raw), opts.KnownSecrets)
-				if truncated {
-					cleaned += "\n...[truncated]"
-				}
-				entry.Extract = cleaned
 			}
 		}
 
@@ -183,6 +199,51 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
 	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+ PRIVATE KEY-----`),
 	regexp.MustCompile(`(?i)\b(api_key|api-key|secret|password|passwd|token)\s*[:=]\s*["']?[^\s"';,]{6,}["']?`),
+}
+
+var unterminatedPEMPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$`)
+
+// redactUnterminatedPEM redacts any PEM private key block whose END footer was
+// truncated or omitted so raw key material can never leak past a read boundary.
+func redactUnterminatedPEM(text string) string {
+	return unterminatedPEMPattern.ReplaceAllString(text, "[REDACTED]")
+}
+
+// truncateUTF8 trims s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// scrubbedExtract reads up to maxBytes + scrubLookaheadBytes + 1 from r, runs
+// ScrubSecrets and redactUnterminatedPEM BEFORE truncating, and then trims the
+// scrubbed output on a UTF-8 rune boundary to at most maxBytes.
+func scrubbedExtract(r io.Reader, maxBytes int, knownSecrets []string) (string, bool, error) {
+	readCap := int64(maxBytes) + scrubLookaheadBytes + 1
+	raw, err := io.ReadAll(io.LimitReader(r, readCap))
+	if err != nil {
+		return "", false, err
+	}
+	exceededRead := int64(len(raw)) > int64(maxBytes)+scrubLookaheadBytes
+	if exceededRead {
+		raw = raw[:maxBytes+scrubLookaheadBytes]
+	}
+	cleaned := redactUnterminatedPEM(ScrubSecrets(string(raw), knownSecrets))
+	truncated := exceededRead
+	if len(cleaned) > maxBytes {
+		cleaned = truncateUTF8(cleaned, maxBytes)
+		truncated = true
+	}
+	return cleaned, truncated, nil
 }
 
 // ScrubSecrets removes known secret literals and common credential patterns

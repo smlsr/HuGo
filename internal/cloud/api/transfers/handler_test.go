@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,12 +20,15 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	transfersapi "github.com/hugo-ai/hugo/internal/cloud/api/transfers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	xferstore "github.com/hugo-ai/hugo/internal/store/transfers"
 	"github.com/hugo-ai/hugo/internal/transfer"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
@@ -252,7 +257,8 @@ func TestAC1_AC2_AC3_AC4_TransfersHTTPAll5OpsAuthzCrossTenantOfflineAndCancel(t 
 	}
 	liveness.online[devComp] = true
 
-	// 5. AC1: Create transfer (202) with Idempotency-Key + replay returns exact same ID.
+	// 5. AC1: Create transfer (202) with Idempotency-Key + exact replay returns same ID,
+	//    different payload with same key returns 409 (#7), different principal executes independently.
 	rec = doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", map[string]any{
 		"target_placement": "companion",
 		"mode":             "checkpoint",
@@ -271,11 +277,32 @@ func TestAC1_AC2_AC3_AC4_TransfersHTTPAll5OpsAuthzCrossTenantOfflineAndCancel(t 
 	recReplay := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", map[string]any{
 		"target_placement": "companion",
 		"mode":             "checkpoint",
+		"reason":           "Closing laptop",
 	}, owner, map[string]string{"Idempotency-Key": "xfer-idem-1"})
+	if recReplay.Code != http.StatusAccepted {
+		t.Fatalf("idempotent replay status = %d, want 202: %s", recReplay.Code, recReplay.Body.String())
+	}
 	var txReplay gen.RunTransfer
 	_ = json.Unmarshal(recReplay.Body.Bytes(), &txReplay)
 	if txReplay.Id != tx1.Id {
 		t.Errorf("idempotent replay id = %q, want %q", txReplay.Id, tx1.Id)
+	}
+	recConflict := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", map[string]any{
+		"target_placement": "companion",
+		"mode":             "live",
+		"reason":           "Different body",
+	}, owner, map[string]string{"Idempotency-Key": "xfer-idem-1"})
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("same Idempotency-Key with different body = %d, want 409: %s", recConflict.Code, recConflict.Body.String())
+	}
+	// Different principal with same Idempotency-Key does NOT replay owner's 202 (viewer gets 403).
+	recOtherPrincipal := doReq(t, mux, http.MethodPost, "/api/v1/runs/"+runAcme1+"/transfers", map[string]any{
+		"target_placement": "companion",
+		"mode":             "checkpoint",
+		"reason":           "Closing laptop",
+	}, viewer, map[string]string{"Idempotency-Key": "xfer-idem-1"})
+	if recOtherPrincipal.Code != http.StatusForbidden {
+		t.Fatalf("different principal with owner's Idempotency-Key = %d, want 403: %s", recOtherPrincipal.Code, recOtherPrincipal.Body.String())
 	}
 
 	// 6. Second concurrent transfer on same run -> 409 transfer_in_flight.
@@ -301,10 +328,25 @@ func TestAC1_AC2_AC3_AC4_TransfersHTTPAll5OpsAuthzCrossTenantOfflineAndCancel(t 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("viewer LIST run transfers = %d, want 200", rec.Code)
 	}
+	var rawList map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &rawList)
+	if _, hasNext := rawList["next_cursor"]; hasNext {
+		t.Fatalf("final page MUST omit next_cursor, got %v", rawList["next_cursor"])
+	}
 	var list gen.RunTransferList
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
-	if len(list.Items) != 1 || list.Items[0].Id != tx1.Id {
-		t.Fatalf("list items = %+v, want [%s]", list.Items, tx1.Id)
+	if len(list.Items) != 1 || list.Items[0].Id != tx1.Id || list.NextCursor != nil {
+		t.Fatalf("list items = %+v, next=%v, want [%s] nil", list.Items, list.NextCursor, tx1.Id)
+	}
+
+	// 7b. Principal with empty AccountID (tenant from ports.WithAccount) uses acct:<id> domain (#8).
+	reqDomainFallback := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+runAcme1+"/transfers", nil)
+	ctxDomain := enforcer.WithPrincipal(reqDomainFallback.Context(), enforcer.Principal{Subject: enforcer.SubjectForUser("viewer_acme")})
+	ctxDomain = ports.WithAccount(ctxDomain, acctAcme)
+	recDomain := httptest.NewRecorder()
+	mux.ServeHTTP(recDomain, reqDomainFallback.WithContext(ctxDomain))
+	if recDomain.Code != http.StatusOK {
+		t.Fatalf("domain fallback GET transfers = %d, want 200: %s", recDomain.Code, recDomain.Body.String())
 	}
 
 	// 8. AC4: CancelRunTransfer before grant -> 200 cancelled; cancelling again -> 409.
@@ -344,5 +386,48 @@ func TestAC1_AC2_AC3_AC4_TransfersHTTPAll5OpsAuthzCrossTenantOfflineAndCancel(t 
 	_ = json.Unmarshal(rec.Body.Bytes(), &batch)
 	if batch.BatchId == "" || len(batch.Items) != 2 {
 		t.Fatalf("batch = %+v, want batch_id and 2 items", batch)
+	}
+}
+
+func TestWireHugodAuthErrorsAndPrincipalPropagation(t *testing.T) {
+	ctx := context.Background()
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars: []func(*botapp.App) error{
+			localapi.Wire,
+			transfersapi.WireHugod,
+		},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// 1. Unauthenticated tunnel request -> 401 with WWW-Authenticate (NEVER 500) (#5).
+	reqUnauth := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/transfers/01J0SEED0000000000000TX01", nil)
+	reqUnauth = reqUnauth.WithContext(botapp.WithTransport(reqUnauth.Context(), botapp.TransportTunnel))
+	recUnauth := httptest.NewRecorder()
+	a.Router().ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth tunnel GET transfer = %d, want 401; body=%s", recUnauth.Code, recUnauth.Body.String())
+	}
+	if recUnauth.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("401 missing WWW-Authenticate header")
+	}
+
+	// 2. Tunnel caller with only run:read denied on POST transfer -> 403 (NEVER 500) (#5).
+	reqForbid := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/runs/"+runAcme1+"/transfers", bytes.NewBufferString(`{"target_placement":"companion","mode":"checkpoint"}`))
+	reqForbid = reqForbid.WithContext(botapp.WithTransport(reqForbid.Context(), botapp.TransportTunnel))
+	reqForbid.Header.Set("Content-Type", "application/json")
+	reqForbid.Header.Set(localapi.HeaderActor, "user:viewer_1")
+	reqForbid.Header.Set(localapi.HeaderAccount, acctAcme)
+	reqForbid.Header.Set(localapi.HeaderScopes, "run:read")
+	recForbid := httptest.NewRecorder()
+	a.Router().ServeHTTP(recForbid, reqForbid)
+	if recForbid.Code != http.StatusForbidden {
+		t.Fatalf("forbidden tunnel POST transfer = %d, want 403; body=%s", recForbid.Code, recForbid.Body.String())
 	}
 }

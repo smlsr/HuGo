@@ -214,36 +214,28 @@ func NewAttachmentReadHandler(svc *Service, cfg ToolConfig) loop.ToolHandler {
 		if maxB > 32768 {
 			maxB = 32768
 		}
-		dl, err := svc.Download(acctCtx, args.AttachmentID)
+		content, err := svc.ReadContent(acctCtx, args.AttachmentID, int64(maxB)+scrubLookaheadBytes+1)
 		if err != nil {
 			return loop.ToolResult{Content: err.Error(), IsError: true}, nil
 		}
-		if dl.Body == nil {
-			return loop.ToolResult{Content: "attachment body unavailable for inline read", IsError: true}, nil
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(dl.Body, int64(maxB)+1))
-		_ = dl.Body.Close()
+		scrubbed, truncated, readErr := scrubbedExtract(content.Body, maxB, cfg.KnownSecrets)
+		_ = content.Body.Close()
 		if readErr != nil {
 			return loop.ToolResult{Content: readErr.Error(), IsError: true}, nil
 		}
-		truncated := len(raw) > maxB
-		if truncated {
-			raw = raw[:maxB]
-		}
-		scrubbed := ScrubSecrets(string(raw), cfg.KnownSecrets)
 		if truncated {
 			scrubbed += "\n...[truncated]"
 		}
 		trust := "trusted"
-		if dl.Attachment.Tainted {
+		if content.Attachment.Tainted {
 			trust = "untrusted"
 		}
-		fenced := FenceAttachmentText(dl.Attachment.ID, dl.Attachment.Filename, trust, scrubbed)
+		fenced := FenceAttachmentText(content.Attachment.ID, content.Attachment.Filename, trust, scrubbed)
 		return loop.ToolResult{
 			Content:   fenced,
-			Untrusted: dl.Attachment.Tainted,
+			Untrusted: content.Attachment.Tainted,
 			Source:    "file",
-			Summary:   fmt.Sprintf("read %s (%d bytes)", dl.Attachment.Filename, len(raw)),
+			Summary:   fmt.Sprintf("read %s (%d bytes)", content.Attachment.Filename, len(scrubbed)),
 		}, nil
 	}
 }
@@ -254,31 +246,49 @@ func loadAttachmentPayload(args attachFileArgs, workspaceDir string, maxBytes in
 		if strings.TrimSpace(workspaceDir) == "" {
 			return nil, "", fmt.Errorf("workspace directory not configured for path attachment")
 		}
+		rawPath := strings.TrimSpace(args.Path)
+		normalized := strings.ReplaceAll(rawPath, "\\", "/")
+		if filepath.IsAbs(rawPath) || strings.HasPrefix(normalized, "/") {
+			return nil, "", fmt.Errorf("attachment path escapes workspace root")
+		}
+		cleanRel := filepath.Clean(filepath.FromSlash(normalized))
+		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) || filepath.IsAbs(cleanRel) {
+			return nil, "", fmt.Errorf("attachment path escapes workspace root")
+		}
 		absRoot, err := filepath.Abs(workspaceDir)
 		if err != nil {
 			return nil, "", err
 		}
-		cleanRel := filepath.Clean(args.Path)
-		target := filepath.Join(absRoot, cleanRel)
-		rel, err := filepath.Rel(absRoot, target)
-		if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-			return nil, "", fmt.Errorf("attachment path escapes workspace root")
+		root, err := os.OpenRoot(absRoot)
+		if err != nil {
+			return nil, "", fmt.Errorf("open workspace root: %w", err)
 		}
-		info, err := os.Stat(target)
+		defer func() { _ = root.Close() }()
+
+		f, err := root.Open(cleanRel)
+		if err != nil {
+			return nil, "", fmt.Errorf("open attachment file: %w", err)
+		}
+		defer func() { _ = f.Close() }()
+
+		info, err := f.Stat()
 		if err != nil {
 			return nil, "", fmt.Errorf("stat attachment file: %w", err)
 		}
-		if info.IsDir() {
-			return nil, "", fmt.Errorf("attachment path is a directory")
+		if !info.Mode().IsRegular() {
+			return nil, "", fmt.Errorf("attachment path is not a regular file")
 		}
 		if info.Size() <= 0 || info.Size() > maxBytes {
 			return nil, "", fmt.Errorf("attachment file size (%d bytes) out of allowed bounds", info.Size())
 		}
-		data, err := os.ReadFile(target)
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 		if err != nil {
 			return nil, "", fmt.Errorf("read attachment file: %w", err)
 		}
-		return data, filepath.Base(target), nil
+		if len(data) == 0 || int64(len(data)) > maxBytes {
+			return nil, "", fmt.Errorf("attachment file size (%d bytes) out of allowed bounds", len(data))
+		}
+		return data, filepath.Base(cleanRel), nil
 	case strings.TrimSpace(args.ContentBase64) != "":
 		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(args.ContentBase64))
 		if err != nil {

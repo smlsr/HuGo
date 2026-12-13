@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -224,5 +225,374 @@ func TestTransferBundleExportImportResumeAndClose(t *testing.T) {
 	}
 	if closedCP.State != park.StateInterrupted {
 		t.Errorf("source checkpoint state = %q, want interrupted", closedCP.State)
+	}
+}
+
+type recordingStatusUpdater struct {
+	statuses []loop.RunStatus
+}
+
+func (r *recordingStatusUpdater) UpdateRunStatus(_ context.Context, _ string, status loop.RunStatus, _ ports.TokenUsage, _ *time.Time) error {
+	r.statuses = append(r.statuses, status)
+	return nil
+}
+
+type capturingDriver struct {
+	ports.Driver
+	requests []ports.TurnRequest
+}
+
+func (c *capturingDriver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- ports.Delta) (*ports.Message, error) {
+	c.requests = append(c.requests, req)
+	return c.Driver.Stream(ctx, req, out)
+}
+
+func TestTransferExhaustiveScrubAndReflectionGuard(t *testing.T) {
+	// Reflection guard: fail if any new field is added to Checkpoint, ContentBlock,
+	// ToolCall, or ToolOutput without being accounted for in scrubCheckpointForTransfer (#16).
+	checkStructFields := func(typ reflect.Type, known map[string]bool) {
+		t.Helper()
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if !known[f.Name] {
+				t.Errorf("unclassified field %s.%s (%s): update scrubCheckpointForTransfer and reflection allowlist", typ.Name(), f.Name, f.Type)
+			}
+		}
+	}
+
+	checkStructFields(reflect.TypeOf(park.Checkpoint{}), map[string]bool{
+		"RunID": true, "AccountID": true, "BotID": true, "ConversationID": true,
+		"ParentRunID": true, "Origin": true, "PolicyMode": true, "Fence": true,
+		"Status": true, "State": true, "WaitID": true, "WaitKind": true,
+		"WaitMetadata": true, "Context": true, "PendingCall": true, "PendingCallIndex": true,
+		"PendingDecision": true, "PendingSummary": true, "RemainingCalls": true,
+		"PinnedModels": true, "AuthType": true, "RoleAuthTypes": true, "PromptPackSHA": true,
+		"TransferEnvelope": true, "Step": true, "StepsExecuted": true, "MaxSteps": true,
+		"Usage": true, "StartedAt": true, "ParkedAt": true, "UpdatedAt": true,
+	})
+	checkStructFields(reflect.TypeOf(ports.ContentBlock{}), map[string]bool{
+		"Kind": true, "Text": true, "MediaType": true, "Data": true,
+		"URL": true, "Untrusted": true, "Source": true, "ToolCall": true, "ToolOutput": true,
+	})
+	checkStructFields(reflect.TypeOf(ports.ToolCall{}), map[string]bool{
+		"ID": true, "Name": true, "Arguments": true,
+	})
+	checkStructFields(reflect.TypeOf(ports.ToolOutput{}), map[string]bool{
+		"ToolCallID": true, "ToolName": true, "Content": true, "IsError": true,
+	})
+
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	srcMgr, err := park.NewManager(park.ManagerConfig{
+		Store:  openParkSQLite(t),
+		Events: &sliceEventSink{},
+		DriverResolver: func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+			return nil, registry.ResolvedRole{Ref: roles.Main}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	secrets := []contextasm.NamedSecret{
+		{Name: "s1", Value: "SEC_PENDING_SUMMARY_11"},
+		{Name: "s2", Value: "SEC_WAIT_META_22"},
+		{Name: "s3", Value: "SEC_DECISION_REASON_33"},
+		{Name: "s4", Value: "SEC_PENDING_ARG_44"},
+		{Name: "s5", Value: "SEC_REMAINING_ARG_55"},
+		{Name: "s6", Value: "SEC_CTX_META_66"},
+		{Name: "s7", Value: "SEC_SYS_TEXT_77"},
+		{Name: "s8", Value: "SEC_MSG_TEXT_88"},
+		{Name: "s9", Value: "SEC_BLOCK_URL_99"},
+		{Name: "s10", Value: "SEC_TOOLCALL_ARG_10"},
+		{Name: "s11", Value: "SEC_TOOLOUT_CONT_11"},
+		{Name: "s12", Value: "SEC_TEXT_DATA_12"},
+		{Name: "s13", Value: "SEC_TRANSFER_ENV_13"},
+	}
+
+	fence := int64(10)
+	cp := park.Checkpoint{
+		RunID:            "run_scrub_1",
+		AccountID:        acctAcme,
+		BotID:            botAtlas,
+		ConversationID:   convOne,
+		Origin:           "user",
+		PolicyMode:       ports.PolicyModeAsk,
+		Fence:            &fence,
+		Status:           park.StatusTransferring,
+		State:            park.StateParked,
+		WaitID:           "w_scrub",
+		WaitKind:         park.WaitKindTransfer,
+		WaitMetadata:     map[string]string{"note": "has SEC_WAIT_META_22 inside"},
+		PendingSummary:   "summary with SEC_PENDING_SUMMARY_11",
+		TransferEnvelope: "env with SEC_TRANSFER_ENV_13",
+		PendingDecision:  &ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Reason: "reason SEC_DECISION_REASON_33"},
+		PendingCall:      ports.ToolCall{ID: "tc_p", Name: "http_get", Arguments: json.RawMessage(`{"nested":{"tok":"SEC_PENDING_ARG_44"}}`)},
+		RemainingCalls:   []ports.ToolCall{{ID: "tc_r", Name: "post", Arguments: json.RawMessage(`["SEC_REMAINING_ARG_55"]`)}},
+		PinnedModels:     registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		Context: contextasm.Snapshot{
+			AccountID: acctAcme,
+			BotID:     botAtlas,
+			RunID:     "run_scrub_1",
+			Model:     "fake-smart",
+			Metadata:  map[string]string{"hdr": "val SEC_CTX_META_66"},
+			System: []ports.ContentBlock{
+				{Kind: ports.BlockKindText, Text: "sys SEC_SYS_TEXT_77"},
+			},
+			Messages: []ports.Message{
+				{
+					Role: ports.RoleUser,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindText, Text: "msg SEC_MSG_TEXT_88"},
+						{Kind: ports.BlockKindImage, URL: "https://example.test/?t=SEC_BLOCK_URL_99"},
+						{Kind: ports.BlockKindText, MediaType: "text/plain", Data: []byte("inline SEC_TEXT_DATA_12")},
+					},
+				},
+				{
+					Role: ports.RoleAssistant,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "tc_1", Name: "search", Arguments: json.RawMessage(`{"q":"SEC_TOOLCALL_ARG_10"}`)}},
+					},
+				},
+				{
+					Role: ports.RoleUser,
+					Blocks: []ports.ContentBlock{
+						{Kind: ports.BlockKindToolResult, ToolOutput: &ports.ToolOutput{ToolCallID: "tc_1", Content: "out SEC_TOOLOUT_CONT_11"}},
+					},
+				},
+			},
+		},
+	}
+
+	_, raw, err := srcMgr.ExportForTransfer(ctx, park.ExportTransferRequest{
+		TransferID: "tx_scrub",
+		RunID:      "run_scrub_1",
+		Checkpoint: &cp,
+		Secrets:    secrets,
+	})
+	if err != nil {
+		t.Fatalf("ExportForTransfer: %v", err)
+	}
+	for _, s := range secrets {
+		if strings.Contains(string(raw), s.Value) {
+			t.Errorf("exported bundle leaked secret %s (%s)", s.Name, s.Value)
+		}
+	}
+}
+
+func TestTransferStateMachineRunningWaitingUserRoundTripAndTerminalGuards(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+	hostStore := openParkSQLite(t)
+	compStore := openParkSQLite(t)
+	hostEvents := &sliceEventSink{}
+	compEvents := &sliceEventSink{}
+	statusRec := &recordingStatusUpdater{}
+
+	baseDrv := newScriptedDriver("fake", ports.KindAPI, []string{"fake-smart"},
+		&ports.Message{Role: ports.RoleAssistant, Model: "fake-smart", Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Finished transferred run!"}}},
+		&ports.Message{Role: ports.RoleAssistant, Model: "fake-smart", Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Finished after user answer!"}}},
+	)
+	capDrv := &capturingDriver{Driver: baseDrv}
+	resolver := func(_ context.Context, roles registry.ModelRoles, _ registry.RoleName) (ports.Driver, registry.ResolvedRole, error) {
+		return capDrv, registry.ResolvedRole{Ref: roles.Main}, nil
+	}
+
+	hostMgr, err := park.NewManager(park.ManagerConfig{
+		Store:          hostStore,
+		Events:         hostEvents,
+		DriverResolver: resolver,
+		StatusUpdater:  statusRec,
+	})
+	if err != nil {
+		t.Fatalf("host NewManager: %v", err)
+	}
+	compMgr, err := park.NewManager(park.ManagerConfig{
+		Store:          compStore,
+		Events:         compEvents,
+		DriverResolver: resolver,
+	})
+	if err != nil {
+		t.Fatalf("comp NewManager: %v", err)
+	}
+
+	// #17: Export a StatusRunning checkpoint -> Import(AutoRun=false) -> Resume without answer completes.
+	f1 := int64(10)
+	runningCP := park.Checkpoint{
+		RunID:          "run_live_17",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Origin:         "user",
+		PolicyMode:     ports.PolicyModeAsk,
+		Fence:          &f1,
+		Status:         loop.StatusRunning,
+		State:          park.StateParked,
+		PinnedModels:   registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		AuthType:       string(ports.KindAPI),
+		Context: contextasm.Snapshot{
+			AccountID: acctAcme, BotID: botAtlas, RunID: "run_live_17", Model: "fake-smart",
+			Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Run task"}}}},
+		},
+		Step: 1, StepsExecuted: 1, MaxSteps: 8,
+	}
+	bundle17, _, err := hostMgr.ExportForTransfer(ctx, park.ExportTransferRequest{
+		TransferID: "tx_17", RunID: "run_live_17", Checkpoint: &runningCP, FromFence: 10,
+	})
+	if err != nil {
+		t.Fatalf("ExportForTransfer running: %v", err)
+	}
+	imp17, err := compMgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+		Bundle:           bundle17,
+		ToFence:          11,
+		TransferEnvelope: "[envelope.transfer] moved running run",
+		AutoRun:          false,
+	})
+	if err != nil {
+		t.Fatalf("Import(AutoRun=false): %v", err)
+	}
+	if imp17.Status != park.StatusTransferring || imp17.WaitKind != park.WaitKindTransfer {
+		t.Fatalf("imported running status=%q waitKind=%q, want transferring/transfer", imp17.Status, imp17.WaitKind)
+	}
+	res17, err := compMgr.Resume(ctx, park.ResumeRequest{RunID: "run_live_17", IdempotencyKey: "wake-17"})
+	if err != nil || res17.Status != loop.StatusDone {
+		t.Fatalf("Resume(StatusTransferring) = %+v err=%v, want done", res17, err)
+	}
+
+	// #18 + B4: waiting_user preserves original WaitID across AutoRun=true AND round-trip host->companion->host,
+	// and places TransferEnvelope strictly AFTER tool_result!
+	f2 := int64(20)
+	waitCP := park.Checkpoint{
+		RunID:          "run_wait_18",
+		AccountID:      acctAcme,
+		BotID:          botAtlas,
+		ConversationID: convOne,
+		Origin:         "user",
+		PolicyMode:     ports.PolicyModeAsk,
+		Fence:          &f2,
+		Status:         loop.StatusWaitingUser,
+		State:          park.StateParked,
+		WaitID:         "ask_user_orig_18",
+		WaitKind:       park.WaitKindAskUser,
+		PendingCall:    ports.ToolCall{ID: "tc_ask_18", Name: "ask_user", Arguments: json.RawMessage(`{"question":"Proceed?"}`)},
+		PinnedModels:   registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-smart"}},
+		AuthType:       string(ports.KindAPI),
+		Context: contextasm.Snapshot{
+			AccountID: acctAcme, BotID: botAtlas, RunID: "run_wait_18", Model: "fake-smart",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "Start"}}},
+				{Role: ports.RoleAssistant, Blocks: []ports.ContentBlock{
+					{Kind: ports.BlockKindToolCall, ToolCall: &ports.ToolCall{ID: "tc_ask_18", Name: "ask_user", Arguments: json.RawMessage(`{"question":"Proceed?"}`)}},
+				}},
+			},
+		},
+		Step: 1, StepsExecuted: 1, MaxSteps: 8,
+	}
+	if err := hostMgr.Park(ctx, waitCP); err != nil {
+		t.Fatalf("hostMgr.Park waiting_user: %v", err)
+	}
+	// Host -> Companion with AutoRun=true MUST keep StatusWaitingUser + original WaitID.
+	bundle18a, _, err := hostMgr.ExportForTransfer(ctx, park.ExportTransferRequest{TransferID: "tx_18a", RunID: "run_wait_18", FromFence: 20})
+	if err != nil {
+		t.Fatalf("Export host->comp: %v", err)
+	}
+	imp18a, err := compMgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+		Bundle:           bundle18a,
+		ToFence:          21,
+		TransferEnvelope: "[envelope.transfer] host->companion",
+		AutoRun:          true,
+	})
+	if err != nil {
+		t.Fatalf("Import host->comp: %v", err)
+	}
+	if imp18a.Status != loop.StatusWaitingUser || imp18a.WaitID != "ask_user_orig_18" {
+		t.Fatalf("waiting_user import = status:%q waitID:%q, want waiting_user / ask_user_orig_18", imp18a.Status, imp18a.WaitID)
+	}
+	if err := hostMgr.CloseTransferredSource(ctx, "run_wait_18", "dev_comp", 21); err != nil {
+		t.Fatalf("CloseTransferredSource on host: %v", err)
+	}
+
+	// #21: ExportForTransfer on closed (StateInterrupted) host checkpoint MUST return ErrConflict!
+	if _, _, err := hostMgr.ExportForTransfer(ctx, park.ExportTransferRequest{RunID: "run_wait_18"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("ExportForTransfer on StateInterrupted err = %v, want ErrConflict", err)
+	}
+
+	// B4: Round-trip Companion -> Host while still waiting_user MUST succeed without wait_id already answered!
+	bundle18b, _, err := compMgr.ExportForTransfer(ctx, park.ExportTransferRequest{TransferID: "tx_18b", RunID: "run_wait_18", FromFence: 21})
+	if err != nil {
+		t.Fatalf("Export comp->host: %v", err)
+	}
+	imp18b, err := hostMgr.ImportAndResumeFromTransfer(ctx, park.ImportTransferRequest{
+		Bundle:           bundle18b,
+		ToFence:          22,
+		TransferEnvelope: "[envelope.transfer] companion->host",
+		AutoRun:          true,
+	})
+	if err != nil {
+		t.Fatalf("round-trip Import comp->host failed (B4): %v", err)
+	}
+	if imp18b.Status != loop.StatusWaitingUser || imp18b.WaitID != "ask_user_orig_18" {
+		t.Fatalf("round-trip status=%q waitID=%q", imp18b.Status, imp18b.WaitID)
+	}
+
+	// Answer via original WaitID on Host and verify tool_use -> tool_result -> TransferEnvelope order!
+	reqCountBefore := len(capDrv.requests)
+	res18, err := hostMgr.Resume(ctx, park.ResumeRequest{
+		WaitID:         "ask_user_orig_18",
+		IdempotencyKey: "ans-18",
+		User:           &park.UserAnswer{Text: "Yes, proceed!"},
+	})
+	if err != nil || res18.Status != loop.StatusDone {
+		t.Fatalf("Resume waiting_user by original WaitID = %+v err=%v", res18, err)
+	}
+	if len(capDrv.requests) <= reqCountBefore {
+		t.Fatalf("expected driver call on Resume")
+	}
+	msgs := capDrv.requests[len(capDrv.requests)-1].Messages
+	var toolUseIdx, toolResIdx, envIdx = -1, -1, -1
+	for i, m := range msgs {
+		for _, blk := range m.Blocks {
+			if blk.Kind == ports.BlockKindToolCall && blk.ToolCall != nil && blk.ToolCall.ID == "tc_ask_18" {
+				toolUseIdx = i
+			}
+			if blk.Kind == ports.BlockKindToolResult && blk.ToolOutput != nil && blk.ToolOutput.ToolCallID == "tc_ask_18" {
+				toolResIdx = i
+			}
+			if blk.Kind == ports.BlockKindText && strings.Contains(blk.Text, "companion->host") {
+				envIdx = i
+			}
+		}
+	}
+	if !(toolUseIdx >= 0 && toolResIdx == toolUseIdx+1 && envIdx > toolResIdx) {
+		t.Fatalf("message ordering violated: toolUse=%d toolResult=%d envelope=%d (msgs=%+v)", toolUseIdx, toolResIdx, envIdx, msgs)
+	}
+
+	// #21: ResumeAfterTransferCancel rejects StateFailed AND restores original status (waiting_user) on parked cp.
+	failCP := waitCP
+	failCP.RunID = "run_failed_21"
+	failCP.WaitID = "wait_failed_21"
+	if err := hostMgr.Park(ctx, failCP); err != nil {
+		t.Fatalf("Park failCP: %v", err)
+	}
+	if err := hostStore.Complete(ctx, "run_failed_21", "", "fail-21", loop.StatusFailed, &park.Result{RunID: "run_failed_21", Status: loop.StatusFailed}); err != nil {
+		t.Fatalf("Complete failed: %v", err)
+	}
+	if _, err := hostMgr.ResumeAfterTransferCancel(ctx, "run_failed_21"); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("ResumeAfterTransferCancel on StateFailed err = %v, want ErrConflict", err)
+	}
+
+	cancelCP := waitCP
+	cancelCP.RunID = "run_cancel_21"
+	cancelCP.WaitID = "wait_cancel_21"
+	if err := hostMgr.Park(ctx, cancelCP); err != nil {
+		t.Fatalf("Park cancelCP: %v", err)
+	}
+	statusRec.statuses = nil
+	if _, err := hostMgr.ResumeAfterTransferCancel(ctx, "run_cancel_21"); err != nil {
+		t.Fatalf("ResumeAfterTransferCancel: %v", err)
+	}
+	if len(statusRec.statuses) != 1 || statusRec.statuses[0] != loop.StatusWaitingUser {
+		t.Fatalf("ResumeAfterTransferCancel notified %v, want [waiting_user]", statusRec.statuses)
 	}
 }

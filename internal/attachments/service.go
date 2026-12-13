@@ -168,6 +168,14 @@ type DownloadResult struct {
 	RedirectURL        string
 }
 
+// ContentResult holds an attachment record and its SHA-256-verified bytes read
+// directly from Blobs without invoking DownloadSigner redirects.
+type ContentResult struct {
+	Attachment attstore.TaskAttachment
+	Body       io.ReadCloser
+	Size       int64
+}
+
 // IsTrustedUpload reports whether an attachment from (source, actorKind) is
 // trusted (untainted) per D-081: person uploads are trusted; everything else
 // taints the run.
@@ -361,6 +369,63 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// ReadContent fetches and SHA-256-verifies an attachment's blob directly from
+// Blobs without consulting DownloadSigner (for internal tool readers and prompt slots).
+// When maxBytes > 0, the returned reader yields at most maxBytes bytes after
+// full-blob integrity verification.
+func (s *Service) ReadContent(ctx context.Context, id string, maxBytes int64) (ContentResult, error) {
+	ctx, span := s.tracer.Start(ctx, "attachments.read_content")
+	defer span.End()
+
+	att, err := s.store.Get(ctx, id)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return ContentResult{}, err
+	}
+	data, size, err := s.readVerified(ctx, att)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return ContentResult{}, err
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		data = data[:maxBytes]
+	}
+	return ContentResult{
+		Attachment: att,
+		Body:       io.NopCloser(bytes.NewReader(data)),
+		Size:       size,
+	}, nil
+}
+
+func (s *Service) readVerified(ctx context.Context, att attstore.TaskAttachment) ([]byte, int64, error) {
+	if s.blobs == nil {
+		return nil, 0, fmt.Errorf("attachments: blob store unavailable")
+	}
+	rc, info, err := s.blobs.Get(ctx, att.BlobSHA256)
+	if err != nil {
+		return nil, 0, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(rc, s.maxBytes+1))
+	_ = rc.Close()
+	if readErr != nil {
+		return nil, 0, fmt.Errorf("attachments: read blob: %w", readErr)
+	}
+	if int64(len(data)) > s.maxBytes {
+		return nil, 0, &ValidationError{Pointer: "/size_bytes", Message: "blob exceeds maximum attachment size"}
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != att.BlobSHA256 {
+		return nil, 0, ports.ErrDigestMismatch
+	}
+	contentLen := info.Size
+	if contentLen <= 0 {
+		contentLen = int64(len(data))
+	}
+	return data, contentLen, nil
+}
+
 // Download streams an attachment's blob bytes with SHA-256 verification and
 // safe forced-download headers, or returns a signed redirect URL if configured.
 func (s *Service) Download(ctx context.Context, id string) (DownloadResult, error) {
@@ -389,30 +454,11 @@ func (s *Service) Download(ctx context.Context, id string) (DownloadResult, erro
 		}
 	}
 
-	if s.blobs == nil {
-		return DownloadResult{}, fmt.Errorf("attachments: blob store unavailable")
-	}
-	rc, info, err := s.blobs.Get(ctx, att.BlobSHA256)
+	data, contentLen, err := s.readVerified(ctx, att)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return DownloadResult{}, err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(rc, s.maxBytes+1))
-	_ = rc.Close()
-	if readErr != nil {
-		return DownloadResult{}, fmt.Errorf("attachments: read blob: %w", readErr)
-	}
-	if int64(len(data)) > s.maxBytes {
-		return DownloadResult{}, &ValidationError{Pointer: "/size_bytes", Message: "blob exceeds maximum attachment size"}
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != att.BlobSHA256 {
-		return DownloadResult{}, ports.ErrDigestMismatch
-	}
-	contentLen := info.Size
-	if contentLen <= 0 {
-		contentLen = int64(len(data))
 	}
 	return DownloadResult{
 		Attachment:         att,

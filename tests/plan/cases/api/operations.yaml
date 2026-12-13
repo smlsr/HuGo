@@ -2533,6 +2533,8 @@ cases:
 - operationId: createRunTransfer
   method: POST
   path: /api/v1/runs/{runId}/transfers
+  path_params:
+    runId: 01J0SEED000000000000RVN001
   body:
     target_placement: companion
     target_device_id: 01J0SEED000000000000DEV002
@@ -2553,6 +2555,8 @@ cases:
 - operationId: listRunTransfers
   method: GET
   path: /api/v1/runs/{runId}/transfers
+  path_params:
+    runId: 01J0SEED000000000000RVN001
   allow:
   - owner
   - admin
@@ -2564,11 +2568,14 @@ cases:
 - operationId: transferBotTasks
   method: POST
   path: /api/v1/bots/{botId}/transfers
+  path_params:
+    botId: 01J0SEED0000000000000B0T01
   body:
-    target_placement: companion
-    target_device_id: 01J0SEED000000000000DEV002
+    target_placement: host
+    target_device_id: 01J0SEED000000000000DEV001
     mode: checkpoint
-    reason: Move bot tasks to companion
+    pin_placement: true
+    reason: Move bot tasks back to desktop host
   expected_statuses:
   - 202
   - 409
@@ -2584,6 +2591,8 @@ cases:
 - operationId: getRunTransfer
   method: GET
   path: /api/v1/transfers/{transferId}
+  path_params:
+    transferId: 01J0000000000000000000TX01
   allow:
   - owner
   - admin
@@ -2595,6 +2604,8 @@ cases:
 - operationId: cancelRunTransfer
   method: POST
   path: /api/v1/transfers/{transferId}/cancel
+  path_params:
+    transferId: 01J0000000000000000000TX02
   expected_statuses:
   - 200
   - 409
@@ -2620,6 +2631,8 @@ cases:
 - operationId: getAttachment
   method: GET
   path: /api/v1/attachments/{attachmentId}
+  path_params:
+    attachmentId: 01J0000000000000000000AF01
   allow:
   - owner
   - admin
@@ -2631,6 +2644,8 @@ cases:
 - operationId: downloadAttachment
   method: GET
   path: /api/v1/attachments/{attachmentId}/content
+  path_params:
+    attachmentId: 01J0000000000000000000AF01
   allow:
   - owner
   - admin
@@ -2658,6 +2673,8 @@ cases:
 - operationId: listRunAttachments
   method: GET
   path: /api/v1/runs/{runId}/attachments
+  path_params:
+    runId: 01J0SEED000000000000RVN001
   allow:
   - owner
   - admin
@@ -2669,11 +2686,13 @@ cases:
 - operationId: addRunAttachment
   method: POST
   path: /api/v1/runs/{runId}/attachments
+  path_params:
+    runId: 01J0SEED000000000000RVN001
   body:
-    sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
-    filename: notes.txt
-    mime_type: text/plain
-    size_bytes: 3
+    sha256: 3d405ce56da095328d889fb7c5a1047b4cbea32247ad1af918ee66f71873ce5a
+    filename: leads-input.csv
+    mime_type: text/csv
+    size_bytes: 269
     role: input
   allow:
   - owner
@@ -2686,11 +2705,13 @@ cases:
 - operationId: addConversationAttachment
   method: POST
   path: /api/v1/conversations/{conversationId}/attachments
+  path_params:
+    conversationId: 01J0SEED000000000000C0NV01
   body:
-    sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
-    filename: context.txt
-    mime_type: text/plain
-    size_bytes: 3
+    sha256: 3d405ce56da095328d889fb7c5a1047b4cbea32247ad1af918ee66f71873ce5a
+    filename: leads-input.csv
+    mime_type: text/csv
+    size_bytes: 269
     role: input
   allow:
   - owner
@@ -2703,6 +2724,8 @@ cases:
 - operationId: listRoutineAttachments
   method: GET
   path: /api/v1/routines/{routineId}/attachments
+  path_params:
+    routineId: 01J0SEED000000000000RTN001
   allow:
   - owner
   - admin
@@ -2714,12 +2737,14 @@ cases:
 - operationId: putRoutineAttachments
   method: PUT
   path: /api/v1/routines/{routineId}/attachments
+  path_params:
+    routineId: 01J0SEED000000000000RTN001
   body:
     items:
-    - sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+    - sha256: 0205e507eb04157bbceb22fcbd4d6545808d1ae4f40a6f006569203b4be8f7ba
       filename: morning-brief-context.md
       mime_type: text/markdown
-      size_bytes: 1
+      size_bytes: 286
       label: Morning Brief Standing Rubric
   allow:
   - owner
@@ -2732,6 +2757,9 @@ cases:
 - operationId: getRoutineRunOutput
   method: GET
   path: /api/v1/routines/{routineId}/runs/{fireId}/output
+  path_params:
+    routineId: 01J0SEED000000000000RTN001
+    fireId: 01J0000000000000000000FR01
   allow:
   - owner
   - admin

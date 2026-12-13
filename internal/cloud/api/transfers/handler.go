@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -19,30 +18,32 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	xferstore "github.com/hugo-ai/hugo/internal/store/transfers"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/internal/transfer"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
 	// LogEvent is the canonical structured log event name for CAP-TASK-TRANSFER-ATTACH-02.
 	LogEvent = "cap.cap_task_transfer_attach_02"
 
-	objRun              = "run"
-	actRead             = "read"
-	actTransfer         = "transfer"
-	maxIdempotencyCache = 2048
+	objRun      = "run"
+	actRead     = "read"
+	actTransfer = "transfer"
 )
 
 // Config configures the cloud/local transfers HTTP handler.
 type Config struct {
-	Service   *transfer.Service
-	Enforcer  *enforcer.Enforcer
-	Auditor   enforcer.AuditRecorder
-	Clock     ports.Clock
-	Telemetry *telemetry.Providers
-	Logger    *slog.Logger
+	Service         *transfer.Service
+	Enforcer        *enforcer.Enforcer
+	Auditor         enforcer.AuditRecorder
+	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	Clock           ports.Clock
+	Telemetry       *telemetry.Providers
+	Logger          *slog.Logger
 	// SkipEnforcer is set only by WireHugod after localapi.Authorize already enforced Casbin.
 	SkipEnforcer bool
 }
@@ -52,14 +53,12 @@ type Handler struct {
 	svc          *transfer.Service
 	enforcer     *enforcer.Enforcer
 	auditor      enforcer.AuditRecorder
+	idempotency  *httpx.IdempotencyMiddleware
 	clock        ports.Clock
 	telemetry    *telemetry.Providers
 	logger       *slog.Logger
 	skipEnforcer bool
 	unavailable  string
-
-	idemMu sync.Mutex
-	idem   map[string]any
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -75,15 +74,25 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if clk == nil {
 		clk = ports.RealClock{}
 	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = corefakes.NewMemoryRepo[httpx.IdempotencyRecord](
+			httpx.IdempotencyRecordID,
+			corefakes.WithClone(httpx.CloneIdempotencyRecord),
+		)
+	}
 	return &Handler{
-		svc:          cfg.Service,
-		enforcer:     cfg.Enforcer,
-		auditor:      cfg.Auditor,
+		svc:      cfg.Service,
+		enforcer: cfg.Enforcer,
+		auditor:  cfg.Auditor,
+		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+			Repo:  idemRepo,
+			Clock: clk,
+		}),
 		clock:        clk,
 		telemetry:    cfg.Telemetry,
 		logger:       l,
 		skipEnforcer: cfg.SkipEnforcer,
-		idem:         make(map[string]any),
 	}, nil
 }
 
@@ -148,7 +157,7 @@ func (h *Handler) authorize(ctx context.Context, op, act string) (authResult, in
 
 	domain := principal.Domain()
 	if domain == "" {
-		domain = acctID
+		domain = enforcer.DomainForAccount(acctID)
 	}
 	allowed, err := h.enforcer.Enforce(acctCtx, principal.Subject, domain, objRun, act)
 	if err != nil {
@@ -328,35 +337,6 @@ func toGenRunTransfer(t xferstore.RunTransfer) gen.RunTransfer {
 	}
 }
 
-func (h *Handler) idemGet(key string) (any, bool) {
-	if key == "" {
-		return nil, false
-	}
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	v, ok := h.idem[key]
-	return v, ok
-}
-
-func (h *Handler) idemPut(key string, val any) {
-	if key == "" {
-		return
-	}
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	if len(h.idem) >= maxIdempotencyCache {
-		h.idem = make(map[string]any)
-	}
-	h.idem[key] = val
-}
-
-func idemScopeKey(accountID, op string, key *gen.IdempotencyKey) string {
-	if key == nil || strings.TrimSpace(*key) == "" {
-		return ""
-	}
-	return accountID + "|" + op + "|" + strings.TrimSpace(*key)
-}
-
 func boolVal(p *bool, def bool) bool {
 	if p == nil {
 		return def
@@ -393,13 +373,6 @@ func (h *Handler) CreateRunTransfer(ctx context.Context, req gen.CreateRunTransf
 		}, nil
 	}
 
-	ikey := idemScopeKey(auth.accountID, "createRunTransfer:"+req.RunId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.CreateRunTransferResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	tx, err := h.svc.CreateRunTransfer(auth.ctx, req.RunId, transfer.CreateTransferInput{
 		TargetPlacement:  string(req.Body.TargetPlacement),
 		TargetDeviceID:   strVal(req.Body.TargetDeviceId),
@@ -423,15 +396,13 @@ func (h *Handler) CreateRunTransfer(ctx context.Context, req gen.CreateRunTransf
 		}
 	}
 
-	resp := gen.CreateRunTransfer202JSONResponse{
+	return gen.CreateRunTransfer202JSONResponse{
 		Body: toGenRunTransfer(tx),
 		Headers: gen.CreateRunTransfer202ResponseHeaders{
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 func (h *Handler) ListRunTransfers(ctx context.Context, req gen.ListRunTransfersRequestObject) (gen.ListRunTransfersResponseObject, error) {
@@ -475,11 +446,15 @@ func (h *Handler) ListRunTransfers(ctx context.Context, req gen.ListRunTransfers
 	for _, row := range page.Items {
 		items = append(items, toGenRunTransfer(row))
 	}
-	nc := page.NextCursor
+	var nextCursor *string
+	if page.NextCursor != "" {
+		nc := page.NextCursor
+		nextCursor = &nc
+	}
 	return gen.ListRunTransfers200JSONResponse{
 		Body: gen.RunTransferList{
 			Items:      items,
-			NextCursor: &nc,
+			NextCursor: nextCursor,
 		},
 		Headers: gen.ListRunTransfers200ResponseHeaders{
 			XHugoVersion:        versionHeader(),
@@ -508,13 +483,6 @@ func (h *Handler) TransferBotTasks(ctx context.Context, req gen.TransferBotTasks
 		}, nil
 	}
 
-	ikey := idemScopeKey(auth.accountID, "transferBotTasks:"+req.BotId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.TransferBotTasksResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	batch, err := h.svc.TransferBotTasks(auth.ctx, req.BotId, transfer.BatchTransferInput{
 		TargetPlacement: string(req.Body.TargetPlacement),
 		TargetDeviceID:  strVal(req.Body.TargetDeviceId),
@@ -541,7 +509,7 @@ func (h *Handler) TransferBotTasks(ctx context.Context, req gen.TransferBotTasks
 		items = append(items, toGenRunTransfer(row))
 	}
 	botID := batch.BotID
-	resp := gen.TransferBotTasks202JSONResponse{
+	return gen.TransferBotTasks202JSONResponse{
 		Body: gen.RunTransferBatch{
 			BatchId: batch.BatchID,
 			BotId:   &botID,
@@ -551,9 +519,7 @@ func (h *Handler) TransferBotTasks(ctx context.Context, req gen.TransferBotTasks
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 func (h *Handler) GetRunTransfer(ctx context.Context, req gen.GetRunTransferRequestObject) (gen.GetRunTransferResponseObject, error) {
@@ -604,13 +570,6 @@ func (h *Handler) CancelRunTransfer(ctx context.Context, req gen.CancelRunTransf
 		}
 	}
 
-	ikey := idemScopeKey(auth.accountID, "cancelRunTransfer:"+req.TransferId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.CancelRunTransferResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	tx, err := h.svc.CancelTransfer(auth.ctx, req.TransferId, auth.actor)
 	if err != nil {
 		sc, p := mapServiceError(auth.ctx, err)
@@ -626,13 +585,11 @@ func (h *Handler) CancelRunTransfer(ctx context.Context, req gen.CancelRunTransf
 		}
 	}
 
-	resp := gen.CancelRunTransfer200JSONResponse{
+	return gen.CancelRunTransfer200JSONResponse{
 		Body: toGenRunTransfer(tx),
 		Headers: gen.CancelRunTransfer200ResponseHeaders{
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }

@@ -37,6 +37,9 @@ var (
 	// ErrCannotCancel indicates the transfer has already been granted or reached a terminal state.
 	ErrCannotCancel = fmt.Errorf("%w: transfer can only be cancelled before lease grant", ports.ErrConflict)
 
+	// ErrTransferCancelled indicates ClaimGrant lost the commit race to a concurrent cancellation.
+	ErrTransferCancelled = fmt.Errorf("%w: transfer was cancelled before grant", ports.ErrConflict)
+
 	// ErrInvalidTransition indicates a requested transfer state transition is not permitted.
 	ErrInvalidTransition = fmt.Errorf("%w: invalid transfer state transition", ports.ErrConflict)
 )
@@ -177,8 +180,12 @@ type runTransferRow struct {
 
 func (runTransferRow) TableName() string { return "run_transfers" }
 
+// tsLayout is a fixed-width 9-digit nanosecond UTC RFC3339 format so lexical
+// TEXT comparisons in SQLite preserve exact chronological order within the same second.
+const tsLayout = "2006-01-02T15:04:05.000000000Z"
+
 func formatTime(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
+	return t.UTC().Format(tsLayout)
 }
 
 func parseTime(s string) time.Time {
@@ -187,6 +194,7 @@ func parseTime(s string) time.Time {
 		return time.Time{}
 	}
 	for _, layout := range []string{
+		tsLayout,
 		time.RFC3339Nano,
 		time.RFC3339,
 		"2006-01-02 15:04:05.999999999-07:00",

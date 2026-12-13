@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -21,29 +20,31 @@ import (
 	attpkg "github.com/hugo-ai/hugo/internal/attachments"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/httpx"
 	attstore "github.com/hugo-ai/hugo/internal/store/attachments"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
 	// LogEvent is the canonical structured log event name for CAP-TASK-TRANSFER-ATTACH-01.
 	LogEvent = "cap.cap_task_transfer_attach_01"
 
-	objAttachment       = "attachment"
-	actRead             = "read"
-	actWrite            = "write"
-	maxIdempotencyCache = 2048
+	objAttachment = "attachment"
+	actRead       = "read"
+	actWrite      = "write"
 )
 
 // Config configures the cloud/local attachments HTTP handler.
 type Config struct {
-	Service   *attpkg.Service
-	Enforcer  *enforcer.Enforcer
-	Auditor   enforcer.AuditRecorder
-	Clock     ports.Clock
-	Telemetry *telemetry.Providers
-	Logger    *slog.Logger
+	Service         *attpkg.Service
+	Enforcer        *enforcer.Enforcer
+	Auditor         enforcer.AuditRecorder
+	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+	Clock           ports.Clock
+	Telemetry       *telemetry.Providers
+	Logger          *slog.Logger
 	// SkipEnforcer is set only by WireHugod after localapi.Authorize already enforced Casbin.
 	SkipEnforcer bool
 }
@@ -53,14 +54,12 @@ type Handler struct {
 	svc          *attpkg.Service
 	enforcer     *enforcer.Enforcer
 	auditor      enforcer.AuditRecorder
+	idempotency  *httpx.IdempotencyMiddleware
 	clock        ports.Clock
 	telemetry    *telemetry.Providers
 	logger       *slog.Logger
 	skipEnforcer bool
 	unavailable  string
-
-	idemMu sync.Mutex
-	idem   map[string]any
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -76,15 +75,25 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if clk == nil {
 		clk = ports.RealClock{}
 	}
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = corefakes.NewMemoryRepo[httpx.IdempotencyRecord](
+			httpx.IdempotencyRecordID,
+			corefakes.WithClone(httpx.CloneIdempotencyRecord),
+		)
+	}
 	return &Handler{
-		svc:          cfg.Service,
-		enforcer:     cfg.Enforcer,
-		auditor:      cfg.Auditor,
+		svc:      cfg.Service,
+		enforcer: cfg.Enforcer,
+		auditor:  cfg.Auditor,
+		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+			Repo:  idemRepo,
+			Clock: clk,
+		}),
 		clock:        clk,
 		telemetry:    cfg.Telemetry,
 		logger:       l,
 		skipEnforcer: cfg.SkipEnforcer,
-		idem:         make(map[string]any),
 	}, nil
 }
 
@@ -149,7 +158,7 @@ func (h *Handler) authorize(ctx context.Context, op, act string) (authResult, in
 
 	domain := principal.Domain()
 	if domain == "" {
-		domain = acctID
+		domain = enforcer.DomainForAccount(acctID)
 	}
 	allowed, err := h.enforcer.Enforce(acctCtx, principal.Subject, domain, objAttachment, act)
 	if err != nil {
@@ -318,40 +327,15 @@ func toGenAttachmentList(page attstore.ListPage) gen.AttachmentList {
 	for _, row := range page.Items {
 		items = append(items, toGenAttachment(row))
 	}
-	nc := page.NextCursor
+	var nextCursor *string
+	if page.NextCursor != "" {
+		nc := page.NextCursor
+		nextCursor = &nc
+	}
 	return gen.AttachmentList{
 		Items:      items,
-		NextCursor: &nc,
+		NextCursor: nextCursor,
 	}
-}
-
-func (h *Handler) idemGet(key string) (any, bool) {
-	if key == "" {
-		return nil, false
-	}
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	v, ok := h.idem[key]
-	return v, ok
-}
-
-func (h *Handler) idemPut(key string, val any) {
-	if key == "" {
-		return
-	}
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	if len(h.idem) >= maxIdempotencyCache {
-		h.idem = make(map[string]any)
-	}
-	h.idem[key] = val
-}
-
-func idemScopeKey(accountID, op string, key *gen.IdempotencyKey) string {
-	if key == nil || strings.TrimSpace(*key) == "" {
-		return ""
-	}
-	return accountID + "|" + op + "|" + strings.TrimSpace(*key)
 }
 
 // --- 10 OpenAPI StrictServerInterface methods ---
@@ -474,13 +458,6 @@ func (h *Handler) DeleteAttachment(ctx context.Context, req gen.DeleteAttachment
 		}
 	}
 
-	ikey := idemScopeKey(auth.accountID, "deleteAttachment:"+req.AttachmentId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.DeleteAttachmentResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	if err := h.svc.Delete(auth.ctx, req.AttachmentId); err != nil {
 		sc, p := mapServiceError(auth.ctx, err)
 		switch sc {
@@ -494,11 +471,9 @@ func (h *Handler) DeleteAttachment(ctx context.Context, req gen.DeleteAttachment
 			return gen.DeleteAttachment500ApplicationProblemPlusJSONResponse{InternalApplicationProblemPlusJSONResponse: internalErr(p)}, nil
 		}
 	}
-	resp := gen.DeleteAttachment204Response{
+	return gen.DeleteAttachment204Response{
 		Headers: gen.DeleteAttachment204ResponseHeaders{XHugoVersion: versionHeader()},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 // safeDownload200Response enforces X-Content-Type-Options: nosniff alongside the
@@ -640,13 +615,6 @@ func (h *Handler) AddRunAttachment(ctx context.Context, req gen.AddRunAttachment
 		}, nil
 	}
 
-	ikey := idemScopeKey(auth.accountID, "addRunAttachment:"+req.RunId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.AddRunAttachmentResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	att, err := h.svc.AddRunAttachment(auth.ctx, req.RunId, toLinkInput(req.Body), auth.actor)
 	if err != nil {
 		sc, p := mapServiceError(auth.ctx, err)
@@ -661,15 +629,13 @@ func (h *Handler) AddRunAttachment(ctx context.Context, req gen.AddRunAttachment
 			return gen.AddRunAttachment500ApplicationProblemPlusJSONResponse{InternalApplicationProblemPlusJSONResponse: internalErr(p)}, nil
 		}
 	}
-	resp := gen.AddRunAttachment201JSONResponse{
+	return gen.AddRunAttachment201JSONResponse{
 		Body: toGenAttachment(att),
 		Headers: gen.AddRunAttachment201ResponseHeaders{
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 func (h *Handler) AddConversationAttachment(ctx context.Context, req gen.AddConversationAttachmentRequestObject) (gen.AddConversationAttachmentResponseObject, error) {
@@ -692,13 +658,6 @@ func (h *Handler) AddConversationAttachment(ctx context.Context, req gen.AddConv
 		}, nil
 	}
 
-	ikey := idemScopeKey(auth.accountID, "addConvAttachment:"+req.ConversationId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.AddConversationAttachmentResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	att, err := h.svc.AddConversationAttachment(auth.ctx, req.ConversationId, toLinkInput(req.Body), auth.actor)
 	if err != nil {
 		sc, p := mapServiceError(auth.ctx, err)
@@ -713,15 +672,13 @@ func (h *Handler) AddConversationAttachment(ctx context.Context, req gen.AddConv
 			return gen.AddConversationAttachment500ApplicationProblemPlusJSONResponse{InternalApplicationProblemPlusJSONResponse: internalErr(p)}, nil
 		}
 	}
-	resp := gen.AddConversationAttachment201JSONResponse{
+	return gen.AddConversationAttachment201JSONResponse{
 		Body: toGenAttachment(att),
 		Headers: gen.AddConversationAttachment201ResponseHeaders{
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 func (h *Handler) ListRoutineAttachments(ctx context.Context, req gen.ListRoutineAttachmentsRequestObject) (gen.ListRoutineAttachmentsResponseObject, error) {
@@ -793,13 +750,6 @@ func (h *Handler) PutRoutineAttachments(ctx context.Context, req gen.PutRoutineA
 		}, nil
 	}
 
-	ikey := idemScopeKey(auth.accountID, "putRoutineAttachments:"+req.RoutineId, req.Params.IdempotencyKey)
-	if cached, ok := h.idemGet(ikey); ok {
-		if resp, ok := cached.(gen.PutRoutineAttachmentsResponseObject); ok {
-			return resp, nil
-		}
-	}
-
 	inputs := make([]attpkg.LinkInput, 0, len(req.Body.Items))
 	for i := range req.Body.Items {
 		item := req.Body.Items[i]
@@ -819,15 +769,13 @@ func (h *Handler) PutRoutineAttachments(ctx context.Context, req gen.PutRoutineA
 			return gen.PutRoutineAttachments500ApplicationProblemPlusJSONResponse{InternalApplicationProblemPlusJSONResponse: internalErr(p)}, nil
 		}
 	}
-	resp := gen.PutRoutineAttachments200JSONResponse{
+	return gen.PutRoutineAttachments200JSONResponse{
 		Body: toGenAttachmentList(attstore.ListPage{Items: saved}),
 		Headers: gen.PutRoutineAttachments200ResponseHeaders{
 			XHugoVersion:        versionHeader(),
 			XRateLimitRemaining: rateRemainingHeader(),
 		},
-	}
-	h.idemPut(ikey, resp)
-	return resp, nil
+	}, nil
 }
 
 func (h *Handler) GetRoutineRunOutput(ctx context.Context, req gen.GetRoutineRunOutputRequestObject) (gen.GetRoutineRunOutputResponseObject, error) {

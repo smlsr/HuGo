@@ -587,6 +587,8 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Result, error
 		if res, callErr := m.resumeUserCall(ctx, rootSpan, state, tc, cp, *req.User); callErr != nil {
 			return res, callErr
 		}
+	case StatusTransferring:
+		// Transferred checkpoint wakes directly without a human answer.
 	default:
 		return m.finalizeTerminal(ctx, rootSpan, state, loop.StatusFailed, "invalid_checkpoint", "invalid_checkpoint", fmt.Sprintf("unsupported checkpoint status %q", cp.Status), nil, fmt.Errorf("%w: status %q", ErrInvalidCheckpoint, cp.Status))
 	}
@@ -602,6 +604,12 @@ func (m *Manager) Resume(ctx context.Context, req ResumeRequest) (*Result, error
 		if outcome == callOutcomeParked || callErr != nil {
 			return res, callErr
 		}
+	}
+
+	// Step 3b: Append any deferred transfer envelope strictly AFTER all tool_result blocks
+	// so assistant tool_use -> user tool_result adjacency is never violated.
+	if res, envErr := m.appendTransferEnvelope(ctx, rootSpan, state, tc, cp.TransferEnvelope); envErr != nil {
+		return res, envErr
 	}
 
 	if _, compactErr := tc.CompactIfNeeded(ctx); compactErr != nil {
@@ -1890,6 +1898,8 @@ func validateResumeAnswer(cp Checkpoint, req ResumeRequest) error {
 		if req.User == nil {
 			return fmt.Errorf("%w: user answer is required for waiting_user checkpoint %q", ports.ErrInvalidInput, cp.RunID)
 		}
+	case StatusTransferring:
+		return nil
 	}
 	return nil
 }

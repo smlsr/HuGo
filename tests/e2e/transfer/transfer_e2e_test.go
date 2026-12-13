@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -757,25 +758,26 @@ func startE2EStack(t *testing.T, cs *corestore.Store, sqlDB *sql.DB, initialRunC
 	blobs := fakes.NewMemoryBlobs(clk)
 	bus := fakes.NewMemoryBus(clk)
 
-	// Pre-populate deterministic blob content matching the 4 seeded attachment SHA-256 digests
-	// so GET /api/v1/attachments/{id}/content streams real content.
+	// Pre-populate blob store from real fixture files under fixtures/data/attachments/
+	// matching the 4 seeded attachment rows in seed/manifests/294-attachments-transfers.yaml.
+	fixtureDir := filepath.Join(repoRoot(t), "fixtures", "data", "attachments")
 	seedPayloads := []struct {
-		wantSHA string
-		content []byte
+		filename string
+		mimeType string
 	}{
-		{"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d", []byte{0x00}},
-		{"4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a", []byte("4")},
-		{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", []byte("")},
-		{"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", []byte("foo")},
+		{"report.md", "text/markdown"},
+		{"morning-brief-context.md", "text/markdown"},
+		{"leads-input.csv", "text/csv"},
+		{"leads-summary.md", "text/markdown"},
 	}
 	acmeCtx := ports.WithAccount(ctx, e2eAcmeAccountID)
 	for _, sp := range seedPayloads {
-		info, err := blobs.Put(acmeCtx, bytes.NewReader(sp.content), "application/octet-stream")
+		raw, err := os.ReadFile(filepath.Join(fixtureDir, sp.filename))
 		if err != nil {
-			t.Fatalf("blobs.Put seed payload: %v", err)
+			t.Fatalf("read attachment fixture %s: %v", sp.filename, err)
 		}
-		if info.SHA256 != sp.wantSHA {
-			t.Fatalf("seed blob sha = %s, want %s", info.SHA256, sp.wantSHA)
+		if _, err := blobs.Put(acmeCtx, bytes.NewReader(raw), sp.mimeType); err != nil {
+			t.Fatalf("blobs.Put seed fixture %s: %v", sp.filename, err)
 		}
 	}
 
@@ -1001,10 +1003,14 @@ func TestAC2_HarnessAttachmentsAndTransfersAllowDenyCrossTenant(t *testing.T) {
 		t.Fatalf("seed run: %v", err)
 	}
 
-	// Mark RVN001 running so POST /api/v1/runs/{runId}/transfers exercises the live
-	// 202 Accepted transfer path for owner@acme.test.
+	// Mark RVN001 running and close its seeded open approval (APR001) so
+	// POST /api/v1/runs/{runId}/transfers and POST /api/v1/bots/{botId}/transfers
+	// exercise the live 202 Accepted transfer path for owner@acme.test (#26).
 	if _, err := db.ExecContext(ctx, `UPDATE runs SET status = 'running', ended_at = NULL WHERE id = ?`, e2eRun1ID); err != nil {
 		t.Fatalf("mark RVN001 running: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE approvals SET status = 'approved', answered_at = '2026-01-08T12:00:00Z' WHERE run_id = ? AND status = 'open'`, e2eRun1ID); err != nil {
+		t.Fatalf("close seeded open approval on RVN001: %v", err)
 	}
 
 	fence1 := int64(1)
@@ -1055,15 +1061,8 @@ func TestAC2_HarnessAttachmentsAndTransfersAllowDenyCrossTenant(t *testing.T) {
 			TokenMintFunc: func(email, account string) (string, error) {
 				return email + "|" + account, nil
 			},
-			DefaultPathParams: map[string]string{
-				"botId":          e2eAtlasBotID,
-				"runId":          e2eRun1ID,
-				"conversationId": e2eConv1ID,
-				"routineId":      e2eRoutine1ID,
-				"fireId":         "01J0000000000000000000FR01",
-				"attachmentId":   e2eSeededAttID,
-				"transferId":     e2eSeededTxID,
-			},
+			// Intentionally omit DefaultPathParams so every parameterized plan case
+			// must supply its own explicit seeded path_params (#24).
 		})
 		if err != nil {
 			t.Fatalf("apiharness.Run(%s): %v", area, err)
@@ -1082,6 +1081,29 @@ func TestAC2_HarnessAttachmentsAndTransfersAllowDenyCrossTenant(t *testing.T) {
 				}
 			}
 			t.Fatalf("apiharness.Run(%s): passed=%d failed=%d total=%d", area, res.PassCnt, res.FailCnt, res.Total)
+		}
+		// #26: Pin exact HTTP 202 for owner on createRunTransfer and transferBotTasks
+		// (both operations.yaml and transfers.yaml) rather than accepting 409/422.
+		if area == "transfers" {
+			want202 := map[string]bool{
+				"createRunTransfer:allow:owner":    false,
+				"transfers-run-create:allow:owner": false,
+				"transferBotTasks:allow:owner":     false,
+				"transfers-bot-batch:allow:owner":  false,
+			}
+			for _, c := range res.Cases {
+				if _, tracked := want202[c.ID]; tracked {
+					if c.ActualStatus != http.StatusAccepted {
+						t.Errorf("case %s observed HTTP %d, want exact 202 Accepted (#26)", c.ID, c.ActualStatus)
+					}
+					want202[c.ID] = true
+				}
+			}
+			for id, seen := range want202 {
+				if !seen {
+					t.Errorf("expected harness case %s to execute in transfers area", id)
+				}
+			}
 		}
 		t.Logf("harness area=%s PASSED (%d/%d cases, 0 skipped)", area, res.PassCnt, res.Total)
 	}
@@ -1247,7 +1269,10 @@ func TestAC3_BidirectionalTransferHostCompanionE2E(t *testing.T) {
 	if compCP.PromptPackSHA != wantPromptPackSHA {
 		t.Fatalf("companion prompt_pack_sha = %s, want %s", compCP.PromptPackSHA, wantPromptPackSHA)
 	}
-	hasEnvelope := false
+	hasEnvelope := strings.Contains(compCP.TransferEnvelope, "[envelope.transfer | locked]") &&
+		strings.Contains(compCP.TransferEnvelope, "from_device: acme-host-01") &&
+		strings.Contains(compCP.TransferEnvelope, "to_device: acme-companion-01") &&
+		strings.Contains(compCP.TransferEnvelope, "not_moved: browser_sessions")
 	for _, msg := range compCP.Context.Messages {
 		for _, blk := range msg.Blocks {
 			if strings.Contains(blk.Text, "[envelope.transfer | locked]") &&
@@ -1259,7 +1284,7 @@ func TestAC3_BidirectionalTransferHostCompanionE2E(t *testing.T) {
 		}
 	}
 	if !hasEnvelope {
-		t.Fatalf("companion checkpoint missing locked envelope.transfer notice; messages=%+v", compCP.Context.Messages)
+		t.Fatalf("companion checkpoint missing locked envelope.transfer notice; envelope=%q messages=%+v", compCP.TransferEnvelope, compCP.Context.Messages)
 	}
 	hostCP1, err := stack.hostStore.Get(acmeCtx, e2eRun1ID)
 	if err != nil {
@@ -1399,6 +1424,141 @@ func drainSub(ch <-chan ports.BusMessage) int {
 			n++
 		default:
 			return n
+		}
+	}
+}
+
+// TestSeedFixturesAndPlanPathParamsMatchManifests guards #24 and #25:
+//   - Every task_attachment in seed/manifests/294-attachments-transfers.yaml has
+//     a real payload under fixtures/data/attachments/ matching blob_sha256 and
+//     size_bytes, and TX01 bytes_total/bytes_moved equal the real sum of AF03+AF04.
+//   - Every parameterized case in tests/plan/cases/api/{attachments,transfers}.yaml
+//     AND its mirrored entry in operations.yaml defines explicit path_params
+//     whose values exist in seed/manifests/*.yaml.
+func TestSeedFixturesAndPlanPathParamsMatchManifests(t *testing.T) {
+	root := repoRoot(t)
+	manifestsDir := filepath.Join(root, "seed", "manifests")
+	manifests, err := seed.LoadManifests(os.DirFS(manifestsDir))
+	if err != nil {
+		t.Fatalf("seed.LoadManifests: %v", err)
+	}
+
+	seededIDs := make(map[string]bool)
+	var m294 *seed.Manifest
+	for i := range manifests {
+		m := &manifests[i]
+		if m.File == "294-attachments-transfers.yaml" {
+			m294 = m
+		}
+		for _, sec := range m.NormalizedSections() {
+			for _, rec := range sec.Records {
+				for _, key := range []string{"id", "fire_id"} {
+					if v, ok := rec[key].(string); ok && v != "" {
+						seededIDs[v] = true
+					}
+				}
+			}
+		}
+	}
+	if m294 == nil {
+		t.Fatalf("294-attachments-transfers.yaml not loaded from %s", manifestsDir)
+	}
+
+	// #25: Verify real fixture payloads match 294-attachments-transfers.yaml digests and sizes.
+	fixtureDir := filepath.Join(root, "fixtures", "data", "attachments")
+	attSizesByID := make(map[string]int64)
+	passwordSHA := fmt.Sprintf("%x", sha256.Sum256([]byte("password")))
+	for _, sec := range m294.NormalizedSections() {
+		switch sec.Entity {
+		case "task_attachments":
+			for _, rec := range sec.Records {
+				id, _ := rec["id"].(string)
+				fn, _ := rec["filename"].(string)
+				wantSHA, _ := rec["blob_sha256"].(string)
+				var wantSize int64
+				switch v := rec["size_bytes"].(type) {
+				case int:
+					wantSize = int64(v)
+				case int64:
+					wantSize = v
+				case uint64:
+					wantSize = int64(v)
+				}
+				raw, err := os.ReadFile(filepath.Join(fixtureDir, fn))
+				if err != nil {
+					t.Fatalf("missing fixture for %s (%s): %v", id, fn, err)
+				}
+				gotSHA := fmt.Sprintf("%x", sha256.Sum256(raw))
+				if gotSHA != wantSHA {
+					t.Errorf("%s (%s): blob_sha256=%s, fixture sha256=%s", id, fn, wantSHA, gotSHA)
+				}
+				if int64(len(raw)) != wantSize {
+					t.Errorf("%s (%s): size_bytes=%d, len(fixture)=%d", id, fn, wantSize, len(raw))
+				}
+				attSizesByID[id] = int64(len(raw))
+			}
+		case "run_transfers":
+			for _, rec := range sec.Records {
+				id, _ := rec["id"].(string)
+				if sha, ok := rec["prompt_pack_sha"].(string); ok && sha == passwordSHA {
+					t.Errorf("run_transfers %s still uses sha256(\"password\") for prompt_pack_sha", id)
+				}
+				if id == "01J0000000000000000000TX01" {
+					wantSum := attSizesByID["01J0000000000000000000AF03"] + attSizesByID["01J0000000000000000000AF04"]
+					for _, fld := range []string{"bytes_total", "bytes_moved"} {
+						var got int64
+						switch v := rec[fld].(type) {
+						case int:
+							got = int64(v)
+						case int64:
+							got = v
+						}
+						if got != wantSum {
+							t.Errorf("TX01 %s=%d, want %d (AF03+AF04)", fld, got, wantSum)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// #24: Verify every parameterized case in attachments.yaml, transfers.yaml, and
+	// mirrored operations.yaml defines explicit path_params referencing real seeded IDs.
+	trackedOps := map[string]bool{
+		"listAttachments": true, "getAttachment": true, "downloadAttachment": true, "deleteAttachment": true,
+		"listRunAttachments": true, "addRunAttachment": true, "addConversationAttachment": true,
+		"listRoutineAttachments": true, "putRoutineAttachments": true, "getRoutineRunOutput": true,
+		"createRunTransfer": true, "listRunTransfers": true, "transferBotTasks": true,
+		"getRunTransfer": true, "cancelRunTransfer": true,
+	}
+	paramRe := regexp.MustCompile(`\{([^}]+)\}`)
+	casesDir := filepath.Join(root, "tests", "plan", "cases", "api")
+	for _, fname := range []string{"attachments.yaml", "transfers.yaml", "operations.yaml"} {
+		specs, err := apiharness.LoadCasesFile(filepath.Join(casesDir, fname))
+		if err != nil {
+			t.Fatalf("LoadCasesFile(%s): %v", fname, err)
+		}
+		matched := 0
+		for _, spec := range specs {
+			if !trackedOps[spec.OperationID] {
+				continue
+			}
+			matched++
+			matches := paramRe.FindAllStringSubmatch(spec.Path, -1)
+			for _, m := range matches {
+				param := m[1]
+				val, ok := spec.PathParams[param]
+				if !ok || strings.TrimSpace(val) == "" {
+					t.Errorf("%s operation %s (%s): missing explicit path_params[%q]", fname, spec.OperationID, spec.Path, param)
+					continue
+				}
+				if !seededIDs[val] {
+					t.Errorf("%s operation %s: path_params[%q]=%q not found in seed/manifests/*.yaml", fname, spec.OperationID, param, val)
+				}
+			}
+		}
+		if matched == 0 {
+			t.Errorf("%s matched 0 tracked operations", fname)
 		}
 	}
 }

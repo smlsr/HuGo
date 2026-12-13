@@ -49,8 +49,12 @@ func (c *stubClock) Now() time.Time {
 func (c *stubClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 type memLeaseGranter struct {
-	mu     sync.Mutex
-	leases map[string]lease.Lease
+	mu          sync.Mutex
+	leases      map[string]lease.Lease
+	pinCalls    int
+	pinErr      error
+	staleFence  bool
+	wrongHolder string
 }
 
 func newMemLeaseGranter(initial lease.Lease) *memLeaseGranter {
@@ -69,12 +73,24 @@ func (m *memLeaseGranter) Current(_ context.Context, botID string) (lease.Lease,
 func (m *memLeaseGranter) Pin(_ context.Context, botID, deviceID string, _ ...lease.GrantOptions) (lease.GrantResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pinCalls++
+	if m.pinErr != nil {
+		return lease.GrantResult{}, m.pinErr
+	}
 	cur := m.leases[botID]
+	holder := deviceID
+	if m.wrongHolder != "" {
+		holder = m.wrongHolder
+	}
+	nextFence := cur.Fence + 1
+	if m.staleFence {
+		nextFence = cur.Fence
+	}
 	next := lease.Lease{
 		BotID:     botID,
 		AccountID: cur.AccountID,
-		DeviceID:  deviceID,
-		Fence:     cur.Fence + 1,
+		DeviceID:  holder,
+		Fence:     nextFence,
 		ExpiresAt: time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC),
 	}
 	m.leases[botID] = next
@@ -546,5 +562,147 @@ func TestBundleSizeCapOpenApprovalAuditFailClosedAndMoveTaskTool(t *testing.T) {
 	}
 	if !strings.Contains(toolRes.Content, `"status":"resumed"`) {
 		t.Errorf("move_task output = %s, want status resumed", toolRes.Content)
+	}
+}
+
+func TestGrantCommitPointPinFailureAndBatchTwoPhase(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), acctAcme)
+
+	// 1. Cancel before ClaimGrant must NEVER call leases.Pin.
+	var svcRef *transfer.Service
+	hCancel := newHarness(t, devHost, func(hookCtx context.Context, tx xferstore.RunTransfer) {
+		if _, err := svcRef.CancelTransfer(hookCtx, tx.ID, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner}); err != nil {
+			t.Errorf("CancelTransfer: %v", err)
+		}
+	}, 0)
+	svcRef = hCancel.svc
+	tx, err := hCancel.svc.CreateRunTransfer(ctx, runOne, transfer.CreateTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err != nil || tx.Status != xferstore.StatusCancelled {
+		t.Fatalf("cancelled tx = %+v err=%v", tx, err)
+	}
+	if hCancel.leases.pinCalls != 0 {
+		t.Fatalf("leases.Pin called %d times on cancelled transfer, want 0", hCancel.leases.pinCalls)
+	}
+
+	// 2. Post-park pre-lease failure (Pin error) MUST resume parked source (B3).
+	hPinErr := newHarness(t, devHost, nil, 0)
+	hPinErr.leases.pinErr = errors.New("lease backend unavailable")
+	failedPin, err := hPinErr.svc.CreateRunTransfer(ctx, runOne, transfer.CreateTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err == nil || failedPin.Status != xferstore.StatusFailed {
+		t.Fatalf("pin failure tx = %+v err=%v", failedPin, err)
+	}
+	if hPinErr.transport.cancelledSources[devHost+":"+runOne] != 1 {
+		t.Fatalf("expected source resume on pre-lease Pin failure, got %d", hPinErr.transport.cancelledSources[devHost+":"+runOne])
+	}
+
+	// 3. Post-Pin failure (ResumeOnTarget error) MUST NOT resume source (target holds fence).
+	hResErr := newHarness(t, devHost, nil, 0)
+	hResErr.transport.resumeErr = park.ErrPinnedModelUnavailable
+	failedRes, err := hResErr.svc.CreateRunTransfer(ctx, runOne, transfer.CreateTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err == nil || failedRes.Status != xferstore.StatusFailed || failedRes.FailureCode == nil || *failedRes.FailureCode != transfer.FailureCodePinnedModelUnavailable {
+		t.Fatalf("resume failure tx = %+v err=%v", failedRes, err)
+	}
+	if hResErr.transport.cancelledSources[devHost+":"+runOne] != 0 {
+		t.Fatalf("source must NOT be resumed after Pin moved lease, got %d", hResErr.transport.cancelledSources[devHost+":"+runOne])
+	}
+
+	// 4. Stale Pin fence (<= fromFence) fails cleanly without fabricating fromFence+1 (#2).
+	hStale := newHarness(t, devHost, nil, 0)
+	hStale.leases.staleFence = true
+	if _, err := hStale.svc.CreateRunTransfer(ctx, runOne, transfer.CreateTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner}); err == nil {
+		t.Fatal("expected error when leases.Pin returns stale fence <= fromFence")
+	}
+
+	// 5. Two-phase TransferBotTasks pins bot lease EXACTLY ONCE for multi-run batch (#2).
+	hBatch := newHarness(t, devHost, nil, 0)
+	batch, err := hBatch.svc.TransferBotTasks(ctx, botAtlas, transfer.BatchTransferInput{
+		TargetPlacement: xferstore.PlacementCompanion,
+		Mode:            xferstore.ModeCheckpoint,
+		PinPlacement:    true,
+	}, transfer.Actor{Kind: xferstore.ActorUser, ID: userOwner})
+	if err != nil {
+		t.Fatalf("TransferBotTasks: %v", err)
+	}
+	if hBatch.leases.pinCalls != 1 {
+		t.Fatalf("TransferBotTasks called leases.Pin %d times for 2 runs, want exactly 1", hBatch.leases.pinCalls)
+	}
+	if len(batch.Items) != 2 {
+		t.Fatalf("batch items = %d, want 2", len(batch.Items))
+	}
+	for i, item := range batch.Items {
+		if item.Status != xferstore.StatusResumed {
+			t.Errorf("batch.Items[%d].Status = %q, want resumed", i, item.Status)
+		}
+		if item.ToFence == nil || *item.ToFence != 42 {
+			t.Errorf("batch.Items[%d].ToFence = %v, want 42", i, item.ToFence)
+		}
+	}
+}
+
+func TestMoveTaskPolicyGateAndDecorator(t *testing.T) {
+	ctx := context.Background()
+	allowAll := ports.AllowAllPolicy{}
+
+	// Tainted runs MUST be denied in EVERY mode including PolicyModeFull (#3).
+	for _, mode := range []ports.PolicyMode{ports.PolicyModeAsk, ports.PolicyModeAuto, ports.PolicyModeFull} {
+		dec, err := transfer.MoveTaskPolicyGate(ctx, allowAll, ports.PolicyRequest{
+			Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+			Mode:    mode,
+			Tainted: true,
+		})
+		if err != nil || dec.Outcome != ports.PolicyOutcomeDeny {
+			t.Fatalf("tainted mode=%s decision = %+v err=%v, want deny", mode, dec, err)
+		}
+	}
+
+	// Untainted Allow from base policy is floored to Ask unless PolicyModeFull.
+	for _, mode := range []ports.PolicyMode{ports.PolicyModeAsk, ports.PolicyModeAuto} {
+		dec, err := transfer.MoveTaskPolicyGate(ctx, allowAll, ports.PolicyRequest{
+			Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+			Mode:    mode,
+			Tainted: false,
+		})
+		if err != nil || dec.Outcome != ports.PolicyOutcomeAsk {
+			t.Fatalf("untainted mode=%s decision = %+v err=%v, want ask", mode, dec, err)
+		}
+	}
+	decFull, err := transfer.MoveTaskPolicyGate(ctx, allowAll, ports.PolicyRequest{
+		Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+		Mode:    ports.PolicyModeFull,
+		Tainted: false,
+	})
+	if err != nil || decFull.Outcome != ports.PolicyOutcomeAllow {
+		t.Fatalf("untainted full mode decision = %+v err=%v, want allow", decFull, err)
+	}
+
+	// GatePolicy decorator routes ONLY ToolMoveTask through MoveTaskPolicyGate.
+	gated := transfer.GatePolicy(allowAll)
+	moveDec, err := gated.Decide(ctx, ports.PolicyRequest{
+		Call:    ports.ToolCall{Name: transfer.ToolMoveTask},
+		Mode:    ports.PolicyModeFull,
+		Tainted: true,
+	})
+	if err != nil || moveDec.Outcome != ports.PolicyOutcomeDeny {
+		t.Fatalf("GatePolicy(move_task tainted full) = %+v err=%v, want deny", moveDec, err)
+	}
+	otherDec, err := gated.Decide(ctx, ports.PolicyRequest{
+		Call:    ports.ToolCall{Name: "read_file"},
+		Mode:    ports.PolicyModeAsk,
+		Tainted: true,
+	})
+	if err != nil || otherDec.Outcome != ports.PolicyOutcomeAllow {
+		t.Fatalf("GatePolicy(other tool) = %+v err=%v, want allow from base", otherDec, err)
 	}
 }

@@ -410,6 +410,18 @@ func (s *Service) CreateRunTransfer(ctx context.Context, runID string, in Create
 	return s.executeTransfer(ctx, tx, sourceDev, targetDev, in, startedAt)
 }
 
+type parkedRun struct {
+	tx          xferstore.RunTransfer
+	exp         ExportedSnapshot
+	snapSHA     string
+	manifestSHA string
+	totalBytes  int64
+	startedAt   time.Time
+	includeWS   bool
+	includeKV   bool
+	cancelled   bool
+}
+
 func (s *Service) executeTransfer(
 	ctx context.Context,
 	tx xferstore.RunTransfer,
@@ -417,28 +429,78 @@ func (s *Service) executeTransfer(
 	in CreateTransferInput,
 	startedAt time.Time,
 ) (xferstore.RunTransfer, error) {
+	p, err := s.parkStage(ctx, tx, sourceDev, in, startedAt)
+	if err != nil {
+		return p.tx, err
+	}
+	if p.cancelled {
+		return p.tx, nil
+	}
+
+	// Atomic commit point BEFORE lease handover: ClaimGrant transitions
+	// parked -> granted (to_fence NULL) and loses cleanly to a concurrent
+	// CancelTransfer without ever touching s.leases.Pin.
+	claimed, err := s.store.ClaimGrant(ctx, p.tx.ID)
+	if err != nil {
+		if errors.Is(err, xferstore.ErrTransferCancelled) {
+			return claimed, nil
+		}
+		return s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, startedAt, err, false)
+	}
+	p.tx = claimed
+
+	// Lease handover: require real Pin fence > FromFence on targetDev when Leases is wired.
+	toFence, leaseMoved, pinErr := s.grantLease(ctx, p.tx.BotID, targetDev.ID, p.tx.FromFence)
+	if pinErr != nil {
+		return s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, startedAt, pinErr, leaseMoved)
+	}
+
+	tx, err = s.store.RecordGrantFence(ctx, p.tx.ID, toFence)
+	if err != nil {
+		return s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, startedAt, err, true)
+	}
+	p.tx = tx
+	_ = s.store.UpdateRunFence(ctx, p.tx.RunID, toFence)
+	if in.PinPlacement {
+		_ = s.store.UpdateBotPlacement(ctx, p.tx.BotID, in.TargetPlacement)
+	}
+	s.recordTransferEventMetric(ctx, p.tx.Mode, p.tx.Status)
+
+	return s.resumeStage(ctx, p, sourceDev, targetDev, toFence)
+}
+
+func (s *Service) parkStage(
+	ctx context.Context,
+	tx xferstore.RunTransfer,
+	sourceDev xferstore.DeviceInfo,
+	in CreateTransferInput,
+	startedAt time.Time,
+) (parkedRun, error) {
 	// Step 1: Source finishes current tool call, parks, exports bundle & manifest.
 	exp, err := s.transport.ParkAndExport(ctx, sourceDev.ID, tx, in.IncludeWorkspace, in.IncludeKV)
 	if err != nil {
-		return s.failTransfer(ctx, tx, FailureCodeSourceParkFailed, startedAt, err)
+		failedTx, failErr := s.failTransfer(ctx, tx, FailureCodeSourceParkFailed, startedAt, err)
+		return parkedRun{tx: failedTx, startedAt: startedAt}, failErr
 	}
 
 	totalBytes := int64(len(exp.BundleBytes)) + int64(len(exp.ManifestBytes)) + exp.AttachmentBytes + exp.WorkspaceBytes
 	if totalBytes > s.maxBundleBytes {
-		failedTx, _ := s.failTransfer(ctx, tx, FailureCodeBundleTooLarge, startedAt, ErrBundleTooLarge)
-		return failedTx, fmt.Errorf("%w: bundle size %d exceeds limit %d", ErrBundleTooLarge, totalBytes, s.maxBundleBytes)
+		failedTx, _ := s.failAfterPark(ctx, tx, sourceDev.ID, FailureCodeBundleTooLarge, startedAt, ErrBundleTooLarge, false)
+		return parkedRun{tx: failedTx, startedAt: startedAt}, fmt.Errorf("%w: bundle size %d exceeds limit %d", ErrBundleTooLarge, totalBytes, s.maxBundleBytes)
 	}
 
 	// Step 2: Upload content-addressed snapshot & manifest blobs via ports.Blobs.
 	snapSHA, err := s.putBlobVerified(ctx, exp.BundleBytes, "application/json")
 	if err != nil {
-		return s.failTransfer(ctx, tx, FailureCodeSourceParkFailed, startedAt, err)
+		failedTx, failErr := s.failAfterPark(ctx, tx, sourceDev.ID, FailureCodeSourceParkFailed, startedAt, err, false)
+		return parkedRun{tx: failedTx, startedAt: startedAt}, failErr
 	}
 	var manifestSHA string
 	if len(exp.ManifestBytes) > 0 {
 		manifestSHA, err = s.putBlobVerified(ctx, exp.ManifestBytes, "application/json")
 		if err != nil {
-			return s.failTransfer(ctx, tx, FailureCodeSourceParkFailed, startedAt, err)
+			failedTx, failErr := s.failAfterPark(ctx, tx, sourceDev.ID, FailureCodeSourceParkFailed, startedAt, err, false)
+			return parkedRun{tx: failedTx, startedAt: startedAt}, failErr
 		}
 	}
 
@@ -450,7 +512,7 @@ func (s *Service) executeTransfer(
 		}
 	}
 
-	tx, err = s.store.TransitionParked(ctx, tx.ID, xferstore.ParkedUpdate{
+	parkedTx, err := s.store.TransitionParked(ctx, tx.ID, xferstore.ParkedUpdate{
 		SnapshotSHA256:    snapSHA,
 		ManifestSHA256:    manifestSHA,
 		PromptPackSHA:     promptPackSHA,
@@ -462,77 +524,81 @@ func (s *Service) executeTransfer(
 	if err != nil {
 		// If cancelled concurrently before TransitionParked completed, return the cancelled row cleanly.
 		if cur, getErr := s.store.Get(ctx, tx.ID); getErr == nil && cur.Status == xferstore.StatusCancelled {
-			return cur, nil
+			return parkedRun{tx: cur, startedAt: startedAt, cancelled: true}, nil
 		}
-		return s.failTransfer(ctx, tx, FailureCodeSourceParkFailed, startedAt, err)
+		failedTx, failErr := s.failAfterPark(ctx, tx, sourceDev.ID, FailureCodeSourceParkFailed, startedAt, err, false)
+		return parkedRun{tx: failedTx, startedAt: startedAt}, failErr
 	}
-	s.recordTransferEventMetric(ctx, tx.Mode, tx.Status)
+	s.recordTransferEventMetric(ctx, parkedTx.Mode, parkedTx.Status)
 
 	if s.afterParkedHook != nil {
-		s.afterParkedHook(ctx, tx)
+		s.afterParkedHook(ctx, parkedTx)
 	}
 
-	// Check if cancelled while parked/shipping (strictly before lease grant!).
-	cur, err := s.store.Get(ctx, tx.ID)
-	if err != nil {
-		return tx, err
-	}
-	if cur.Status == xferstore.StatusCancelled {
-		return cur, nil
-	}
+	return parkedRun{
+		tx:          parkedTx,
+		exp:         exp,
+		snapSHA:     snapSHA,
+		manifestSHA: manifestSHA,
+		totalBytes:  totalBytes,
+		startedAt:   startedAt,
+		includeWS:   in.IncludeWorkspace,
+		includeKV:   in.IncludeKV,
+	}, nil
+}
 
-	// Step 3: Cloud grants bot lease to target at strictly higher fence (from_fence + 1).
-	toFence := tx.FromFence + 1
-	if s.leases != nil {
-		grantRes, pinErr := s.leases.Pin(ctx, tx.BotID, targetDev.ID)
-		if pinErr != nil {
-			return s.failTransfer(ctx, tx, FailureCodeLeaseGrantFailed, startedAt, pinErr)
-		}
-		if grantRes.Lease.Fence > toFence {
-			toFence = grantRes.Lease.Fence
-		} else if grantRes.Lease.Fence > tx.FromFence {
-			toFence = grantRes.Lease.Fence
-		}
+// grantLease pins the bot lease to targetDev and validates that the returned
+// lease holder is targetDev with a strictly higher fence than fromFence.
+// leaseMoved reports whether targetDev now holds the bot lease.
+func (s *Service) grantLease(ctx context.Context, botID, targetDeviceID string, fromFence int64) (toFence int64, leaseMoved bool, err error) {
+	if s.leases == nil {
+		// Local-only unit tests without a lease manager advance fence locally.
+		return fromFence + 1, true, nil
 	}
+	grantRes, pinErr := s.leases.Pin(ctx, botID, targetDeviceID)
+	if pinErr != nil {
+		return 0, false, pinErr
+	}
+	if grantRes.Lease.DeviceID != targetDeviceID {
+		return 0, false, fmt.Errorf("transfer: lease pin holder mismatch: got %q, want %q", grantRes.Lease.DeviceID, targetDeviceID)
+	}
+	if grantRes.Lease.Fence <= fromFence {
+		return 0, true, fmt.Errorf("transfer: lease pin fence %d did not advance past %d", grantRes.Lease.Fence, fromFence)
+	}
+	return grantRes.Lease.Fence, true, nil
+}
 
-	tx, err = s.store.TransitionGranted(ctx, tx.ID, toFence)
-	if err != nil {
-		if cur, getErr := s.store.Get(ctx, tx.ID); getErr == nil && cur.Status == xferstore.StatusCancelled {
-			return cur, nil
-		}
-		return s.failTransfer(ctx, tx, FailureCodeLeaseGrantFailed, startedAt, err)
-	}
-	_ = s.store.UpdateRunFence(ctx, tx.RunID, toFence)
-	if in.PinPlacement {
-		_ = s.store.UpdateBotPlacement(ctx, tx.BotID, in.TargetPlacement)
-	}
-	s.recordTransferEventMetric(ctx, tx.Mode, tx.Status)
-
+func (s *Service) resumeStage(
+	ctx context.Context,
+	p parkedRun,
+	sourceDev, targetDev xferstore.DeviceInfo,
+	toFence int64,
+) (xferstore.RunTransfer, error) {
 	// Step 4: Target downloads and SHA-256 verifies snapshot & manifest blobs, restores
 	// with pinned prompt_pack_sha & pinned models, injects locked envelope.transfer, and resumes.
-	bundleBytes, err := s.getBlobVerified(ctx, snapSHA, exp.BundleBytes)
+	bundleBytes, err := s.getBlobVerified(ctx, p.snapSHA, p.exp.BundleBytes)
 	if err != nil {
-		return s.failTransfer(ctx, tx, FailureCodeSnapshotCorrupt, startedAt, err)
+		return s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeSnapshotCorrupt, p.startedAt, err, true)
 	}
 	var manifestBytes []byte
-	if manifestSHA != "" {
-		manifestBytes, err = s.getBlobVerified(ctx, manifestSHA, exp.ManifestBytes)
+	if p.manifestSHA != "" {
+		manifestBytes, err = s.getBlobVerified(ctx, p.manifestSHA, p.exp.ManifestBytes)
 		if err != nil {
-			return s.failTransfer(ctx, tx, FailureCodeSnapshotCorrupt, startedAt, err)
+			return s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeSnapshotCorrupt, p.startedAt, err, true)
 		}
 	}
 
-	copied := exp.CopiedItems
+	copied := p.exp.CopiedItems
 	if len(copied) == 0 {
 		copied = []string{"park_snapshot", "prompt_pack", "pinned_models"}
-		if exp.AttachmentCount > 0 {
-			copied = append(copied, fmt.Sprintf("attachments(%d)", exp.AttachmentCount))
+		if p.exp.AttachmentCount > 0 {
+			copied = append(copied, fmt.Sprintf("attachments(%d)", p.exp.AttachmentCount))
 		}
-		if in.IncludeWorkspace {
+		if p.includeWS {
 			copied = append(copied, "workspace_manifest")
 		}
-		if in.IncludeKV {
-			copied = append(copied, fmt.Sprintf("kv_snapshot(v%d)", exp.KVSnapshotVersion))
+		if p.includeKV {
+			copied = append(copied, fmt.Sprintf("kv_snapshot(v%d)", p.exp.KVSnapshotVersion))
 		}
 	}
 	envText := RenderTransferEnvelope(EnvelopeInput{
@@ -543,7 +609,7 @@ func (s *Service) executeTransfer(
 		NotMoved:   park.DefaultNotMoved,
 	})
 
-	if resumeErr := s.transport.ResumeOnTarget(ctx, targetDev.ID, tx, bundleBytes, manifestBytes, envText); resumeErr != nil {
+	if resumeErr := s.transport.ResumeOnTarget(ctx, targetDev.ID, p.tx, bundleBytes, manifestBytes, envText); resumeErr != nil {
 		code := FailureCodeTargetResumeFailed
 		switch {
 		case errors.Is(resumeErr, park.ErrPinnedModelUnavailable):
@@ -551,27 +617,28 @@ func (s *Service) executeTransfer(
 		case errors.Is(resumeErr, park.ErrPromptPackMismatch):
 			code = FailureCodePromptPackMismatch
 		}
-		return s.failTransfer(ctx, tx, code, startedAt, resumeErr)
+		// Lease has already moved to targetDev: never resume source copy.
+		return s.failAfterPark(ctx, p.tx, sourceDev.ID, code, p.startedAt, resumeErr, true)
 	}
 
 	// Close source copy so the prior holder never executes the transferred run again.
-	if closeErr := s.transport.CloseSource(ctx, sourceDev.ID, tx.RunID, targetDev.ID, toFence); closeErr != nil {
+	if closeErr := s.transport.CloseSource(ctx, sourceDev.ID, p.tx.RunID, targetDev.ID, toFence); closeErr != nil {
 		s.logger.WarnContext(ctx, "transfer.source_close_failed",
-			slog.String("transfer_id", tx.ID),
+			slog.String("transfer_id", p.tx.ID),
 			slog.String("source_device_id", sourceDev.ID),
 			slog.String("error", closeErr.Error()),
 		)
 	}
 
-	tx, err = s.store.TransitionResumed(ctx, tx.ID, totalBytes)
+	resumedTx, err := s.store.TransitionResumed(ctx, p.tx.ID, p.totalBytes)
 	if err != nil {
-		return tx, err
+		return p.tx, err
 	}
 
-	s.recordTransferEventMetric(ctx, tx.Mode, tx.Status)
-	s.recordTransferDuration(ctx, tx.Mode, s.now().Sub(startedAt))
-	s.publishEvent(ctx, TopicTransferCompleted, tx)
-	return tx, nil
+	s.recordTransferEventMetric(ctx, resumedTx.Mode, resumedTx.Status)
+	s.recordTransferDuration(ctx, resumedTx.Mode, s.now().Sub(p.startedAt))
+	s.publishEvent(ctx, TopicTransferCompleted, resumedTx)
+	return resumedTx, nil
 }
 
 // CancelTransfer cancels an in-flight transfer strictly before lease grant (`requested` or `parked`),
@@ -630,7 +697,8 @@ func (s *Service) CancelTransfer(ctx context.Context, transferID string, actor A
 }
 
 // TransferBotTasks transfers every active or parked run of botID to the requested target
-// in one batch and optionally pins bot placement.
+// in one two-phase batch (park all runs -> ClaimGrant all -> Pin bot lease ONCE -> resume all)
+// and optionally pins bot placement.
 func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTransferInput, actor Actor) (BatchTransferResult, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -658,14 +726,33 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 		return BatchTransferResult{}, err
 	}
 
-	// Capture the bot's source device ONCE before the first run's lease handover moves the bot lease to targetDev.
-	var batchSourceID string
+	var (
+		sourceDev      xferstore.DeviceInfo
+		batchFromFence int64
+	)
 	if len(runs) > 0 {
-		srcDev, _, _, epErr := s.resolveTransferEndpoints(ctx, runs[0], in.TargetPlacement, targetDev.ID, "")
+		var epErr error
+		sourceDev, targetDev, batchFromFence, epErr = s.resolveTransferEndpoints(ctx, runs[0], in.TargetPlacement, targetDev.ID, "")
 		if epErr != nil {
 			return BatchTransferResult{}, epErr
 		}
-		batchSourceID = srcDev.ID
+		for _, r := range runs {
+			if r.Fence > batchFromFence {
+				batchFromFence = r.Fence
+			}
+			openAppr, apprErr := s.store.HasOpenApproval(ctx, r.ID)
+			if apprErr != nil {
+				return BatchTransferResult{}, apprErr
+			}
+			if openAppr {
+				return BatchTransferResult{}, ErrOpenApproval
+			}
+			if _, activeErr := s.store.GetActiveForRun(ctx, r.ID); activeErr == nil {
+				return BatchTransferResult{}, xferstore.ErrTransferInFlight
+			} else if !errors.Is(activeErr, ports.ErrNotFound) {
+				return BatchTransferResult{}, activeErr
+			}
+		}
 	}
 
 	batchID := xferstore.NewULID(s.now())
@@ -678,7 +765,7 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 			Action:         "transfer.bot_batch",
 			BotID:          botID,
 			TransferID:     batchID,
-			SourceDeviceID: batchSourceID,
+			SourceDeviceID: sourceDev.ID,
 			TargetDeviceID: targetDev.ID,
 			Mode:           in.Mode,
 			Reason:         strings.TrimSpace(in.Reason),
@@ -687,28 +774,174 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 		}
 	}
 
+	if len(runs) == 0 {
+		if in.PinPlacement {
+			if err := s.store.UpdateBotPlacement(ctx, botID, in.TargetPlacement); err != nil {
+				return BatchTransferResult{BatchID: batchID, BotID: botID, Items: []xferstore.RunTransfer{}}, err
+			}
+		}
+		return BatchTransferResult{BatchID: batchID, BotID: botID, Items: []xferstore.RunTransfer{}}, nil
+	}
+
+	var reasonPtr *string
+	if r := strings.TrimSpace(in.Reason); r != "" {
+		reasonPtr = &r
+	}
+	batchIDCopy := batchID
+	startedAt := s.now()
+
+	// Async cloud mode (no live DeviceTransport): create requested rows and return.
+	if s.transport == nil {
+		items := make([]xferstore.RunTransfer, 0, len(runs))
+		for _, r := range runs {
+			tx, txErr := s.store.Create(ctx, xferstore.RunTransfer{
+				ID:              xferstore.NewULID(s.now()),
+				AccountID:       acct,
+				BotID:           botID,
+				RunID:           r.ID,
+				BatchID:         &batchIDCopy,
+				SourceDeviceID:  sourceDev.ID,
+				TargetDeviceID:  targetDev.ID,
+				Mode:            in.Mode,
+				FromFence:       batchFromFence,
+				Reason:          reasonPtr,
+				RequestedByKind: actor.Kind,
+				RequestedByID:   actor.ID,
+			})
+			if txErr != nil {
+				return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, txErr
+			}
+			s.recordTransferEventMetric(ctx, tx.Mode, tx.Status)
+			s.publishEvent(ctx, TopicTransferRequested, tx)
+			items = append(items, tx)
+		}
+		if in.PinPlacement {
+			if err := s.store.UpdateBotPlacement(ctx, botID, in.TargetPlacement); err != nil {
+				return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, err
+			}
+		}
+		return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, nil
+	}
+
+	// Phase 1: Create + park/export every run on sourceDev before touching the bot lease.
+	createIn := CreateTransferInput{
+		TargetPlacement:  in.TargetPlacement,
+		TargetDeviceID:   targetDev.ID,
+		SourceDeviceID:   sourceDev.ID,
+		Mode:             in.Mode,
+		Reason:           in.Reason,
+		IncludeWorkspace: true,
+		IncludeKV:        true,
+		PinPlacement:     in.PinPlacement,
+		BatchID:          batchID,
+	}
+	parked := make([]parkedRun, 0, len(runs))
 	items := make([]xferstore.RunTransfer, 0, len(runs))
 	for _, r := range runs {
-		tx, txErr := s.CreateRunTransfer(ctx, r.ID, CreateTransferInput{
-			TargetPlacement:  in.TargetPlacement,
-			TargetDeviceID:   targetDev.ID,
-			SourceDeviceID:   batchSourceID,
-			Mode:             in.Mode,
-			Reason:           in.Reason,
-			IncludeWorkspace: true,
-			IncludeKV:        true,
-			PinPlacement:     in.PinPlacement,
-			BatchID:          batchID,
-		}, actor)
+		tx, txErr := s.store.Create(ctx, xferstore.RunTransfer{
+			ID:              xferstore.NewULID(s.now()),
+			AccountID:       acct,
+			BotID:           botID,
+			RunID:           r.ID,
+			BatchID:         &batchIDCopy,
+			SourceDeviceID:  sourceDev.ID,
+			TargetDeviceID:  targetDev.ID,
+			Mode:            in.Mode,
+			FromFence:       batchFromFence,
+			Reason:          reasonPtr,
+			RequestedByKind: actor.Kind,
+			RequestedByID:   actor.ID,
+		})
 		if txErr != nil {
+			for _, prev := range parked {
+				failed, _ := s.failAfterPark(ctx, prev.tx, sourceDev.ID, FailureCodeSourceParkFailed, prev.startedAt, txErr, false)
+				items = append(items, failed)
+			}
 			return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, txErr
 		}
-		items = append(items, tx)
+		s.recordTransferEventMetric(ctx, tx.Mode, tx.Status)
+		s.publishEvent(ctx, TopicTransferRequested, tx)
+
+		p, parkErr := s.parkStage(ctx, tx, sourceDev, createIn, startedAt)
+		if parkErr != nil {
+			items = append(items, p.tx)
+			for _, prev := range parked {
+				failed, _ := s.failAfterPark(ctx, prev.tx, sourceDev.ID, FailureCodeSourceParkFailed, prev.startedAt, parkErr, false)
+				items = append(items, failed)
+			}
+			return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, parkErr
+		}
+		if p.cancelled {
+			items = append(items, p.tx)
+			continue
+		}
+		parked = append(parked, p)
+	}
+
+	// Phase 2a: Atomically claim grant for every parked row before calling Pin.
+	claimed := make([]parkedRun, 0, len(parked))
+	for _, p := range parked {
+		row, claimErr := s.store.ClaimGrant(ctx, p.tx.ID)
+		if claimErr != nil {
+			if errors.Is(claimErr, xferstore.ErrTransferCancelled) {
+				items = append(items, row)
+				continue
+			}
+			failed, _ := s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, p.startedAt, claimErr, false)
+			items = append(items, failed)
+			for _, prev := range claimed {
+				f, _ := s.failAfterPark(ctx, prev.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, prev.startedAt, claimErr, false)
+				items = append(items, f)
+			}
+			return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, claimErr
+		}
+		p.tx = row
+		claimed = append(claimed, p)
+	}
+
+	if len(claimed) == 0 {
+		return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, nil
+	}
+
+	// Phase 2b: Pin bot lease ONCE for the whole batch.
+	toFence, leaseMoved, pinErr := s.grantLease(ctx, botID, targetDev.ID, batchFromFence)
+	if pinErr != nil {
+		for _, p := range claimed {
+			failed, _ := s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, p.startedAt, pinErr, leaseMoved)
+			items = append(items, failed)
+		}
+		return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, pinErr
 	}
 
 	if in.PinPlacement {
 		if err := s.store.UpdateBotPlacement(ctx, botID, in.TargetPlacement); err != nil {
-			return BatchTransferResult{BatchID: batchID, BotID: botID, Items: items}, err
+			s.logger.WarnContext(ctx, "transfer.batch_pin_placement_failed",
+				slog.String("bot_id", botID),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+
+	// Phase 2c: Record the shared fence and resume every claimed run on targetDev.
+	var firstErr error
+	for _, p := range claimed {
+		row, recErr := s.store.RecordGrantFence(ctx, p.tx.ID, toFence)
+		if recErr != nil {
+			failed, _ := s.failAfterPark(ctx, p.tx, sourceDev.ID, FailureCodeLeaseGrantFailed, p.startedAt, recErr, true)
+			items = append(items, failed)
+			if firstErr == nil {
+				firstErr = recErr
+			}
+			continue
+		}
+		p.tx = row
+		_ = s.store.UpdateRunFence(ctx, p.tx.RunID, toFence)
+		s.recordTransferEventMetric(ctx, p.tx.Mode, p.tx.Status)
+
+		resumed, resErr := s.resumeStage(ctx, p, sourceDev, targetDev, toFence)
+		items = append(items, resumed)
+		if resErr != nil && firstErr == nil {
+			firstErr = resErr
 		}
 	}
 
@@ -716,7 +949,7 @@ func (s *Service) TransferBotTasks(ctx context.Context, botID string, in BatchTr
 		BatchID: batchID,
 		BotID:   botID,
 		Items:   items,
-	}, nil
+	}, firstErr
 }
 
 // Get returns a single transfer scoped to the caller's tenant.
@@ -737,6 +970,38 @@ func (s *Service) failTransfer(ctx context.Context, tx xferstore.RunTransfer, co
 	s.recordTransferEventMetric(ctx, failedTx.Mode, failedTx.Status)
 	s.recordTransferDuration(ctx, failedTx.Mode, s.now().Sub(startedAt))
 	s.publishEvent(ctx, TopicTransferFailed, failedTx)
+	return failedTx, cause
+}
+
+// failAfterPark transitions tx to failed and resumes the parked source run ONLY
+// when the bot lease has NOT moved to the target device. Once Pin has moved the
+// lease, the target owns the fence and source must never be resumed (D-080).
+func (s *Service) failAfterPark(
+	ctx context.Context,
+	tx xferstore.RunTransfer,
+	sourceDeviceID, code string,
+	startedAt time.Time,
+	cause error,
+	leaseMoved bool,
+) (xferstore.RunTransfer, error) {
+	failedTx, err := s.store.TransitionFailed(ctx, tx.ID, code)
+	if err != nil {
+		failedTx = tx
+	}
+	if !leaseMoved && s.transport != nil {
+		if resErr := s.transport.ResumeSourceAfterCancel(ctx, sourceDeviceID, tx.RunID); resErr != nil {
+			s.logger.WarnContext(ctx, "transfer.fail_source_resume_failed",
+				slog.String("transfer_id", tx.ID),
+				slog.String("source_device_id", sourceDeviceID),
+				slog.String("error", resErr.Error()),
+			)
+		}
+	}
+	if err == nil {
+		s.recordTransferEventMetric(ctx, failedTx.Mode, failedTx.Status)
+		s.recordTransferDuration(ctx, failedTx.Mode, s.now().Sub(startedAt))
+		s.publishEvent(ctx, TopicTransferFailed, failedTx)
+	}
 	return failedTx, cause
 }
 

@@ -13,6 +13,8 @@ cases:
       - transfers
     method: POST
     path: /api/v1/runs/{runId}/transfers
+    path_params:
+      runId: 01J0SEED000000000000RVN001
     body:
       target_placement: companion
       target_device_id: 01J0SEED000000000000DEV002
@@ -37,6 +39,8 @@ cases:
       - transfers
     method: GET
     path: /api/v1/runs/{runId}/transfers
+    path_params:
+      runId: 01J0SEED000000000000RVN001
     allow:
       - owner
       - admin
@@ -55,12 +59,14 @@ cases:
       - transfers
     method: POST
     path: /api/v1/bots/{botId}/transfers
+    path_params:
+      botId: 01J0SEED0000000000000B0T01
     body:
-      target_placement: companion
-      target_device_id: 01J0SEED000000000000DEV002
+      target_placement: host
+      target_device_id: 01J0SEED000000000000DEV001
       mode: checkpoint
       pin_placement: true
-      reason: Move bot tasks to companion
+      reason: Move bot tasks back to desktop host
     expected_statuses: [202, 409, 422]
     allow:
       - owner
@@ -80,6 +86,8 @@ cases:
       - transfers
     method: GET
     path: /api/v1/transfers/{transferId}
+    path_params:
+      transferId: 01J0000000000000000000TX01
     allow:
       - owner
       - admin
@@ -98,6 +106,8 @@ cases:
       - transfers
     method: POST
     path: /api/v1/transfers/{transferId}/cancel
+    path_params:
+      transferId: 01J0000000000000000000TX02
     expected_statuses: [200, 409]
     allow:
       - owner

@@ -278,3 +278,62 @@ func TestStoreCRUDPaginationTenantIsolationAndRoutineOutput(t *testing.T) {
 		t.Fatalf("cross-tenant ResolveRoutine err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestStoreKeysetPaginationSameSecondNanoseconds(t *testing.T) {
+	st, sqlDB, clk := openTestStore(t)
+	seedBotTables(t, sqlDB)
+	acmeCtx := ports.WithAccount(context.Background(), "acct_acme")
+
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	times := []time.Time{
+		base,                             // .000000000 (oldest)
+		base.Add(1 * time.Nanosecond),    // .000000001 (middle)
+		base.Add(100 * time.Millisecond), // .100000000 (newest)
+	}
+	createdIDs := make([]string, 0, len(times))
+	for i, ts := range times {
+		clk.t = ts
+		att, err := st.Create(acmeCtx, TaskAttachment{
+			BotID:         strPtr("bot_acme"),
+			RunID:         strPtr("run_acme"),
+			Direction:     "input",
+			Role:          "input",
+			Source:        "user",
+			BlobSHA256:    testSHA1,
+			Filename:      fmt.Sprintf("f%d.txt", i),
+			MimeType:      "text/plain",
+			SizeBytes:     64,
+			CreatedByKind: "user",
+			CreatedByID:   "usr_acme_1",
+		})
+		if err != nil {
+			t.Fatalf("Create at %v: %v", ts, err)
+		}
+		createdIDs = append(createdIDs, att.ID)
+	}
+
+	wantOrder := []string{createdIDs[2], createdIDs[1], createdIDs[0]}
+	var gotOrder []string
+	cursor := ""
+	for i := 0; i < 5; i++ {
+		page, err := st.List(acmeCtx, ListFilter{RunID: "run_acme", Limit: 1, Cursor: cursor})
+		if err != nil {
+			t.Fatalf("List iter %d: %v", i, err)
+		}
+		for _, item := range page.Items {
+			gotOrder = append(gotOrder, item.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(gotOrder) != len(wantOrder) {
+		t.Fatalf("paginated count = %d (%v), want %d (%v)", len(gotOrder), gotOrder, len(wantOrder), wantOrder)
+	}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("order[%d] = %s, want %s (full got=%v want=%v)", i, gotOrder[i], wantOrder[i], gotOrder, wantOrder)
+		}
+	}
+}

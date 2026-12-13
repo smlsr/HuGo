@@ -6,7 +6,7 @@
 #   - Two settled `morning-brief` routine_runs:
 #       * `01J0000000000000000000FR01` (`reply_sentinel: none`) delivering `report.md`
 #       * `01J0000000000000000000FR02` (`reply_sentinel: silent`) suppressing delivery
-#   - Four `task_attachments` rows:
+#   - Four `task_attachments` rows backed by real fixture payloads under `fixtures/data/attachments/`:
 #       * `01J0000000000000000000AF01` (`report.md`, routine output on `01J0000000000000000000FR01`)
 #       * `01J0000000000000000000AF02` (`morning-brief-context.md`, standing context)
 #       * `01J0000000000000000000AF03` (`leads-input.csv`, user input on `atlas` run)
@@ -70,6 +70,7 @@ sections:
     tenant_scoped: true
     records:
       # Routine run output report.md on morning-brief fire 01J0000000000000000000FR01
+      # Payload: fixtures/data/attachments/report.md (338 bytes)
       - id: 01J0000000000000000000AF01
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
@@ -85,10 +86,10 @@ sections:
         direction: output
         role: report
         source: routine_output
-        blob_sha256: 6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d
+        blob_sha256: af6d279d20db25d8355e4f9fa24d2bf2730a1a37bbaeffa068bbefe7a25bbbec
         filename: report.md
         mime_type: text/markdown
-        size_bytes: 1284
+        size_bytes: 338
         label: Morning Brief Report
         standing: false
         tainted: true
@@ -98,6 +99,7 @@ sections:
         deleted_at: null
 
       # Standing context file for morning-brief (injected into every fire)
+      # Payload: fixtures/data/attachments/morning-brief-context.md (286 bytes)
       - id: 01J0000000000000000000AF02
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
@@ -113,10 +115,10 @@ sections:
         direction: input
         role: input
         source: routine_context
-        blob_sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+        blob_sha256: 0205e507eb04157bbceb22fcbd4d6545808d1ae4f40a6f006569203b4be8f7ba
         filename: morning-brief-context.md
         mime_type: text/markdown
-        size_bytes: 612
+        size_bytes: 286
         label: Morning Brief Standing Rubric
         standing: true
         tainted: false
@@ -126,6 +128,7 @@ sections:
         deleted_at: null
 
       # Person-uploaded input attachment on atlas run 01J0SEED000000000000RVN001
+      # Payload: fixtures/data/attachments/leads-input.csv (269 bytes)
       - id: 01J0000000000000000000AF03
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
@@ -141,10 +144,10 @@ sections:
         direction: input
         role: input
         source: user
-        blob_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        blob_sha256: 3d405ce56da095328d889fb7c5a1047b4cbea32247ad1af918ee66f71873ce5a
         filename: leads-input.csv
         mime_type: text/csv
-        size_bytes: 2048
+        size_bytes: 269
         label: Weekly Leads Input
         standing: false
         tainted: false
@@ -154,6 +157,7 @@ sections:
         deleted_at: null
 
       # Tool output attachment on atlas run 01J0SEED000000000000RVN001
+      # Payload: fixtures/data/attachments/leads-summary.md (231 bytes)
       - id: 01J0000000000000000000AF04
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
@@ -169,10 +173,10 @@ sections:
         direction: output
         role: artifact
         source: tool
-        blob_sha256: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+        blob_sha256: 057f0de4dad50bd0594fa77cc3682d26b8b076af05c90eb3b882b746e8213940
         filename: leads-summary.md
         mime_type: text/markdown
-        size_bytes: 1536
+        size_bytes: 231
         label: Exported Leads Summary
         standing: false
         tainted: true
@@ -186,6 +190,7 @@ sections:
     tenant_scoped: true
     records:
       # Completed checkpoint transfer of atlas run from host desktop to companion Atlas box
+      # bytes_total/bytes_moved = 269 (AF03) + 231 (AF04) = 500 bytes
       - id: 01J0000000000000000000TX01
         account_id: 01J0000000000000000000ACME
         bot_id: 01J0SEED0000000000000B0T01
@@ -197,13 +202,13 @@ sections:
         status: resumed
         from_fence: 1
         to_fence: 2
-        snapshot_sha256: 8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
-        manifest_sha256: 3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b
-        prompt_pack_sha: 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8
+        snapshot_sha256: e84912d3fc8847a4ffc4eb7796d71903a7def5d6103767659e64ca3d5a368643
+        manifest_sha256: 17c83813c86585ea9b0e8e05b9950c4d02c480c4c14988cd105d628371ee8698
+        prompt_pack_sha: 611aa919845165dace4e65940e40e356d1116918f70447a3df8a995ca55d8624
         kv_snapshot_version: 3
         attachment_count: 2
-        bytes_total: 3584
-        bytes_moved: 3584
+        bytes_total: 500
+        bytes_moved: 500
         failure_code: null
         reason: Move active CRM lead export from desktop host to always-on companion
         requested_by_kind: user

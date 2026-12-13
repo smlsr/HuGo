@@ -815,12 +815,36 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 				knownSecrets = append(knownSecrets, ns.Value)
 			}
 		}
-		if slotText, slotErr := e.outputHook.RenderStandingAttachments(ctx, routineID, knownSecrets); slotErr == nil && strings.TrimSpace(slotText) != "" {
-			if len(history) > 0 {
-				history[len(history)-1].Blocks = append(history[len(history)-1].Blocks, ports.ContentBlock{
-					Kind: ports.BlockKindText,
-					Text: slotText,
+		standing, slotErr := e.outputHook.RenderStandingAttachments(ctx, routineID, knownSecrets)
+		if slotErr != nil {
+			if ctx.Err() != nil {
+				res.Status = fire.StatusCancelled
+				return finalize(res, "cancelled", "cancelled loading standing attachments", ctx.Err())
+			}
+			if !errors.Is(slotErr, ports.ErrNotFound) {
+				e.logger.ErrorContext(ctx, "rtn.standing_attachments_failed",
+					slog.String("account_id", accountID),
+					slog.String("bot_id", botID),
+					slog.String("routine_id", routineID),
+					slog.String("fire_id", fireID),
+					slog.String("error", scrub(slotErr.Error())),
+				)
+				return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: render standing attachments: %w", slotErr))
+			}
+		} else if strings.TrimSpace(standing.Text) != "" {
+			attBlock := ports.ContentBlock{
+				Kind:      ports.BlockKindText,
+				Text:      standing.Text,
+				Untrusted: standing.Tainted,
+				Source:    "attachment",
+			}
+			if len(history) == 0 {
+				history = append(history, ports.Message{
+					Role:   ports.RoleUser,
+					Blocks: []ports.ContentBlock{attBlock},
 				})
+			} else {
+				history[len(history)-1].Blocks = append(history[len(history)-1].Blocks, attBlock)
 			}
 		}
 	}
@@ -917,37 +941,39 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 		return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, effErr)
 	}
 
-	// 9. Settle CR-018 routine output (MEDIA: lines, reply sentinel, output row)
-	// and report completed run summary back to the creating chat unless [SILENT].
+	// 9. Prepare CR-018 routine output (MEDIA: lines + reply sentinel on scrubbed
+	// reply), report to creating chat when configured and not [SILENT], then
+	// persist settled routine_runs output metadata only after delivery completes.
 	rawSummary := extractSummary(loopRes, routine)
-	summary := scrub(rawSummary)
+	scrubbedReply := scrub(rawSummary)
+	summary := scrubbedReply
+	sentinel := "none"
 	suppressChat := false
 	if e.outputHook != nil {
-		outMsgID := ""
-		if creatingChatID != "" {
-			outMsgID = fmt.Sprintf("rtn-report-%s", fireID)
-		}
-		decision, settleErr := e.outputHook.SettleRoutineOutput(ctx, RoutineOutputSettle{
-			AccountID:       accountID,
-			BotID:           botID,
-			RoutineID:       routineID,
-			FireID:          fireID,
-			RunID:           res.RunID,
-			CreatingChatID:  creatingChatID,
-			ThreadID:        threadID,
-			WorkspaceDir:    req.WorkspaceDir,
-			FinalReply:      rawSummary,
-			OutputMessageID: outMsgID,
-			CompletedAt:     e.clock.Now().UTC(),
+		decision, prepErr := e.outputHook.PrepareRoutineOutput(ctx, RoutineOutputPrepare{
+			AccountID:      accountID,
+			BotID:          botID,
+			RoutineID:      routineID,
+			FireID:         fireID,
+			RunID:          res.RunID,
+			CreatingChatID: creatingChatID,
+			ThreadID:       threadID,
+			WorkspaceDir:   req.WorkspaceDir,
+			FinalReply:     scrubbedReply,
 		})
-		if settleErr != nil {
-			return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: settle routine output: %w", settleErr))
+		if prepErr != nil {
+			return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: prepare routine output: %w", prepErr))
+		}
+		if strings.TrimSpace(decision.Sentinel) != "" {
+			sentinel = strings.TrimSpace(decision.Sentinel)
 		}
 		suppressChat = decision.SuppressChatDelivery
-		if strings.TrimSpace(decision.CleanedSummary) != "" {
-			summary = scrub(decision.CleanedSummary)
-		}
+		summary = scrub(decision.CleanedSummary)
 	}
+	var (
+		outputMsgID string
+		deliveredTo []DeliveryTarget
+	)
 	if !suppressChat && creatingChatID != "" && e.reporter != nil {
 		if reportErr := e.reporter.ReportToChat(ctx, ChatReport{
 			AccountID:      accountID,
@@ -965,6 +991,26 @@ func (e *Executor) Execute(ctx context.Context, req Request) (Result, error) {
 			return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: report to creating chat: %w", reportErr))
 		}
 		res.ReportedToChat = true
+		outputMsgID = fmt.Sprintf("rtn-report-%s", fireID)
+		deliveredTo = []DeliveryTarget{{
+			Kind: "conversation",
+			ID:   creatingChatID,
+		}}
+	}
+	if e.outputHook != nil {
+		if recErr := e.outputHook.RecordRoutineOutput(ctx, RoutineOutputRecord{
+			AccountID:       accountID,
+			RoutineID:       routineID,
+			FireID:          fireID,
+			RunID:           res.RunID,
+			Sentinel:        sentinel,
+			OutputMessageID: outputMsgID,
+			Summary:         summary,
+			DeliveredTo:     deliveredTo,
+			CompletedAt:     e.clock.Now().UTC(),
+		}); recErr != nil {
+			return e.handleFailure(ctx, routine, creatingChatID, fireID, threadID, res, scrub, emitRoutineEvent, finalize, fmt.Errorf("run: record routine output: %w", recErr))
+		}
 	}
 
 	// 10. Remember reported item keys only after the run and chat report succeed.

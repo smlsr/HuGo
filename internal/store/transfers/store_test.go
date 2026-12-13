@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/transfers"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -140,12 +141,19 @@ func TestStoreLifecycleSingleInFlightCancelAndTenantIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("TransitionParked tx2: %v", err)
 	}
-	if _, err := st.TransitionGranted(acmeCtx, tx2.ID, 42); err != nil {
-		t.Fatalf("TransitionGranted tx2: %v", err)
+	if _, err := st.ClaimGrant(acmeCtx, tx2.ID); err != nil {
+		t.Fatalf("ClaimGrant tx2: %v", err)
+	}
+	if _, err := st.RecordGrantFence(acmeCtx, tx2.ID, 42); err != nil {
+		t.Fatalf("RecordGrantFence tx2: %v", err)
 	}
 	// Cancel AFTER granted MUST be refused with ErrCannotCancel.
 	if _, err := st.TransitionCancelled(acmeCtx, tx2.ID); !errors.Is(err, transfers.ErrCannotCancel) {
 		t.Fatalf("cancel after granted err = %v, want ErrCannotCancel", err)
+	}
+	// ClaimGrant after cancel returns ErrTransferCancelled.
+	if _, err := st.ClaimGrant(acmeCtx, tx1.ID); !errors.Is(err, transfers.ErrTransferCancelled) {
+		t.Fatalf("ClaimGrant on cancelled tx1 err = %v, want ErrTransferCancelled", err)
 	}
 	tx2, err = st.TransitionResumed(acmeCtx, tx2.ID, 4096)
 	if err != nil {
@@ -163,5 +171,105 @@ func TestStoreLifecycleSingleInFlightCancelAndTenantIsolation(t *testing.T) {
 	p2, err := st.ListForRun(acmeCtx, "01J0SEED000000000000RVN001", p1.NextCursor, 5)
 	if err != nil || len(p2.Items) != 1 || p2.Items[0].ID != tx1.ID || p2.NextCursor != "" {
 		t.Fatalf("page2 = %+v, err=%v", p2, err)
+	}
+}
+
+func TestStoreTranslateErrorDuplicateKeyReturnsErrTransferInFlight(t *testing.T) {
+	// Open SQLite via internal/store/core which configures GORM TranslateError=true
+	// and translates unique violations into gorm.ErrDuplicatedKey (matching production).
+	dsn := "file:" + filepath.Join(t.TempDir(), "translate_err.db")
+	coreStore, err := core.Open(context.Background(), core.Config{
+		Dialect: core.DialectSQLite,
+		DSN:     dsn,
+	})
+	if err != nil {
+		t.Fatalf("core.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = coreStore.Close() })
+	clk := &fakeClock{now: time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)}
+	st, err := transfers.New(coreStore.DB(), clk)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := st.EnsureSQLiteSchema(context.Background()); err != nil {
+		t.Fatalf("EnsureSQLiteSchema: %v", err)
+	}
+	ctx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	req := transfers.RunTransfer{
+		BotID:           "01J0SEED0000000000000B0T01",
+		RunID:           "01J0SEED000000000000RVN001",
+		SourceDeviceID:  "01J0SEED000000000000DEV001",
+		TargetDeviceID:  "01J0SEED000000000000DEV002",
+		Mode:            transfers.ModeCheckpoint,
+		FromFence:       41,
+		RequestedByKind: transfers.ActorUser,
+		RequestedByID:   "01J00000000000000000000001",
+	}
+	if _, err := st.Create(ctx, req); err != nil {
+		t.Fatalf("first Create: %v", err)
+	}
+	if _, err := st.Create(ctx, req); !errors.Is(err, transfers.ErrTransferInFlight) {
+		t.Fatalf("second Create with TranslateError=true err = %v, want ErrTransferInFlight", err)
+	}
+}
+
+func TestStoreKeysetPaginationSameSecondNanoseconds(t *testing.T) {
+	st, clk := openTestStore(t)
+	ctx := ports.WithAccount(context.Background(), "01J0000000000000000000ACME")
+	base := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+
+	// Three rows in the exact same second with fractional nanoseconds that
+	// sort WRONG under variable-width RFC3339Nano ("...Z" > "...000000001Z" > "...1Z").
+	times := []time.Time{
+		base,                             // .000000000 (oldest)
+		base.Add(1 * time.Nanosecond),    // .000000001 (middle)
+		base.Add(100 * time.Millisecond), // .100000000 (newest)
+	}
+	createdIDs := make([]string, 0, len(times))
+	for _, ts := range times {
+		clk.now = ts
+		tx, err := st.Create(ctx, transfers.RunTransfer{
+			BotID:           "01J0SEED0000000000000B0T01",
+			RunID:           "01J0SEED000000000000RVN001",
+			SourceDeviceID:  "01J0SEED000000000000DEV001",
+			TargetDeviceID:  "01J0SEED000000000000DEV002",
+			Mode:            transfers.ModeCheckpoint,
+			FromFence:       41,
+			RequestedByKind: transfers.ActorUser,
+			RequestedByID:   "01J00000000000000000000001",
+		})
+		if err != nil {
+			t.Fatalf("Create at %v: %v", ts, err)
+		}
+		if _, err := st.TransitionCancelled(ctx, tx.ID); err != nil {
+			t.Fatalf("TransitionCancelled: %v", err)
+		}
+		createdIDs = append(createdIDs, tx.ID)
+	}
+
+	// Expected strict descending order: newest (.100s) -> middle (.000000001s) -> oldest (.000000000s).
+	wantOrder := []string{createdIDs[2], createdIDs[1], createdIDs[0]}
+	var gotOrder []string
+	cursor := ""
+	for i := 0; i < 5; i++ {
+		page, err := st.ListForRun(ctx, "01J0SEED000000000000RVN001", cursor, 1)
+		if err != nil {
+			t.Fatalf("ListForRun iter %d: %v", i, err)
+		}
+		for _, item := range page.Items {
+			gotOrder = append(gotOrder, item.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(gotOrder) != len(wantOrder) {
+		t.Fatalf("paginated count = %d (%v), want %d (%v)", len(gotOrder), gotOrder, len(wantOrder), wantOrder)
+	}
+	for i := range wantOrder {
+		if gotOrder[i] != wantOrder[i] {
+			t.Fatalf("order[%d] = %s, want %s (full got=%v want=%v)", i, gotOrder[i], wantOrder[i], gotOrder, wantOrder)
+		}
 	}
 }

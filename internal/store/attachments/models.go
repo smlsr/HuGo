@@ -6,13 +6,188 @@ package attachments
 
 import (
 	"crypto/rand"
+	"database/sql/driver"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+// tsLayout is a fixed-width 9-digit nanosecond UTC RFC3339 format so lexical
+// TEXT comparisons in SQLite preserve exact chronological order within the same second.
+const tsLayout = "2006-01-02T15:04:05.000000000Z"
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(tsLayout)
+}
+
+func parseTimeString(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, nil
+	}
+	for _, layout := range []string{
+		tsLayout,
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999 +0000 UTC",
+		"2006-01-02 15:04:05 +0000 UTC",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("store/attachments: parse timestamp %q", s)
+}
+
+// utcTimestamp encodes timestamps in fixed-width 9-digit UTC RFC3339 format so
+// SQLite TEXT keyset comparisons are strictly chronological while Postgres
+// timestamptz columns parse and scan natively.
+type utcTimestamp time.Time
+
+func (u utcTimestamp) Value() (driver.Value, error) {
+	return time.Time(u).UTC().Format(tsLayout), nil
+}
+
+func (u *utcTimestamp) Scan(src any) error {
+	if src == nil {
+		*u = utcTimestamp(time.Time{})
+		return nil
+	}
+	switch v := src.(type) {
+	case time.Time:
+		*u = utcTimestamp(v.UTC())
+		return nil
+	case string:
+		t, err := parseTimeString(v)
+		if err != nil {
+			return err
+		}
+		*u = utcTimestamp(t)
+		return nil
+	case []byte:
+		t, err := parseTimeString(string(v))
+		if err != nil {
+			return err
+		}
+		*u = utcTimestamp(t)
+		return nil
+	default:
+		return fmt.Errorf("store/attachments: unsupported timestamp scan type %T", src)
+	}
+}
+
+type taskAttachmentRow struct {
+	ID             string        `gorm:"column:id;primaryKey"`
+	AccountID      string        `gorm:"column:account_id;not null"`
+	BotID          *string       `gorm:"column:bot_id"`
+	RunID          *string       `gorm:"column:run_id"`
+	ConversationID *string       `gorm:"column:conversation_id"`
+	MessageID      *string       `gorm:"column:message_id"`
+	AssignmentID   *string       `gorm:"column:assignment_id"`
+	RoutineID      *string       `gorm:"column:routine_id"`
+	RoutineFireID  *string       `gorm:"column:routine_fire_id"`
+	BoardPostID    *string       `gorm:"column:board_post_id"`
+	DMMessageID    *string       `gorm:"column:dm_message_id"`
+	TransferID     *string       `gorm:"column:transfer_id"`
+	Direction      string        `gorm:"column:direction;not null"`
+	Role           string        `gorm:"column:role;not null"`
+	Source         string        `gorm:"column:source;not null"`
+	BlobSHA256     string        `gorm:"column:blob_sha256;not null"`
+	Filename       string        `gorm:"column:filename;not null"`
+	MimeType       string        `gorm:"column:mime_type;not null"`
+	SizeBytes      int64         `gorm:"column:size_bytes;not null"`
+	Label          *string       `gorm:"column:label"`
+	Standing       bool          `gorm:"column:standing;not null"`
+	Tainted        bool          `gorm:"column:tainted;not null"`
+	CreatedByKind  string        `gorm:"column:created_by_kind;not null"`
+	CreatedByID    string        `gorm:"column:created_by_id;not null"`
+	CreatedAt      utcTimestamp  `gorm:"column:created_at;not null"`
+	DeletedAt      *utcTimestamp `gorm:"column:deleted_at"`
+}
+
+func (taskAttachmentRow) TableName() string { return "task_attachments" }
+
+func toAttachmentRow(a TaskAttachment) taskAttachmentRow {
+	var del *utcTimestamp
+	if a.DeletedAt != nil {
+		u := utcTimestamp(a.DeletedAt.UTC())
+		del = &u
+	}
+	return taskAttachmentRow{
+		ID:             a.ID,
+		AccountID:      a.AccountID,
+		BotID:          a.BotID,
+		RunID:          a.RunID,
+		ConversationID: a.ConversationID,
+		MessageID:      a.MessageID,
+		AssignmentID:   a.AssignmentID,
+		RoutineID:      a.RoutineID,
+		RoutineFireID:  a.RoutineFireID,
+		BoardPostID:    a.BoardPostID,
+		DMMessageID:    a.DMMessageID,
+		TransferID:     a.TransferID,
+		Direction:      a.Direction,
+		Role:           a.Role,
+		Source:         a.Source,
+		BlobSHA256:     a.BlobSHA256,
+		Filename:       a.Filename,
+		MimeType:       a.MimeType,
+		SizeBytes:      a.SizeBytes,
+		Label:          a.Label,
+		Standing:       a.Standing,
+		Tainted:        a.Tainted,
+		CreatedByKind:  a.CreatedByKind,
+		CreatedByID:    a.CreatedByID,
+		CreatedAt:      utcTimestamp(a.CreatedAt.UTC()),
+		DeletedAt:      del,
+	}
+}
+
+func (r taskAttachmentRow) toDomain() TaskAttachment {
+	var del *time.Time
+	if r.DeletedAt != nil {
+		t := time.Time(*r.DeletedAt).UTC()
+		if !t.IsZero() {
+			del = &t
+		}
+	}
+	return TaskAttachment{
+		ID:             r.ID,
+		AccountID:      r.AccountID,
+		BotID:          r.BotID,
+		RunID:          r.RunID,
+		ConversationID: r.ConversationID,
+		MessageID:      r.MessageID,
+		AssignmentID:   r.AssignmentID,
+		RoutineID:      r.RoutineID,
+		RoutineFireID:  r.RoutineFireID,
+		BoardPostID:    r.BoardPostID,
+		DMMessageID:    r.DMMessageID,
+		TransferID:     r.TransferID,
+		Direction:      r.Direction,
+		Role:           r.Role,
+		Source:         r.Source,
+		BlobSHA256:     r.BlobSHA256,
+		Filename:       r.Filename,
+		MimeType:       r.MimeType,
+		SizeBytes:      r.SizeBytes,
+		Label:          r.Label,
+		Standing:       r.Standing,
+		Tainted:        r.Tainted,
+		CreatedByKind:  r.CreatedByKind,
+		CreatedByID:    r.CreatedByID,
+		CreatedAt:      time.Time(r.CreatedAt).UTC(),
+		DeletedAt:      del,
+	}
+}
 
 // Dialect selects the SQL engine flavor.
 type Dialect string

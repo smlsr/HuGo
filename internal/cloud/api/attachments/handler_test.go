@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	attpkg "github.com/hugo-ai/hugo/internal/attachments"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
+	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	attachmentsapi "github.com/hugo-ai/hugo/internal/cloud/api/attachments"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	attstore "github.com/hugo-ai/hugo/internal/store/attachments"
@@ -251,7 +254,8 @@ func TestAC1_AC2_AC3_AC4_AttachmentsHTTPAll10OpsAuthzCrossTenantValidationAndSaf
 		}
 	}
 
-	// AC1: Owner attaches file to run with Idempotency-Key -> 201, replay returns same ID.
+	// AC1: Owner attaches file to run with Idempotency-Key -> 201, exact replay returns same ID,
+	// different payload with same key returns 409 (B2), different principal executes independently.
 	rec = doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", map[string]any{
 		"sha256":     htmlBlob.SHA256,
 		"filename":   "../../evil.html",
@@ -274,11 +278,42 @@ func TestAC1_AC2_AC3_AC4_AttachmentsHTTPAll10OpsAuthzCrossTenantValidationAndSaf
 		"filename":   "../../evil.html",
 		"mime_type":  "text/html",
 		"size_bytes": htmlBlob.Size,
+		"role":       "input",
 	}, owner, map[string]string{"Idempotency-Key": "idem-run-1"})
+	if recReplay.Code != http.StatusCreated {
+		t.Fatalf("idempotency replay status = %d, want 201: %s", recReplay.Code, recReplay.Body.String())
+	}
 	var replayed gen.Attachment
 	_ = json.Unmarshal(recReplay.Body.Bytes(), &replayed)
 	if replayed.Id != created.Id {
 		t.Errorf("idempotency replay returned %q, want %q", replayed.Id, created.Id)
+	}
+	recConflict := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", map[string]any{
+		"sha256":     htmlBlob.SHA256,
+		"filename":   "different.html",
+		"mime_type":  "text/html",
+		"size_bytes": htmlBlob.Size,
+		"role":       "input",
+	}, owner, map[string]string{"Idempotency-Key": "idem-run-1"})
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("same Idempotency-Key with different body = %d, want 409: %s", recConflict.Code, recConflict.Body.String())
+	}
+	// Member using the exact same Idempotency-Key executes independently (creates a new attachment).
+	member := principalOf(userMember, acctAcme)
+	recMember := doReq(t, h.mux, http.MethodPost, "/api/v1/runs/"+runAcme+"/attachments", map[string]any{
+		"sha256":     htmlBlob.SHA256,
+		"filename":   "../../evil.html",
+		"mime_type":  "text/html",
+		"size_bytes": htmlBlob.Size,
+		"role":       "input",
+	}, member, map[string]string{"Idempotency-Key": "idem-run-1"})
+	if recMember.Code != http.StatusCreated {
+		t.Fatalf("member POST with owner's Idempotency-Key = %d, want 201: %s", recMember.Code, recMember.Body.String())
+	}
+	var memberCreated gen.Attachment
+	_ = json.Unmarshal(recMember.Body.Bytes(), &memberCreated)
+	if memberCreated.Id == created.Id {
+		t.Fatalf("member received owner's cached attachment ID %q; keys must be principal-bound", created.Id)
 	}
 
 	// AC3: Download untrusted HTML forces Content-Disposition: attachment + nosniff + octet-stream.
@@ -393,6 +428,21 @@ func TestAC1_AC2_AC3_AC4_AttachmentsHTTPAll10OpsAuthzCrossTenantValidationAndSaf
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /attachments = %d, want 200", rec.Code)
 	}
+	var rawList map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &rawList)
+	if _, hasNext := rawList["next_cursor"]; hasNext {
+		t.Fatalf("final page MUST omit next_cursor, got %v (#15)", rawList["next_cursor"])
+	}
+
+	// Principal with empty AccountID (account from ports.WithAccount) uses acct:<id> domain (#14).
+	reqDomain := httptest.NewRequest(http.MethodGet, "/api/v1/attachments?direction=output", nil)
+	ctxDomain := enforcer.WithPrincipal(reqDomain.Context(), enforcer.Principal{Subject: enforcer.SubjectForUser(userViewer)})
+	ctxDomain = ports.WithAccount(ctxDomain, acctAcme)
+	recDomain := httptest.NewRecorder()
+	h.mux.ServeHTTP(recDomain, reqDomain.WithContext(ctxDomain))
+	if recDomain.Code != http.StatusOK {
+		t.Fatalf("domain fallback GET /attachments = %d, want 200: %s", recDomain.Code, recDomain.Body.String())
+	}
 	rec = doReq(t, h.mux, http.MethodGet, "/api/v1/runs/"+runAcme+"/attachments", nil, viewer, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /runs/{runId}/attachments = %d, want 200", rec.Code)
@@ -408,5 +458,119 @@ func TestAC1_AC2_AC3_AC4_AttachmentsHTTPAll10OpsAuthzCrossTenantValidationAndSaf
 	rec = doReq(t, h.mux, http.MethodGet, "/api/v1/attachments/"+created.Id, nil, owner, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET deleted attachment = %d, want 404", rec.Code)
+	}
+}
+
+func TestWireHugodAuthErrorsBotTaintAndBusEvent(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+	blobs := fakes.NewMemoryBlobs(clk)
+
+	a, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Bus:              bus,
+		Blobs:            blobs,
+		Clock:            clk,
+		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registrars: []func(*botapp.App) error{
+			localapi.Wire,
+			attachmentsapi.WireHugod,
+		},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(ctx) })
+
+	// Seed a bot, conversation, and run inside hugod's SQLite DB.
+	for _, q := range []string{
+		`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at)
+		 VALUES ('` + botAtlas + `', '` + acctAcme + `', 'Atlas', 'be helpful', '{}', 'host', 'supervised', 1, 1, '2026-12-12T10:00:00Z')`,
+		`INSERT INTO conversations (id, account_id, bot_id, kind, title, created_at)
+		 VALUES ('` + convAcme + `', '` + acctAcme + `', '` + botAtlas + `', 'direct', 'Chat', '2026-12-12T10:00:00Z')`,
+		`INSERT INTO runs (id, account_id, bot_id, conversation_id, origin, status, fence, started_at)
+		 VALUES ('` + runAcme + `', '` + acctAcme + `', '` + botAtlas + `', '` + convAcme + `', 'chat', 'running', 1, '2026-12-12T10:00:00Z')`,
+	} {
+		if _, err := a.Store.DB().Exec(q); err != nil {
+			t.Fatalf("seed hugod sql: %v", err)
+		}
+	}
+
+	// 1. Unauthenticated tunnel request -> 401 with WWW-Authenticate (#10).
+	reqUnauth := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/attachments", nil)
+	reqUnauth = reqUnauth.WithContext(botapp.WithTransport(reqUnauth.Context(), botapp.TransportTunnel))
+	recUnauth := httptest.NewRecorder()
+	a.Router().ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth tunnel GET /attachments = %d, want 401; body=%s", recUnauth.Code, recUnauth.Body.String())
+	}
+	if recUnauth.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("401 missing WWW-Authenticate header")
+	}
+
+	// 2. Tunnel caller with only attachment:read denied on POST -> 403 (#10).
+	reqForbid := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/runs/"+runAcme+"/attachments", bytes.NewBufferString(`{}`))
+	reqForbid = reqForbid.WithContext(botapp.WithTransport(reqForbid.Context(), botapp.TransportTunnel))
+	reqForbid.Header.Set("Content-Type", "application/json")
+	reqForbid.Header.Set(localapi.HeaderActor, "user:viewer_1")
+	reqForbid.Header.Set(localapi.HeaderAccount, acctAcme)
+	reqForbid.Header.Set(localapi.HeaderScopes, "attachment:read")
+	recForbid := httptest.NewRecorder()
+	a.Router().ServeHTTP(recForbid, reqForbid)
+	if recForbid.Code != http.StatusForbidden {
+		t.Fatalf("forbidden tunnel POST attachment = %d, want 403; body=%s", recForbid.Code, recForbid.Body.String())
+	}
+
+	// 3. Tunnel bot: identity upload sets created_by_kind=bot, tainted=true (#11),
+	//    and publishes attachment.added on a.Bus (L).
+	acmeCtx := ports.WithAccount(ctx, acctAcme)
+	blob, err := blobs.Put(acmeCtx, bytes.NewReader([]byte("bot-output")), "text/plain")
+	if err != nil {
+		t.Fatalf("blobs.Put: %v", err)
+	}
+	sub, err := bus.Subscribe(acmeCtx, attpkg.TopicAttachmentAdded)
+	if err != nil {
+		t.Fatalf("bus.Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	body, _ := json.Marshal(map[string]any{
+		"sha256":     blob.SHA256,
+		"filename":   "bot-note.txt",
+		"mime_type":  "text/plain",
+		"size_bytes": blob.Size,
+		"role":       "artifact",
+	})
+	reqBot := httptest.NewRequest(http.MethodPost, "http://hugod.local/api/v1/runs/"+runAcme+"/attachments", bytes.NewReader(body))
+	reqBot = reqBot.WithContext(botapp.WithTransport(reqBot.Context(), botapp.TransportTunnel))
+	reqBot.Header.Set("Content-Type", "application/json")
+	reqBot.Header.Set(localapi.HeaderActor, "bot:"+botAtlas)
+	reqBot.Header.Set(localapi.HeaderAccount, acctAcme)
+	reqBot.Header.Set(localapi.HeaderScopes, "attachment:write")
+	recBot := httptest.NewRecorder()
+	a.Router().ServeHTTP(recBot, reqBot)
+	if recBot.Code != http.StatusCreated {
+		t.Fatalf("bot upload on hugod = %d, want 201; body=%s", recBot.Code, recBot.Body.String())
+	}
+	var att gen.Attachment
+	if err := json.Unmarshal(recBot.Body.Bytes(), &att); err != nil {
+		t.Fatalf("decode bot attachment: %v", err)
+	}
+	if att.CreatedByKind == nil || *att.CreatedByKind != gen.AttachmentCreatedByKindBot {
+		t.Errorf("created_by_kind = %v, want bot (#11)", att.CreatedByKind)
+	}
+	if att.Tainted == nil || !*att.Tainted {
+		t.Errorf("tainted = %v, want true for bot upload (#11)", att.Tainted)
+	}
+	select {
+	case ev := <-sub.Messages():
+		if !strings.Contains(string(ev.Payload), att.Id) {
+			t.Errorf("bus event payload %s does not contain %s", string(ev.Payload), att.Id)
+		}
+	case <-time.After(time.Second):
+		t.Errorf("expected %s event published on hugod a.Bus (L)", attpkg.TopicAttachmentAdded)
 	}
 }

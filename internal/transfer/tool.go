@@ -55,26 +55,61 @@ type moveTaskArgs struct {
 }
 
 // MoveTaskPolicyGate enforces F35 §1 policy rules for bot-initiated `move_task`:
-// default policy Ask; tainted runs are denied until a person confirms.
+// tainted runs are denied in EVERY policy mode (including PolicyModeFull);
+// untainted runs delegate to pol.Decide and floor Allow to Ask unless PolicyModeFull.
 func MoveTaskPolicyGate(ctx context.Context, pol ports.Policy, req ports.PolicyRequest) (ports.PolicyDecision, error) {
-	if req.Tainted && req.Mode != ports.PolicyModeFull {
+	if req.Tainted {
 		return ports.PolicyDecision{
 			Outcome: ports.PolicyOutcomeDeny,
 			Kind:    ports.ActionKindChange,
 			Reason:  "tainted runs cannot invoke move_task without human confirmation",
 		}, nil
 	}
-	if pol == nil {
-		return ports.PolicyDecision{
-			Outcome: ports.PolicyOutcomeAsk,
-			Kind:    ports.ActionKindChange,
-			Reason:  "move_task requires human approval",
-		}, nil
-	}
 	if req.Kind == "" {
 		req.Kind = ports.ActionKindChange
 	}
-	return pol.Decide(ctx, req)
+	if pol == nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAsk,
+			Kind:    req.Kind,
+			Reason:  "move_task requires human approval",
+		}, nil
+	}
+	dec, err := pol.Decide(ctx, req)
+	if err != nil {
+		return dec, err
+	}
+	if dec.Outcome == ports.PolicyOutcomeAllow && req.Mode != ports.PolicyModeFull {
+		dec.Outcome = ports.PolicyOutcomeAsk
+		if dec.Reason == "" {
+			dec.Reason = "move_task requires human approval outside full mode"
+		}
+	}
+	return dec, nil
+}
+
+type gatedPolicy struct {
+	base ports.Policy
+}
+
+// GatePolicy wraps base so ToolMoveTask calls always pass through MoveTaskPolicyGate
+// while all other tools delegate directly to base.
+func GatePolicy(base ports.Policy) ports.Policy {
+	return gatedPolicy{base: base}
+}
+
+func (g gatedPolicy) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	if strings.EqualFold(strings.TrimSpace(req.Call.Name), ToolMoveTask) {
+		return MoveTaskPolicyGate(ctx, g.base, req)
+	}
+	if g.base == nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAsk,
+			Kind:    req.Kind,
+			Reason:  "no policy engine configured",
+		}, nil
+	}
+	return g.base.Decide(ctx, req)
 }
 
 // RegisterTools registers the `move_task` tool on reg, backed by svc.

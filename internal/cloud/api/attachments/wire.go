@@ -2,6 +2,8 @@ package attachments
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -69,10 +71,11 @@ func (b *strictBridge) GetRoutineRunOutput(ctx context.Context, req gen.GetRouti
 
 type attachmentsServer struct {
 	gen.ServerInterface
-	strict gen.ServerInterface
-	base   gen.ServerInterface
-	app    *cloudapp.App
-	once   sync.Once
+	strict      gen.ServerInterface
+	idempotency *httpx.IdempotencyMiddleware
+	base        gen.ServerInterface
+	app         *cloudapp.App
+	once        sync.Once
 }
 
 // WrapServer composes h's 10 strict-server attachment operations onto base.
@@ -97,7 +100,11 @@ func newAttachmentsServer(base gen.ServerInterface, h *Handler, a *cloudapp.App)
 			httpx.FromError(w, r, err)
 		},
 	})
-	return &attachmentsServer{strict: strict, base: base, app: a}
+	var idem *httpx.IdempotencyMiddleware
+	if h != nil {
+		idem = h.idempotency
+	}
+	return &attachmentsServer{strict: strict, idempotency: idem, base: base, app: a}
 }
 
 func (s *attachmentsServer) resolve() {
@@ -134,7 +141,9 @@ func (s *attachmentsServer) GetAttachment(w http.ResponseWriter, r *http.Request
 	s.strict.GetAttachment(w, r, attachmentId)
 }
 func (s *attachmentsServer) DeleteAttachment(w http.ResponseWriter, r *http.Request, attachmentId string, params gen.DeleteAttachmentParams) {
-	s.strict.DeleteAttachment(w, r, attachmentId, params)
+	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.DeleteAttachment(w, r, attachmentId, params)
+	})
 }
 func (s *attachmentsServer) DownloadAttachment(w http.ResponseWriter, r *http.Request, attachmentId string) {
 	s.strict.DownloadAttachment(w, r, attachmentId)
@@ -143,19 +152,70 @@ func (s *attachmentsServer) ListRunAttachments(w http.ResponseWriter, r *http.Re
 	s.strict.ListRunAttachments(w, r, runId, params)
 }
 func (s *attachmentsServer) AddRunAttachment(w http.ResponseWriter, r *http.Request, runId string, params gen.AddRunAttachmentParams) {
-	s.strict.AddRunAttachment(w, r, runId, params)
+	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.AddRunAttachment(w, r, runId, params)
+	})
 }
 func (s *attachmentsServer) AddConversationAttachment(w http.ResponseWriter, r *http.Request, conversationId string, params gen.AddConversationAttachmentParams) {
-	s.strict.AddConversationAttachment(w, r, conversationId, params)
+	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.AddConversationAttachment(w, r, conversationId, params)
+	})
 }
 func (s *attachmentsServer) ListRoutineAttachments(w http.ResponseWriter, r *http.Request, routineId string, params gen.ListRoutineAttachmentsParams) {
 	s.strict.ListRoutineAttachments(w, r, routineId, params)
 }
 func (s *attachmentsServer) PutRoutineAttachments(w http.ResponseWriter, r *http.Request, routineId string, params gen.PutRoutineAttachmentsParams) {
-	s.strict.PutRoutineAttachments(w, r, routineId, params)
+	withPrincipalIdempotency(s.idempotency, w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.strict.PutRoutineAttachments(w, r, routineId, params)
+	})
 }
 func (s *attachmentsServer) GetRoutineRunOutput(w http.ResponseWriter, r *http.Request, routineId string, fireId string) {
 	s.strict.GetRoutineRunOutput(w, r, routineId, fireId)
+}
+
+func isPrintableIdempotencyKey(key string) bool {
+	if len(key) == 0 || len(key) > httpx.MaxIdempotencyKeyLength {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x20 || key[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func withPrincipalIdempotency(mw *httpx.IdempotencyMiddleware, w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
+	if mw == nil {
+		next(w, r)
+		return
+	}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
+		next(w, r)
+		return
+	}
+	ctx := r.Context()
+	p, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+	if _, err := ports.RequireAccount(ctx); err != nil {
+		if hasPrincipal && strings.TrimSpace(p.AccountID) != "" {
+			ctx = ports.WithAccount(ctx, strings.TrimSpace(p.AccountID))
+		} else {
+			next(w, r)
+			return
+		}
+	}
+	trimmed := strings.TrimSpace(rawKey)
+	if !isPrintableIdempotencyKey(trimmed) {
+		mw.Middleware(next).ServeHTTP(w, r.WithContext(ctx))
+		return
+	}
+	r2 := r.Clone(ctx)
+	if hasPrincipal && strings.TrimSpace(p.Subject) != "" {
+		sum := sha256.Sum256([]byte(strings.TrimSpace(p.Subject) + "\x00" + trimmed))
+		r2.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:])[:64])
+	}
+	mw.Middleware(next).ServeHTTP(w, r2)
 }
 
 // WireApp attaches the 10 attachment OpenAPI operations onto hugo-cloud's API App.
@@ -221,11 +281,13 @@ func WireApp(a *cloudapp.App) {
 	}
 
 	h, err := NewHandler(Config{
-		Service:   svc,
-		Enforcer:  enf,
-		Auditor:   refusalAuditor,
-		Telemetry: a.Telemetry,
-		Logger:    a.Logger,
+		Service:         svc,
+		Enforcer:        enf,
+		Auditor:         refusalAuditor,
+		IdempotencyRepo: a.Repos.Idempotency,
+		Clock:           a.Clock,
+		Telemetry:       a.Telemetry,
+		Logger:          a.Logger,
 	})
 	if err != nil {
 		mountUnavailable(a, "wire_handler_failed", "attachments handler unavailable", fmt.Errorf("attachments handler: %w", err))
@@ -287,6 +349,7 @@ func WireHugod(a *botapp.App) error {
 	svc, err := attpkg.NewService(attpkg.Config{
 		Store:                  st,
 		Blobs:                  a.Blobs,
+		Bus:                    a.Bus,
 		Clock:                  a.Clock,
 		Telemetry:              a.Telemetry,
 		Logger:                 a.Logger,
@@ -297,6 +360,7 @@ func WireHugod(a *botapp.App) error {
 	}
 	h, err := NewHandler(Config{
 		Service:      svc,
+		Clock:        a.Clock,
 		Telemetry:    a.Telemetry,
 		Logger:       a.Logger,
 		SkipEnforcer: true,
@@ -337,20 +401,56 @@ func authorizeHugodRequest(a *botapp.App, w http.ResponseWriter, r *http.Request
 	if localSrv != nil {
 		ident, err := localSrv.Authorize(r.Context(), objAttachment, act)
 		if err != nil {
-			httpx.FromError(w, r, err)
+			writeHugodAuthError(w, r, err)
 			return nil
 		}
-		if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil && strings.TrimSpace(ident.AccountID) != "" {
-			r = r.WithContext(ports.WithAccount(r.Context(), strings.TrimSpace(ident.AccountID)))
+		ctx := r.Context()
+		acctID := strings.TrimSpace(ident.AccountID)
+		if existing, acctErr := ports.RequireAccount(ctx); acctErr == nil && acctID == "" {
+			acctID = existing
+		} else if acctID != "" {
+			ctx = ports.WithAccount(ctx, acctID)
 		}
-		return r
+		if strings.TrimSpace(ident.Actor) != "" {
+			ctx = enforcer.WithPrincipal(ctx, enforcer.Principal{
+				Subject:   strings.TrimSpace(ident.Actor),
+				AccountID: acctID,
+			})
+		}
+		return r.WithContext(ctx)
 	}
 	if botapp.TransportFromContext(r.Context()) == botapp.TransportTunnel {
-		httpx.FromError(w, r, localapi.ErrUnauthenticated)
+		writeHugodAuthError(w, r, localapi.ErrUnauthenticated)
 		return nil
 	}
 	if _, acctErr := ports.RequireAccount(r.Context()); acctErr != nil {
 		r = r.WithContext(ports.WithAccount(r.Context(), localapi.DefaultAccountID))
 	}
 	return r
+}
+
+func writeHugodAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, localapi.ErrUnauthenticated):
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusUnauthorized),
+			Status:  http.StatusUnauthorized,
+			Code:    httpx.CodeInvalidCredentials,
+			Detail:  "authentication required",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	case errors.Is(err, localapi.ErrForbidden):
+		httpx.WriteProblem(w, httpx.Problem{
+			Type:    httpx.DefaultProblemType,
+			Title:   http.StatusText(http.StatusForbidden),
+			Status:  http.StatusForbidden,
+			Code:    httpx.CodeForbidden,
+			Detail:  "insufficient permissions",
+			TraceID: httpx.TraceIDFromContext(r.Context()),
+		})
+	default:
+		httpx.FromError(w, r, err)
+	}
 }
