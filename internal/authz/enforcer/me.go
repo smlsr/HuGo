@@ -126,22 +126,89 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 		return
 	}
 
-	var rows []struct {
+	type membershipRow struct {
 		AccountID   string `gorm:"column:account_id"`
 		AccountName string `gorm:"column:account_name"`
 		AccountSlug string `gorm:"column:account_slug"`
 		Role        string `gorm:"column:role"`
 	}
-	err := h.store.DB().WithContext(ctx).
-		Table("memberships AS m").
-		Select("m.account_id AS account_id, a.name AS account_name, a.slug AS account_slug, COALESCE(MIN(g.role), 'member') AS role").
-		Joins("JOIN accounts AS a ON a.id = m.account_id").
-		Joins("LEFT JOIN grants AS g ON g.account_id = m.account_id AND g.user_id = m.user_id").
-		Where("m.user_id = ?", userID).
-		Group("m.account_id, a.name, a.slug").
-		Order("a.slug ASC").
-		Scan(&rows).Error
-	if err != nil || len(rows) == 0 {
+	var rows []membershipRow
+	roleByAcct := make(map[string]string)
+
+	if h.store.Dialect() == corestore.DialectPostgres {
+		_ = h.store.InTx(ctx, func(txCtx context.Context) error {
+			db := h.store.TxDB(txCtx)
+			var allAccts []corestore.Account
+			if err := db.Table("accounts").Order("slug ASC").Find(&allAccts).Error; err != nil {
+				return err
+			}
+			for _, a := range allAccts {
+				aid := strings.TrimSpace(a.ID)
+				if aid == "" {
+					continue
+				}
+				if err := db.Exec("SELECT set_config('app.account_id', ?, true)", aid).Error; err != nil {
+					return err
+				}
+				var memCnt int64
+				if err := db.Table("memberships").Where("account_id = ? AND user_id = ?", aid, userID).Count(&memCnt).Error; err != nil || memCnt == 0 {
+					continue
+				}
+				var grantRoles []string
+				_ = db.Table("grants").Where("account_id = ? AND user_id = ?", aid, userID).Pluck("role", &grantRoles).Error
+				best := ""
+				for _, gr := range grantRoles {
+					rname := strings.ToLower(strings.TrimSpace(gr))
+					if rname == "" {
+						continue
+					}
+					if best == "" || rolePrecedence(rname) < rolePrecedence(best) {
+						best = rname
+					}
+				}
+				if best != "" {
+					roleByAcct[aid] = best
+				}
+				rows = append(rows, membershipRow{
+					AccountID:   aid,
+					AccountName: strings.TrimSpace(a.Name),
+					AccountSlug: strings.TrimSpace(a.Slug),
+					Role:        best,
+				})
+			}
+			return nil
+		})
+	} else {
+		err := h.store.DB().WithContext(ctx).
+			Table("memberships AS m").
+			Select("m.account_id AS account_id, a.name AS account_name, a.slug AS account_slug, COALESCE(MIN(g.role), 'member') AS role").
+			Joins("JOIN accounts AS a ON a.id = m.account_id").
+			Joins("LEFT JOIN grants AS g ON g.account_id = m.account_id AND g.user_id = m.user_id").
+			Where("m.user_id = ?", userID).
+			Group("m.account_id, a.name, a.slug").
+			Order("a.slug ASC").
+			Scan(&rows).Error
+		if err != nil {
+			return
+		}
+		var grantRows []struct {
+			AccountID string `gorm:"column:account_id"`
+			Role      string `gorm:"column:role"`
+		}
+		_ = h.store.DB().WithContext(ctx).
+			Table("grants").
+			Select("account_id, role").
+			Where("user_id = ?", userID).
+			Find(&grantRows).Error
+		for _, gr := range grantRows {
+			aid := strings.TrimSpace(gr.AccountID)
+			rname := strings.ToLower(strings.TrimSpace(gr.Role))
+			if prev, ok := roleByAcct[aid]; !ok || rolePrecedence(rname) < rolePrecedence(prev) {
+				roleByAcct[aid] = rname
+			}
+		}
+	}
+	if len(rows) == 0 {
 		return
 	}
 
@@ -150,25 +217,6 @@ func (h *MeHandler) enrichMeTenancy(ctx context.Context, principal Principal, pa
 		ids = append(ids, strings.TrimSpace(r.AccountID))
 	}
 	kinds, _ := h.store.ListAccountKinds(ctx, ids)
-
-	// Load exact highest-precedence role per account for this user.
-	var grantRows []struct {
-		AccountID string `gorm:"column:account_id"`
-		Role      string `gorm:"column:role"`
-	}
-	_ = h.store.DB().WithContext(ctx).
-		Table("grants").
-		Select("account_id, role").
-		Where("user_id = ?", userID).
-		Find(&grantRows).Error
-	roleByAcct := make(map[string]string, len(rows))
-	for _, gr := range grantRows {
-		aid := strings.TrimSpace(gr.AccountID)
-		rname := strings.ToLower(strings.TrimSpace(gr.Role))
-		if prev, ok := roleByAcct[aid]; !ok || rolePrecedence(rname) < rolePrecedence(prev) {
-			roleByAcct[aid] = rname
-		}
-	}
 
 	summaries := make([]gen.UserMembershipSummary, 0, len(rows))
 	for _, r := range rows {

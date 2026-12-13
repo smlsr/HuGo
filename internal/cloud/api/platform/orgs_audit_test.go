@@ -359,4 +359,103 @@ func TestCR030_AC4_PlatformAuditLogs_ScopeSearchFilterAndExport(t *testing.T) {
 	if !strings.Contains(expCSVRec.Body.String(), "platform.org.created") {
 		t.Fatalf("CSV body missing platform.org.created: %s", expCSVRec.Body.String())
 	}
+
+	// 5. Filtering by org slug (`account_id=acme`) resolves cleanly to Acme's org audit rows.
+	slugReq, slugRec := env.do(http.MethodGet, "/api/v1/platform/audit/events?scope=org&account_id=acme", "operator@hugo.test", nil, nil)
+	if slugRec.Code != http.StatusOK {
+		t.Fatalf("ListPlatformAuditEvents(account_id=acme) status=%d body=%s", slugRec.Code, slugRec.Body.String())
+	}
+	env.assertOpenAPIResponse(slugReq, slugRec)
+	var slugList gen.PlatformAuditEventList
+	if err := json.Unmarshal(slugRec.Body.Bytes(), &slugList); err != nil {
+		t.Fatalf("decode slug audit events: %v", err)
+	}
+	if len(slugList.Items) == 0 || slugList.Items[0].AccountId == nil || *slugList.Items[0].AccountId != acmeAccountID {
+		t.Fatalf("account_id=acme slug filter returned %+v", slugList.Items)
+	}
+
+	// 6. Deep cursor pagination across scope=all (limit=1 across 5 total rows) yields every row without duplicates.
+	for i := 0; i < 3; i++ {
+		if _, err := env.paStore.Audit().Append(ctx, platformadmin.PlatformAdminAudit{
+			At:           now.Add(time.Duration(i+1) * time.Second),
+			Actor:        "operator@hugo.test",
+			Action:       "platform.secret.rotated",
+			ResourceType: "secret",
+			ResourceID:   "sec-" + string(rune('a'+i)),
+			Outcome:      "allow",
+		}); err != nil {
+			t.Fatalf("append extra platform audit %d: %v", i, err)
+		}
+	}
+	seenIDs := make(map[string]bool)
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		path := "/api/v1/platform/audit/events?scope=all&limit=2"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		_, pageRec := env.do(http.MethodGet, path, "operator@hugo.test", nil, nil)
+		if pageRec.Code != http.StatusOK {
+			t.Fatalf("scope=all page %d status=%d body=%s", page, pageRec.Code, pageRec.Body.String())
+		}
+		var pageResp gen.PlatformAuditEventList
+		if err := json.Unmarshal(pageRec.Body.Bytes(), &pageResp); err != nil {
+			t.Fatalf("decode page %d: %v", page, err)
+		}
+		for _, item := range pageResp.Items {
+			if seenIDs[item.Id] {
+				t.Fatalf("duplicate audit item %s on page %d", item.Id, page)
+			}
+			seenIDs[item.Id] = true
+		}
+		if pageResp.NextCursor == nil || *pageResp.NextCursor == "" {
+			break
+		}
+		cursor = *pageResp.NextCursor
+	}
+	if len(seenIDs) < 5 {
+		t.Fatalf("scope=all deep pagination saw %d unique events, want >= 5", len(seenIDs))
+	}
+}
+
+func TestCR030_AC3_AssignTenantRolePreservesOperatorCasbinGrant(t *testing.T) {
+	env := setupPlatformAdminTestEnv(t)
+
+	// Assign operator@hugo.test as a tenant member of acme, then verify operator still passes platform_org:read.
+	_, assignRec := env.do(
+		http.MethodPut,
+		"/api/v1/platform/users/"+operatorUserID+"/membership",
+		"operator@hugo.test",
+		map[string]string{"Idempotency-Key": "preserve-op-1"},
+		map[string]any{
+			"membership_type": "member",
+			"account_id":      "acme",
+			"role":            "member",
+		},
+	)
+	if assignRec.Code != http.StatusOK {
+		t.Fatalf("assign operator tenant role status=%d body=%s", assignRec.Code, assignRec.Body.String())
+	}
+
+	// Verify operator@hugo.test still retains role:operator on platform org listing.
+	_, listRec := env.do(http.MethodGet, "/api/v1/platform/orgs", "operator@hugo.test", nil, nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("operator lost platform access after tenant role assignment: status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	// Revert operator@hugo.test to individual and verify role:operator is still intact.
+	_, revertRec := env.do(
+		http.MethodPut,
+		"/api/v1/platform/users/"+operatorUserID+"/membership",
+		"operator@hugo.test",
+		map[string]string{"Idempotency-Key": "preserve-op-2"},
+		map[string]any{"membership_type": "individual"},
+	)
+	if revertRec.Code != http.StatusOK {
+		t.Fatalf("revert operator tenant role status=%d body=%s", revertRec.Code, revertRec.Body.String())
+	}
+	_, listRec2 := env.do(http.MethodGet, "/api/v1/platform/orgs", "operator@hugo.test", nil, nil)
+	if listRec2.Code != http.StatusOK {
+		t.Fatalf("operator lost platform access after reverting to individual: status=%d body=%s", listRec2.Code, listRec2.Body.String())
+	}
 }

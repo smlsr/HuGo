@@ -153,7 +153,7 @@ export function hasActiveAuditFilters(
     filters.until.trim() !== '';
   if (shared) return true;
   if (scope === 'platform') {
-    return filters.account_id.trim() !== '';
+    return filters.account_id.trim() !== '' || filters.platform_scope !== 'all';
   }
   return (
     filters.kind.trim() !== '' ||

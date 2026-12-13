@@ -47,6 +47,13 @@ var (
 		"viewer":   true,
 		"approver": true,
 	}
+	tenantCasbinRoles = []string{
+		"role:owner",
+		"role:admin",
+		"role:member",
+		"role:viewer",
+		"role:approver",
+	}
 )
 
 // PolicyReloader reloads and broadcasts Casbin policy updates after membership/grant changes.
@@ -172,7 +179,7 @@ func (h *Handler) CreatePlatformOrg(w http.ResponseWriter, r *http.Request, _ ge
 		}
 	}
 
-	err := h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+	err := h.coreStore.InTx(ports.WithAccount(ctx, acctID), func(txCtx context.Context) error {
 		if err := h.coreStore.Accounts().Put(txCtx, acct); err != nil {
 			return err
 		}
@@ -454,7 +461,7 @@ func (h *Handler) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Re
 		}
 
 		var errLastOwner = errors.New("cannot demote the last owner of an organization")
-		err = h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+		err = h.coreStore.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
 			// Guard against demoting the sole owner of targetAcct.
 			if targetGrantRole != "owner" {
 				if isLast, chkErr := h.isSoleOrgOwnerTx(txCtx, targetAcct.ID, user.ID); chkErr != nil {
@@ -487,15 +494,39 @@ func (h *Handler) AssignPlatformUserMembership(w http.ResponseWriter, r *http.Re
 
 		err = h.coreStore.InTx(ctx, func(txCtx context.Context) error {
 			db := h.coreStore.TxDB(txCtx)
-			var memRows []struct {
-				AccountID string `gorm:"column:account_id"`
-			}
-			if err := db.Table("memberships").Select("account_id").Where("user_id = ?", user.ID).Find(&memRows).Error; err != nil {
-				return err
-			}
-			allAcctIDs := make([]string, 0, len(memRows))
-			for _, m := range memRows {
-				allAcctIDs = append(allAcctIDs, strings.TrimSpace(m.AccountID))
+			var allAcctIDs []string
+			if h.coreStore.Dialect() == corestore.DialectPostgres {
+				var acctIDs []string
+				if err := db.Table("accounts").Pluck("id", &acctIDs).Error; err != nil {
+					return err
+				}
+				for _, aid := range acctIDs {
+					aid = strings.TrimSpace(aid)
+					if aid == "" {
+						continue
+					}
+					if err := h.setPostgresAccountRLS(db, aid); err != nil {
+						return err
+					}
+					var cnt int64
+					if err := db.Table("memberships").Where("account_id = ? AND user_id = ?", aid, user.ID).Count(&cnt).Error; err != nil {
+						return err
+					}
+					if cnt > 0 {
+						allAcctIDs = append(allAcctIDs, aid)
+					}
+				}
+			} else {
+				var memRows []struct {
+					AccountID string `gorm:"column:account_id"`
+				}
+				if err := db.Table("memberships").Select("account_id").Where("user_id = ?", user.ID).Find(&memRows).Error; err != nil {
+					return err
+				}
+				allAcctIDs = make([]string, 0, len(memRows))
+				for _, m := range memRows {
+					allAcctIDs = append(allAcctIDs, strings.TrimSpace(m.AccountID))
+				}
 			}
 			kinds, _ := h.coreStore.ListAccountKinds(txCtx, allAcctIDs)
 
@@ -733,6 +764,16 @@ func (h *Handler) ExportPlatformAuditEvents(w http.ResponseWriter, r *http.Reque
 
 // --- Internal helpers for Platform Orgs, Users, and Audit Logs ---
 
+func (h *Handler) setPostgresAccountRLS(db *gorm.DB, accountID string) error {
+	if db == nil || strings.TrimSpace(accountID) == "" {
+		return nil
+	}
+	if h.coreStore != nil && h.coreStore.Dialect() == corestore.DialectPostgres {
+		return db.Exec("SELECT set_config('app.account_id', ?, true)", strings.TrimSpace(accountID)).Error
+	}
+	return nil
+}
+
 func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search string) ([]gen.PlatformOrg, error) {
 	db := h.coreStore.DB().WithContext(ctx)
 	var accounts []corestore.Account
@@ -740,9 +781,40 @@ func (h *Handler) loadPlatformOrgs(ctx context.Context, kindFilter, search strin
 		return nil, err
 	}
 	kinds, _ := h.coreStore.ListAccountKinds(ctx, nil)
-	memberCounts := countByAccount(ctx, db, "memberships")
-	botCounts := countByAccount(ctx, db, "bots")
-	ruleCounts := countByAccount(ctx, db, "policy_rules")
+
+	var memberCounts, botCounts, ruleCounts map[string]int
+	if h.coreStore.Dialect() == corestore.DialectPostgres {
+		memberCounts = make(map[string]int, len(accounts))
+		botCounts = make(map[string]int, len(accounts))
+		ruleCounts = make(map[string]int, len(accounts))
+		_ = h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+			txDB := h.coreStore.TxDB(txCtx)
+			for _, a := range accounts {
+				aid := strings.TrimSpace(a.ID)
+				if aid == "" {
+					continue
+				}
+				if err := h.setPostgresAccountRLS(txDB, aid); err != nil {
+					return err
+				}
+				var mc, bc, rc int64
+				if err := txDB.Table("memberships").Where("account_id = ?", aid).Count(&mc).Error; err == nil {
+					memberCounts[aid] = int(mc)
+				}
+				if err := txDB.Table("bots").Where("account_id = ?", aid).Count(&bc).Error; err == nil {
+					botCounts[aid] = int(bc)
+				}
+				if err := txDB.Table("policy_rules").Where("account_id = ?", aid).Count(&rc).Error; err == nil {
+					ruleCounts[aid] = int(rc)
+				}
+			}
+			return nil
+		})
+	} else {
+		memberCounts = countByAccount(ctx, db, "memberships")
+		botCounts = countByAccount(ctx, db, "bots")
+		ruleCounts = countByAccount(ctx, db, "policy_rules")
+	}
 
 	out := make([]gen.PlatformOrg, 0, len(accounts))
 	for _, a := range accounts {
@@ -803,23 +875,57 @@ func (h *Handler) loadPlatformUsers(ctx context.Context, mtFilter, search string
 	}
 	kinds, _ := h.coreStore.ListAccountKinds(ctx, nil)
 
-	var mems []corestore.Membership
-	_ = db.Table("memberships").Find(&mems).Error
 	memsByUser := make(map[string][]corestore.Membership)
-	for _, m := range mems {
-		uid := strings.TrimSpace(m.UserID)
-		memsByUser[uid] = append(memsByUser[uid], m)
-	}
-
-	var grants []corestore.Grant
-	_ = db.Table("grants").Find(&grants).Error
-	// Map (userID, accountID) -> highest precedence role.
 	roleByUserAcct := make(map[string]string)
-	for _, g := range grants {
-		key := strings.TrimSpace(g.UserID) + "|" + strings.TrimSpace(g.AccountID)
-		r := strings.ToLower(strings.TrimSpace(g.Role))
-		if prev, ok := roleByUserAcct[key]; !ok || tenantRoleRank(r) < tenantRoleRank(prev) {
-			roleByUserAcct[key] = r
+
+	if h.coreStore.Dialect() == corestore.DialectPostgres {
+		_ = h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+			txDB := h.coreStore.TxDB(txCtx)
+			for _, a := range accounts {
+				aid := strings.TrimSpace(a.ID)
+				if aid == "" {
+					continue
+				}
+				if err := h.setPostgresAccountRLS(txDB, aid); err != nil {
+					return err
+				}
+				var acctMems []corestore.Membership
+				if err := txDB.Table("memberships").Where("account_id = ?", aid).Find(&acctMems).Error; err == nil {
+					for _, m := range acctMems {
+						uid := strings.TrimSpace(m.UserID)
+						memsByUser[uid] = append(memsByUser[uid], m)
+					}
+				}
+				var acctGrants []corestore.Grant
+				if err := txDB.Table("grants").Where("account_id = ?", aid).Find(&acctGrants).Error; err == nil {
+					for _, g := range acctGrants {
+						key := strings.TrimSpace(g.UserID) + "|" + strings.TrimSpace(g.AccountID)
+						r := strings.ToLower(strings.TrimSpace(g.Role))
+						if prev, ok := roleByUserAcct[key]; !ok || tenantRoleRank(r) < tenantRoleRank(prev) {
+							roleByUserAcct[key] = r
+						}
+					}
+				}
+			}
+			return nil
+		})
+	} else {
+		var mems []corestore.Membership
+		_ = db.Table("memberships").Find(&mems).Error
+		for _, m := range mems {
+			uid := strings.TrimSpace(m.UserID)
+			memsByUser[uid] = append(memsByUser[uid], m)
+		}
+
+		var grants []corestore.Grant
+		_ = db.Table("grants").Find(&grants).Error
+		// Map (userID, accountID) -> highest precedence role.
+		for _, g := range grants {
+			key := strings.TrimSpace(g.UserID) + "|" + strings.TrimSpace(g.AccountID)
+			r := strings.ToLower(strings.TrimSpace(g.Role))
+			if prev, ok := roleByUserAcct[key]; !ok || tenantRoleRank(r) < tenantRoleRank(prev) {
+				roleByUserAcct[key] = r
+			}
 		}
 	}
 
@@ -931,6 +1037,9 @@ func (h *Handler) loadSinglePlatformUser(ctx context.Context, userID string) (ge
 
 func (h *Handler) assignUserGrantTx(txCtx context.Context, accountID, userID, role, grantedBy string, now time.Time) error {
 	db := h.coreStore.TxDB(txCtx)
+	if err := h.setPostgresAccountRLS(db, accountID); err != nil {
+		return err
+	}
 	// Ensure membership row exists.
 	var memCount int64
 	if err := db.Table("memberships").Where("account_id = ? AND user_id = ?", accountID, userID).Count(&memCount).Error; err != nil {
@@ -967,12 +1076,12 @@ func (h *Handler) assignUserGrantTx(txCtx context.Context, accountID, userID, ro
 		return err
 	}
 
-	// Sync Casbin `g` rule inside the same transaction.
+	// Sync Casbin tenant `g` rule inside the same transaction while preserving any `role:operator` grant.
 	dom := "acct:" + accountID
 	sub := "user:" + userID
 	if err := db.Table("casbin_rule").
-		Where("ptype = ? AND v0 = ? AND v2 = ?", "g", sub, dom).
-		Delete(nil).Error; err != nil {
+		Where("ptype = ? AND v0 = ? AND v2 = ? AND v1 IN ?", "g", sub, dom, tenantCasbinRoles).
+		Delete(map[string]any{}).Error; err != nil {
 		return err
 	}
 	return db.Table("casbin_rule").Create(map[string]any{
@@ -985,6 +1094,9 @@ func (h *Handler) assignUserGrantTx(txCtx context.Context, accountID, userID, ro
 
 func (h *Handler) removeUserFromAccountTx(txCtx context.Context, accountID, userID string) error {
 	db := h.coreStore.TxDB(txCtx)
+	if err := h.setPostgresAccountRLS(db, accountID); err != nil {
+		return err
+	}
 	if err := db.Table("grants").
 		Where("account_id = ? AND user_id = ?", accountID, userID).
 		Delete(&corestore.Grant{}).Error; err != nil {
@@ -996,12 +1108,15 @@ func (h *Handler) removeUserFromAccountTx(txCtx context.Context, accountID, user
 		return err
 	}
 	return db.Table("casbin_rule").
-		Where("ptype = ? AND v0 = ? AND v2 = ?", "g", "user:"+userID, "acct:"+accountID).
-		Delete(nil).Error
+		Where("ptype = ? AND v0 = ? AND v2 = ? AND v1 IN ?", "g", "user:"+userID, "acct:"+accountID, tenantCasbinRoles).
+		Delete(map[string]any{}).Error
 }
 
 func (h *Handler) isSoleOrgOwnerTx(txCtx context.Context, accountID, userID string) (bool, error) {
 	db := h.coreStore.TxDB(txCtx)
+	if err := h.setPostgresAccountRLS(db, accountID); err != nil {
+		return false, err
+	}
 	var ownerIDs []string
 	err := db.Table("grants").
 		Distinct("user_id").
@@ -1262,9 +1377,32 @@ func (h *Handler) queryPlatformAuditEvents(ctx context.Context, q platformAuditQ
 		return rows, next, chainValid, nil
 	}
 
-	// Merged chronological view (scope=all): fetch up to limit+1 from both sources
-	// and merge newest-first by (at DESC, id DESC).
-	fetchLim := q.limit + 1
+	// Merged chronological view (scope=all): fetch up to fetchLim from both sources
+	// using a keyset `(at, id)` cursor so deep pagination stays accurate across pages.
+	var cutAt *time.Time
+	var cutID string
+	if q.cursor != "" {
+		if decoded, err := base64.RawURLEncoding.DecodeString(q.cursor); err == nil {
+			raw := string(decoded)
+			if sep := strings.IndexByte(raw, '|'); sep > 0 {
+				if ts, parseErr := time.Parse(time.RFC3339Nano, raw[:sep]); parseErr == nil {
+					u := ts.UTC()
+					cutAt = &u
+					cutID = raw[sep+1:]
+				}
+			} else {
+				cutID = raw
+			}
+		}
+	}
+
+	subUntil := q.until
+	if cutAt != nil && (subUntil == nil || cutAt.Before(*subUntil)) {
+		u := *cutAt
+		subUntil = &u
+	}
+
+	fetchLim := q.limit + 16
 	if fetchLim > httpx.MaxLimit {
 		fetchLim = httpx.MaxLimit
 	}
@@ -1278,7 +1416,7 @@ func (h *Handler) queryPlatformAuditEvents(ctx context.Context, q platformAuditQ
 			Outcome:      q.outcome,
 			Query:        q.search,
 			Since:        q.since,
-			Until:        q.until,
+			Until:        subUntil,
 			Limit:        fetchLim,
 		}); err == nil {
 			for _, r := range pRows {
@@ -1287,7 +1425,9 @@ func (h *Handler) queryPlatformAuditEvents(ctx context.Context, q platformAuditQ
 		}
 	}
 
-	if oRows, _, err := h.listCrossOrgAuditRows(ctx, q, fetchLim, ""); err == nil {
+	subQ := q
+	subQ.until = subUntil
+	if oRows, _, err := h.listCrossOrgAuditRows(ctx, subQ, fetchLim, ""); err == nil {
 		merged = append(merged, oRows...)
 	}
 
@@ -1298,26 +1438,32 @@ func (h *Handler) queryPlatformAuditEvents(ctx context.Context, q platformAuditQ
 		return merged[i].Id > merged[j].Id
 	})
 
-	if q.cursor != "" {
-		if decoded, err := base64.RawURLEncoding.DecodeString(q.cursor); err == nil {
-			cut := string(decoded)
-			filtered := merged[:0]
-			seen := false
-			for _, ev := range merged {
-				if seen {
-					filtered = append(filtered, ev)
-				} else if ev.Id == cut {
-					seen = true
-				}
+	if cutAt != nil {
+		filtered := merged[:0]
+		for _, ev := range merged {
+			if ev.At.Before(*cutAt) || (ev.At.Equal(*cutAt) && ev.Id < cutID) {
+				filtered = append(filtered, ev)
 			}
-			merged = filtered
 		}
+		merged = filtered
+	} else if cutID != "" {
+		filtered := merged[:0]
+		seen := false
+		for _, ev := range merged {
+			if seen {
+				filtered = append(filtered, ev)
+			} else if ev.Id == cutID {
+				seen = true
+			}
+		}
+		merged = filtered
 	}
 
 	nextCursor := ""
 	if len(merged) > q.limit {
 		merged = merged[:q.limit]
-		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(merged[q.limit-1].Id))
+		last := merged[q.limit-1]
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.At.UTC().Format(time.RFC3339Nano) + "|" + last.Id))
 	}
 	return merged, nextCursor, chainValid, nil
 }
@@ -1326,48 +1472,106 @@ func (h *Handler) listCrossOrgAuditRows(ctx context.Context, q platformAuditQuer
 	if h.coreStore == nil || h.coreStore.DB() == nil {
 		return []gen.PlatformAuditEvent{}, "", nil
 	}
-	db := h.coreStore.DB().WithContext(ctx).Table("audit_events")
-	if q.accountID != "" {
-		db = db.Where("account_id = ?", q.accountID)
-	}
-	if q.actor != "" {
-		db = db.Where("actor = ?", q.actor)
-	}
-	if q.action != "" {
-		db = db.Where("action = ?", q.action)
-	}
-	if q.resourceType != "" {
-		rt := strings.ToLower(q.resourceType)
-		db = db.Where("(LOWER(COALESCE(kind, '')) = ? OR LOWER(COALESCE(target, '')) LIKE ?)", rt, rt+":%")
-	}
-	if q.outcome != "" {
-		db = db.Where("LOWER(outcome) = ?", strings.ToLower(q.outcome))
-	}
-	if q.since != nil {
-		db = db.Where("at >= ?", q.since.UTC())
-	}
-	if q.until != nil {
-		db = db.Where("at <= ?", q.until.UTC())
-	}
-	if q.search != "" {
-		pat := "%" + strings.ToLower(q.search) + "%"
-		db = db.Where(
-			"(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(COALESCE(kind, '')) LIKE ? OR LOWER(COALESCE(target, '')) LIKE ? OR LOWER(COALESCE(rule_id, '')) LIKE ? OR LOWER(outcome) LIKE ?)",
-			pat, pat, pat, pat, pat, pat,
-		)
-	}
-	if cursor != "" {
-		if decoded, err := base64.RawURLEncoding.DecodeString(cursor); err == nil && len(decoded) > 0 {
-			db = db.Where("id < ?", string(decoded))
+
+	resolvedAccountID := strings.TrimSpace(q.accountID)
+	if resolvedAccountID != "" {
+		if acct, err := h.coreStore.Accounts().Get(ctx, resolvedAccountID); err == nil {
+			resolvedAccountID = strings.TrimSpace(acct.ID)
+		} else if errors.Is(err, ports.ErrNotFound) {
+			if acctBySlug, sErr := h.coreStore.Accounts().GetBySlug(ctx, strings.ToLower(resolvedAccountID)); sErr == nil {
+				resolvedAccountID = strings.TrimSpace(acctBySlug.ID)
+			}
 		}
 	}
 
-	var rows []approvals.AuditEvent
-	if err := db.Order("id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
-		if isSQLMissingTable(err) {
-			return []gen.PlatformAuditEvent{}, "", nil
+	var decodedCursor string
+	if cursor != "" {
+		if decoded, err := base64.RawURLEncoding.DecodeString(cursor); err == nil && len(decoded) > 0 {
+			decodedCursor = string(decoded)
 		}
-		return nil, "", err
+	}
+
+	applyFilters := func(db *gorm.DB, acctID string) *gorm.DB {
+		tbl := db.Table("audit_events")
+		if acctID != "" {
+			tbl = tbl.Where("account_id = ?", acctID)
+		}
+		if q.actor != "" {
+			tbl = tbl.Where("actor = ?", q.actor)
+		}
+		if q.action != "" {
+			tbl = tbl.Where("action = ?", q.action)
+		}
+		if q.resourceType != "" {
+			rt := strings.ToLower(q.resourceType)
+			tbl = tbl.Where("(LOWER(COALESCE(kind, '')) = ? OR LOWER(COALESCE(target, '')) LIKE ?)", rt, rt+":%")
+		}
+		if q.outcome != "" {
+			tbl = tbl.Where("LOWER(outcome) = ?", strings.ToLower(q.outcome))
+		}
+		if q.since != nil {
+			tbl = tbl.Where("at >= ?", q.since.UTC())
+		}
+		if q.until != nil {
+			tbl = tbl.Where("at <= ?", q.until.UTC())
+		}
+		if q.search != "" {
+			pat := "%" + strings.ToLower(q.search) + "%"
+			tbl = tbl.Where(
+				"(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(COALESCE(kind, '')) LIKE ? OR LOWER(COALESCE(target, '')) LIKE ? OR LOWER(COALESCE(rule_id, '')) LIKE ? OR LOWER(outcome) LIKE ?)",
+				pat, pat, pat, pat, pat, pat,
+			)
+		}
+		if decodedCursor != "" {
+			tbl = tbl.Where("id < ?", decodedCursor)
+		}
+		return tbl
+	}
+
+	var rows []approvals.AuditEvent
+	if h.coreStore.Dialect() == corestore.DialectPostgres {
+		err := h.coreStore.InTx(ctx, func(txCtx context.Context) error {
+			txDB := h.coreStore.TxDB(txCtx)
+			var targetAccts []string
+			if resolvedAccountID != "" {
+				targetAccts = []string{resolvedAccountID}
+			} else {
+				if err := txDB.Table("accounts").Pluck("id", &targetAccts).Error; err != nil {
+					return err
+				}
+			}
+			for _, aid := range targetAccts {
+				aid = strings.TrimSpace(aid)
+				if aid == "" {
+					continue
+				}
+				if err := h.setPostgresAccountRLS(txDB, aid); err != nil {
+					return err
+				}
+				var acctRows []approvals.AuditEvent
+				if err := applyFilters(txDB, aid).Order("id DESC").Limit(limit + 1).Find(&acctRows).Error; err != nil {
+					if isSQLMissingTable(err) {
+						return nil
+					}
+					return err
+				}
+				rows = append(rows, acctRows...)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			return strings.TrimSpace(rows[i].ID) > strings.TrimSpace(rows[j].ID)
+		})
+	} else {
+		if err := applyFilters(h.coreStore.DB().WithContext(ctx), resolvedAccountID).Order("id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+			if isSQLMissingTable(err) {
+				return []gen.PlatformAuditEvent{}, "", nil
+			}
+			return nil, "", err
+		}
 	}
 	nextCursor := ""
 	if len(rows) > limit {
