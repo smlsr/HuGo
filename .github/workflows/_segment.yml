@@ -622,7 +622,11 @@ jobs:
 
             # 3. Contract phase runs on shard 1 only.
             if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
-              run_phase_recorded "$SEGMENT" "$PHASES_TSV" "contract" "$CMD_CONTRACT" || overall_rc=$?
+              contract_cmd="$CMD_CONTRACT"
+              if [ "$SEGMENT_KIND" = "go" ] && [ -n "$go_dirs_raw" ] && [[ "$CMD_CONTRACT" == *"scripts/ci/go-segment.sh contract"* ]]; then
+                contract_cmd="HUGO_GO_UNIT_ALREADY_RAN=1 HUGO_GO_UNIT_DIRS=$(printf '%q' "$go_dirs_raw") ${CMD_CONTRACT}"
+              fi
+              run_phase_recorded "$SEGMENT" "$PHASES_TSV" "contract" "$contract_cmd" || overall_rc=$?
             fi
 
             merge_phase_junit "$SEGMENT" "$SHARD_INDEX" "$JUNIT_FILE" "$PHASES_TSV"

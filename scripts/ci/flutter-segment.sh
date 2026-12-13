@@ -78,9 +78,36 @@ ensure_pub_get() {
   trap - EXIT INT TERM
 }
 
+resolve_test_concurrency() {
+  local dir="$1"
+  if [ -n "${FLUTTER_TEST_CONCURRENCY:-}" ]; then
+    if ! [[ "${FLUTTER_TEST_CONCURRENCY}" =~ ^[1-9][0-9]*$ ]]; then
+      printf 'flutter-segment.sh: FLUTTER_TEST_CONCURRENCY must be a positive integer (got %q)\n' "${FLUTTER_TEST_CONCURRENCY}" >&2
+      exit 2
+    fi
+    printf '%s\n' "${FLUTTER_TEST_CONCURRENCY}"
+    return 0
+  fi
+  # packages/hugo_chat runs the 33ms p95 / 66ms max scroll frame-budget benchmark alongside 2 other files;
+  # keep its default concurrency at 1 so sibling test isolates never contend with frame timing.
+  if [ "$dir" = "packages/hugo_chat" ]; then
+    printf '1\n'
+    return 0
+  fi
+  local cpus="${GOMAXPROCS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')}"
+  if ! [[ "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+    cpus=4
+  fi
+  if [ "$cpus" -gt 8 ]; then
+    cpus=8
+  fi
+  printf '%s\n' "$cpus"
+}
+
 run_pkg_check() {
   local dir="$1"
   local pubspec="${dir}/pubspec.yaml"
+  local concurrency=""
 
   if uses_flutter_sdk "$pubspec"; then
     if ! command -v flutter >/dev/null 2>&1; then
@@ -95,7 +122,8 @@ run_pkg_check() {
       unit)
         if [ -d "${dir}/test" ] && [ -n "$(find "${dir}/test" -type f -name '*_test.dart' -print -quit 2>/dev/null)" ]; then
           ensure_pub_get "$dir" "flutter"
-          (cd "$dir" && flutter test)
+          concurrency="$(resolve_test_concurrency "$dir")"
+          (cd "$dir" && flutter test --concurrency="${concurrency}")
         else
           printf '[flutter-segment:unit] no *_test.dart yet in %s/test; skipping\n' "$dir"
         fi
@@ -119,7 +147,8 @@ run_pkg_check() {
       unit)
         if [ -d "${dir}/test" ] && [ -n "$(find "${dir}/test" -type f -name '*_test.dart' -print -quit 2>/dev/null)" ]; then
           ensure_pub_get "$dir" "$tool"
-          (cd "$dir" && "$tool" test)
+          concurrency="$(resolve_test_concurrency "$dir")"
+          (cd "$dir" && "$tool" test --concurrency="${concurrency}")
         else
           printf '[flutter-segment:unit] no *_test.dart yet in %s/test; skipping\n' "$dir"
         fi
@@ -153,7 +182,8 @@ case "$phase" in
         exit 1
       fi
       ensure_pub_get "$app_dir" "flutter"
-      (cd "$app_dir" && flutter test ../../tests/flutter)
+      contract_concurrency="$(resolve_test_concurrency "$app_dir")"
+      (cd "$app_dir" && flutter test --concurrency="${contract_concurrency}" ../../tests/flutter)
     else
       echo "[flutter-segment:contract] no tests/flutter/*_test.dart yet; skipping"
     fi
