@@ -80,8 +80,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 ## S04 Approval and question cards
 
 - Route: `/bots/:botId/c/:conversationId#card` · Clients: FW · Tickets: FL-APPROVAL-CARDS, WEB-APPROVAL-CARDS
-- Job: Answer what a bot is about to do in plain words.
-- Binds to: `getApproval`, `answerApproval`
+- Job: Answer what a bot is about to do in plain words, including masked 6-digit MFA quick-entry cards, batched routine approval bundles, and discovered digital/MCP connector consent cards (`CR-009`).
+- Binds to: `listApprovals`, `getApproval`, `answerApproval`, `listSignInRequests`, `submitSignInMFACode`, `takeOverSignIn`, `decideDiscoveredIntegration`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -90,6 +90,13 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `approval-allow-conversation` | run continues and banner shows the grant |
 | `approval-allow-always` | rule saved |
 | `approval-deny` | bot is told no |
+| `mfa-code-input` | masked (`type="password"`) 6-digit MFA code input cleared immediately after submit (`CR-009`) |
+| `mfa-code-submit` | submits code via `submitSignInMFACode` with `Idempotency-Key` and clears input (`CR-009`) |
+| `mfa-takeover-fallback` | invokes `takeOverSignIn` fallback when automated MFA entry is not preferred (`CR-009`) |
+| `routine-batch-approve` | approves all open routine-originated approvals in the bundle with distinct `Idempotency-Key`s (`CR-009`) |
+| `discovery-use-mcp` | approves discovered digital/MCP connector (`decision: approve`) (`CR-009`) |
+| `discovery-deny-browser` | denies connector and sets domain routing policy to `force_browser` (`decision: deny_and_force_browser`) (`CR-009`) |
+| `discovery-browser-once` | denies connector for this turn only (`decision: deny`) (`CR-009`) |
 
 ## S05 Bot panel
 
@@ -131,9 +138,10 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `screen-takeover` | input goes to the computer or sandboxed provider Live View frame |
+| `screen-takeover` | input goes to the computer or sandboxed provider Live View frame (`provider-live-view`, `provider-live-view-iframe`) |
 | `screen-handback` | bot resumes |
 | `signin-finish` | sign-in card closes and bot resumes with persistent session/context |
+| `signin-cancel` | cancels active sign-in handoff and clears any mounted provider Live View URL |
 | `browser-restart` | Chrome restarts on the same profile |
 
 ## S08 Terminal and files

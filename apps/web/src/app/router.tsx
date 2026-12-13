@@ -69,6 +69,11 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { ApprovalCardsRoute } from '../routes/approval-cards/route';
+import { ApprovalsInboxRoute } from '../routes/approvals-inbox/route';
+import { LiveComputerRoute } from '../routes/live-computer/route';
+import { TeachRoute } from '../routes/teach/route';
+import { TerminalFilesRoute } from '../routes/terminal-files/route';
 
 export {
   SHELL_NAV_ITEMS,
@@ -614,6 +619,47 @@ function ProtectedShellLayout({ initialTheme = 'dark' }: { initialTheme?: ShellT
   );
 }
 
+function DefaultProtectedScreen({
+  definition,
+  screens,
+}: {
+  definition: ScreenRouteDefinition;
+  screens?: ScreenOverrides;
+}) {
+  const hash = useRouterState({
+    select: (s) => s.location.hash ?? '',
+  });
+  const Custom = screens?.[definition.id];
+  if (Custom) {
+    return <Custom />;
+  }
+
+  if (definition.id === 'S03') {
+    const normalizedHash = hash.replace(/^#/, '');
+    if (normalizedHash === 'card' || normalizedHash.startsWith('card=')) {
+      return (
+        <section data-testid="screen-chat" className="space-y-4">
+          <ApprovalCardsRoute />
+        </section>
+      );
+    }
+    return <ShellScreenView definition={definition} />;
+  }
+  if (definition.id === 'S07') {
+    return <LiveComputerRoute />;
+  }
+  if (definition.id === 'S08') {
+    return <TerminalFilesRoute />;
+  }
+  if (definition.id === 'S09') {
+    return <TeachRoute />;
+  }
+  if (definition.id === 'S10') {
+    return <ApprovalsInboxRoute />;
+  }
+  return <ShellScreenView definition={definition} />;
+}
+
 export interface CreateAppRouterOptions {
   auth: AuthController;
   buildInfo?: UiBuildInfo;
@@ -687,10 +733,7 @@ export function createAppRouter({
     createRoute({
       getParentRoute: () => protectedLayoutRoute,
       path: def.path,
-      component: () => {
-        const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
-      },
+      component: () => <DefaultProtectedScreen definition={def} screens={screens} />,
     }),
   );
 
