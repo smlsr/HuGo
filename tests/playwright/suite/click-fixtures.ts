@@ -3034,7 +3034,12 @@ async function installS41Fixture(page: Page): Promise<void> {
     return json(route, {
       items: secrets,
       external_statuses: [
-        { name: 'HUGO_GOOGLE_OIDC_CLIENT_SECRET', source: 'gsm', configured: true },
+        {
+          key: 'HUGO_GOOGLE_OIDC_CLIENT_SECRET',
+          configured: true,
+          source: 'gsm',
+          secret_ref: 'gsm:hugo-google-oidc-client-secret',
+        },
       ],
     });
   });
