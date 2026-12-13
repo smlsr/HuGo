@@ -477,7 +477,27 @@ clickables:
 - screen: S23
   route: /portal/billing
   testid: usage-range
-  expect: usage table updates
+  expect: usage table and summary cards update for the selected window
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: billing-scope-filter
+  expect: switches view between All, HuGo Cloud (Billed), and BYOK / Local ($0 Cloud)
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: usage-group-by
+  expect: switches grouped breakdown between Model / SKU, Call Kind, Capability, Bot, Run, and Day
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: usage-export
+  expect: downloads filtered usage ledger as CSV or JSON
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: budget-save
+  expect: saves monthly hugo_cloud spend limit, alert threshold %, and optional hard-stop toggle
   persona: owner@acme.test
 - screen: S23
   route: /portal/billing
