@@ -43,6 +43,7 @@ import {
 import { createIdempotencyKey, useApiClient } from '../../app/api';
 import {
   consumeRunEventStream,
+  fetchConversationDetail,
   fetchRunConversationId,
   formatCanonicalModelRef,
   formatMicrosUsd,
@@ -708,6 +709,7 @@ export function ChatRoute({
       if (!canWriteConversation || !online || !conversationId) {
         return;
       }
+      explicitlyOpenedConvIdsRef.current.add(conversationId);
       setActionError(null);
       setQueuedNotice(false);
 
@@ -1284,7 +1286,15 @@ export function ChatRoute({
     ) {
       return;
     }
-    if ((messagesQuery.data?.length ?? 0) > 0) {
+    if (
+      (messagesQuery.data?.length ?? 0) > 0 ||
+      optimisticMessages.length > 0 ||
+      activeRunId !== null ||
+      queuedNotice ||
+      sendMessageMutation.isPending ||
+      liveState.streamingText !== '' ||
+      liveState.activities.length > 0
+    ) {
       return;
     }
     if (
@@ -1315,6 +1325,12 @@ export function ChatRoute({
     conversationId,
     messagesQuery.isSuccess,
     messagesQuery.data,
+    optimisticMessages.length,
+    activeRunId,
+    queuedNotice,
+    sendMessageMutation.isPending,
+    liveState.streamingText,
+    liveState.activities.length,
     conversationsQuery.isSuccess,
     activeConversation,
     allConversations,
@@ -1341,11 +1357,28 @@ export function ChatRoute({
     async (task: BotTask) => {
       cancelPendingTaskLookup();
       setActionError(null);
-      const navigateToTarget = async (targetConvId: string) => {
-        const targetConv = allConversations.find((c) => c.id === targetConvId);
-        if ((targetConv?.kind ?? '').trim() === 'direct_message') {
+      const navigateToTarget = async (
+        targetConvId: string,
+        signal?: AbortSignal,
+        seq?: number,
+      ) => {
+        let targetConv = allConversations.find((c) => c.id === targetConvId);
+        if (!targetConv) {
+          targetConv = await fetchConversationDetail(api, targetConvId, signal);
+          if (signal?.aborted || (seq !== undefined && taskLookupSeqRef.current !== seq)) {
+            return;
+          }
+        }
+        const targetKind = (targetConv?.kind ?? '').trim();
+        if (targetKind === 'direct_message') {
           await navigate({
             to: `/bots/${encodeURIComponent(botId)}/dms/${encodeURIComponent(targetConvId)}`,
+          });
+          return;
+        }
+        if (targetKind === 'channel' && targetConv?.channel_id?.trim()) {
+          await navigate({
+            to: `/channels/${encodeURIComponent(targetConv.channel_id.trim())}`,
           });
           return;
         }
@@ -1367,12 +1400,12 @@ export function ChatRoute({
             return;
           }
           if (resolvedConvId) {
-            await navigateToTarget(resolvedConvId);
+            await navigateToTarget(resolvedConvId, controller.signal, seq);
             return;
           }
           const fallbackMatch = matchTaskConversationId(task, directConversations);
           if (fallbackMatch) {
-            await navigateToTarget(fallbackMatch);
+            await navigateToTarget(fallbackMatch, controller.signal, seq);
             return;
           }
           setActionError(`Unable to locate transcript for ${task.address}.`);
@@ -1383,7 +1416,7 @@ export function ChatRoute({
           }
           const fallbackMatch = matchTaskConversationId(task, directConversations);
           if (fallbackMatch) {
-            await navigateToTarget(fallbackMatch);
+            await navigateToTarget(fallbackMatch, controller.signal, seq);
             return;
           }
           setActionError(

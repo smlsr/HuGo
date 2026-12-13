@@ -474,6 +474,25 @@ export async function fetchRunConversationId(
     : undefined;
 }
 
+export async function fetchConversationDetail(
+  api: ApiClient,
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<Conversation | undefined> {
+  const trimmed = conversationId.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const { data, response } = await api.GET('/api/v1/conversations/{conversationId}', {
+    params: { path: { conversationId: trimmed } },
+    signal,
+  });
+  if (!response.ok || !data) {
+    return undefined;
+  }
+  return data;
+}
+
 export async function fetchConversationMessages(
   api: ApiClient,
   conversationId: string,
