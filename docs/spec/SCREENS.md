@@ -733,3 +733,56 @@ Present across every Web screen, Flutter Desktop/Mobile app, Browser Extension p
 | `ext-grant-permission` | requests revoked host permission for the paired cloud origin and reloads bots |
 | `ext-unpair` | clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud states) and returns to `ext-pairing-flow` with zero bot rows |
 | `ui-version` | opens `/health` |
+
+## Extension Side Panel Chat (`apps/extension`, `EXT-SEND`)
+
+- Entrypoint: `sidepanel.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-SEND`
+- Job: Chat with any bot alongside the active page, attach the active page as untrusted context (`tainted: true`), or send pages, selections, links, images, and screenshots via context menus.
+- Binds to: `listBots`, `getMyPermissions`, `listConversations`, `createConversation`, `listMessages`, `sendMessage`, `cancelRun`, `createBlobUpload`
+- States: loading (`ext-sidepanel-loading`), empty (`ext-sidepanel-empty`), error (`ext-sidepanel-error`), ready (`ext-sidepanel-ready`), offline (`ext-sidepanel-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `conv-new` | creates a new conversation for the selected bot (`Idempotency-Key`) and clears the message list |
+| `ext-use-this-page` | checks the non-overridable site blocklist (`ext-page-refused` on banking, password manager, health, or restricted scheme), attaches the active tab URL & title as untrusted context (`ext-attached-page`) |
+| `ext-detach-page` | clears the attached active page context |
+| `composer-send` | sends the typed message (plus optional tainted page context) with `Idempotency-Key`, disabling while pending and rendering the user bubble (`message-bubble`) |
+| `run-cancel` | cancels the active bot run with `Idempotency-Key` |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Extension Tab Consent (`apps/extension`, `EXT-TAB`)
+
+- Entrypoint: `consent.html` + unlisted content script `tab-content.js` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-TAB`
+- Job: Grant, inspect, and immediately revoke per-site, per-session consent for a bot to act inside the person's own tab under a visible top banner (`ext-tab-banner`).
+- Binds to: `getMyPermissions`, `TabConsentManager` (`chrome.storage.session`), `internal/browser/exttab` (`ports.BrowserBackend`)
+- States: loading (`ext-consent-loading`), empty (`ext-consent-empty`), error (`ext-consent-error`), ready (`ext-consent-ready`), offline (`ext-consent-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `ext-consent-allow` | checks non-overridable site blocklist (`ext-consent-blocked` on banking, password manager, health, or restricted scheme) and grants per-origin, per-session consent for the requested tab & bot |
+| `ext-consent-deny` | declines the pending consent request and leaves zero consent rows stored |
+| `ext-consent-revoke` | revokes one active tab consent immediately, removes the page banner, and blocks subsequent tab actions with `consent_required` |
+| `ext-consent-revoke-all` | revokes every active tab consent in the session and removes all banners |
+| `ext-tab-banner-revoke` | in-page banner button that revokes the active tab consent immediately |
+| `ext-consent-retry` | reloads permissions and consent state from `error` or `offline` state |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
+
+## Extension Teach, OAuth & Page Rules (`apps/extension`, `EXT-EXTRAS`)
+
+- Entrypoint: `extras.html` · Client: Browser extension (MV3 Chrome/Edge) · Ticket: `EXT-EXTRAS`
+- Job: Record DOM-semantic Teach demonstrations from the person's tab using the Go `internal/teach/recorder.Event` schema, complete MCP OAuth 2.1 flows via `chrome.identity.launchWebAuthFlow`, match page rules offering skills, and create URL-watch routines via the Watch-this-page shortcut.
+- Binds to: `getMyPermissions`, `startTeachSession`, `stopTeachSession`, `getTeachDraft`, `saveTeachDraft`, `startMcpOAuth`, `mcpOAuthCallback`, `createRoutine`, `createConversation`, `sendMessage`
+- States: loading (`ext-extras-loading`), empty (`ext-extras-empty`), error (`ext-extras-error`), ready (`ext-extras-ready`), offline (`ext-extras-offline`)
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `ext-teach-start` | checks non-overridable site blocklist and starts a Teach recording session (`target_mode: extension`, `Idempotency-Key`, 10-minute cap) |
+| `ext-teach-protected-toggle` | toggles Protected Input mode so sensitive keystrokes pass straight to the page without being recorded |
+| `ext-teach-stop` | stops recording, uploads scrubbed events matching Go `internal/teach/recorder.Event`, and displays compiled draft metadata (`ext-teach-draft`) |
+| `ext-teach-save` | saves the compiled draft as a reusable skill (`saveTeachDraft`, `Idempotency-Key`) |
+| `ext-teach-run-skill` | starts a conversation turn running the saved skill by name |
+| `ext-oauth-connect-<serverId>` | runs `startMcpOAuth` -> `chrome.identity.launchWebAuthFlow` -> `mcpOAuthCallback` via `hugod`/cloud without storing tokens in extension storage; closing the window leaves the server `Signed out` |
+| `ext-rule-run-<ruleId>` | runs a matching page rule's offered skill explicitly (rules never auto-execute or match blocked sites) |
+| `ext-watch-page` | sanitizes the current tab URL, enforces blocklist and 5m..24h bounds, and creates a `watch` routine (`source: url`, `Idempotency-Key`) |
+| `ext-extras-retry` | reloads permissions and page rules from `error` or `offline` state |
+| `ui-version` | renders stamped 5-part extension version from `tooling/buildinfo.mjs` |
