@@ -9,6 +9,7 @@ import (
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	localroutines "github.com/hugo-ai/hugo/internal/routines/local"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
@@ -50,4 +51,5 @@ func init() {
 	register(cloudaudit.WireHugod)
 	register(tunnelclient.Wire)
 	register(syncoutbox.Wire)
+	register(localroutines.Wire)
 }
