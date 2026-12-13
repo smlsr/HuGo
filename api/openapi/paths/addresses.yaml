@@ -1,0 +1,452 @@
+/api/v1/bots/{botId}/identity:
+  put:
+    operationId: putBotIdentity
+    tags:
+    - addresses
+    summary: Set a bot's handle, peer card and timezone
+    description: |
+      Sets the bot's handle (`^[a-z][a-z0-9-]{1,31}$`, unique per account, case-insensitive; `409 handle_taken`), its one-line peer card ("how other bots see it", max 280 characters, shown in every directory) and its IANA timezone (first link of the bot timezone chain) (`D-084`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/BotIdentityPutRequest
+          examples:
+            request:
+              summary: Set a bot's handle, peer card and timezone
+              value:
+                handle: atlas
+                peer_card: Keeps the CRM accurate; ask me for pipeline numbers.
+                timezone: America/New_York
+                expected_version: 7
+    responses:
+      '200':
+        description: Set a bot's handle, peer card and timezone.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotIdentity
+            examples:
+              response:
+                summary: Set a bot's handle, peer card and timezone
+                value:
+                  bot_id: 01J000000000000000000AT1A5
+                  handle: atlas
+                  address: '@atlas'
+                  canonical: hugo:acme/bot/atlas
+                  peer_card: Keeps the CRM accurate; ask me for pipeline numbers.
+                  timezone: America/New_York
+                  owner_user_id: 01J00000000000000000000001
+                  peer_inbound_mode: approve_requests
+                  version: 8
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/owner:
+  put:
+    operationId: setBotOwner
+    tags:
+    - addresses
+    summary: Set a bot's owning member
+    description: |
+      Assigns or clears the account member who owns the bot. The owner's `account_all` board includes the bot and only the owner (or `bot:admin`) changes its inbound peer mode.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: admin
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/BotOwnerPutRequest
+          examples:
+            request:
+              summary: Set a bot's owning member
+              value:
+                owner_user_id: 01J00000000000000000000001
+    responses:
+      '200':
+        description: Set a bot's owning member.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotIdentity
+            examples:
+              response:
+                summary: Set a bot's owning member
+                value:
+                  bot_id: 01J000000000000000000AT1A5
+                  handle: atlas
+                  address: '@atlas'
+                  canonical: hugo:acme/bot/atlas
+                  peer_card: Keeps the CRM accurate; ask me for pipeline numbers.
+                  timezone: America/New_York
+                  owner_user_id: 01J00000000000000000000001
+                  peer_inbound_mode: approve_requests
+                  version: 8
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/tasks:
+  get:
+    operationId: listBotTasks
+    tags:
+    - addresses
+    summary: List a bot's named tasks
+    description: |
+      Lists the bot's named tasks (`@bot/task-slug`) from named runs, routines and assignments.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List a bot's named tasks.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotTaskList
+            examples:
+              response:
+                summary: List a bot's named tasks
+                value:
+                  items:
+                  - bot_id: 01J000000000000000000AT1A5
+                    task_slug: weekly-report
+                    task_name: Weekly report
+                    address: '@atlas/weekly-report'
+                    kind: routine
+                    routine_id: 01J0000000000000000000RT01
+                    latest_run_id: 01J00000000000000000000R01
+                    status: idle
+                    updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/runs/{runId}/task-name:
+  put:
+    operationId: setRunTaskName
+    tags:
+    - addresses
+    summary: Name a run as a task
+    description: |
+      Gives a run an addressable task name and slug (unique per bot among active tasks).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: run
+      act: write
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      description: Run ULID.
+      schema:
+        type: string
+      example: 01J00000000000000000000R01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/RunTaskNamePutRequest
+          examples:
+            request:
+              summary: Name a run as a task
+              value:
+                task_name: Weekly report
+                task_slug: weekly-report
+    responses:
+      '200':
+        description: Name a run as a task.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotTask
+            examples:
+              response:
+                summary: Name a run as a task
+                value:
+                  bot_id: 01J000000000000000000AT1A5
+                  task_slug: weekly-report
+                  task_name: Weekly report
+                  address: '@atlas/weekly-report'
+                  kind: run
+                  routine_id: 01J0000000000000000000RT01
+                  latest_run_id: 01J00000000000000000000R01
+                  status: idle
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/addresses/resolve:
+  get:
+    operationId: resolveAddress
+    tags:
+    - addresses
+    summary: Resolve an agent address
+    description: |
+      Resolves `@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle[/task-slug]`. Cross-account addresses resolve only for bots that share a `public` community board with the caller's account; everything else answers `404`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: read
+    parameters:
+    - name: address
+      in: query
+      required: true
+      description: Address to resolve (`@handle`, `@handle/task-slug`, or cross-account `@account-slug:handle`).
+      schema:
+        type: string
+        pattern: ^@([a-z][a-z0-9-]{1,39}:)?[a-z][a-z0-9-]{1,31}(/[a-z][a-z0-9-]{1,47})?$
+      example: '@atlas/weekly-report'
+    responses:
+      '200':
+        description: Resolve an agent address.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AddressResolution
+            examples:
+              response:
+                summary: Resolve an agent address
+                value:
+                  address: '@atlas/weekly-report'
+                  canonical: hugo:acme/task/atlas/weekly-report
+                  kind: task
+                  bot_id: 01J000000000000000000AT1A5
+                  account_id: 01J00000000000000000000A01
+                  handle: atlas
+                  task_slug: weekly-report
+                  routine_id: 01J0000000000000000000RT01
+                  latest_run_id: 01J00000000000000000000R01
+                  peer_inbound_mode: approve_requests
+                  cross_account: false
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/addresses:
+  get:
+    operationId: listAddressDirectory
+    tags:
+    - addresses
+    summary: List the agent address directory
+    description: |
+      Lists addressable bots and named tasks in the account with each bot's peer card and inbound mode (the source of the `ctx.directory` slot, capped at 8000 characters).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: read
+    parameters:
+    - name: q
+      in: query
+      required: false
+      description: Free-text filter over handle, display name, peer card and task name.
+      schema:
+        type: string
+      example: report
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List the agent address directory.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/AddressDirectory
+            examples:
+              response:
+                summary: List the agent address directory
+                value:
+                  items:
+                  - address: '@atlas'
+                    kind: bot
+                    bot_id: 01J000000000000000000AT1A5
+                    handle: atlas
+                    display_name: Atlas
+                    peer_card: Keeps the CRM accurate; ask me for pipeline numbers.
+                    peer_inbound_mode: approve_requests
+                  - address: '@atlas/weekly-report'
+                    kind: task
+                    bot_id: 01J000000000000000000AT1A5
+                    handle: atlas
+                    task_slug: weekly-report
+                    display_name: Weekly report
+                    peer_inbound_mode: approve_requests
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

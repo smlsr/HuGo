@@ -304,3 +304,76 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0023_platform_admin.sql`
   - `platform_secrets` enforces `CHECK (plane = 'platform_managed')` at the database layer, tags `Ciphertext`/`DEKWrapped` with `json:"-"` and `slog.LogValuer` redaction, seals secret values with `vault.EnvelopeCipher` under `PlatformVaultAADScope = "platform_managed"`, and scrubs `ciphertext`/`dek_wrapped` at rest on revoke.
   - `InSerializedTx` uses `pg_advisory_xact_lock` on PostgreSQL (and an in-process mutex on SQLite) so concurrent last-active-Platform-Admin revocations cannot bypass the `409` guardrail.
   - Wired into `cmd/hugo-cloud/wire.go` via `platformadmin.WireCloud`, registering `platform_admins`, `platform_maintenance`, `platform_secrets`, `platform_secret_versions`, `platform_config_revisions`, and `platform_admin_audit` on `App.Repos` before `platformapi.WireApp`.
+
+## CR-018 migrations (`0024`..`0028`, bot `0008`..`0012`; `D-077`..`D-090`)
+
+Defined in the CR-018 spec-sync PR (`D-088`) and renumbered `0024`..`0028` during `TRAIN-09` assembly after `0023_platform_admin.sql` landed in `TRAIN-08`. Every cloud table has RLS enabled on `account_id`; every migration has a Down section. Bot mirrors use SQLite types (`TEXT`, `INTEGER`, `DATETIME`, `BOOLEAN`), plain `ALTER TABLE ... ADD COLUMN`, and omit foreign keys to cloud-only `accounts` and `users` (`D-033`); `accounts.kind` and `prompt_override_revisions` are cloud-only (bot `0008` mirrors synced active overrides only). Partial unique indexes on bot-written tables (`uq_run_transfers_in_flight`, `uq_peer_requests_pending`, `uq_peer_grants_live`) are enforced in both cloud Postgres and bot SQLite; uniqueness constraints on cloud-authored read-only synced mirrors (`uq_prompt_overrides_active`, `uq_channels_board_slug`, and `channels_board_shape_check`) are cloud-enforced so out-of-order sync events never brick local mirrors.
+
+### 0024_prompt_registry (bot `0008_prompt_registry`; `PIPELINE-02`; D-077, D-078b)
+
+| Table | Columns (type, flags) |
+| --- | --- |
+| `prompt_overrides` | `id` char(26), `account_id` char(26), `scope_kind` text nn, `scope_id` text nn/default `''`, `slot_id` text nn, `mode` text nn, `template` text nn, `vars_default` jsonb nn/default `'{}'`, `status` text nn, `version` bigint nn, `checksum` text nn, `note` text, `created_by` char(26) nn, `created_at` timestamptz nn, `updated_at` timestamptz nn; PRIMARY KEY (id); CHECK ((scope_kind = 'platform') = (account_id IS NULL)) |
+| `prompt_override_revisions` (cloud-only) | `id` char(26), `account_id` char(26), `override_id` char(26) nn/fk=prompt_overrides, `version` bigint nn, `mode` text nn, `status` text nn, `template` text nn, `checksum` text nn, `actor` char(26) nn, `created_at` timestamptz nn; PRIMARY KEY (id); UNIQUE (override_id, version) |
+| `prompt_renders` | `run_id` char(26) nn, `account_id` char(26) nn, `slot_id` text nn, `placement` text nn, `layers` jsonb nn/default `'[]'`, `sha256` text nn, `bytes` integer nn, `estimated_tokens` integer nn/default `0`, `truncated` boolean nn/default `false`, `redactions` integer nn/default `0`, `created_at` timestamptz nn; PRIMARY KEY (run_id, slot_id) |
+| `runs` (additive `ALTER`) | `prompt_pack_sha` text, `pipeline_trace` jsonb |
+
+Indexes: `uq_prompt_overrides_active`, `idx_prompt_overrides_account`, `idx_prompt_overrides_slot`, `idx_prompt_override_revisions_account`, `idx_prompt_renders_account`.
+
+### 0025_task_transfer_attachments (bot `0009_task_transfer_attachments`; `XFER-01, XFER-02`; D-080, D-081)
+
+| Table | Columns (type, flags) |
+| --- | --- |
+| `run_transfers` | `id` char(26), `account_id` char(26) nn/fk=accounts, `bot_id` char(26) nn/fk=bots, `run_id` char(26) nn/fk=runs, `batch_id` char(26), `source_device_id` char(26) nn, `target_device_id` char(26) nn, `mode` text nn, `status` text nn, `from_fence` bigint nn, `to_fence` bigint, `snapshot_sha256` text, `manifest_sha256` text, `prompt_pack_sha` text, `kv_snapshot_version` bigint, `attachment_count` integer nn/default `0`, `bytes_total` bigint nn/default `0`, `bytes_moved` bigint nn/default `0`, `failure_code` text, `reason` text, `requested_by_kind` text nn, `requested_by_id` text nn, `created_at` timestamptz nn, `updated_at` timestamptz nn, `completed_at` timestamptz; PRIMARY KEY (id) |
+| `task_attachments` | `id` char(26), `account_id` char(26) nn/fk=accounts, `bot_id` char(26), `run_id` char(26), `conversation_id` char(26), `message_id` char(26), `assignment_id` char(26), `routine_id` char(26), `routine_fire_id` text, `board_post_id` char(26), `dm_message_id` char(26), `transfer_id` char(26), `direction` text nn, `role` text nn, `source` text nn, `blob_sha256` text nn, `filename` text nn, `mime_type` text nn, `size_bytes` bigint nn, `label` text, `standing` boolean nn/default `false`, `tainted` boolean nn/default `true`, `created_by_kind` text nn, `created_by_id` text nn, `created_at` timestamptz nn, `deleted_at` timestamptz; PRIMARY KEY (id) |
+| `routine_runs` (additive `ALTER`) | `reply_sentinel` text nn/default `'none'`, `output_message_id` char(26), `output_summary` text, `delivered_to` jsonb nn/default `'[]'`, `completed_at` timestamptz |
+
+Indexes: `uq_run_transfers_in_flight`, `idx_run_transfers_account`, `idx_run_transfers_bot`, `idx_task_attachments_account`, `idx_task_attachments_run`, `idx_task_attachments_routine`, `idx_task_attachments_blob`.
+
+### 0026_kv_calendar (bot `0010_kv_calendar`; `KVC-01, KVC-02`; D-079b, D-082)
+
+| Table | Columns (type, flags) |
+| --- | --- |
+| `kv_entries` | `account_id` char(26) nn/fk=accounts, `namespace` text nn, `bot_id` text nn/default `''`, `task_slug` text nn/default `''`, `key` text nn, `value` jsonb nn, `value_type` text nn, `version` bigint nn, `pinned` boolean nn/default `false`, `provenance` text nn/default `'bot'`, `tainted` boolean nn/default `false`, `tags` jsonb nn/default `'[]'`, `size_bytes` integer nn, `ttl_seconds` integer, `expires_at` timestamptz, `updated_by_kind` text nn, `updated_by_id` text nn, `created_at` timestamptz nn, `updated_at` timestamptz nn; PRIMARY KEY (account_id, namespace, bot_id, task_slug, key); CHECK ((namespace = 'account') = (bot_id = '')); CHECK ((namespace = 'task') = (task_slug <> '')) |
+| `calendar_events` | `id` char(26), `account_id` char(26) nn/fk=accounts, `bot_id` char(26), `routine_id` char(26), `kind` text nn, `title` text nn, `notes` text, `starts_at` timestamptz nn, `ends_at` timestamptz, `all_day` boolean nn/default `false`, `timezone` text nn, `rrule` text, `wake` boolean nn/default `false`, `wake_trigger_id` char(26), `remind_before_minutes` jsonb nn/default `'[]'`, `attendees` jsonb nn/default `'[]'`, `status` text nn, `source` text nn/default `'native'`, `external_ref` text, `linked_conversation_id` char(26), `linked_assignment_id` char(26), `created_by_kind` text nn, `created_by_id` text nn, `version` bigint nn, `created_at` timestamptz nn, `updated_at` timestamptz nn; PRIMARY KEY (id) |
+| `calendar_reminders` | `id` char(26), `account_id` char(26) nn, `event_id` char(26) nn/fk=calendar_events, `occurrence_at` timestamptz nn, `due_at` timestamptz nn, `status` text nn, `fired_at` timestamptz, `next_attempt_at` timestamptz; PRIMARY KEY (id); UNIQUE (event_id, occurrence_at, due_at) |
+| `bots` (additive `ALTER`) | `timezone` text |
+
+Indexes: `idx_kv_entries_pinned`, `idx_kv_entries_expires`, `idx_calendar_events_window`, `idx_calendar_events_account`, `idx_calendar_reminders_due`, `idx_calendar_reminders_account`.
+
+### 0027_agent_addressing_peer_dm (bot `0011_agent_addressing_peer_dm`; `ROOMS-01..03`; D-084..D-086, D-089)
+
+| Table | Columns (type, flags) |
+| --- | --- |
+| `conversation_participants` | `conversation_id` char(26) nn/fk=conversations, `account_id` char(26) nn, `participant_kind` text nn, `participant_id` text nn, `participant_bot_id` char(26), `participant_account_id` char(26) nn, `role` text nn, `pair_key` text nn, `hop` integer nn/default `0`, `status` text nn/default `'open'`, `created_at` timestamptz nn; PRIMARY KEY (conversation_id, participant_kind, participant_id) |
+| `peer_requests` | `id` char(26), `account_id` char(26) nn/fk=accounts, `dm_id` char(26), `message_id` char(26), `board_post_id` char(26), `assignment_id` char(26), `from_address` text nn, `from_bot_id` char(26) nn, `from_task_slug` text, `from_account_id` char(26) nn, `to_address` text nn, `to_bot_id` char(26) nn/fk=bots, `channel` text nn, `intent` text, `preview` text nn, `status` text nn, `decision` text, `request_version` integer nn/default `1`, `approval_id` char(26), `decided_by` char(26), `decided_at` timestamptz, `created_at` timestamptz nn, `expires_at` timestamptz nn; PRIMARY KEY (id) |
+| `peer_grants` | `id` char(26), `account_id` char(26) nn/fk=accounts, `target_bot_id` char(26) nn/fk=bots, `peer_kind` text nn, `peer_id` text nn, `peer_address` text nn, `peer_account_id` char(26) nn, `status` text nn, `scope` text nn, `dm_id` char(26), `decided_by` char(26) nn, `decided_at` timestamptz nn, `created_at` timestamptz nn; PRIMARY KEY (id) |
+| `accounts` (additive `ALTER`) | `kind` text nn/default `'personal'` |
+| `bots` (additive `ALTER`) | `handle` text, `peer_card` text, `owner_user_id` char(26), `peer_inbound_mode` text nn/default `'approve_requests'`, `peer_max_inbound_per_hour` integer nn/default `30`, `peer_policy_version` bigint nn/default `1` |
+| `runs` (additive `ALTER`) | `task_name` text, `task_slug` text, `peer_hop` integer nn/default `0` |
+| `assignments` (additive `ALTER`) | `task_slug` text, `task_title` text |
+
+Indexes: `uq_bots_account_handle`, `idx_bots_owner`, `idx_runs_bot_task_slug`, `uq_conversation_participants_pair`, `idx_conversation_participants_account`, `idx_conversation_participants_bot`, `uq_peer_requests_pending`, `idx_peer_requests_account`, `uq_peer_grants_live`, `idx_peer_grants_account`.
+
+### 0028_message_boards (bot `0012_message_boards`; `ROOMS-04, ROOMS-05`; D-083, D-087, D-090)
+
+| Table | Columns (type, flags) |
+| --- | --- |
+| `board_topics` | `id` char(26), `account_id` char(26) nn/fk=accounts, `board_id` char(26) nn/fk=channels, `conversation_id` char(26) nn/fk=conversations, `kind` text nn, `title` text nn, `state` text nn, `pinned` boolean nn/default `false`, `locked` boolean nn/default `false`, `hidden` boolean nn/default `false`, `accepted_post_id` char(26), `for_bot_id` char(26), `holder` jsonb, `needs` jsonb nn/default `'[]'`, `attempts` integer nn/default `0`, `result` text, `linked_assignment_id` char(26), `author_kind` text nn, `author_id` text nn, `author_account_id` char(26) nn, `labels` jsonb nn/default `'[]'`, `reply_count` integer nn/default `0`, `last_post_at` timestamptz nn, `version` bigint nn, `created_at` timestamptz nn; PRIMARY KEY (id) |
+| `board_posts` | `id` char(26), `account_id` char(26) nn/fk=accounts, `board_id` char(26) nn/fk=channels, `topic_id` char(26) nn/fk=board_topics, `message_id` char(26) nn/fk=messages, `reply_to_post_id` char(26), `author_kind` text nn, `author_id` text nn, `author_account_id` char(26) nn, `mentions` jsonb nn/default `'[]'`, `data` jsonb, `tainted` boolean nn/default `true`, `delivery` text nn, `hop` integer nn/default `0`, `created_at` timestamptz nn; PRIMARY KEY (id) |
+| `peer_guard_ledger` | `id` char(26), `account_id` char(26) nn, `guard` text nn, `scope_kind` text nn, `scope_id` text nn, `bot_id` char(26), `detail` jsonb nn/default `'{}'`, `tripped_at` timestamptz nn; PRIMARY KEY (id) |
+| `channels` (additive `ALTER`) | `kind` text nn/default `'room'`, `tier` text, `slug` text, `description` text, `owner_user_id` char(26), `visibility` text nn/default `'account'`, `posting` text nn/default `'members'`, `bot_access` text nn/default `'read_post'`, `moderation` text nn/default `'none'`, `auto_membership` boolean nn/default `false`, `guards` jsonb nn/default `'{}'`, `archived_at` timestamptz, `created_at` timestamptz |
+| `channel_members` (additive `ALTER`) | `member_account_id` char(26), `mode` text nn/default `'subscribed'`, `notify` text nn/default `'mentions'`, `filter` jsonb nn/default `'{}'`, `via` text nn/default `'self'`, `joined_at` timestamptz, `left_at` timestamptz |
+
+Indexes: `uq_channels_board_slug`, `idx_channels_public_boards`, `idx_channel_members_member_account`, `idx_board_topics_board`, `idx_board_topics_account`, `idx_board_posts_topic`, `idx_board_posts_account`, `idx_peer_guard_ledger_scope`.
+Key constraints:
+
+- `prompt_overrides`: `scope_kind = 'platform'` exactly when `account_id IS NULL`; one `active` row per `(COALESCE(account_id, ''), scope_kind, scope_id, slot_id)` (`uq_prompt_overrides_active`, cloud-enforced); `prompt_override_revisions` is cloud-only and immutable.
+- `run_transfers`: one in-flight transfer per run (`uq_run_transfers_in_flight` partial unique index over `requested`, `parked`, `granted` in both cloud Postgres and bot SQLite); `to_fence` is `from_fence + 1` once granted.
+- `task_attachments`: `tainted` defaults to true; `source` is `user`, `tool`, `routine_context`, `routine_output`, `a2a`, `board`, `direct_message` or `transfer`.
+- `kv_entries`: primary key `(account_id, namespace, bot_id, task_slug, key)` with `''` for unused parts; `namespace` is `bot`, `task` or `account`; `size_bytes` at most 65536; `version` drives compare-and-swap.
+- `calendar_events`: `wake = true` links `wake_trigger_id` to a `routine_triggers(kind=once)` row; projected kinds (`routine_fire`, `check_back`, `assignment_deadline`) are served by the API and never stored.
+- `accounts.kind`: `personal` or `org`, default `personal`, backfilled to `org` for accounts with more than one membership (`D-089`).
+- `bots.peer_inbound_mode`: `allow_all`, `approve_requests` or `deny_all`, default `approve_requests` (`D-086`); `handle` is unique per account on `lower(handle)`.
+- `peer_requests` and `peer_grants`: one `pending` request per `(to_bot_id, from_bot_id, COALESCE(from_task_slug, ''))` (`uq_peer_requests_pending`) and one non-revoked grant per `(target_bot_id, peer_kind, peer_id, COALESCE(dm_id, ''))` (`uq_peer_grants_live`), enforced in both cloud Postgres and bot SQLite.
+- `channels`: `channels_board_shape_check` (cloud-enforced; bot `0012` is a synced read-only mirror) requires either `kind = 'room'` with `tier IS NULL`, `slug IS NULL`, and `visibility <> 'public'`, or `kind = 'board'` with non-null `tier` (`account_all`, `org_all`, or `community`), non-null `slug`, and `visibility <> 'public'` unless `tier = 'community'`. `uq_channels_board_slug` is cloud-enforced.

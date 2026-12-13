@@ -1,0 +1,691 @@
+/api/v1/bots/{botId}/kv:
+  get:
+    operationId: listBotKV
+    tags:
+    - kv
+    summary: List bot-scoped KV entries
+    description: |
+      Lists key-value entries in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace (`D-082`). Expired TTL entries are hidden unless `include_expired`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: namespace
+      in: query
+      required: false
+      description: Bot-scoped KV namespace (`bot` or `task`).
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/KVBotNamespace
+      example: bot
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    - name: prefix
+      in: query
+      required: false
+      description: Key prefix filter.
+      schema:
+        type: string
+      example: report.
+    - name: pinned
+      in: query
+      required: false
+      description: Only entries rendered into the `ctx.kv.pinned` prompt slot.
+      schema:
+        type: boolean
+      example: true
+    - name: include_expired
+      in: query
+      required: false
+      description: Include expired (TTL) entries not yet swept.
+      schema:
+        type: boolean
+      example: false
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List bot-scoped KV entries.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntryList
+            examples:
+              response:
+                summary: List bot-scoped KV entries
+                value:
+                  items:
+                  - namespace: bot
+                    key: report.last_sent_at
+                    bot_id: 01J000000000000000000AT1A5
+                    value: '2026-12-07T13:05:00Z'
+                    value_type: datetime
+                    version: 4
+                    pinned: true
+                    provenance: bot
+                    tainted: false
+                    tags:
+                    - report
+                    size_bytes: 22
+                    updated_by_kind: bot
+                    updated_by_id: 01J000000000000000000AT1A5
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/kv/{key}:
+  get:
+    operationId: getBotKV
+    tags:
+    - kv
+    summary: Get a bot-scoped KV entry
+    description: |
+      Reads one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. Expired entries answer `404`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    - name: namespace
+      in: query
+      required: false
+      description: Bot-scoped KV namespace (`bot` or `task`).
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/KVBotNamespace
+      example: bot
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    responses:
+      '200':
+        description: Get a bot-scoped KV entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntry
+            examples:
+              response:
+                summary: Get a bot-scoped KV entry
+                value:
+                  namespace: bot
+                  key: report.last_sent_at
+                  bot_id: 01J000000000000000000AT1A5
+                  value: '2026-12-07T13:05:00Z'
+                  value_type: datetime
+                  version: 4
+                  pinned: true
+                  provenance: bot
+                  tainted: false
+                  tags:
+                  - report
+                  size_bytes: 22
+                  updated_by_kind: bot
+                  updated_by_id: 01J000000000000000000AT1A5
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  put:
+    operationId: putBotKV
+    tags:
+    - kv
+    summary: Set a bot-scoped KV entry
+    description: |
+      Creates or replaces one entry in the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    - name: namespace
+      in: query
+      required: false
+      description: Bot-scoped KV namespace (`bot` or `task`).
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/KVBotNamespace
+      example: bot
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/KVPutRequest
+          examples:
+            request:
+              summary: Set a bot-scoped KV entry
+              value:
+                value:
+                  deals: 14
+                  won: 3
+                value_type: json
+                ttl_seconds: 604800
+                expected_version: 4
+                pinned: false
+                tags:
+                - report
+    responses:
+      '200':
+        description: Set a bot-scoped KV entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntry
+            examples:
+              response:
+                summary: Set a bot-scoped KV entry
+                value:
+                  namespace: bot
+                  key: report.last_sent_at
+                  bot_id: 01J000000000000000000AT1A5
+                  value: '2026-12-07T13:05:00Z'
+                  value_type: datetime
+                  version: 5
+                  pinned: true
+                  provenance: bot
+                  tainted: false
+                  tags:
+                  - report
+                  size_bytes: 22
+                  updated_by_kind: bot
+                  updated_by_id: 01J000000000000000000AT1A5
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  delete:
+    operationId: deleteBotKV
+    tags:
+    - kv
+    summary: Delete a bot-scoped KV entry
+    description: |
+      Deletes one entry from the bot's `bot` namespace or, with `namespace=task&task_slug=`, one named task's namespace.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    - name: namespace
+      in: query
+      required: false
+      description: Bot-scoped KV namespace (`bot` or `task`).
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/KVBotNamespace
+      example: bot
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '204':
+        description: Deleted.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/kv:
+  get:
+    operationId: listAccountKV
+    tags:
+    - kv
+    summary: List account-scoped KV entries
+    description: |
+      Lists key-value entries in the account-wide shared namespace every bot in the account can read (`D-082`). Expired TTL entries are hidden unless `include_expired`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: read
+    parameters:
+    - name: prefix
+      in: query
+      required: false
+      description: Key prefix filter.
+      schema:
+        type: string
+      example: report.
+    - name: pinned
+      in: query
+      required: false
+      description: Only entries rendered into the `ctx.kv.pinned` prompt slot.
+      schema:
+        type: boolean
+      example: true
+    - name: include_expired
+      in: query
+      required: false
+      description: Include expired (TTL) entries not yet swept.
+      schema:
+        type: boolean
+      example: false
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List account-scoped KV entries.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntryList
+            examples:
+              response:
+                summary: List account-scoped KV entries
+                value:
+                  items:
+                  - namespace: account
+                    key: company.fiscal_year_start
+                    value: 02-01
+                    value_type: string
+                    version: 4
+                    pinned: true
+                    provenance: person
+                    tainted: false
+                    tags:
+                    - report
+                    size_bytes: 22
+                    updated_by_kind: user
+                    updated_by_id: 01J00000000000000000000001
+                    created_at: '2026-12-12T14:00:00Z'
+                    updated_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/kv/{key}:
+  get:
+    operationId: getAccountKV
+    tags:
+    - kv
+    summary: Get a account-scoped KV entry
+    description: |
+      Reads one entry from the account-wide shared namespace every bot in the account can read. Expired entries answer `404`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: read
+    parameters:
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    responses:
+      '200':
+        description: Get a account-scoped KV entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntry
+            examples:
+              response:
+                summary: Get a account-scoped KV entry
+                value:
+                  namespace: account
+                  key: company.fiscal_year_start
+                  value: 02-01
+                  value_type: string
+                  version: 4
+                  pinned: true
+                  provenance: person
+                  tainted: false
+                  tags:
+                  - report
+                  size_bytes: 22
+                  updated_by_kind: user
+                  updated_by_id: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  put:
+    operationId: putAccountKV
+    tags:
+    - kv
+    summary: Set a account-scoped KV entry
+    description: |
+      Creates or replaces one entry in the account-wide shared namespace every bot in the account can read. `expected_version: 0` = create-only; a stale version answers `409 conflict` with the current version. Values are typed JSON up to 64 KiB; keys up to 128 characters; at most 1000 keys per bot; secrets are rejected with `422 secret_value_rejected`. A person write clears `tainted`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: admin
+    parameters:
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/KVPutRequest
+          examples:
+            request:
+              summary: Set a account-scoped KV entry
+              value:
+                value:
+                  deals: 14
+                  won: 3
+                value_type: json
+                ttl_seconds: 604800
+                expected_version: 4
+                pinned: false
+                tags:
+                - report
+    responses:
+      '200':
+        description: Set a account-scoped KV entry.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/KVEntry
+            examples:
+              response:
+                summary: Set a account-scoped KV entry
+                value:
+                  namespace: account
+                  key: company.fiscal_year_start
+                  value: 02-01
+                  value_type: string
+                  version: 5
+                  pinned: true
+                  provenance: person
+                  tainted: false
+                  tags:
+                  - report
+                  size_bytes: 22
+                  updated_by_kind: user
+                  updated_by_id: 01J00000000000000000000001
+                  created_at: '2026-12-12T14:00:00Z'
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  delete:
+    operationId: deleteAccountKV
+    tags:
+    - kv
+    summary: Delete a account-scoped KV entry
+    description: |
+      Deletes one entry from the account-wide shared namespace every bot in the account can read.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-MEM-KV-CALENDAR-01
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: kv
+      act: admin
+    parameters:
+    - name: key
+      in: path
+      required: true
+      description: KV key (no `/`; use `.` or `:` for hierarchy).
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+      example: report.last_sent_at
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '204':
+        description: Deleted.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

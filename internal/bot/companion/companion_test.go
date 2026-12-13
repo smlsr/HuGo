@@ -2675,24 +2675,35 @@ func TestR1b_6_OpaqueLinkWithoutCloudURLDefersCleanlyWithoutCrashingHugod(t *tes
 		t.Fatalf("expected ErrCloudURLNotConfigured wrapping ErrNotConfigured, got %v", err)
 	}
 
-	// 2. Full app.New with companion.Wire boots quickly (<2s), serves /healthz 200 OK,
-	//    emits zero WARN/ERROR logs, and never logs secretStub.
+	// 2. Full app.New with companion.Wire defers cleanly (<2s in companion.Wire,
+	//    <10s total cold app.New including SQLite migrations under -race), serves
+	//    /healthz 200 OK, emits zero WARN/ERROR logs, and never logs secretStub.
 	logBuf.buf.Reset()
 	wireDir := filepath.Join(t.TempDir(), "wire-defer")
+	var companionWireElapsed time.Duration
+	timedCompanionWire := func(a *app.App) error {
+		t0 := time.Now()
+		err := companion.Wire(a)
+		companionWireElapsed = time.Since(t0)
+		return err
+	}
 	start := time.Now()
 	a, err := app.New(ctx, app.Config{
 		DataDir:          wireDir,
 		DisableTelemetry: true,
 		Logger:           logger,
-		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, companion.Wire},
+		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, timedCompanionWire},
 	})
 	if err != nil {
 		t.Fatalf("app.New crashed on opaque HUGO_COMPANION_LINK without HUGO_CLOUD_URL: %v", err)
 	}
 	defer func() { _ = a.Close(ctx) }()
 
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("companion boot took %v (>2s healthcheck budget)", elapsed)
+	if companionWireElapsed > 2*time.Second {
+		t.Fatalf("companion.Wire took %v (>2s healthcheck budget)", companionWireElapsed)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("companion boot took %v (>10s cold boot budget)", elapsed)
 	}
 
 	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -2726,19 +2737,29 @@ func TestR1b_6_OpaqueLinkWithoutCloudURLDefersCleanlyWithoutCrashingHugod(t *tes
 	t.Setenv(companion.EnvCompanionLink, "comp_link_test_stub_no_key")
 	t.Setenv(companion.EnvCloudURL, "https://hugo.localtest.me")
 	wireDir2 := filepath.Join(t.TempDir(), "wire-stub-with-url")
+	var companionWireElapsed2 time.Duration
+	timedCompanionWire2 := func(a *app.App) error {
+		t0 := time.Now()
+		err := companion.Wire(a)
+		companionWireElapsed2 = time.Since(t0)
+		return err
+	}
 	start2 := time.Now()
 	a2, err := app.New(ctx, app.Config{
 		DataDir:          wireDir2,
 		DisableTelemetry: true,
 		Logger:           slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, companion.Wire},
+		Registrars:       []func(*app.App) error{eventlog.Wire, localapi.Wire, xai.Wire, tunnelclient.Wire, timedCompanionWire2},
 	})
 	if err != nil {
 		t.Fatalf("app.New crashed on bare stub with HUGO_CLOUD_URL set: %v", err)
 	}
 	defer func() { _ = a2.Close(ctx) }()
-	if elapsed := time.Since(start2); elapsed > 2*time.Second {
-		t.Fatalf("companion boot with bare stub took %v (>2s budget)", elapsed)
+	if companionWireElapsed2 > 2*time.Second {
+		t.Fatalf("companion.Wire with bare stub took %v (>2s budget)", companionWireElapsed2)
+	}
+	if elapsed := time.Since(start2); elapsed > 10*time.Second {
+		t.Fatalf("companion boot with bare stub took %v (>10s cold boot budget)", elapsed)
 	}
 }
 

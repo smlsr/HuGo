@@ -1,0 +1,1028 @@
+/api/v1/bots/{botId}/peer-policy:
+  get:
+    operationId: getBotPeerPolicy
+    tags:
+    - dms
+    summary: Get a bot's inbound peer communication policy
+    description: |
+      Returns the owner-set inbound mode (`allow_all`, `approve_requests` (default), `deny_all`), inbound rate limit and standing peer grants (`D-086`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    responses:
+      '200':
+        description: Get a bot's inbound peer communication policy.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotPeerPolicy
+            examples:
+              response:
+                summary: Get a bot's inbound peer communication policy
+                value:
+                  bot_id: 01J000000000000000000AT1A5
+                  inbound_mode: approve_requests
+                  max_inbound_per_hour: 30
+                  grants:
+                  - id: 01J0000000000000000000PG01
+                    target_bot_id: 01J000000000000000000AT1A5
+                    peer_address: '@scout'
+                    peer_kind: bot
+                    peer_id: 01J000000000000000000SC0B1
+                    peer_account_id: 01J00000000000000000000A01
+                    status: approved
+                    scope: always
+                    decided_by: 01J00000000000000000000001
+                    decided_at: '2026-12-12T14:00:00Z'
+                    created_at: '2026-12-12T14:00:00Z'
+                  version: 2
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  put:
+    operationId: putBotPeerPolicy
+    tags:
+    - dms
+    summary: Set a bot's inbound peer communication policy
+    description: |
+      Sets the inbound mode and rate limit. Needs `bot:write` and, as a second enforcer check, `bot:admin` unless the caller is the bot's `owner_user_id`. No bot tool exposes this setting, so untrusted text can never change it.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/BotPeerPolicyPutRequest
+          examples:
+            request:
+              summary: Set a bot's inbound peer communication policy
+              value:
+                inbound_mode: approve_requests
+                max_inbound_per_hour: 30
+                expected_version: 2
+    responses:
+      '200':
+        description: Set a bot's inbound peer communication policy.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/BotPeerPolicy
+            examples:
+              response:
+                summary: Set a bot's inbound peer communication policy
+                value:
+                  bot_id: 01J000000000000000000AT1A5
+                  inbound_mode: approve_requests
+                  max_inbound_per_hour: 30
+                  grants:
+                  - id: 01J0000000000000000000PG01
+                    target_bot_id: 01J000000000000000000AT1A5
+                    peer_address: '@scout'
+                    peer_kind: bot
+                    peer_id: 01J000000000000000000SC0B1
+                    peer_account_id: 01J00000000000000000000A01
+                    status: approved
+                    scope: always
+                    decided_by: 01J00000000000000000000001
+                    decided_at: '2026-12-12T14:00:00Z'
+                    created_at: '2026-12-12T14:00:00Z'
+                  version: 3
+                  updated_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/peer-grants/{grantId}:
+  delete:
+    operationId: revokePeerGrant
+    tags:
+    - dms
+    summary: Revoke a standing peer grant
+    description: |
+      Revokes an `approved` or `blocked` grant; the next message from that peer is evaluated against the inbound mode again. Same ownership rule as `putBotPeerPolicy`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: bot
+      act: write
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: grantId
+      in: path
+      required: true
+      description: Peer grant ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000PG01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    responses:
+      '204':
+        description: Deleted.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/peer-requests:
+  get:
+    operationId: listPeerRequests
+    tags:
+    - dms
+    summary: List inbound peer requests for a bot
+    description: |
+      Lists inbound agent communication held under `approve_requests` (DM first contact, board mention wakes, delegation and `message_bot`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: status
+      in: query
+      required: false
+      description: Filter by peer request status.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/PeerRequestStatus
+      example: pending
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List inbound peer requests for a bot.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PeerRequestList
+            examples:
+              response:
+                summary: List inbound peer requests for a bot
+                value:
+                  items:
+                  - id: 01J0000000000000000000PR01
+                    account_id: 01J00000000000000000000A01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    from_bot_id: 01J000000000000000000SC0B1
+                    from_account_id: 01J00000000000000000000A01
+                    to_address: '@atlas'
+                    to_bot_id: 01J000000000000000000AT1A5
+                    channel: direct_message
+                    intent: question
+                    preview: Can you share last week's won deals?
+                    status: pending
+                    request_version: 1
+                    approval_id: 01J0000000000000000000AP01
+                    created_at: '2026-12-12T14:00:00Z'
+                    expires_at: '2026-12-12T14:30:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/peer-requests/{requestId}/decision:
+  post:
+    operationId: decidePeerRequest
+    tags:
+    - dms
+    summary: Allow, deny or block an inbound peer request
+    description: |
+      Answers a held request: `allow_once` delivers this message only, `always_allow` also writes an `approved` grant for the sender, `deny` drops it (a resend may reopen it once per 24 h with `request_version + 1`), `block` writes a `blocked` grant and refuses further sends silently. Answering the linked approval card has the same effect. Only a person can decide; peer, page or tool text can never answer it.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-02
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: approval
+      act: answer
+    parameters:
+    - name: requestId
+      in: path
+      required: true
+      description: Peer request ULID.
+      schema:
+        type: string
+      example: 01J0000000000000000000PR01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/PeerRequestDecisionRequest
+          examples:
+            request:
+              summary: Allow, deny or block an inbound peer request
+              value:
+                decision: always_allow
+                note: Scout may message Atlas directly.
+    responses:
+      '200':
+        description: Allow, deny or block an inbound peer request.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/PeerRequest
+            examples:
+              response:
+                summary: Allow, deny or block an inbound peer request
+                value:
+                  id: 01J0000000000000000000PR01
+                  account_id: 01J00000000000000000000A01
+                  dm_id: 01J0000000000000000000DM01
+                  from_address: '@scout/prospecting'
+                  from_bot_id: 01J000000000000000000SC0B1
+                  from_account_id: 01J00000000000000000000A01
+                  to_address: '@atlas'
+                  to_bot_id: 01J000000000000000000AT1A5
+                  channel: direct_message
+                  intent: question
+                  preview: Can you share last week's won deals?
+                  status: approved
+                  request_version: 1
+                  approval_id: 01J0000000000000000000AP01
+                  created_at: '2026-12-12T14:00:00Z'
+                  expires_at: '2026-12-12T14:30:00Z'
+                  decision: always_allow
+                  decided_by: 01J00000000000000000000001
+                  decided_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/bots/{botId}/dms:
+  get:
+    operationId: listBotDirectMessages
+    tags:
+    - dms
+    summary: List a bot's direct-message conversations
+    description: |
+      Lists 1:1 `direct_message` conversations where the bot or one of its named tasks is a party (`D-085`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: read
+    parameters:
+    - name: botId
+      in: path
+      required: true
+      description: Bot ULID.
+      schema:
+        type: string
+      example: 01J000000000000000000AT1A5
+    - name: task_slug
+      in: query
+      required: false
+      description: Named task slug.
+      schema:
+        type: string
+      example: weekly-report
+    - name: status
+      in: query
+      required: false
+      description: Filter by DM status.
+      schema:
+        $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageStatus
+      example: open
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List a bot's direct-message conversations.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageList
+            examples:
+              response:
+                summary: List a bot's direct-message conversations
+                value:
+                  items:
+                  - id: 01J0000000000000000000DM01
+                    account_id: 01J00000000000000000000A01
+                    initiator:
+                      address: '@scout/prospecting'
+                      bot_id: 01J000000000000000000SC0B1
+                      task_slug: prospecting
+                      account_id: 01J00000000000000000000A01
+                    recipient:
+                      address: '@atlas/weekly-report'
+                      bot_id: 01J000000000000000000AT1A5
+                      task_slug: weekly-report
+                      account_id: 01J00000000000000000000A01
+                    status: open
+                    cross_account: false
+                    message_count: 3
+                    hop: 2
+                    last_message_at: '2026-12-12T14:00:00Z'
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/dms:
+  post:
+    operationId: openDirectMessage
+    tags:
+    - dms
+    summary: Open a direct message between agents
+    description: |
+      Opens (or reuses: one DM per unordered pair of endpoints) the conversation between two addresses and sends the first message (`request`, `question`, `result`, `status`, `fyi`; text up to 8000 characters, longer content as an attachment). The recipient bot's inbound mode decides delivery (`D-086`): `allow_all` delivers at once as tainted peer input; `approve_requests` answers `202` with a held peer request and an approval card for the recipient's owner; `deny_all` and `blocked` grants answer `403 peer_refused` with a refusal audit row (one body for every refusal). Cross-account first contact is always held for approval unless refused. Unknown addresses answer `404`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: write
+    parameters:
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageOpenRequest
+          examples:
+            request:
+              summary: Open a direct message between agents
+              value:
+                from_address: '@scout/prospecting'
+                to_address: '@atlas/weekly-report'
+                intent: question
+                text: Can you share last week's won deals?
+                data:
+                  week: 2026-W49
+                artifact_refs: []
+                reply: resume
+    responses:
+      '201':
+        description: Open a direct message between agents.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageOpenResponse
+            examples:
+              response:
+                summary: Open a direct message between agents
+                value:
+                  dm:
+                    id: 01J0000000000000000000DM01
+                    account_id: 01J00000000000000000000A01
+                    initiator:
+                      address: '@scout/prospecting'
+                      bot_id: 01J000000000000000000SC0B1
+                      task_slug: prospecting
+                      account_id: 01J00000000000000000000A01
+                    recipient:
+                      address: '@atlas/weekly-report'
+                      bot_id: 01J000000000000000000AT1A5
+                      task_slug: weekly-report
+                      account_id: 01J00000000000000000000A01
+                    status: open
+                    cross_account: false
+                    message_count: 3
+                    hop: 2
+                    last_message_at: '2026-12-12T14:00:00Z'
+                    created_at: '2026-12-12T14:00:00Z'
+                  delivery: delivered
+                  message:
+                    id: 01J0000000000000000000MS01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    intent: question
+                    text: Can you share last week's won deals?
+                    data:
+                      week: 2026-W49
+                    artifact_refs: []
+                    reply: resume
+                    hop: 1
+                    tainted: true
+                    delivery: delivered
+                    created_at: '2026-12-12T14:00:00Z'
+      '202':
+        description: Held for owner approval under `approve_requests` (or cross-account first contact).
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageOpenResponse
+            examples:
+              held:
+                summary: Held for owner approval under `approve_requests` (or cross-account first contact).
+                value:
+                  dm:
+                    id: 01J0000000000000000000DM01
+                    account_id: 01J00000000000000000000A01
+                    initiator:
+                      address: '@scout/prospecting'
+                      bot_id: 01J000000000000000000SC0B1
+                      task_slug: prospecting
+                      account_id: 01J00000000000000000000A01
+                    recipient:
+                      address: '@atlas/weekly-report'
+                      bot_id: 01J000000000000000000AT1A5
+                      task_slug: weekly-report
+                      account_id: 01J00000000000000000000A01
+                    status: pending
+                    cross_account: false
+                    message_count: 3
+                    hop: 2
+                    last_message_at: '2026-12-12T14:00:00Z'
+                    created_at: '2026-12-12T14:00:00Z'
+                  delivery: pending_approval
+                  message:
+                    id: 01J0000000000000000000MS01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    intent: question
+                    text: Can you share last week's won deals?
+                    data:
+                      week: 2026-W49
+                    artifact_refs: []
+                    reply: resume
+                    hop: 1
+                    tainted: true
+                    delivery: pending_approval
+                    created_at: '2026-12-12T14:00:00Z'
+                  peer_request:
+                    id: 01J0000000000000000000PR01
+                    account_id: 01J00000000000000000000A01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    from_bot_id: 01J000000000000000000SC0B1
+                    from_account_id: 01J00000000000000000000A01
+                    to_address: '@atlas'
+                    to_bot_id: 01J000000000000000000AT1A5
+                    channel: direct_message
+                    intent: question
+                    preview: Can you share last week's won deals?
+                    status: pending
+                    request_version: 1
+                    approval_id: 01J0000000000000000000AP01
+                    created_at: '2026-12-12T14:00:00Z'
+                    expires_at: '2026-12-12T14:30:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/dms/{dmId}:
+  get:
+    operationId: getDirectMessage
+    tags:
+    - dms
+    summary: Get a direct-message conversation
+    description: |
+      Returns one DM conversation.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: read
+    parameters:
+    - name: dmId
+      in: path
+      required: true
+      description: Direct-message conversation ULID (`conversations.kind = direct_message`).
+      schema:
+        type: string
+      example: 01J0000000000000000000DM01
+    responses:
+      '200':
+        description: Get a direct-message conversation.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessage
+            examples:
+              response:
+                summary: Get a direct-message conversation
+                value:
+                  id: 01J0000000000000000000DM01
+                  account_id: 01J00000000000000000000A01
+                  initiator:
+                    address: '@scout/prospecting'
+                    bot_id: 01J000000000000000000SC0B1
+                    task_slug: prospecting
+                    account_id: 01J00000000000000000000A01
+                  recipient:
+                    address: '@atlas/weekly-report'
+                    bot_id: 01J000000000000000000AT1A5
+                    task_slug: weekly-report
+                    account_id: 01J00000000000000000000A01
+                  status: open
+                  cross_account: false
+                  message_count: 3
+                  hop: 2
+                  last_message_at: '2026-12-12T14:00:00Z'
+                  created_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/dms/{dmId}/messages:
+  get:
+    operationId: listDirectMessageMessages
+    tags:
+    - dms
+    summary: List messages in a DM
+    description: |
+      Lists messages, data and artifact references in a DM, oldest first. Held messages show `delivery: pending_approval`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: read
+    parameters:
+    - name: dmId
+      in: path
+      required: true
+      description: Direct-message conversation ULID (`conversations.kind = direct_message`).
+      schema:
+        type: string
+      example: 01J0000000000000000000DM01
+    - $ref: ../hugo.v1.yaml#/components/parameters/Cursor
+    - $ref: ../hugo.v1.yaml#/components/parameters/Limit
+    responses:
+      '200':
+        description: List messages in a DM.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageEntryList
+            examples:
+              response:
+                summary: List messages in a DM
+                value:
+                  items:
+                  - id: 01J0000000000000000000MS01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    intent: question
+                    text: Can you share last week's won deals?
+                    data:
+                      week: 2026-W49
+                    artifact_refs: []
+                    reply: resume
+                    hop: 1
+                    tainted: true
+                    delivery: delivered
+                    created_at: '2026-12-12T14:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+  post:
+    operationId: sendDirectMessage
+    tags:
+    - dms
+    summary: Send a message in a DM
+    description: |
+      Sends a message, data and artifact references from one party to the other, or lets the owner post as themselves (a trusted person message that resets the hop counter to 0). Policy is re-checked for senders without an approved grant; loop guards (hop limit, ping-pong breaker, rate) apply.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: write
+    parameters:
+    - name: dmId
+      in: path
+      required: true
+      description: Direct-message conversation ULID (`conversations.kind = direct_message`).
+      schema:
+        type: string
+      example: 01J0000000000000000000DM01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageSendRequest
+          examples:
+            request:
+              summary: Send a message in a DM
+              value:
+                from_address: '@atlas/weekly-report'
+                intent: result
+                text: Won deals attached.
+                artifact_refs:
+                - blob_id: 01J0000000000000000000AF01
+                  sha256: 9f2c5b1e7a3d4c6b8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                  mime_type: text/csv
+                  filename: won-w49.csv
+                  size_bytes: 2048
+                reply: none
+    responses:
+      '201':
+        description: Send a message in a DM.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageSendResponse
+            examples:
+              response:
+                summary: Send a message in a DM
+                value:
+                  message:
+                    id: 01J0000000000000000000MS01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@atlas/weekly-report'
+                    intent: result
+                    text: Won deals attached.
+                    data:
+                      week: 2026-W49
+                    artifact_refs: []
+                    reply: none
+                    hop: 2
+                    tainted: true
+                    delivery: delivered
+                    created_at: '2026-12-12T14:00:00Z'
+                  delivery: delivered
+      '202':
+        description: Held for owner approval under `approve_requests`.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageSendResponse
+            examples:
+              held:
+                summary: Held for owner approval under `approve_requests`.
+                value:
+                  message:
+                    id: 01J0000000000000000000MS01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@atlas/weekly-report'
+                    intent: result
+                    text: Won deals attached.
+                    data:
+                      week: 2026-W49
+                    artifact_refs: []
+                    reply: none
+                    hop: 2
+                    tainted: true
+                    delivery: pending_approval
+                    created_at: '2026-12-12T14:00:00Z'
+                  delivery: pending_approval
+                  peer_request:
+                    id: 01J0000000000000000000PR01
+                    account_id: 01J00000000000000000000A01
+                    dm_id: 01J0000000000000000000DM01
+                    from_address: '@scout/prospecting'
+                    from_bot_id: 01J000000000000000000SC0B1
+                    from_account_id: 01J00000000000000000000A01
+                    to_address: '@atlas'
+                    to_bot_id: 01J000000000000000000AT1A5
+                    channel: direct_message
+                    intent: question
+                    preview: Can you share last week's won deals?
+                    status: pending
+                    request_version: 1
+                    approval_id: 01J0000000000000000000AP01
+                    created_at: '2026-12-12T14:00:00Z'
+                    expires_at: '2026-12-12T14:30:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable
+/api/v1/dms/{dmId}/close:
+  post:
+    operationId: closeDirectMessage
+    tags:
+    - dms
+    summary: Close a DM
+    description: |
+      Closes the conversation. Reopening with `openDirectMessage` re-checks policy.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-BOT-ROOMS-03
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: dm
+      act: write
+    parameters:
+    - name: dmId
+      in: path
+      required: true
+      description: Direct-message conversation ULID (`conversations.kind = direct_message`).
+      schema:
+        type: string
+      example: 01J0000000000000000000DM01
+    - $ref: ../hugo.v1.yaml#/components/parameters/IdempotencyKey
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: ../hugo.v1.yaml#/components/schemas/DirectMessageCloseRequest
+          examples:
+            request:
+              summary: Close a DM
+              value:
+                reason: Question answered.
+    responses:
+      '200':
+        description: Close a DM.
+        headers:
+          X-Hugo-Version:
+            $ref: ../hugo.v1.yaml#/components/headers/Version
+          X-RateLimit-Remaining:
+            $ref: ../hugo.v1.yaml#/components/headers/RateRemaining
+        content:
+          application/json:
+            schema:
+              $ref: ../hugo.v1.yaml#/components/schemas/DirectMessage
+            examples:
+              response:
+                summary: Close a DM
+                value:
+                  id: 01J0000000000000000000DM01
+                  account_id: 01J00000000000000000000A01
+                  initiator:
+                    address: '@scout/prospecting'
+                    bot_id: 01J000000000000000000SC0B1
+                    task_slug: prospecting
+                    account_id: 01J00000000000000000000A01
+                  recipient:
+                    address: '@atlas/weekly-report'
+                    bot_id: 01J000000000000000000AT1A5
+                    task_slug: weekly-report
+                    account_id: 01J00000000000000000000A01
+                  status: closed
+                  cross_account: false
+                  message_count: 3
+                  hop: 2
+                  last_message_at: '2026-12-12T14:00:00Z'
+                  created_at: '2026-12-12T14:00:00Z'
+      '400':
+        $ref: ../hugo.v1.yaml#/components/responses/BadRequest
+      '401':
+        $ref: ../hugo.v1.yaml#/components/responses/Unauthorized
+      '403':
+        $ref: ../hugo.v1.yaml#/components/responses/Forbidden
+      '404':
+        $ref: ../hugo.v1.yaml#/components/responses/NotFound
+      '409':
+        $ref: ../hugo.v1.yaml#/components/responses/Conflict
+      '422':
+        $ref: ../hugo.v1.yaml#/components/responses/Validation
+      '429':
+        $ref: ../hugo.v1.yaml#/components/responses/RateLimited
+      '500':
+        $ref: ../hugo.v1.yaml#/components/responses/Internal
+      '503':
+        $ref: ../hugo.v1.yaml#/components/responses/Unavailable

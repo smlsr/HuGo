@@ -1,0 +1,279 @@
+# Seeded agent addressing, peer governance, direct messages, and named tasks
+# (`CAP-BOT-ROOMS-01`..`CAP-BOT-ROOMS-03`, docs/spec/SEED.md).
+#
+# Sets:
+#   - handles, peer cards, owners, and inbound peer modes for atlas, scout, ledger, relay, nova:
+#       atlas = approve_requests, scout = allow_all, ledger = deny_all, relay = approve_requests
+#   - named tasks @atlas/q3-report and @scout/source-scan
+#   - delivered @atlas <-> @scout direct_message conversation with a request and a structured
+#     result carrying a data payload and attachment reference
+#   - standing always_allow grant from @scout to @atlas
+#   - one pending peer request from @relay to @atlas, one denied cross-account request from @nova,
+#     and one peer_guard_ledger row.
+#
+# Loaded after 020-accounts, 030-users, 110-bots, 120-conversations, 291-message-boards.
+version: 1
+name: 292-agent-dms-peer
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+  - 120-conversations
+  - 291-message-boards
+sections:
+  - entity: bots
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        name: atlas
+        handle: atlas
+        owner_user_id: 01J00000000000000000ACME01
+        peer_card: "Operations lead for Acme Robotics; coordinates CRM lead exports, digests, and incident handoffs (America/New_York)."
+        peer_inbound_mode: approve_requests
+        peer_max_inbound_per_hour: 30
+        peer_policy_version: 1
+      - account_id: 01J0000000000000000000ACME
+        name: scout
+        handle: scout
+        owner_user_id: 01J00000000000000000ACME01
+        peer_card: "Research and lead-qualification specialist for Acme Robotics (America/New_York)."
+        peer_inbound_mode: allow_all
+        peer_max_inbound_per_hour: 30
+        peer_policy_version: 1
+      - account_id: 01J0000000000000000000ACME
+        name: ledger
+        handle: ledger
+        owner_user_id: 01J00000000000000000ACME01
+        peer_card: "Finance and revenue reporting analyst; denies unapproved peer inbound traffic (America/New_York)."
+        peer_inbound_mode: deny_all
+        peer_max_inbound_per_hour: 30
+        peer_policy_version: 1
+      - account_id: 01J0000000000000000000ACME
+        name: relay
+        handle: relay
+        owner_user_id: 01J00000000000000000ACME02
+        peer_card: "Build-watch and CI triage coordinator for Acme Robotics (America/New_York)."
+        peer_inbound_mode: approve_requests
+        peer_max_inbound_per_hour: 30
+        peer_policy_version: 1
+      - account_id: 01J0000000000000000000GLOB
+        name: nova
+        handle: nova
+        owner_user_id: 01J00000000000000000GLOB01
+        peer_card: "Workspace assistant for Globex (America/Los_Angeles)."
+        peer_inbound_mode: approve_requests
+        peer_max_inbound_per_hour: 30
+        peer_policy_version: 1
+
+  - entity: runs
+    natural_key: [account_id, id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000RVN291
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        conversation_id: 01J0SEED000000000000C0NV02
+        origin: user
+        parent_run: null
+        status: running
+        fence: 1
+        usage:
+          input_tokens: 18
+          output_tokens: 12
+          total_tokens: 30
+        task_name: Q3 Executive Report
+        task_slug: q3-report
+        peer_hop: 0
+        started_at: "2026-01-10T13:00:00Z"
+        ended_at: null
+
+      - id: 01J0SEED000000000000RVN292
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T02
+        conversation_id: 01J0SEED000000000000C0NV04
+        origin: user
+        parent_run: null
+        status: running
+        fence: 1
+        usage:
+          input_tokens: 22
+          output_tokens: 14
+          total_tokens: 36
+        task_name: Source Scan
+        task_slug: source-scan
+        peer_hop: 0
+        started_at: "2026-01-10T13:05:00Z"
+        ended_at: null
+
+  - entity: conversations
+    natural_key: [account_id, kind, title]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000DMC001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        channel_id: null
+        kind: direct_message
+        title: "@atlas <-> @scout"
+        parent_id: null
+        created_at: "2026-01-10T13:10:00Z"
+
+  - entity: conversation_participants
+    natural_key: [conversation_id, participant_kind, participant_id]
+    tenant_scoped: true
+    records:
+      - conversation_id: 01J0SEED000000000000DMC001
+        account_id: 01J0000000000000000000ACME
+        participant_kind: bot
+        participant_id: 01J0SEED0000000000000B0T01
+        participant_bot_id: 01J0SEED0000000000000B0T01
+        participant_account_id: 01J0000000000000000000ACME
+        role: initiator
+        pair_key: "bot:01J0SEED0000000000000B0T01|bot:01J0SEED0000000000000B0T02"
+        hop: 1
+        status: open
+        created_at: "2026-01-10T13:10:00Z"
+
+      - conversation_id: 01J0SEED000000000000DMC001
+        account_id: 01J0000000000000000000ACME
+        participant_kind: bot
+        participant_id: 01J0SEED0000000000000B0T02
+        participant_bot_id: 01J0SEED0000000000000B0T02
+        participant_account_id: 01J0000000000000000000ACME
+        role: recipient
+        pair_key: "bot:01J0SEED0000000000000B0T01|bot:01J0SEED0000000000000B0T02"
+        hop: 1
+        status: open
+        created_at: "2026-01-10T13:10:00Z"
+
+  - entity: messages
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000DMM001
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000DMC001
+        role: assistant
+        blocks:
+          - kind: dm_message
+            from_address: "@atlas"
+            to_address: "@scout"
+            intent: request
+            body: "Please verify the top 5 enterprise accounts for the Q3 executive report."
+            hop: 1
+            delivery: delivered
+            tainted: true
+        run_id: 01J0SEED000000000000RVN291
+        created_at: "2026-01-10T13:10:05Z"
+
+      - id: 01J0SEED000000000000DMM002
+        account_id: 01J0000000000000000000ACME
+        conversation_id: 01J0SEED000000000000DMC001
+        role: assistant
+        blocks:
+          - kind: dm_message
+            from_address: "@scout"
+            to_address: "@atlas"
+            intent: result
+            body: "Verified all 5 enterprise accounts; summary data and CSV attachment included."
+            data:
+              verified_accounts: 5
+              confidence: 0.96
+            attachments:
+              - blob_id: 01J0SEED000000000000B1B292
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+                filename: enterprise-verification.csv
+                mime_type: text/csv
+                size_bytes: 1420
+            hop: 2
+            delivery: delivered
+            tainted: true
+        run_id: 01J0SEED000000000000RVN292
+        created_at: "2026-01-10T13:12:00Z"
+
+  - entity: peer_grants
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000PGR001
+        account_id: 01J0000000000000000000ACME
+        target_bot_id: 01J0SEED0000000000000B0T01
+        peer_kind: bot
+        peer_id: 01J0SEED0000000000000B0T02
+        peer_address: "@scout"
+        peer_account_id: 01J0000000000000000000ACME
+        status: approved
+        scope: always
+        dm_id: null
+        decided_by: 01J00000000000000000ACME01
+        decided_at: "2026-01-10T13:09:00Z"
+        created_at: "2026-01-10T13:09:00Z"
+
+  - entity: peer_requests
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000PRQ001
+        account_id: 01J0000000000000000000ACME
+        dm_id: null
+        message_id: null
+        board_post_id: null
+        assignment_id: null
+        from_address: "@relay"
+        from_bot_id: 01J0SEED0000000000000B0T04
+        from_task_slug: null
+        from_account_id: 01J0000000000000000000ACME
+        to_address: "@atlas"
+        to_bot_id: 01J0SEED0000000000000B0T01
+        channel: direct_message
+        intent: request
+        preview: "CI build #418 failed on main; request Atlas to notify ops."
+        status: pending
+        decision: null
+        request_version: 1
+        approval_id: null
+        decided_by: null
+        decided_at: null
+        created_at: "2026-01-10T13:20:00Z"
+        expires_at: "2026-01-11T13:20:00Z"
+
+      - id: 01J0SEED000000000000PRQ002
+        account_id: 01J0000000000000000000ACME
+        dm_id: null
+        message_id: null
+        board_post_id: null
+        assignment_id: null
+        from_address: "@globex:nova"
+        from_bot_id: 01J0SEED0000000000000B0T11
+        from_task_slug: null
+        from_account_id: 01J0000000000000000000GLOB
+        to_address: "@atlas"
+        to_bot_id: 01J0SEED0000000000000B0T01
+        channel: direct_message
+        intent: request
+        preview: "Cross-account introduction from Globex Nova."
+        status: denied
+        decision: deny
+        request_version: 1
+        approval_id: null
+        decided_by: 01J00000000000000000ACME01
+        decided_at: "2026-01-10T13:25:00Z"
+        created_at: "2026-01-10T13:21:00Z"
+        expires_at: "2026-01-11T13:21:00Z"
+
+  - entity: peer_guard_ledger
+    natural_key: [id]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000PG1001
+        account_id: 01J0000000000000000000ACME
+        guard: max_hops
+        scope_kind: dm
+        scope_id: 01J0SEED000000000000DMC001
+        bot_id: 01J0SEED0000000000000B0T01
+        detail:
+          hop: 6
+          limit: 6
+          reason: seeded_guard_example
+        tripped_at: "2026-01-10T13:30:00Z"

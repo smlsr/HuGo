@@ -35,13 +35,17 @@ import (
 	policycards "github.com/hugo-ai/hugo/internal/policy/cards"
 	policykinds "github.com/hugo-ai/hugo/internal/policy/kinds"
 	"github.com/hugo-ai/hugo/internal/seed"
+	addrstore "github.com/hugo-ai/hugo/internal/store/addressing"
 	approvalsstore "github.com/hugo-ai/hugo/internal/store/approvals"
 	billingstore "github.com/hugo-ai/hugo/internal/store/billing"
+	boardsstore "github.com/hugo-ai/hugo/internal/store/boards"
 	computersstore "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	devicesstore "github.com/hugo-ai/hugo/internal/store/devices"
+	dmsstore "github.com/hugo-ai/hugo/internal/store/dms"
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	peerstore "github.com/hugo-ai/hugo/internal/store/peer"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
@@ -71,29 +75,38 @@ const (
 	// 185-model-profiles.yaml (6), 270-platform-admin.yaml (19),
 	// 271-platform-secrets.yaml (12), 272-platform-observability.yaml (1),
 	// 280-auth-token-policies.yaml (14), 281-google-oidc-preset.yaml (2),
-	// 282-user-profiles.yaml (4), 283-notification-endpoints.yaml (16), and
-	// 290-showcase-routines.yaml (73) also load via seed/manifests/000-index.yaml.
-	seedOpsXAIRecords           = 7
-	seedOpsKnowledgeRecords     = 11
-	seedOpsStorageRecords       = 16
-	seedOpsVersionPolicyRecords = 7
-	seedOpsResearchRecords      = 17
-	seedOpsModelProfileRecords  = 6
-	seedOpsPlatformAdminRecords = 19
-	seedOpsPlatformSecretRecs   = 12
-	seedOpsPlatformOtelRecords  = 1
-	seedOpsTokenPolicyRecords   = 14
-	seedOpsGoogleOIDCRecords    = 2
-	seedOpsUserProfileRecords   = 4
-	seedOpsNotificationRecords  = 16
-	seedOpsShowcaseRecords      = 73
-	// Verbatim parent-FK repeats across standalone-runnable manifests (270: 1,
-	// 280: 3, 281: 1, 283: 4) are idempotent no-ops on Run #1; partial column
-	// updates (185: 1 bot, 282: 4 users) modify existing rows rather than adding
-	// net-new rows on --reset.
-	seedOpsVerbatimRepeatRecords = 9
-	seedOpsPartialUpdateRecords  = 5
-	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsShowcaseRecords
+	// 282-user-profiles.yaml (4), 283-notification-endpoints.yaml (16),
+	// 290-showcase-routines.yaml (73), 290-prompt-overrides.yaml (11),
+	// 291-message-boards.yaml (53), 292-agent-dms-peer.yaml (16),
+	// 293-kv-calendar.yaml (18), and 294-attachments-transfers.yaml (8)
+	// also load via seed/manifests/000-index.yaml.
+	seedOpsXAIRecords                  = 7
+	seedOpsKnowledgeRecords            = 11
+	seedOpsStorageRecords              = 16
+	seedOpsVersionPolicyRecords        = 7
+	seedOpsResearchRecords             = 17
+	seedOpsModelProfileRecords         = 6
+	seedOpsPlatformAdminRecords        = 19
+	seedOpsPlatformSecretRecs          = 12
+	seedOpsPlatformOtelRecords         = 1
+	seedOpsTokenPolicyRecords          = 14
+	seedOpsGoogleOIDCRecords           = 2
+	seedOpsUserProfileRecords          = 4
+	seedOpsNotificationRecords         = 16
+	seedOpsShowcaseRecords             = 73
+	seedOpsPromptOverrideRecords       = 11
+	seedOpsBoardsRecords               = 53
+	seedOpsDmsPeerRecords              = 16
+	seedOpsKVCalendarRecords           = 18
+	seedOpsAttachmentsTransfersRecords = 8
+	// Verbatim parent-FK repeats / no-op column defaults across standalone-runnable
+	// manifests (270: 1, 280: 3, 281: 1, 283: 4, 291: 1 globex kind='personal') are
+	// idempotent no-ops on Run #1; partial column updates (185: 1 bot, 282: 4 users,
+	// 291: 1 account acme kind='org', 292: 5 bots, 293: 1 bot timezone) modify
+	// existing rows rather than adding net-new rows on --reset.
+	seedOpsVerbatimRepeatRecords = 10
+	seedOpsPartialUpdateRecords  = 12
+	seedOpsFullTotal             = seedCoreExpectedTotalRecords + seedOpsXAIRecords + seedBotsExpectedRecords + seedOpsExpectedRecords + seedOpsKnowledgeRecords + seedOpsStorageRecords + seedOpsVersionPolicyRecords + seedOpsResearchRecords + seedOpsModelProfileRecords + seedOpsPlatformAdminRecords + seedOpsPlatformSecretRecs + seedOpsPlatformOtelRecords + seedOpsTokenPolicyRecords + seedOpsGoogleOIDCRecords + seedOpsUserProfileRecords + seedOpsNotificationRecords + seedOpsShowcaseRecords + seedOpsPromptOverrideRecords + seedOpsBoardsRecords + seedOpsDmsPeerRecords + seedOpsKVCalendarRecords + seedOpsAttachmentsTransfersRecords
 	seedOpsFullChanged           = seedOpsFullTotal - seedOpsVerbatimRepeatRecords
 	seedOpsFullDistinctRows      = seedOpsFullChanged - seedOpsPartialUpdateRecords
 )
@@ -910,6 +923,36 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 			read_at DATETIME,
 			created_at DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS prompt_overrides (
+			id text PRIMARY KEY,
+			account_id text,
+			scope_kind text NOT NULL,
+			scope_id text NOT NULL DEFAULT '',
+			slot_id text NOT NULL,
+			mode text NOT NULL,
+			template text NOT NULL,
+			vars_default text NOT NULL DEFAULT '{}',
+			status text NOT NULL,
+			version integer NOT NULL,
+			checksum text NOT NULL,
+			note text,
+			created_by text NOT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS prompt_override_revisions (
+			id text PRIMARY KEY,
+			account_id text,
+			override_id text NOT NULL REFERENCES prompt_overrides(id),
+			version integer NOT NULL,
+			mode text NOT NULL,
+			status text NOT NULL,
+			template text NOT NULL,
+			checksum text NOT NULL,
+			actor text NOT NULL,
+			created_at DATETIME NOT NULL,
+			UNIQUE (override_id, version)
+		)`,
 		`PRAGMA foreign_keys = ON`,
 	}
 	for _, stmt := range cloudDDL {
@@ -962,6 +1005,18 @@ func openSeedOpsSQLite(t *testing.T) (*corestore.Store, *seedOpsSQLiteStore, *fa
 				t.Fatalf("alter table %s add %s: %v", ac.table, ac.col, err)
 			}
 		}
+	}
+	if _, err := addrstore.New(store.DB(), addrstore.DialectSQLite); err != nil {
+		t.Fatalf("addrstore.New: %v", err)
+	}
+	if _, err := peerstore.New(store.DB(), peerstore.DialectSQLite); err != nil {
+		t.Fatalf("peerstore.New: %v", err)
+	}
+	if _, err := dmsstore.New(store.DB(), dmsstore.DialectSQLite); err != nil {
+		t.Fatalf("dmsstore.New: %v", err)
+	}
+	if _, err := boardsstore.New(store.DB(), boardsstore.DialectSQLite); err != nil {
+		t.Fatalf("boardsstore.New: %v", err)
 	}
 
 	return store, newSeedOpsSQLiteStore(store.SQLDB()), clk, logger
@@ -1580,7 +1635,7 @@ func TestSEEDOPS_AC2_IdempotentSecondRunZeroChanges(t *testing.T) {
 			t.Fatalf("pg Run --reset: %v", err)
 		}
 		if pgReset.RowsReset < seedOpsFullDistinctRows || pgReset.RowsChanged != seedOpsFullChanged {
-			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=[%d], %d)",
+			t.Fatalf("pg Run --reset = (reset=%d, changed=%d), want (>=%d, %d)",
 				pgReset.RowsReset, pgReset.RowsChanged, seedOpsFullDistinctRows, seedOpsFullChanged)
 		}
 		pgR3, err := pgRunner.Run(ctx, seed.RunOptions{})

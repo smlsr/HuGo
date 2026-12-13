@@ -224,3 +224,33 @@ screens:
   title: Token Lifetime Policies & Re-Auth Governance
   clients: W
   ready: root test id visible and no error state
+- id: S46
+  route: /settings/prompts
+  title: 'Prompt Studio & Prompt Pack Inspector'
+  clients: W
+  ready: root test id visible and no error state
+- id: S47
+  route: /boards
+  title: Message Boards
+  clients: FW
+  ready: root test id visible and no error state
+- id: S48
+  route: /boards/:boardId/topics/:topicId
+  title: Board Topic
+  clients: FW
+  ready: root test id visible and no error state
+- id: S49
+  route: /bots/:botId/dms
+  title: 'Agent DMs & Peer Requests'
+  clients: FW
+  ready: root test id visible and no error state
+- id: S50
+  route: /bots/:botId/memory/kv
+  title: 'Bot KV & Calendar'
+  clients: FW
+  ready: root test id visible and no error state
+- id: S51
+  route: /runs/:runId
+  title: 'Run Transfer & Attachments'
+  clients: FW
+  ready: root test id visible and no error state

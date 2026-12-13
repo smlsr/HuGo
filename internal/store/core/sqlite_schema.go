@@ -21,6 +21,7 @@ var sqliteCoreSchemaStatements = []string{
   name TEXT NOT NULL,
   slug TEXT NOT NULL UNIQUE,
   plan_id TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'personal',
   created_at DATETIME NOT NULL
 );`,
 	`CREATE TABLE IF NOT EXISTS users (
@@ -140,8 +141,47 @@ func MigrateSQLite(ctx context.Context, sqlDB *sql.DB) error {
 			return fmt.Errorf("core: exec sqlite core migration: %w", err)
 		}
 	}
+	if err := ensureSQLiteAccountKindColumn(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("core: commit sqlite core migration: %w", err)
+	}
+	return nil
+}
+
+func ensureSQLiteAccountKindColumn(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info("accounts")`)
+	if err != nil {
+		return fmt.Errorf("core: inspect accounts columns: %w", err)
+	}
+	hasKind := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("core: scan accounts columns: %w", err)
+		}
+		if strings.EqualFold(name, "kind") {
+			hasKind = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("core: iterate accounts columns: %w", err)
+	}
+	_ = rows.Close()
+	if !hasKind {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'personal'`); err != nil {
+			return fmt.Errorf("core: add accounts.kind column: %w", err)
+		}
 	}
 	return nil
 }

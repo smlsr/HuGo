@@ -284,6 +284,18 @@ var (
 		"revision":  "1",
 		"path":      "notes.md",
 		"token":     "webhook-seed-token",
+		// CR-018 planned operations.
+		"attachmentId": "01J0000000000000000000AF01",
+		"boardId":      "01J0000000000000000000BD01",
+		"dmId":         "01J0000000000000000000DM01",
+		"eventId":      "01J0000000000000000000CE01",
+		"grantId":      "01J0000000000000000000PG01",
+		"key":          "report.last_sent_at",
+		"memberKind":   "bot",
+		"postId":       "01J0000000000000000000PS01",
+		"slotId":       "turn.clock",
+		"topicId":      "01J0000000000000000000TP01",
+		"transferId":   "01J0000000000000000000TX01",
 	}
 )
 
@@ -1332,10 +1344,14 @@ func synthesizeString(schema *openapi3.Schema) string {
 		switch {
 		case (strings.Contains(schema.Pattern, "0-9A-HJKMNP-TV-Z") || strings.Contains(schema.Pattern, "0-9A-Z")) && strings.Contains(schema.Pattern, "{26}"):
 			val = "01J00000000000000000000001"
+		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{32}"):
+			val = strings.Repeat("0", 31) + "1"
 		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{40}"):
 			val = "0000000000000000000000000000000000000001"
 		case strings.Contains(schema.Pattern, "[0-9a-f]") && strings.Contains(schema.Pattern, "{64}"):
 			val = strings.Repeat("0", 63) + "1"
+		case strings.HasPrefix(schema.Pattern, "^@"):
+			val = "@atlas"
 		default:
 			val = "seed"
 		}

@@ -9,6 +9,12 @@ part of 'run.dart';
 abstract class _$RunCWProxy {
   Run id(String? id);
 
+  Run taskName(String? taskName);
+
+  Run taskSlug(String? taskSlug);
+
+  Run promptPackSha(String? promptPackSha);
+
   Run botId(String? botId);
 
   Run conversationId(String? conversationId);
@@ -45,6 +51,9 @@ abstract class _$RunCWProxy {
   /// ````
   Run call({
     String? id,
+    String? taskName,
+    String? taskSlug,
+    String? promptPackSha,
     String? botId,
     String? conversationId,
     String? origin,
@@ -70,6 +79,16 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
 
   @override
   Run id(String? id) => this(id: id);
+
+  @override
+  Run taskName(String? taskName) => this(taskName: taskName);
+
+  @override
+  Run taskSlug(String? taskSlug) => this(taskSlug: taskSlug);
+
+  @override
+  Run promptPackSha(String? promptPackSha) =>
+      this(promptPackSha: promptPackSha);
 
   @override
   Run botId(String? botId) => this(botId: botId);
@@ -126,6 +145,9 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
   /// ````
   Run call({
     Object? id = const $CopyWithPlaceholder(),
+    Object? taskName = const $CopyWithPlaceholder(),
+    Object? taskSlug = const $CopyWithPlaceholder(),
+    Object? promptPackSha = const $CopyWithPlaceholder(),
     Object? botId = const $CopyWithPlaceholder(),
     Object? conversationId = const $CopyWithPlaceholder(),
     Object? origin = const $CopyWithPlaceholder(),
@@ -146,6 +168,18 @@ class _$RunCWProxyImpl implements _$RunCWProxy {
           ? _value.id
           // ignore: cast_nullable_to_non_nullable
           : id as String?,
+      taskName: taskName == const $CopyWithPlaceholder()
+          ? _value.taskName
+          // ignore: cast_nullable_to_non_nullable
+          : taskName as String?,
+      taskSlug: taskSlug == const $CopyWithPlaceholder()
+          ? _value.taskSlug
+          // ignore: cast_nullable_to_non_nullable
+          : taskSlug as String?,
+      promptPackSha: promptPackSha == const $CopyWithPlaceholder()
+          ? _value.promptPackSha
+          // ignore: cast_nullable_to_non_nullable
+          : promptPackSha as String?,
       botId: botId == const $CopyWithPlaceholder()
           ? _value.botId
           // ignore: cast_nullable_to_non_nullable
@@ -222,6 +256,9 @@ Run _$RunFromJson(Map<String, dynamic> json) => $checkedCreate(
   ($checkedConvert) {
     final val = Run(
       id: $checkedConvert('id', (v) => v as String?),
+      taskName: $checkedConvert('task_name', (v) => v as String?),
+      taskSlug: $checkedConvert('task_slug', (v) => v as String?),
+      promptPackSha: $checkedConvert('prompt_pack_sha', (v) => v as String?),
       botId: $checkedConvert('bot_id', (v) => v as String?),
       conversationId: $checkedConvert('conversation_id', (v) => v as String?),
       origin: $checkedConvert('origin', (v) => v as String?),
@@ -246,6 +283,9 @@ Run _$RunFromJson(Map<String, dynamic> json) => $checkedCreate(
     return val;
   },
   fieldKeyMap: const {
+    'taskName': 'task_name',
+    'taskSlug': 'task_slug',
+    'promptPackSha': 'prompt_pack_sha',
     'botId': 'bot_id',
     'conversationId': 'conversation_id',
     'parentRun': 'parent_run',
@@ -261,6 +301,9 @@ Run _$RunFromJson(Map<String, dynamic> json) => $checkedCreate(
 
 Map<String, dynamic> _$RunToJson(Run instance) => <String, dynamic>{
   'id': ?instance.id,
+  'task_name': ?instance.taskName,
+  'task_slug': ?instance.taskSlug,
+  'prompt_pack_sha': ?instance.promptPackSha,
   'bot_id': ?instance.botId,
   'conversation_id': ?instance.conversationId,
   'origin': ?instance.origin,

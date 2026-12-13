@@ -20,6 +20,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/agent/park"
+	"github.com/hugo-ai/hugo/internal/agent/pipeline/hydrate"
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
@@ -129,6 +130,10 @@ type Config struct {
 	// Logger receives structured run.run_localapi log records.
 	Logger *slog.Logger
 
+	// Hydrator optionally hydrates memory, skills, and collaboration snapshots
+	// onto each chat run before enqueue (CAP-AGENT-PIPELINE-03, G11).
+	Hydrator *hydrate.Hydrator
+
 	// Telemetry supplies OTel providers for the run loop and HTTP middleware.
 	Telemetry *telemetry.Providers
 }
@@ -147,6 +152,7 @@ type Server struct {
 	queue             *loop.Queue
 	ownsQueue         bool
 	authorizer        Authorizer
+	hydrator          *hydrate.Hydrator
 	idempotency       *httpx.IdempotencyMiddleware
 	defaultAccountID  string
 	defaultModelRef   registry.ModelRef
@@ -267,6 +273,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		registry:          cfg.Registry,
 		parkManager:       cfg.ParkManager,
 		authorizer:        cfg.Authorizer,
+		hydrator:          cfg.Hydrator,
 		idempotency:       idemMW,
 		defaultAccountID:  acctDefault,
 		defaultModelRef:   defaultModel,

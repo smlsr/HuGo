@@ -1254,18 +1254,11 @@ func TestAC3_EnvSecretsNeverLoggedBubblewrapAndRestartPolicy(t *testing.T) {
 		}
 
 		// Advance fake clock while waiting for launch #2 to complete.
-		restarted := make(chan struct{})
-		go func() {
-			defer close(restarted)
-			for i := 0; i < 100; i++ {
-				if launches.Load() >= 2 {
-					return
-				}
-				clk.Advance(50 * time.Millisecond)
-				time.Sleep(10 * time.Millisecond)
-			}
-		}()
-		<-restarted
+		deadline := time.Now().Add(5 * time.Second)
+		for launches.Load() < 2 && time.Now().Before(deadline) {
+			clk.Advance(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
+		}
 
 		if got := launches.Load(); got != 2 {
 			t.Fatalf("launches after restart = %d, want 2", got)
@@ -1280,6 +1273,12 @@ func TestAC3_EnvSecretsNeverLoggedBubblewrapAndRestartPolicy(t *testing.T) {
 			t.Fatalf("Tools() after restart returned %d tools, want 4", len(tools))
 		}
 
+		// finishRestart unblocks RPC callers before the watcher goroutine logs
+		// outcome="restarted"; wait briefly for the background log line to flush.
+		logDeadline := time.Now().Add(2 * time.Second)
+		for !strings.Contains(logBuf.String(), `"outcome":"restarted"`) && time.Now().Before(logDeadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
 		logs := logBuf.String()
 		if !strings.Contains(logs, `"outcome":"restarted"`) {
 			t.Errorf("expected restarted outcome in %s logs, got: %s", LogEvent, logs)

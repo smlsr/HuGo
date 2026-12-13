@@ -831,6 +831,9 @@ class RunStreamState {
       case AssignmentCreatedEvent():
       case AssignmentUpdatedEvent():
       case AuditAppendedEvent():
+      case BoardMemberChangedEvent():
+      case BoardPostCreatedEvent():
+      case BoardTopicUpdatedEvent():
       case BotActivateEvent():
       case BotPresenceEvent():
       case BrowserBackendFailoverEvent():
@@ -844,6 +847,7 @@ class RunStreamState {
       case CredentialRotatedEvent():
       case CredentialUsedEvent():
       case DeviceRevokedEvent():
+      case DmMessageCreatedEvent():
       case FleetDriftEvent():
       case KnowledgeApprovedEvent():
       case KnowledgeProposedEvent():
@@ -855,6 +859,9 @@ class RunStreamState {
       case ModelPolicyChangedEvent():
       case ModelProfileChangedEvent():
       case ModelSelectionResolvedEvent():
+      case PeerGuardTrippedEvent():
+      case PeerRequestCreatedEvent():
+      case PeerRequestDecidedEvent():
       case PluginInstalledEvent():
       case PluginRevokedEvent():
       case RoutineFiredEvent():

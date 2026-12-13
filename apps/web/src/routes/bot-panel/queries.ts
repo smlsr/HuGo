@@ -9,7 +9,7 @@ export type ModelSelection = components['schemas']['ModelSelection'];
 export type InferenceModel = components['schemas']['InferenceModel'];
 export type Computer = components['schemas']['Computer'];
 
-export const botPanelBotQueryKey = (botId: string) => ['bot-panel', 'bot', botId] as const;
+export const botPanelBotQueryKey = (botId: string) => ['bot', botId] as const;
 export const botPanelGrantsQueryKey = (botId: string) =>
   ['bot-panel', 'grants', botId] as const;
 export const botPanelModelsQueryKey = ['bot-panel', 'inference-models'] as const;

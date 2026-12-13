@@ -46,7 +46,12 @@ const (
 	WaitKindAskUser  = "ask_user"
 	WaitKindSecret   = "request_secret"
 	WaitKindSignIn   = "request_sign_in"
+	WaitKindTransfer = "transfer"
 )
+
+// StatusTransferring marks a run checkpoint parked specifically for voluntary
+// host <-> companion transfer (CR-018, D-080).
+const StatusTransferring loop.RunStatus = "transferring"
 
 // Checkpoint is the JSON-serializable state persisted when a run enters
 // waiting_approval or waiting_user. It NEVER stores raw secret values.
@@ -72,9 +77,11 @@ type Checkpoint struct {
 	PendingSummary   string                `json:"pending_summary,omitempty"`
 	RemainingCalls   []ports.ToolCall      `json:"remaining_calls,omitempty"`
 
-	PinnedModels  registry.ModelRoles          `json:"pinned_models"`
-	AuthType      string                       `json:"auth_type"`
-	RoleAuthTypes map[registry.RoleName]string `json:"role_auth_types,omitempty"`
+	PinnedModels     registry.ModelRoles          `json:"pinned_models"`
+	AuthType         string                       `json:"auth_type"`
+	RoleAuthTypes    map[registry.RoleName]string `json:"role_auth_types,omitempty"`
+	PromptPackSHA    string                       `json:"prompt_pack_sha,omitempty"`
+	TransferEnvelope string                       `json:"transfer_envelope,omitempty"`
 
 	Step          int              `json:"step"`
 	StepsExecuted int              `json:"steps_executed"`
@@ -101,6 +108,7 @@ type Store interface {
 	ClaimForResume(ctx context.Context, runID, waitID, idempotencyKey string) (Checkpoint, *Result, error)
 	Repark(ctx context.Context, answeredWaitID, idempotencyKey string, cp Checkpoint, stepResult *Result) error
 	Complete(ctx context.Context, runID, answeredWaitID, idempotencyKey string, finalStatus loop.RunStatus, result *Result) error
+	CloseTransferred(ctx context.Context, runID, targetDeviceID string, toFence int64) (Checkpoint, bool, error)
 	Cancel(ctx context.Context, runID string) (Checkpoint, error)
 	Delete(ctx context.Context, runID string) error
 }
@@ -666,6 +674,111 @@ func (s *SQLiteStore) Complete(ctx context.Context, runID, answeredWaitID, idemp
 	return nil
 }
 
+// CloseTransferred atomically transitions a non-terminal checkpoint whose fence
+// is nil or strictly less than toFence into StateInterrupted (`StatusInterrupted`)
+// and caches a sanitized "transferred" Result. Returns (cp, true, nil) only when
+// the row actually transitioned; returns (cp, false, nil) when the checkpoint is
+// absent, already terminal, or already holds a fence >= toFence.
+func (s *SQLiteStore) CloseTransferred(ctx context.Context, runID, targetDeviceID string, toFence int64) (Checkpoint, bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	trimmedRun := strings.TrimSpace(runID)
+	if trimmedRun == "" {
+		return Checkpoint{}, false, fmt.Errorf("%w: run_id is required", ports.ErrInvalidInput)
+	}
+	if toFence <= 0 {
+		return Checkpoint{}, false, fmt.Errorf("%w: target fence %d must be positive", ports.ErrInvalidInput, toFence)
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: begin close transferred tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var stateStr, statusStr, payloadStr, updatedStr string
+	err = tx.QueryRowContext(ctx, `
+		SELECT state, status, payload_json, updated_at
+		FROM run_checkpoints
+		WHERE run_id = ?1 AND account_id = ?2
+	`, trimmedRun, acct).Scan(&stateStr, &statusStr, &payloadStr, &updatedStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: load checkpoint for close transferred: %w", err)
+	}
+
+	cp, err := decodeCheckpointRow(stateStr, statusStr, payloadStr, updatedStr)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if isTerminalCheckpointState(cp.State) {
+		return cp, false, nil
+	}
+	if cp.Fence != nil && *cp.Fence >= toFence {
+		return cp, false, nil
+	}
+
+	resObj := &Result{
+		RunID:     cp.RunID,
+		Status:    loop.StatusInterrupted,
+		Steps:     cp.StepsExecuted,
+		Usage:     cp.Usage,
+		ErrorCode: "transferred",
+	}
+	b, err := json.Marshal(sanitizeResultForCache(resObj))
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: marshal transferred result: %w", err)
+	}
+	now := s.clock.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	resumeKey := fmt.Sprintf("transferred:%s:%d", targetDeviceID, toFence)
+
+	// Pass empty answeredWaitID (do not write run_checkpoint_waits) so unanswered
+	// wait_ids survive round-trip host -> companion -> host transfers (B4).
+	execRes, err := tx.ExecContext(ctx, `
+		UPDATE run_checkpoints
+		SET state = ?1, status = ?2, resume_key = ?3, result_json = ?4, updated_at = ?5
+		WHERE run_id = ?6 AND account_id = ?7
+			AND state NOT IN (?8, ?9, ?10, ?11)
+			AND (json_extract(payload_json, '$.fence') IS NULL OR json_extract(payload_json, '$.fence') < ?12)
+	`,
+		string(StateInterrupted),
+		string(loop.StatusInterrupted),
+		resumeKey,
+		string(b),
+		nowStr,
+		trimmedRun,
+		acct,
+		string(StateDone),
+		string(StateFailed),
+		string(StateCancelled),
+		string(StateInterrupted),
+		toFence,
+	)
+	if err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: close transferred checkpoint: %w", err)
+	}
+	n, _ := execRes.RowsAffected()
+	if n == 0 {
+		return cp, false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return Checkpoint{}, false, fmt.Errorf("park: commit close transferred tx: %w", err)
+	}
+
+	cp.State = StateInterrupted
+	cp.Status = loop.StatusInterrupted
+	cp.UpdatedAt = now
+	return cp, true, nil
+}
+
 // Cancel atomically cancels a currently parked checkpoint for the caller's tenant account.
 func (s *SQLiteStore) Cancel(ctx context.Context, runID string) (Checkpoint, error) {
 	acct, err := ports.RequireAccount(ctx)
@@ -768,16 +881,22 @@ func normalizeAndValidateCheckpoint(cp Checkpoint, acct string, now time.Time) (
 	if out.RunID == "" || out.BotID == "" || out.ConversationID == "" {
 		return Checkpoint{}, fmt.Errorf("%w: run_id, bot_id, and conversation_id are required", ErrInvalidCheckpoint)
 	}
-	if out.Status != loop.StatusWaitingApproval && out.Status != loop.StatusWaitingUser {
-		return Checkpoint{}, fmt.Errorf("%w: status must be waiting_approval or waiting_user, got %q", ErrInvalidCheckpoint, out.Status)
+	if out.Status == loop.StatusRunning {
+		out.Status = StatusTransferring
+	}
+	if out.Status != loop.StatusWaitingApproval && out.Status != loop.StatusWaitingUser && out.Status != StatusTransferring {
+		return Checkpoint{}, fmt.Errorf("%w: status must be waiting_approval, waiting_user, or transferring, got %q", ErrInvalidCheckpoint, out.Status)
 	}
 	if out.WaitID == "" {
 		return Checkpoint{}, fmt.Errorf("%w: wait_id is required", ErrInvalidCheckpoint)
 	}
 	if out.WaitKind == "" {
-		if out.Status == loop.StatusWaitingApproval {
+		switch out.Status {
+		case loop.StatusWaitingApproval:
 			out.WaitKind = WaitKindApproval
-		} else {
+		case StatusTransferring:
+			out.WaitKind = WaitKindTransfer
+		default:
 			out.WaitKind = WaitKindAskUser
 		}
 	}
@@ -787,7 +906,7 @@ func normalizeAndValidateCheckpoint(cp Checkpoint, acct string, now time.Time) (
 	if strings.TrimSpace(out.Context.Model) == "" {
 		out.Context.Model = out.PinnedModels.Main.Model
 	}
-	if strings.TrimSpace(out.PendingCall.ID) == "" || strings.TrimSpace(out.PendingCall.Name) == "" {
+	if out.Status != StatusTransferring && (strings.TrimSpace(out.PendingCall.ID) == "" || strings.TrimSpace(out.PendingCall.Name) == "") {
 		return Checkpoint{}, fmt.Errorf("%w: pending_call id and name are required", ErrInvalidCheckpoint)
 	}
 	if out.MaxSteps <= 0 {
