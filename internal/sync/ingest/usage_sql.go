@@ -91,18 +91,10 @@ func (ing *Ingestor) recordUsageItemTx(
 			recTags = item.Record.Tags
 		}
 		if recSecs > 0 {
-			end := recAt.Add(time.Duration(recSecs) * time.Second)
-			transition := ""
-			if recTags != nil {
-				transition = strings.ToLower(strings.TrimSpace(recTags["transition"]))
-			}
+			pt := computeCursorPointFromTags(saved.ID, recAt, recSecs, recTags)
 			prev := txBilledEnd[item.Record.ComputerID]
-			if !end.Before(prev.End) {
-				txBilledEnd[item.Record.ComputerID] = computeCursorPoint{
-					At:         recAt,
-					End:        end,
-					Transition: transition,
-				}
+			if !pt.End.Before(prev.End) {
+				txBilledEnd[item.Record.ComputerID] = pt
 			}
 		}
 	}
@@ -365,9 +357,6 @@ func (ing *Ingestor) emitPostCommitUsage(ctx context.Context, post *usagePostCom
 		return
 	}
 	for i, rec := range post.Records {
-		if rec.Kind == ports.UsageKindComputer && !rec.Duplicate && rec.ComputerID != "" {
-			ing.clearObservedStopIfBilled(rec.AccountID, rec.ComputerID, rec.At)
-		}
 		storageOp := ""
 		if i < len(post.StorageOps) {
 			storageOp = post.StorageOps[i]

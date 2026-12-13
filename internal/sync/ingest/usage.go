@@ -39,9 +39,42 @@ type pendingUsageRecord struct {
 }
 
 type computeCursorPoint struct {
+	ID         string
 	At         time.Time
 	End        time.Time
 	Transition string
+	StopAt     time.Time
+	WakeAt     time.Time
+	Tags       map[string]string
+}
+
+func computeCursorPointFromTags(id string, at time.Time, seconds int64, tags map[string]string) computeCursorPoint {
+	start := at.UTC().Truncate(time.Microsecond)
+	if seconds < 0 {
+		seconds = 0
+	}
+	end := start.Add(time.Duration(seconds) * time.Second)
+	var cloned map[string]string
+	var transition string
+	var stopAt, wakeAt time.Time
+	if len(tags) > 0 {
+		cloned = make(map[string]string, len(tags))
+		for k, v := range tags {
+			cloned[k] = v
+		}
+		transition = strings.ToLower(strings.TrimSpace(tags["transition"]))
+		stopAt = parseOptionalTime(tags["stop_at"], time.Time{})
+		wakeAt = parseOptionalTime(tags["wake_at"], time.Time{})
+	}
+	return computeCursorPoint{
+		ID:         trimChar26(id),
+		At:         start,
+		End:        end,
+		Transition: transition,
+		StopAt:     stopAt,
+		WakeAt:     wakeAt,
+		Tags:       cloned,
+	}
 }
 
 type usagePostCommit struct {
@@ -285,18 +318,98 @@ func (ing *Ingestor) projectUsageRecordedTx(
 	}, txBilledEnd, post)
 }
 
+// computeSession represents the SQL-durable billing session state for one
+// computer, derived from the latest compute usage_ledger row's tags
+// (transition, stop_at, wake_at) under per-computer locking.
+type computeSession struct {
+	L      *computeCursorPoint // latest compute row (nil if none or recreated)
+	Open   bool                // L != nil && L.Transition != "stop"
+	Cursor time.Time           // start of next unbilled interval (zero => fail-closed)
+}
+
+func isComputeStopState(st string) bool {
+	switch st {
+	case "paused", "stopped", "gone", "sleeping":
+		return true
+	default:
+		return false
+	}
+}
+
+// lockComputeTx acquires a per-(account, computer) transaction-scoped advisory
+// lock on Postgres to serialize hub ingest, worker/api sweep, and bus lifecycle
+// writers. SQLite writers already hold ing.sqliteMu. Callers with multiple
+// computers MUST lock in ascending computerID order.
+func lockComputeTx(tx *gorm.DB, acct, computerID string) error {
+	if tx == nil || computerID == "" || isSQLiteDB(tx) {
+		return nil
+	}
+	key := "compute:" + acct + ":" + computerID
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", key).Error
+}
+
+func extractSortedComputerStateIDs(events []gen.EventEnvelope) []string {
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, env := range events {
+		if env.Type != string(gen.EventTypeComputerState) || len(env.Data) == 0 {
+			continue
+		}
+		var ev computerStatePayload
+		if json.Unmarshal(env.Data, &ev) != nil {
+			continue
+		}
+		id := strings.TrimSpace(ev.ComputerID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// computeWakeQualifies enforces the single staleness rule for post-stop wake
+// timestamps against the latest compute ledger row L:
+//   - When L == nil: W must be >= lowerNil (when lowerNil is non-zero).
+//   - When L carries an exact stop_at tag: W >= L.StopAt (pre-stop wakes are always stale).
+//   - For legacy/seeded stop rows without stop_at: W > L.At (when End > At)
+//     and W >= max(L.At, L.End - 1s) to tolerate 1s sub-second rounding and skew.
+func computeWakeQualifies(L *computeCursorPoint, lowerNil, W time.Time) bool {
+	if W.IsZero() {
+		return false
+	}
+	W = W.UTC()
+	if L == nil {
+		return lowerNil.IsZero() || !W.Before(lowerNil)
+	}
+	if !L.StopAt.IsZero() {
+		return !W.Before(L.StopAt)
+	}
+	threshold := L.End.Add(-postStopClockSkewTolerance)
+	if threshold.Before(L.At) {
+		threshold = L.At
+	}
+	afterStart := !L.End.After(L.At) || W.After(L.At)
+	return afterStart && !W.Before(threshold)
+}
+
 // projectComputerStateTx updates computers.state and atomically records
-// idempotent compute runtime usage inside the active SQL transaction on
-// running heartbeats and running -> paused|stopped|gone transitions.
+// idempotent compute runtime usage inside the active SQL transaction using
+// the SQL-durable ledger-tag session state machine (transition, stop_at,
+// wake_at) under the pre-acquired per-computer lock.
 //
 // Invariants:
-//  1. Preserve ev.PreviousState when non-empty instead of clobbering it with
-//     existing.State (which lifecycle.Manager may already have transitioned).
-//  2. Require prevState == "running" before isHeartbeat bills elapsed time so
-//     waking from "stopped"/"paused" never bills the stopped interval.
-//  3. Track the compute billing cursor separately via usage_ledger + lifecycle
-//     device_events; NEVER mutate computers.last_active_at on heartbeats or
-//     stops so lifecycle.Manager.EvaluateIdle's 15m idle timeout is preserved.
+//  1. Session open/closed state and boundaries persist in usage_ledger.tags so
+//     RoleHub, RoleWorker, RoleAPI, and restarted pods read one source of truth.
+//  2. Running billing is keyed on durable session state rather than prevState
+//     heuristics; bare running events without a computers row meter cleanly.
+//  3. NEVER mutate computers.last_active_at on heartbeats or stops so
+//     lifecycle.Manager.EvaluateIdle's 15m idle timeout is preserved.
 //  4. Classify own-provider / BYOK Fly and E2B companions as HostedByBYOK
 //     (billed_cost_micros=0, zero cloud included-hours, zero budget hard-stop).
 func (ing *Ingestor) projectComputerStateTx(
@@ -333,17 +446,11 @@ func (ing *Ingestor) projectComputerStateTx(
 		return fmt.Errorf("lookup computer %s: %w", computerID, err)
 	}
 
-	prevState := strings.ToLower(strings.TrimSpace(ev.PreviousState))
-	if prevState == "" && found {
-		prevState = strings.ToLower(strings.TrimSpace(existing.State))
+	pre := ""
+	if found {
+		pre = strings.ToLower(strings.TrimSpace(existing.State))
 	}
-	if prevState == "" && !found && (newState == "running" || newState == "paused" || newState == "stopped" || newState == "gone") {
-		if lcKind, _, _, _, lcErr := findLatestComputerLifecycleEventTx(
-			tx, acct, computerID, time.Time{}, time.Time{}, env.DeviceID, env.Seq,
-		); lcErr == nil && lcKind == "start" {
-			prevState = "running"
-		}
-	}
+	prevEv := strings.ToLower(strings.TrimSpace(ev.PreviousState))
 
 	compView := existing
 	if !found {
@@ -379,104 +486,155 @@ func (ing *Ingestor) projectComputerStateTx(
 	}
 	compView.Size = size
 
-	isTerminalStop := (newState == "paused" || newState == "stopped" || newState == "gone") && prevState == "running"
-	isHeartbeat := newState == "running" && prevState == "running"
-	isWake := newState == "running" && prevState != "running"
-
 	hb := ing.computeHeartbeat
 	if hb <= 0 {
 		hb = DefaultComputeHeartbeat
 	}
 
-	if isTerminalStop || isHeartbeat {
-		var existingPtr *computers.Computer
-		if found {
-			existingPtr = &existing
-		}
-		obsStopAt, obsWakeAt := ing.getObservedLifecycle(acct, computerID)
-		cursor, cErr := resolveComputeBillingCursorTx(tx, acct, computerID, existingPtr, hb, now, txBilledEnd, obsStopAt, obsWakeAt, env.DeviceID, env.Seq)
-		if cErr != nil {
-			return cErr
-		}
-		if isTerminalStop {
-			winStart, _, secs := resolveComputeWindow(ev, cursor, at, true)
-			if secs > 0 {
-				if rec, ok := buildComputeUsageRecord(acct, compView, winStart, secs, env, ev, "stop"); ok {
-					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
-						return err
-					}
-				}
-			} else if txBilledEnd != nil {
-				// Record an intra-tx zero-second stop boundary so subsequent
-				// events in the same batch never bridge across this stop even
-				// when it lands on a heartbeat boundary or slightly before
-				// latestBilled.End due to clock skew.
-				prev := txBilledEnd[computerID]
-				stopEnd := at
-				if cursor.After(stopEnd) {
-					stopEnd = cursor
-				}
-				if prev.End.After(stopEnd) {
-					stopEnd = prev.End
-				}
-				txBilledEnd[computerID] = computeCursorPoint{
-					At:         at,
-					End:        stopEnd,
-					Transition: "stop",
-				}
-			}
-		} else if strings.TrimSpace(ev.WindowStart) != "" || ev.Seconds > 0 {
-			// Explicit window/seconds heartbeat: bill whole elapsed seconds
-			// without rounding sub-second intervals up past at.
-			winStart, _, secs := resolveComputeWindow(ev, cursor, at, false)
-			if secs > 0 {
-				if rec, ok := buildComputeUsageRecord(acct, compView, winStart, secs, env, ev, "heartbeat"); ok {
-					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
-						return err
-					}
-				}
-			}
-		} else if !cursor.IsZero() {
-			// Implicit running -> running heartbeat: slice strictly into
-			// complete ComputeHeartbeat intervals matching MeterRunningComputers
-			// so sub-interval events leave remainder unbilled until the next
-			// full heartbeat or terminal stop and never collide on RFC3339 keys.
-			end := parseOptionalTime(ev.WindowEnd, at).UTC()
-			cur := cursor.UTC()
-			hbSecs := int64(hb / time.Second)
-			if hbSecs <= 0 {
-				hbSecs = 1
-			}
-			step := time.Duration(hbSecs) * time.Second
-			for !cur.Add(step).After(end) {
-				if rec, ok := buildComputeUsageRecord(acct, compView, cur, hbSecs, env, ev, "heartbeat"); ok {
-					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
-						return err
-					}
-				}
-				cur = cur.Add(step)
-			}
-		}
+	var existingPtr *computers.Computer
+	if found {
+		existingPtr = &existing
 	}
 
-	if found {
-		updates := map[string]any{
-			"state": newState,
+	switch {
+	case newState == "running":
+		explicit := (prevEv != "" && prevEv != "running") || (found && pre != "running")
+		L, lErr := loadLatestComputeLedgerRowTx(tx, acct, computerID, txBilledEnd)
+		if lErr != nil {
+			return lErr
 		}
-		if isWake && (existing.LastActiveAt == nil || existing.LastActiveAt.UTC().Before(at)) {
-			updates["last_active_at"] = at
+		var lowerNil time.Time
+		if found && !existing.CreatedAt.IsZero() {
+			lowerNil = existing.CreatedAt.UTC().Add(-lifecycleClockSkewSlack)
 		}
-		return tx.Model(&computers.Computer{}).
-			Where("id = ? AND account_id = ?", computerID, acct).
-			Updates(updates).Error
+		if L != nil && found && !existing.CreatedAt.IsZero() && existing.CreatedAt.UTC().After(L.End) {
+			L = nil
+			lowerNil = existing.CreatedAt.UTC()
+		}
+
+		// Reject stale running reports predating the latest durable stop boundary
+		// without billing, stamping wake_at, or flipping computers.state.
+		if L != nil && L.Transition == "stop" && !computeWakeQualifies(L, lowerNil, at) {
+			return nil
+		}
+
+		if explicit {
+			if L != nil && L.Transition == "stop" {
+				if err := stampComputeWakeTx(tx, acct, computerID, L, at, txBilledEnd); err != nil {
+					return err
+				}
+			} else if L != nil {
+				if !at.Before(L.End) {
+					// Missed stop: close previous open session at L.End and stamp wake_at=at.
+					if err := retagComputeLedgerTx(tx, acct, computerID, L, "stop", L.End, at, txBilledEnd); err != nil {
+						return err
+					}
+				} else if found && pre != "running" && at.Before(L.At) {
+					// Stale pre-window running event while computer is stopped in DB.
+					return nil
+				}
+			}
+		} else {
+			sess, sErr := ing.resolveComputeSessionTx(ctx, tx, acct, computerID, existingPtr, now, txBilledEnd, env.DeviceID, env.Seq)
+			if sErr != nil {
+				return sErr
+			}
+			if sess.L != nil && sess.L.Transition == "stop" && !computeWakeQualifies(sess.L, lowerNil, at) {
+				return nil
+			}
+			if !sess.Cursor.IsZero() {
+				if strings.TrimSpace(ev.WindowStart) != "" || ev.Seconds > 0 {
+					end := parseOptionalTime(ev.WindowEnd, at).UTC()
+					start := parseOptionalTime(ev.WindowStart, sess.Cursor).UTC()
+					if start.Before(sess.Cursor) {
+						start = sess.Cursor
+					}
+					var secs int64
+					if end.After(start) {
+						maxSecs := int64(end.Sub(start) / time.Second)
+						if ev.Seconds > 0 && ev.Seconds < maxSecs {
+							secs = ev.Seconds
+						} else {
+							secs = maxSecs
+						}
+					}
+					if secs > 0 {
+						if rec, ok := buildComputeUsageRecord(acct, compView, start, secs, env, ev, "heartbeat", time.Time{}); ok {
+							if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
+								return err
+							}
+						}
+					}
+				} else {
+					// Implicit running continuation: slice strictly into complete
+					// ComputeHeartbeat windows matching MeterRunningComputers.
+					end := parseOptionalTime(ev.WindowEnd, at).UTC()
+					cur := sess.Cursor.UTC()
+					hbSecs := int64(hb / time.Second)
+					if hbSecs <= 0 {
+						hbSecs = 1
+					}
+					step := time.Duration(hbSecs) * time.Second
+					for !cur.Add(step).After(end) {
+						if rec, ok := buildComputeUsageRecord(acct, compView, cur, hbSecs, env, ev, "heartbeat", time.Time{}); ok {
+							if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post); err != nil {
+								return err
+							}
+						}
+						cur = cur.Add(step)
+					}
+				}
+			}
+		}
+
+		if found {
+			updates := map[string]any{"state": newState}
+			if explicit && (existing.LastActiveAt == nil || existing.LastActiveAt.UTC().Before(at)) {
+				updates["last_active_at"] = at
+			}
+			return tx.Model(&computers.Computer{}).
+				Where("id = ? AND account_id = ?", computerID, acct).
+				Updates(updates).Error
+		}
+		return nil
+
+	case isComputeStopState(newState):
+		sess, sErr := ing.resolveComputeSessionTx(ctx, tx, acct, computerID, existingPtr, now, txBilledEnd, env.DeviceID, env.Seq)
+		if sErr != nil {
+			return sErr
+		}
+		if sess.Open || !sess.Cursor.IsZero() || prevEv == "running" || (found && pre == "running") {
+			if err := ing.closeComputeSessionTx(ctx, tx, acct, now, compView, env, ev, sess, at, txBilledEnd, post); err != nil {
+				return err
+			}
+		}
+		if found {
+			// Skip flipping state when this stop is stale relative to a newer wake.
+			if pre == "running" && existing.LastActiveAt != nil && existing.LastActiveAt.UTC().After(at) {
+				return nil
+			}
+			return tx.Model(&computers.Computer{}).
+				Where("id = ? AND account_id = ?", computerID, acct).
+				Update("state", newState).Error
+		}
+		return nil
+
+	default:
+		if found {
+			return tx.Model(&computers.Computer{}).
+				Where("id = ? AND account_id = ?", computerID, acct).
+				Update("state", newState).Error
+		}
+		return nil
 	}
-	return nil
 }
 
 // MeterRunningComputers scans currently running computers for the account in
 // ctx and atomically records idempotent compute usage windows in
 // BILLING_COMPUTE_HEARTBEAT_SEC increments without mutating
-// computers.last_active_at.
+// computers.last_active_at. Non-running computers whose latest compute row is
+// still open are durably retagged {transition:"stop", stop_at:now} under the
+// per-computer lock so all roles and restarts observe the closed boundary.
 func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -494,53 +652,127 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 	} else {
 		now = now.UTC()
 	}
+	now = now.Truncate(time.Microsecond)
 	hb := ing.computeHeartbeat
 	if hb <= 0 {
 		hb = DefaultComputeHeartbeat
 	}
+	hbSecs := int64(hb / time.Second)
+	if hbSecs <= 0 {
+		hbSecs = 1
+	}
+	step := time.Duration(hbSecs) * time.Second
 
-	isSQLite := isSQLiteDB(db)
-	if isSQLite {
+	if isSQLiteDB(db) {
 		ing.sqliteMu.Lock()
 		defer ing.sqliteMu.Unlock()
 	}
 
 	emitted := 0
 	var post usagePostCommit
-	var nonRunningIDs []string
 	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := setPostgresAccountConfigTx(tx, acct); err != nil {
 			return err
 		}
-		var rows []computers.Computer
-		if err := tx.Where("account_id = ? AND state = ?", acct, "running").
-			Order("id ASC").
-			Find(&rows).Error; err != nil {
-			return err
-		}
-		// Observe currently non-running companions so DB-only stop -> wake
-		// transitions by lifecycle.Manager are detected across sweeps without
-		// falsely advancing cursors on computers.last_active_at touches while
-		// a computer stays continuously running.
+
+		var rawRunningIDs []string
 		if err := tx.Table("computers").
 			Select("id").
-			Where("account_id = ? AND state <> ?", acct, "running").
-			Pluck("id", &nonRunningIDs).Error; err != nil {
+			Where("account_id = ? AND state = ?", acct, "running").
+			Order("id ASC").
+			Pluck("id", &rawRunningIDs).Error; err != nil {
 			return err
 		}
-		txBilledEnd := make(map[string]computeCursorPoint, len(rows))
-		for i := range rows {
-			comp := rows[i]
-			obsStopAt, obsWakeAt := ing.getObservedLifecycle(acct, comp.ID)
-			cursor, cErr := resolveComputeBillingCursorTx(tx, acct, comp.ID, &comp, hb, now, txBilledEnd, obsStopAt, obsWakeAt, "", 0)
-			if cErr != nil {
-				return cErr
+
+		// Find non-running computers whose latest compute row is still open so
+		// DB-only stops are durably recorded in usage_ledger.tags without
+		// querying device_events.
+		var nonRunningRows []struct {
+			ID   string `gorm:"column:id"`
+			Tags string `gorm:"column:tags"`
+		}
+		if err := tx.Raw(`
+			SELECT c.id, u.tags
+			FROM computers c
+			JOIN usage_ledger u
+			  ON u.account_id = c.account_id
+			 AND u.computer_id = c.id
+			 AND u.kind = ?
+			 AND u.at = (
+			       SELECT MAX(u2.at)
+			       FROM usage_ledger u2
+			       WHERE u2.account_id = c.account_id
+			         AND u2.computer_id = c.id
+			         AND u2.kind = ?
+			     )
+			WHERE c.account_id = ?
+			  AND c.state <> ?
+			ORDER BY c.id ASC
+		`, string(ports.UsageKindComputer), string(ports.UsageKindComputer), acct, "running").Scan(&nonRunningRows).Error; err != nil && !isMissingTableErr(err) {
+			return err
+		}
+
+		runningIDs := make([]string, 0, len(rawRunningIDs))
+		allSeen := make(map[string]struct{}, len(rawRunningIDs)+len(nonRunningRows))
+		allIDs := make([]string, 0, len(rawRunningIDs)+len(nonRunningRows))
+		for _, raw := range rawRunningIDs {
+			id := trimChar26(raw)
+			if id == "" {
+				continue
 			}
-			hbSecs := int64(hb / time.Second)
-			if hbSecs <= 0 {
-				hbSecs = 1
+			if _, ok := allSeen[id]; !ok {
+				allSeen[id] = struct{}{}
+				allIDs = append(allIDs, id)
 			}
-			step := time.Duration(hbSecs) * time.Second
+			runningIDs = append(runningIDs, id)
+		}
+
+		nonRunningSet := make(map[string]struct{}, len(nonRunningRows))
+		for _, r := range nonRunningRows {
+			id := trimChar26(r.ID)
+			if id == "" {
+				continue
+			}
+			tags := unmarshalUsageTags(r.Tags)
+			if strings.EqualFold(strings.TrimSpace(tags["transition"]), "stop") {
+				continue
+			}
+			nonRunningSet[id] = struct{}{}
+			if _, ok := allSeen[id]; !ok {
+				allSeen[id] = struct{}{}
+				allIDs = append(allIDs, id)
+			}
+		}
+
+		sort.Strings(allIDs)
+		for _, id := range allIDs {
+			if err := lockComputeTx(tx, acct, id); err != nil {
+				return err
+			}
+		}
+
+		txBilledEnd := make(map[string]computeCursorPoint, len(allIDs))
+
+		sort.Strings(runningIDs)
+		for _, compID := range runningIDs {
+			var comp computers.Computer
+			err := tx.Where("id = ? AND account_id = ?", compID, acct).Take(&comp).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(strings.TrimSpace(comp.State), "running") {
+				nonRunningSet[compID] = struct{}{}
+				continue
+			}
+
+			sess, sErr := ing.resolveComputeSessionTx(ctx, tx, acct, comp.ID, &comp, now, txBilledEnd, "", 0)
+			if sErr != nil {
+				return sErr
+			}
+			cursor := sess.Cursor
 			if cursor.IsZero() || cursor.Add(step).After(now) {
 				continue
 			}
@@ -550,7 +782,7 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 			}
 			comp.Size = size
 			for !cursor.Add(step).After(now) {
-				if rec, ok := buildComputeUsageRecord(acct, comp, cursor, hbSecs, gen.EventEnvelope{At: cursor.Add(step)}, computerStatePayload{}, "heartbeat"); ok {
+				if rec, ok := buildComputeUsageRecord(acct, comp, cursor, hbSecs, gen.EventEnvelope{At: cursor.Add(step)}, computerStatePayload{}, "heartbeat", time.Time{}); ok {
 					if err := ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, &post); err != nil {
 						return err
 					}
@@ -559,15 +791,49 @@ func (ing *Ingestor) MeterRunningComputers(ctx context.Context, now time.Time) (
 				cursor = cursor.Add(step)
 			}
 		}
+
+		if len(nonRunningSet) > 0 {
+			closeIDs := make([]string, 0, len(nonRunningSet))
+			for id := range nonRunningSet {
+				closeIDs = append(closeIDs, id)
+			}
+			sort.Strings(closeIDs)
+			for _, compID := range closeIDs {
+				// Re-read computer state under the per-computer lock so a
+				// concurrent wake to running is never clobbered.
+				var curState string
+				stErr := tx.Table("computers").
+					Select("state").
+					Where("id = ? AND account_id = ?", compID, acct).
+					Take(&curState).Error
+				if errors.Is(stErr, gorm.ErrRecordNotFound) {
+					continue
+				}
+				if stErr != nil {
+					return stErr
+				}
+				if strings.EqualFold(strings.TrimSpace(curState), "running") {
+					continue
+				}
+
+				L, lErr := loadLatestComputeLedgerRowTx(tx, acct, compID, txBilledEnd)
+				if lErr != nil {
+					return lErr
+				}
+				if L != nil && L.Transition != "stop" {
+					if err := retagComputeLedgerTx(tx, acct, compID, L, "stop", now, time.Time{}, txBilledEnd); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
 		return nil
 	})
 	if txErr != nil {
 		return 0, txErr
 	}
 
-	for _, rawID := range nonRunningIDs {
-		ing.recordObservedStop(acct, trimChar26(rawID), now)
-	}
 	ing.emitPostCommitUsage(ctx, &post)
 	return emitted, nil
 }
@@ -633,104 +899,124 @@ func (ing *Ingestor) MeterAllRunningComputers(ctx context.Context, now time.Time
 	return totalEmitted, errors.Join(errs...)
 }
 
-// ObserveComputerStateEvent records a computer.state stop or wake transition
-// (for example published on ports.Bus by lifecycle.Manager) so DB-only
-// stop -> wake intervals are bounded accurately without advancing billing
-// cursors on computers.last_active_at updates while continuously running.
-func (ing *Ingestor) ObserveComputerStateEvent(env gen.EventEnvelope) {
+// ObserveComputerStateEvent durably records a bus-published computer.state
+// stop or explicit wake transition (for example from lifecycle.Manager) into
+// usage_ledger.tags under the per-computer lock without modifying computers.
+// Device-origin envelopes already persisted in device_events are skipped.
+func (ing *Ingestor) ObserveComputerStateEvent(ctx context.Context, env gen.EventEnvelope) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(env.Data) == 0 {
-		return
+		return nil
 	}
 	var ev computerStatePayload
 	if json.Unmarshal(env.Data, &ev) != nil {
-		return
+		return nil
 	}
 	acct := trimChar26(env.AccountID)
-	compID := strings.TrimSpace(ev.ComputerID)
-	if acct == "" || compID == "" {
-		return
-	}
-	evAt := env.At.UTC()
-	if evAt.IsZero() {
-		evAt = ing.clock.Now().UTC()
+	computerID := strings.TrimSpace(ev.ComputerID)
+	if acct == "" || computerID == "" {
+		return nil
 	}
 	st := strings.ToLower(strings.TrimSpace(ev.State))
 	prev := strings.ToLower(strings.TrimSpace(ev.PreviousState))
-	switch st {
-	case "paused", "stopped", "gone", "sleeping":
-		ing.recordObservedStop(acct, compID, evAt)
-	case "running":
-		if prev != "" && prev != "running" {
-			ing.recordObservedWake(acct, compID, evAt)
+	isStop := isComputeStopState(st)
+	isExplicitWake := st == "running" && prev != "" && prev != "running"
+	if !isStop && !isExplicitWake {
+		return nil
+	}
+
+	db, err := ing.resolveDB()
+	if err != nil {
+		return err
+	}
+	now := ing.clock.Now().UTC().Truncate(time.Microsecond)
+	evAt := env.At.UTC().Truncate(time.Microsecond)
+	if evAt.IsZero() {
+		evAt = now
+	}
+
+	if isSQLiteDB(db) {
+		ing.sqliteMu.Lock()
+		defer ing.sqliteMu.Unlock()
+	}
+
+	var post usagePostCommit
+	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := setPostgresAccountConfigTx(tx, acct); err != nil {
+			return err
 		}
-	}
-}
 
-func (ing *Ingestor) recordObservedStop(acct, compID string, at time.Time) {
-	if acct == "" || compID == "" || at.IsZero() {
-		return
-	}
-	at = at.UTC()
-	key := acct + "\x00" + compID
-	ing.compObsMu.Lock()
-	defer ing.compObsMu.Unlock()
-	if ing.observedStops == nil {
-		ing.observedStops = make(map[string]time.Time)
-	}
-	if prev, ok := ing.observedStops[key]; !ok || at.After(prev) {
-		ing.observedStops[key] = at
-	}
-	if wake, ok := ing.observedWakes[key]; ok && !wake.After(at) {
-		delete(ing.observedWakes, key)
-	}
-}
+		// Skip device-origin envelopes already projected by IngestBatch.
+		exists, existErr := lookupExistingDeviceEventTx(tx, acct, env.DeviceID, env.Seq)
+		if existErr != nil {
+			return existErr
+		}
+		if exists {
+			return nil
+		}
 
-func (ing *Ingestor) recordObservedWake(acct, compID string, at time.Time) {
-	if acct == "" || compID == "" || at.IsZero() {
-		return
-	}
-	at = at.UTC()
-	key := acct + "\x00" + compID
-	ing.compObsMu.Lock()
-	defer ing.compObsMu.Unlock()
-	if ing.observedWakes == nil {
-		ing.observedWakes = make(map[string]time.Time)
-	}
-	if prev, ok := ing.observedWakes[key]; !ok || at.After(prev) {
-		ing.observedWakes[key] = at
-	}
-}
+		var comp computers.Computer
+		if err := tx.Where("id = ? AND account_id = ?", computerID, acct).Take(&comp).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
 
-func (ing *Ingestor) getObservedLifecycle(acct, compID string) (stopAt, wakeAt time.Time) {
-	if acct == "" || compID == "" {
-		return time.Time{}, time.Time{}
-	}
-	key := acct + "\x00" + compID
-	ing.compObsMu.Lock()
-	defer ing.compObsMu.Unlock()
-	return ing.observedStops[key], ing.observedWakes[key]
-}
+		if err := lockComputeTx(tx, acct, computerID); err != nil {
+			return err
+		}
+		if err := tx.Where("id = ? AND account_id = ?", computerID, acct).Take(&comp).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
 
-func (ing *Ingestor) clearObservedStopIfBilled(acct, compID string, billedAt time.Time) {
-	if acct == "" || compID == "" || billedAt.IsZero() {
-		return
+		size := strings.ToLower(strings.TrimSpace(comp.Size))
+		if size == "" {
+			size = defaultComputeSize(entitlements.NormalizeProvider(comp.Provider))
+		}
+		comp.Size = size
+
+		txBilledEnd := make(map[string]computeCursorPoint, 1)
+		if isStop {
+			sess, sErr := ing.resolveComputeSessionTx(ctx, tx, acct, computerID, &comp, now, txBilledEnd, "", 0)
+			if sErr != nil {
+				return sErr
+			}
+			return ing.closeComputeSessionTx(ctx, tx, acct, now, comp, env, ev, sess, evAt, txBilledEnd, &post)
+		}
+
+		L, lErr := loadLatestComputeLedgerRowTx(tx, acct, computerID, txBilledEnd)
+		if lErr != nil {
+			return lErr
+		}
+		if L != nil && !comp.CreatedAt.IsZero() && comp.CreatedAt.UTC().After(L.End) {
+			return nil
+		}
+		if L != nil && L.Transition == "stop" {
+			return stampComputeWakeTx(tx, acct, computerID, L, evAt, txBilledEnd)
+		}
+		if L != nil && !evAt.Before(L.End) {
+			return retagComputeLedgerTx(tx, acct, computerID, L, "stop", L.End, evAt, txBilledEnd)
+		}
+		return nil
+	})
+	if txErr != nil {
+		return txErr
 	}
-	billedAt = billedAt.UTC()
-	key := acct + "\x00" + compID
-	ing.compObsMu.Lock()
-	defer ing.compObsMu.Unlock()
-	if stopAt, ok := ing.observedStops[key]; ok && !billedAt.Before(stopAt.Add(-postStopClockSkewTolerance)) {
-		delete(ing.observedStops, key)
-	}
-	if wakeAt, ok := ing.observedWakes[key]; ok && !billedAt.Before(wakeAt.Add(-postStopClockSkewTolerance)) {
-		delete(ing.observedWakes, key)
-	}
+
+	ing.emitPostCommitUsage(ctx, &post)
+	return nil
 }
 
 // RunComputeHeartbeatLoop runs periodic multi-account compute heartbeat
 // metering on the configured ComputeHeartbeat interval until ctx is canceled.
-// When ports.Bus is configured, it also observes computer.state lifecycle
-// events published by lifecycle.Manager.
+// When ports.Bus is configured, it also durably observes computer.state
+// lifecycle events published by lifecycle.Manager.
 // Registered as an app.RoleRunner in WireApp on Postgres-backed roles.
 func (ing *Ingestor) RunComputeHeartbeatLoop(ctx context.Context) error {
 	if ctx == nil {
@@ -767,8 +1053,13 @@ func (ing *Ingestor) RunComputeHeartbeatLoop(ctx context.Context) error {
 							return
 						}
 						var env gen.EventEnvelope
-						if json.Unmarshal(msg.Payload, &env) == nil {
-							ing.ObserveComputerStateEvent(env)
+						if json.Unmarshal(msg.Payload, &env) != nil {
+							continue
+						}
+						if obsErr := ing.ObserveComputerStateEvent(ctx, env); obsErr != nil && !errors.Is(obsErr, context.Canceled) {
+							ing.logger.WarnContext(ctx, "compute heartbeat loop failed to observe computer.state",
+								slog.String("error", obsErr.Error()),
+							)
 						}
 					}
 				}
@@ -799,46 +1090,21 @@ func (ing *Ingestor) RunComputeHeartbeatLoop(ctx context.Context) error {
 	}
 }
 
-// resolveComputeBillingCursorTx determines the start timestamp of the next
-// unbilled compute interval without mutating computers.last_active_at.
-//
-// Invariants:
-//   - Never advance the billing cursor forward using computers.last_active_at
-//     while a computer stayed continuously running (lifecycle.Manager.BeginRun,
-//     ViewerOpened, and Wake update last_active_at even when already running).
-//     Only bound forward across a true stop/sleep -> wake transition (via
-//     device_events, usage_ledger stop rows, or observed non-running/bus state)
-//     or when comp.CreatedAt is strictly after base.
-//   - Compare post-stop wake detection against actual stop timestamps (with
-//     small clock-skew / sub-second rounding tolerance) and clamp the returned
-//     billing start cursor to max(wakeAt, latestBilled.End) so already-billed
-//     seconds are never double-billed and post-wake sessions are never zeroed.
-//   - Classify bare state="running" events with empty previous_state as a start
-//     only when they are the first running event following a non-running state.
-func resolveComputeBillingCursorTx(
+func loadLatestComputeLedgerRowTx(
 	tx *gorm.DB,
 	acct, computerID string,
-	comp *computers.Computer,
-	hb time.Duration,
-	now time.Time,
 	txBilledEnd map[string]computeCursorPoint,
-	obsStopAt, obsWakeAt time.Time,
-	excludeDeviceID string,
-	excludeSeq int64,
-) (time.Time, error) {
-	if hb <= 0 {
-		hb = DefaultComputeHeartbeat
-	}
-
-	var latestBilled computeCursorPoint
+) (*computeCursorPoint, error) {
+	var L *computeCursorPoint
 
 	var lastRow struct {
+		ID      string    `gorm:"column:id"`
 		At      time.Time `gorm:"column:at"`
 		Seconds *int64    `gorm:"column:seconds"`
 		Tags    string    `gorm:"column:tags"`
 	}
 	err := tx.Table("usage_ledger").
-		Select("at, seconds, tags").
+		Select("id, at, seconds, tags").
 		Where("account_id = ? AND kind = ? AND computer_id = ?",
 			acct, string(ports.UsageKindComputer), computerID).
 		Order("at DESC, id DESC").
@@ -849,248 +1115,363 @@ func resolveComputeBillingCursorTx(
 		if lastRow.Seconds != nil && *lastRow.Seconds > 0 {
 			secs = *lastRow.Seconds
 		}
-		start := lastRow.At.UTC()
-		end := start.Add(time.Duration(secs) * time.Second)
-		tags := unmarshalUsageTags(lastRow.Tags)
-		latestBilled = computeCursorPoint{
-			At:         start,
-			End:        end,
-			Transition: strings.ToLower(strings.TrimSpace(tags["transition"])),
-		}
+		pt := computeCursorPointFromTags(lastRow.ID, lastRow.At, secs, unmarshalUsageTags(lastRow.Tags))
+		L = &pt
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		if !isMissingTableErr(err) {
-			return time.Time{}, fmt.Errorf("lookup latest compute usage for %s: %w", computerID, err)
+			return nil, fmt.Errorf("lookup latest compute usage for %s: %w", computerID, err)
 		}
 	}
 
-	if pt, ok := txBilledEnd[computerID]; ok && !pt.End.IsZero() && !pt.End.Before(latestBilled.End) {
-		latestBilled = pt
-	}
-
-	// Compute a tight SQL lower bound on device_events.received_at while
-	// allowing clock skew around the latest billed window (and handling fixed
-	// test clocks where now < latestBilled.At).
-	var lowerBound time.Time
-	if !latestBilled.At.IsZero() {
-		ref := latestBilled.At
-		if !now.IsZero() && now.Before(ref) {
-			ref = now.UTC()
-		}
-		lowerBound = ref.Add(-lifecycleClockSkewSlack)
-	} else if comp != nil && !comp.CreatedAt.IsZero() {
-		ref := comp.CreatedAt.UTC()
-		if !now.IsZero() && now.Before(ref) {
-			ref = now.UTC()
-		}
-		lowerBound = ref.Add(-lifecycleClockSkewSlack)
-	}
-
-	var priorStoppedAt time.Time
-	if !latestBilled.At.IsZero() && latestBilled.Transition == "stop" {
-		priorStoppedAt = latestBilled.At
-	}
-	if !obsStopAt.IsZero() && (priorStoppedAt.IsZero() || obsStopAt.After(priorStoppedAt)) {
-		priorStoppedAt = obsStopAt.UTC()
-	}
-
-	lifecycleKind, lifecycleAt, lifecyclePriorStopAt, firstBareRunningAt, err := findLatestComputerLifecycleEventTx(
-		tx, acct, computerID, lowerBound, priorStoppedAt, excludeDeviceID, excludeSeq,
-	)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	// Merge in-process observed stop/wake transitions (from MeterRunningComputers
-	// non-running scans and lifecycle.Manager's ports.Bus computer.state events)
-	// when newer than persisted device_events.
-	obsStopUTC := obsStopAt.UTC()
-	obsWakeUTC := obsWakeAt.UTC()
-	if !obsStopUTC.IsZero() && (lifecycleAt.IsZero() || obsStopUTC.After(lifecycleAt)) {
-		if !obsWakeUTC.IsZero() && !obsWakeUTC.Before(obsStopUTC) && (lifecycleAt.IsZero() || obsWakeUTC.After(lifecycleAt)) {
-			lifecycleKind = "start"
-			lifecycleAt = obsWakeUTC
-			lifecyclePriorStopAt = obsStopUTC
-		} else {
-			lifecycleKind = "stop"
-			lifecycleAt = obsStopUTC
-			lifecyclePriorStopAt = time.Time{}
-		}
-	} else if !obsWakeUTC.IsZero() && (lifecycleAt.IsZero() || obsWakeUTC.After(lifecycleAt)) {
-		priorStop := obsStopUTC
-		if lifecycleKind == "stop" && lifecycleAt.After(priorStop) {
-			priorStop = lifecycleAt
-		}
-		if latestBilled.Transition == "stop" && latestBilled.At.After(priorStop) {
-			priorStop = latestBilled.At
-		}
-		lifecycleKind = "start"
-		lifecycleAt = obsWakeUTC
-		lifecyclePriorStopAt = priorStop
-	}
-
-	var (
-		compActive    time.Time
-		compCreatedAt time.Time
-		compRunning   bool
-	)
-	if comp != nil {
-		compRunning = strings.EqualFold(strings.TrimSpace(comp.State), "running")
-		if !comp.CreatedAt.IsZero() {
-			compCreatedAt = comp.CreatedAt.UTC()
-		}
-		if comp.LastActiveAt != nil && !comp.LastActiveAt.IsZero() {
-			compActive = comp.LastActiveAt.UTC()
-		} else if !compCreatedAt.IsZero() {
-			compActive = compCreatedAt
+	if txBilledEnd != nil {
+		if pt, ok := txBilledEnd[computerID]; ok && !pt.End.IsZero() && (L == nil || !pt.End.Before(L.End)) {
+			cp := pt
+			L = &cp
 		}
 	}
-
-	// boundByCreatedAt advances base only when the computer row was created
-	// after base (e.g. a recreated computer with the same ID). Never advance
-	// base using computers.last_active_at while continuously running.
-	boundByCreatedAt := func(base time.Time) time.Time {
-		if !compCreatedAt.IsZero() && compCreatedAt.After(base) {
-			if !compActive.IsZero() && !compActive.Before(compCreatedAt) {
-				return compActive
-			}
-			return compCreatedAt
-		}
-		return base
-	}
-
-	clampToBilledEnd := func(cursor time.Time) time.Time {
-		if !latestBilled.End.IsZero() && latestBilled.End.After(cursor) {
-			return latestBilled.End
-		}
-		return cursor
-	}
-
-	// postStopWakeCursor resolves a wake cursor after a recorded stop.
-	// It compares wake detection against the actual stop reference (allowing
-	// sub-second stop rounding and minor clock skew, supporting explicit start
-	// events even when comp == nil, and falling back to compActive when an
-	// earlier start event precedes a later ledger stop) and clamps the returned
-	// cursor to max(wakeAt, latestBilled.End) so already-billed seconds are
-	// never double-billed while post-wake sessions are never zeroed out.
-	tryPostStopWake := func(stopRef time.Time, stopFromLedger bool, wakeAt time.Time, isExplicit bool, wakePriorStopAt time.Time) time.Time {
-		if wakeAt.IsZero() {
-			return time.Time{}
-		}
-		if isExplicit && !wakePriorStopAt.IsZero() {
-			if !stopFromLedger {
-				if !wakePriorStopAt.Before(stopRef) {
-					return clampToBilledEnd(wakeAt)
-				}
-			} else {
-				if wakePriorStopAt.After(latestBilled.At) ||
-					(!wakePriorStopAt.Before(latestBilled.At) && !latestBilled.End.After(latestBilled.At.Add(postStopClockSkewTolerance))) {
-					return clampToBilledEnd(wakeAt)
-				}
-			}
-		}
-
-		if stopFromLedger {
-			if !isExplicit && !compRunning && !wakeAt.After(latestBilled.End) {
-				return time.Time{}
-			}
-			threshold := latestBilled.End.Add(-postStopClockSkewTolerance)
-			if threshold.Before(latestBilled.At) {
-				threshold = latestBilled.At
-			}
-			afterStart := !latestBilled.End.After(latestBilled.At) || wakeAt.After(latestBilled.At)
-			if afterStart && !wakeAt.Before(threshold) {
-				return clampToBilledEnd(wakeAt)
-			}
-			return time.Time{}
-		}
-
-		if !wakeAt.Before(stopRef) && (isExplicit || compRunning || wakeAt.After(stopRef)) {
-			return clampToBilledEnd(wakeAt)
-		}
-		if (isExplicit || compRunning) && !wakeAt.Before(stopRef.Add(-postStopClockSkewTolerance)) {
-			if latestBilled.At.IsZero() || wakeAt.After(latestBilled.At) {
-				return clampToBilledEnd(wakeAt)
-			}
-		}
-		return time.Time{}
-	}
-
-	postStopWakeCursor := func(stopRef time.Time, stopFromLedger bool, explicitWakeAt time.Time, wakePriorStopAt time.Time) time.Time {
-		if cur := tryPostStopWake(stopRef, stopFromLedger, explicitWakeAt, true, wakePriorStopAt); !cur.IsZero() {
-			return cur
-		}
-		return tryPostStopWake(stopRef, stopFromLedger, compActive, false, time.Time{})
-	}
-
-	switch lifecycleKind {
-	case "start":
-		if !latestBilled.End.IsZero() && latestBilled.End.After(lifecycleAt) {
-			if latestBilled.Transition == "stop" {
-				return postStopWakeCursor(latestBilled.At, true, lifecycleAt, lifecyclePriorStopAt), nil
-			}
-			return boundByCreatedAt(latestBilled.End), nil
-		}
-		return boundByCreatedAt(lifecycleAt), nil
-
-	case "stop":
-		// Only treat latestBilled as belonging to a post-stop session when its
-		// window START (At) is at or after lifecycleAt. Pre-stop windows whose
-		// End extends past a clock-skewed stop must never defeat the stop.
-		if !latestBilled.At.IsZero() && !latestBilled.At.Before(lifecycleAt) {
-			if latestBilled.Transition == "stop" {
-				return postStopWakeCursor(latestBilled.At, true, obsWakeUTC, obsStopUTC), nil
-			}
-			return boundByCreatedAt(latestBilled.End), nil
-		}
-		return postStopWakeCursor(lifecycleAt, false, obsWakeUTC, obsStopUTC), nil
-
-	default:
-		if latestBilled.End.IsZero() {
-			if !compActive.IsZero() {
-				return compActive, nil
-			}
-			return firstBareRunningAt, nil
-		}
-		if latestBilled.Transition == "stop" {
-			return postStopWakeCursor(latestBilled.At, true, obsWakeUTC, obsStopUTC), nil
-		}
-		return boundByCreatedAt(latestBilled.End), nil
-	}
+	return L, nil
 }
 
-type computerLifecycleItem struct {
+// retagComputeLedgerTx updates only the JSON tags column of the latest compute
+// usage_ledger row L (never inserting an extra row or changing seconds/cost)
+// and updates the intra-tx overlay txBilledEnd.
+func retagComputeLedgerTx(
+	tx *gorm.DB,
+	acct, computerID string,
+	L *computeCursorPoint,
+	transition string,
+	stopAt, wakeAt time.Time,
+	txBilledEnd map[string]computeCursorPoint,
+) error {
+	if L == nil {
+		return nil
+	}
+	merged := make(map[string]string, len(L.Tags)+3)
+	for k, v := range L.Tags {
+		merged[k] = v
+	}
+	if transition != "" {
+		merged["transition"] = transition
+	}
+	if !stopAt.IsZero() {
+		stopAt = stopAt.UTC().Truncate(time.Microsecond)
+		merged["stop_at"] = stopAt.Format(time.RFC3339Nano)
+	} else {
+		delete(merged, "stop_at")
+	}
+	if !wakeAt.IsZero() {
+		wakeAt = wakeAt.UTC().Truncate(time.Microsecond)
+		merged["wake_at"] = wakeAt.Format(time.RFC3339Nano)
+	} else {
+		delete(merged, "wake_at")
+	}
+
+	encoded := marshalUsageTags(merged)
+	q := tx.Table("usage_ledger")
+	if L.ID != "" {
+		q = q.Where("account_id = ? AND id = ?", acct, L.ID)
+	} else {
+		q = q.Where("account_id = ? AND idempotency_key = ?", acct, meter.ComputeIdempotencyKey(computerID, L.At))
+	}
+	if err := q.Update("tags", encoded).Error; err != nil {
+		return fmt.Errorf("retag compute usage_ledger (%s): %w", computerID, err)
+	}
+
+	L.Transition = strings.ToLower(strings.TrimSpace(merged["transition"]))
+	L.StopAt = stopAt
+	L.WakeAt = wakeAt
+	L.Tags = merged
+	if txBilledEnd != nil {
+		txBilledEnd[computerID] = *L
+	}
+	return nil
+}
+
+// stampComputeWakeTx records the earliest qualifying post-stop wake timestamp
+// in L.tags["wake_at"]. Idempotent and safe under out-of-order delivery.
+func stampComputeWakeTx(
+	tx *gorm.DB,
+	acct, computerID string,
+	L *computeCursorPoint,
+	wakeAt time.Time,
+	txBilledEnd map[string]computeCursorPoint,
+) error {
+	if L == nil || L.Transition != "stop" || !computeWakeQualifies(L, time.Time{}, wakeAt) {
+		return nil
+	}
+	w := wakeAt.UTC().Truncate(time.Microsecond)
+	if !L.WakeAt.IsZero() && !w.Before(L.WakeAt) {
+		return nil
+	}
+	return retagComputeLedgerTx(tx, acct, computerID, L, "stop", L.StopAt, w, txBilledEnd)
+}
+
+// closeComputeSessionTx closes an active compute session at stopAt, writing
+// the final [Cursor, stopAt) stop row (minimum 1s when stopAt > Cursor) with
+// tags {transition:"stop", stop_at:stopAt}, or retagging the latest row L when
+// zero billable tail remains.
+func (ing *Ingestor) closeComputeSessionTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	acct string,
+	now time.Time,
+	comp computers.Computer,
+	env gen.EventEnvelope,
+	ev computerStatePayload,
+	sess computeSession,
+	stopAt time.Time,
+	txBilledEnd map[string]computeCursorPoint,
+	post *usagePostCommit,
+) error {
+	stopAt = stopAt.UTC().Truncate(time.Microsecond)
+	end := parseOptionalTime(ev.WindowEnd, stopAt).UTC()
+
+	if !sess.Cursor.IsZero() && end.After(sess.Cursor) {
+		dur := end.Sub(sess.Cursor)
+		secs := int64(dur / time.Second)
+		if secs == 0 {
+			secs = 1
+		}
+		if rec, ok := buildComputeUsageRecord(acct, comp, sess.Cursor, secs, env, ev, "stop", stopAt); ok {
+			return ing.recordUsageItemTx(ctx, tx, acct, now, pendingUsageRecord{Record: rec}, txBilledEnd, post)
+		}
+		return nil
+	}
+
+	if sess.L != nil {
+		// Never clobber an open window or a newer wake with a stale stop.
+		if sess.Open && stopAt.Before(sess.L.At) {
+			return nil
+		}
+		if !sess.Open && !sess.Cursor.IsZero() && stopAt.Before(sess.Cursor) {
+			return nil
+		}
+		if !sess.Open && !sess.L.WakeAt.IsZero() && stopAt.Before(sess.L.WakeAt) {
+			return nil
+		}
+		newStopAt := stopAt
+		if !sess.L.StopAt.IsZero() && sess.L.StopAt.After(newStopAt) {
+			newStopAt = sess.L.StopAt
+		}
+		if !sess.Open && sess.L.WakeAt.IsZero() && !sess.L.StopAt.IsZero() && !newStopAt.After(sess.L.StopAt) {
+			return nil
+		}
+		return retagComputeLedgerTx(tx, acct, comp.ID, sess.L, "stop", newStopAt, time.Time{}, txBilledEnd)
+	}
+	return nil
+}
+
+// resolveComputeSessionTx resolves the single SQL-durable compute billing
+// session state from usage_ledger (L) and bounded device_events scans.
+func (ing *Ingestor) resolveComputeSessionTx(
+	ctx context.Context,
+	tx *gorm.DB,
+	acct, computerID string,
+	comp *computers.Computer,
+	now time.Time,
+	txBilledEnd map[string]computeCursorPoint,
+	excludeDeviceID string,
+	excludeSeq int64,
+) (computeSession, error) {
+	L, err := loadLatestComputeLedgerRowTx(tx, acct, computerID, txBilledEnd)
+	if err != nil {
+		return computeSession{}, err
+	}
+
+	var lowerNil time.Time
+	if comp != nil && !comp.CreatedAt.IsZero() {
+		lowerNil = comp.CreatedAt.UTC().Add(-lifecycleClockSkewSlack)
+	}
+
+	// Recreated computer ID: treat prior rows ending before comp.CreatedAt as
+	// belonging to an earlier incarnation.
+	if L != nil && comp != nil && !comp.CreatedAt.IsZero() && comp.CreatedAt.UTC().After(L.End) {
+		L = nil
+		lowerNil = comp.CreatedAt.UTC()
+	}
+
+	// Open session: L != nil && L.Transition != "stop".
+	if L != nil && L.Transition != "stop" {
+		ref := L.At
+		if !now.IsZero() && now.UTC().Before(ref) {
+			ref = now.UTC()
+		}
+		recvLower := ref.Add(-lifecycleClockSkewSlack)
+		scan, scanErr := scanComputeReportsTx(tx, acct, computerID, recvLower, excludeDeviceID, excludeSeq)
+		if scanErr != nil {
+			return computeSession{}, scanErr
+		}
+		switch {
+		case scan.anchorKind == "start" && !scan.anchorAt.Before(L.End):
+			// Missed stop: close L at L.End and stamp wake_at at the explicit start.
+			if err := retagComputeLedgerTx(tx, acct, computerID, L, "stop", L.End, scan.anchorAt, txBilledEnd); err != nil {
+				return computeSession{}, err
+			}
+			return computeSession{L: L, Open: false, Cursor: scan.anchorAt}, nil
+		case scan.anchorKind == "stop" && !scan.anchorAt.Before(L.End):
+			// Unprojected stop report: retag L closed and fall through to closed resolution.
+			if err := retagComputeLedgerTx(tx, acct, computerID, L, "stop", scan.anchorAt, time.Time{}, txBilledEnd); err != nil {
+				return computeSession{}, err
+			}
+		default:
+			// Continuously open session: cursor is L.End; never consult last_active_at.
+			return computeSession{L: L, Open: true, Cursor: L.End}, nil
+		}
+	}
+
+	// Closed session: L == nil || L.Transition == "stop".
+	var anchor time.Time
+	if L != nil && !L.WakeAt.IsZero() {
+		anchor = L.WakeAt
+	} else {
+		var recvLower time.Time
+		if L != nil {
+			ref := L.StopAt
+			if ref.IsZero() {
+				ref = L.End
+			}
+			if !now.IsZero() && now.UTC().Before(ref) {
+				ref = now.UTC()
+			}
+			recvLower = ref.Add(-lifecycleClockSkewSlack)
+		} else if comp != nil && !comp.CreatedAt.IsZero() {
+			ref := comp.CreatedAt.UTC()
+			if !now.IsZero() && now.UTC().Before(ref) {
+				ref = now.UTC()
+			}
+			recvLower = ref.Add(-lifecycleClockSkewSlack)
+		}
+
+		scan, scanErr := scanComputeReportsTx(tx, acct, computerID, recvLower, excludeDeviceID, excludeSeq)
+		if scanErr != nil {
+			return computeSession{}, scanErr
+		}
+
+		var devCand time.Time
+		if scan.foundAnchor || scan.complete {
+			devCand = selectClosedDevCandidate(scan.matched, L, lowerNil)
+		}
+
+		var dbCand time.Time
+		if comp != nil {
+			if comp.LastActiveAt != nil && !comp.LastActiveAt.IsZero() {
+				dbCand = comp.LastActiveAt.UTC()
+			} else if L == nil && strings.EqualFold(strings.TrimSpace(comp.State), "running") && !comp.CreatedAt.IsZero() {
+				dbCand = comp.CreatedAt.UTC()
+			}
+		}
+
+		for _, c := range []time.Time{devCand, dbCand} {
+			if computeWakeQualifies(L, lowerNil, c) && (anchor.IsZero() || c.Before(anchor)) {
+				anchor = c
+			}
+		}
+	}
+
+	if anchor.IsZero() {
+		ing.logOutcome(ctx, acct, "", "", "compute_unanchored")
+		return computeSession{L: L, Open: false, Cursor: time.Time{}}, nil
+	}
+
+	cursor := anchor
+	if L != nil && L.End.After(cursor) {
+		cursor = L.End
+	}
+	return computeSession{L: L, Open: false, Cursor: cursor}, nil
+}
+
+type computeReportItem struct {
 	evAt       time.Time
 	receivedAt time.Time
 	deviceID   string
 	seq        int64
 	state      string
 	prev       string
-	heartbeat  bool
 }
 
-func findLatestComputerLifecycleEventTx(
+type computeReportScan struct {
+	foundAnchor bool
+	anchorKind  string // "start" or "stop"
+	anchorAt    time.Time
+	matched     []computeReportItem
+	complete    bool
+}
+
+// selectClosedDevCandidate chooses the qualifying post-stop device-reported
+// running cursor from ascending-sorted computer.state events without allowing
+// pre-stop events inside the 5-minute clock-skew window to shadow later valid
+// running reports.
+func selectClosedDevCandidate(matched []computeReportItem, L *computeCursorPoint, lowerNil time.Time) time.Time {
+	if len(matched) == 0 {
+		return time.Time{}
+	}
+	latestStopIdx := -1
+	for i, item := range matched {
+		if isComputeStopState(item.state) {
+			latestStopIdx = i
+		}
+	}
+	startIdx := 0
+	var stopFloor time.Time
+	if latestStopIdx >= 0 {
+		startIdx = latestStopIdx + 1
+		stopFloor = matched[latestStopIdx].evAt
+	}
+
+	var latestExplicitStart time.Time
+	var earliestRunning time.Time
+	for i := startIdx; i < len(matched); i++ {
+		item := matched[i]
+		if item.state != "running" {
+			continue
+		}
+		if !stopFloor.IsZero() && item.evAt.Before(stopFloor) {
+			continue
+		}
+		if !computeWakeQualifies(L, lowerNil, item.evAt) {
+			continue
+		}
+		if item.prev != "" && item.prev != "running" {
+			latestExplicitStart = item.evAt
+		}
+		if earliestRunning.IsZero() {
+			earliestRunning = item.evAt
+		}
+	}
+	if !latestExplicitStart.IsZero() {
+		return latestExplicitStart
+	}
+	return earliestRunning
+}
+
+// scanComputeReportsTx performs a bounded descending scan of computer.state
+// device_events for computerID, stopping immediately after the page containing
+// a definitive anchor (non-running report or explicit transition into running)
+// or after maxLifecycleScanPages pages.
+func scanComputeReportsTx(
 	tx *gorm.DB,
 	acct, computerID string,
-	receivedSince time.Time,
-	priorStoppedAt time.Time,
+	recvLower time.Time,
 	excludeDeviceID string,
 	excludeSeq int64,
-) (kind string, at time.Time, priorStopAt time.Time, firstBareRunningAt time.Time, err error) {
+) (computeReportScan, error) {
 	var (
 		hasCursor   bool
 		lastRecvAt  time.Time
 		lastDevID   string
 		lastSeq     int64
-		matched     []computerLifecycleItem
+		matched     []computeReportItem
 		compIDBytes = []byte(computerID)
+		foundAnchor bool
+		complete    bool
 	)
 
 	for page := 0; page < maxLifecycleScanPages; page++ {
 		q := tx.Table("device_events").
 			Select("device_id, seq, payload, received_at").
 			Where("account_id = ? AND type = ?", acct, string(gen.EventTypeComputerState))
-		if !receivedSince.IsZero() {
-			q = q.Where("received_at >= ?", receivedSince)
+		if !recvLower.IsZero() {
+			q = q.Where("received_at >= ?", recvLower)
 		}
 		if hasCursor {
 			q = q.Where(
@@ -1100,12 +1481,13 @@ func findLatestComputerLifecycleEventTx(
 		}
 		var rows []devices.DeviceEvent
 		if err := q.Order("received_at DESC, device_id DESC, seq DESC").Limit(lifecycleScanPageSize).Find(&rows).Error; err != nil {
-			return "", time.Time{}, time.Time{}, time.Time{}, fmt.Errorf("lookup computer.state lifecycle events for %s: %w", computerID, err)
+			return computeReportScan{}, fmt.Errorf("scan computer.state reports for %s: %w", computerID, err)
 		}
 		if len(rows) == 0 {
+			complete = true
 			break
 		}
-		foundAnchor := false
+
 		for _, r := range rows {
 			devID := trimChar26(r.DeviceID)
 			if excludeDeviceID != "" && devID == excludeDeviceID && r.Seq == excludeSeq {
@@ -1125,37 +1507,36 @@ func findLatestComputerLifecycleEventTx(
 			if strings.TrimSpace(ev.ComputerID) != computerID {
 				continue
 			}
-			evAt := env.At.UTC()
+			evAt := env.At.UTC().Truncate(time.Microsecond)
 			if evAt.IsZero() {
-				evAt = r.ReceivedAt.UTC()
+				evAt = r.ReceivedAt.UTC().Truncate(time.Microsecond)
 			}
 			st := strings.ToLower(strings.TrimSpace(ev.State))
 			prev := strings.ToLower(strings.TrimSpace(ev.PreviousState))
-			switch st {
-			case "paused", "stopped", "gone", "sleeping", "creating":
+			if isComputeStopState(st) {
 				foundAnchor = true
-			case "running":
+			} else if st == "running" {
 				if prev != "" && prev != "running" {
 					foundAnchor = true
 				}
-			default:
+			} else {
 				continue
 			}
-			matched = append(matched, computerLifecycleItem{
+			matched = append(matched, computeReportItem{
 				evAt:       evAt,
 				receivedAt: r.ReceivedAt.UTC(),
 				deviceID:   devID,
 				seq:        r.Seq,
 				state:      st,
 				prev:       prev,
-				heartbeat:  ev.Heartbeat,
 			})
 		}
-		// Rows are ordered descending by (received_at, device_id, seq); once a
-		// definitive anchor (non-running state or explicit transition into
-		// running) appears on this page, no older page can affect the latest
-		// lifecycle classification.
-		if foundAnchor || len(rows) < lifecycleScanPageSize {
+
+		if len(rows) < lifecycleScanPageSize {
+			complete = true
+			break
+		}
+		if foundAnchor {
 			break
 		}
 		tail := rows[len(rows)-1]
@@ -1166,7 +1547,7 @@ func findLatestComputerLifecycleEventTx(
 	}
 
 	if len(matched) == 0 {
-		return "", time.Time{}, time.Time{}, time.Time{}, nil
+		return computeReportScan{complete: complete}, nil
 	}
 
 	sort.Slice(matched, func(i, j int) bool {
@@ -1182,78 +1563,28 @@ func findLatestComputerLifecycleEventTx(
 		return matched[i].seq < matched[j].seq
 	})
 
-	curState := ""
-	appliedPriorStop := false
-	var (
-		latestStopAt    time.Time
-		bestKind        string
-		bestAt          time.Time
-		bestPriorStopAt time.Time
-	)
-	for _, item := range matched {
-		if !priorStoppedAt.IsZero() && !appliedPriorStop && item.evAt.After(priorStoppedAt) {
-			curState = "stopped"
-			appliedPriorStop = true
+	anchorIdx := -1
+	var anchorKind string
+	var anchorAt time.Time
+	for i, item := range matched {
+		if isComputeStopState(item.state) {
+			anchorIdx = i
+			anchorKind = "stop"
+			anchorAt = item.evAt
+		} else if item.state == "running" && item.prev != "" && item.prev != "running" {
+			anchorIdx = i
+			anchorKind = "start"
+			anchorAt = item.evAt
 		}
-		switch item.state {
-		case "paused", "stopped", "gone", "sleeping":
-			curState = "stopped"
-			latestStopAt = item.evAt
-			bestKind = "stop"
-			bestAt = item.evAt
-			bestPriorStopAt = time.Time{}
-		case "creating":
-			curState = "creating"
-		case "running":
-			if item.prev != "" && item.prev != "running" {
-				// Explicit transition from a non-running state is always a start
-				// (even when heartbeat: true is set).
-				curState = "running"
-				bestKind = "start"
-				bestAt = item.evAt
-				bestPriorStopAt = latestStopAt
-			} else if item.prev == "" && !item.heartbeat && (curState == "stopped" || curState == "creating") {
-				// First bare "running" event after a non-running state (or
-				// after a usage_ledger stop row) starts the new session;
-				// subsequent bare "running" events while already running do
-				// not reset the deferred billing cursor.
-				curState = "running"
-				bestKind = "start"
-				bestAt = item.evAt
-				bestPriorStopAt = latestStopAt
-			} else {
-				if firstBareRunningAt.IsZero() && item.prev == "" && !item.heartbeat && curState == "" {
-					firstBareRunningAt = item.evAt
-				}
-				curState = "running"
-			}
-		}
-	}
-	return bestKind, bestAt, bestPriorStopAt, firstBareRunningAt, nil
-}
-
-func resolveComputeWindow(ev computerStatePayload, prevCursor, eventAt time.Time, allowSubSecondMin bool) (start, end time.Time, seconds int64) {
-	end = parseOptionalTime(ev.WindowEnd, eventAt).UTC()
-	if strings.TrimSpace(ev.WindowStart) != "" {
-		start = parseOptionalTime(ev.WindowStart, prevCursor).UTC()
-	} else if !prevCursor.IsZero() && prevCursor.Before(end) {
-		start = prevCursor.UTC()
-	} else if ev.Seconds > 0 {
-		start = end.Add(-time.Duration(ev.Seconds) * time.Second).UTC()
-	} else {
-		start = end
 	}
 
-	if ev.Seconds > 0 {
-		seconds = ev.Seconds
-	} else if end.After(start) {
-		dur := end.Sub(start)
-		seconds = int64(dur / time.Second)
-		if seconds == 0 && allowSubSecondMin {
-			seconds = 1
-		}
-	}
-	return start, end, seconds
+	return computeReportScan{
+		foundAnchor: anchorIdx >= 0,
+		anchorKind:  anchorKind,
+		anchorAt:    anchorAt,
+		matched:     matched,
+		complete:    complete,
+	}, nil
 }
 
 // classifyComputerHosting mirrors entitlements.IsLocalDockerComputer and
@@ -1295,6 +1626,7 @@ func buildComputeUsageRecord(
 	env gen.EventEnvelope,
 	ev computerStatePayload,
 	transition string,
+	stopAt time.Time,
 ) (ports.UsageRecord, bool) {
 	if seconds <= 0 {
 		return ports.UsageRecord{}, false
@@ -1314,8 +1646,14 @@ func buildComputeUsageRecord(
 	rootRunID := firstNonEmpty(ev.RootRunID, runID)
 
 	var tags map[string]string
-	if transition != "" {
-		tags = map[string]string{"transition": transition}
+	if transition != "" || !stopAt.IsZero() {
+		tags = make(map[string]string, 2)
+		if transition != "" {
+			tags["transition"] = transition
+		}
+		if !stopAt.IsZero() {
+			tags["stop_at"] = stopAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+		}
 	}
 
 	return ports.UsageRecord{
