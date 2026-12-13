@@ -57,6 +57,7 @@ module "gke" {
   pods_secondary_range_name          = module.foundation.pods_secondary_range_name
   services_secondary_range_name      = module.foundation.services_secondary_range_name
   artifact_registry_repository_id    = module.foundation.artifact_registry_repository_id
+  grant_artifact_registry_reader     = true
   kms_key_ids                        = module.foundation.kms_key_ids
   storage_object_admin_buckets       = [module.data.blobs_bucket_name, module.data.plugins_bucket_name]
   grant_project_secret_accessor      = var.gke_grant_project_secret_accessor
@@ -142,6 +143,7 @@ module "cloudbuild" {
   env                        = "dev"
   create_bucket              = var.cloudbuild_create_bucket
   create_worker_sa           = var.cloudbuild_create_worker_sa
+  skip_apis                  = ["storage.googleapis.com"]
   enabled_services           = module.foundation.enabled_services
   submitter_service_accounts = var.cloudbuild_submitter_service_accounts
   labels                     = var.labels

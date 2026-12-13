@@ -113,10 +113,12 @@ variable "node_service_account" {
   default     = null
 
   validation {
-    condition = var.node_service_account == null || trimspace(var.node_service_account) == "" || (
-      lower(trimspace(var.node_service_account)) != "default" &&
-      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.node_service_account))) &&
-      can(regex("^[a-z0-9._-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", lower(trimspace(var.node_service_account))))
+    condition = var.node_service_account == null ? true : (
+      trimspace(var.node_service_account) == "" || (
+        lower(trimspace(var.node_service_account)) != "default" &&
+        !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.node_service_account))) &&
+        can(regex("^[a-z0-9._-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", lower(trimspace(var.node_service_account))))
+      )
     )
     error_message = "node_service_account must not use the default Compute Engine service account ('default' or *-compute@developer.gserviceaccount.com); provide a dedicated IAM service account or leave null/empty."
   }
@@ -142,6 +144,12 @@ variable "workload_service_account_overrides" {
 variable "artifact_registry_repository_id" {
   description = "Optional Artifact Registry repository ID from foundation so GKE nodes receive least-privilege roles/artifactregistry.reader on that repository."
   type        = string
+  default     = null
+}
+
+variable "grant_artifact_registry_reader" {
+  description = "Optional explicit toggle for binding roles/artifactregistry.reader on artifact_registry_repository_id so count stays statically known before foundation is applied."
+  type        = bool
   default     = null
 }
 

@@ -87,8 +87,8 @@ locals {
 
   workload_storage_bindings = merge([
     for workload_key, spec in local.workload_specs : {
-      for bucket in toset(var.storage_object_admin_buckets) :
-      "${workload_key}:${bucket}" => {
+      for idx, bucket in var.storage_object_admin_buckets :
+      "${workload_key}:${idx}" => {
         workload_key = workload_key
         bucket       = bucket
       }

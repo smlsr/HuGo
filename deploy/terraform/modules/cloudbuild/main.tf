@@ -6,7 +6,7 @@ locals {
 
   apis_to_enable = var.enable_apis ? toset([
     for api in local.ci_apis : api
-    if !contains(var.enabled_services, api)
+    if length(var.skip_apis) > 0 ? !contains(var.skip_apis, api) : !contains(var.enabled_services, api)
   ]) : toset([])
 
   bucket_name = coalesce(var.bucket_name, "${var.project_id}-hugo-ci-cache")

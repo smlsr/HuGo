@@ -79,9 +79,11 @@ variable "gke_node_service_account" {
   default     = null
 
   validation {
-    condition = var.gke_node_service_account == null || trimspace(var.gke_node_service_account) == "" || (
-      lower(trimspace(var.gke_node_service_account)) != "default" &&
-      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.gke_node_service_account)))
+    condition = var.gke_node_service_account == null ? true : (
+      trimspace(var.gke_node_service_account) == "" || (
+        lower(trimspace(var.gke_node_service_account)) != "default" &&
+        !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.gke_node_service_account)))
+      )
     )
     error_message = "gke_node_service_account must never use the default Compute Engine service account."
   }
