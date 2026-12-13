@@ -1,0 +1,309 @@
+package main
+
+import (
+	"net/http"
+	"sort"
+	"strings"
+)
+
+type decodedAtom struct {
+	ch        byte
+	origStart int
+	origEnd   int
+}
+
+type byteSpan struct {
+	start int
+	end   int
+}
+
+func hexVal(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func isHexByte(b byte) bool {
+	_, ok := hexVal(b)
+	return ok
+}
+
+func isEmailLocalByte(b byte) bool {
+	return b >= 0x80 ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '.' || b == '_' || b == '%' || b == '+' || b == '-'
+}
+
+func isEmailLocalAtom(a decodedAtom) bool {
+	if isEmailLocalByte(a.ch) {
+		return true
+	}
+	// Treat percent-encoded space (%20) inside an unquoted local-part as part of
+	// the email span (e.g. alice%20bob%40acme.test), while raw spaces stay boundaries.
+	if a.ch == ' ' && a.origEnd-a.origStart > 1 {
+		return true
+	}
+	return false
+}
+
+// isPercentWrapperDelimiter identifies structural URL/SCIM/JSON delimiter bytes
+// (such as %22 quote, %27 apostrophe, %3D '=', %26 '&') so wrapper delimiters
+// around emails are preserved while %XX local-part bytes (%20, %C3%A9, %be) are not.
+func isPercentWrapperDelimiter(b byte) bool {
+	switch b {
+	case '"', '\'', '=', '&', '?', '/', ':', ';', ',', '<', '>', '(', ')', '[', ']', '{', '}', '\r', '\n', '\t', '\\':
+		return true
+	default:
+		return false
+	}
+}
+
+func isEmailDomainByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '.' || b == '-'
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func decodePercentPass(atoms []decodedAtom) ([]decodedAtom, bool) {
+	out := make([]decodedAtom, 0, len(atoms))
+	changed := false
+	for i := 0; i < len(atoms); {
+		if atoms[i].ch == '%' && i+2 < len(atoms) {
+			hi, ok1 := hexVal(atoms[i+1].ch)
+			lo, ok2 := hexVal(atoms[i+2].ch)
+			if ok1 && ok2 {
+				out = append(out, decodedAtom{
+					ch:        (hi << 4) | lo,
+					origStart: atoms[i].origStart,
+					origEnd:   atoms[i+2].origEnd,
+				})
+				changed = true
+				i += 3
+				continue
+			}
+		}
+		out = append(out, atoms[i])
+		i++
+	}
+	return out, changed
+}
+
+// trimLeadingBackslashEscape excludes JSON/Go escape letter(s) (\n, \r, \t, \b,
+// \f, \xXX, \uXXXX) when a local-part begins immediately after an odd backslash run.
+func trimLeadingBackslashEscape(atoms []decodedAtom, l, at int) int {
+	if l <= 0 || atoms[l-1].ch != '\\' {
+		return l
+	}
+	bs := 0
+	for j := l - 1; j >= 0 && atoms[j].ch == '\\'; j-- {
+		bs++
+	}
+	if bs%2 == 0 {
+		return l
+	}
+	switch atoms[l].ch {
+	case 'n', 'r', 't', 'b', 'f':
+		return l + 1
+	case 'x':
+		if l+2 < at && isHexByte(atoms[l+1].ch) && isHexByte(atoms[l+2].ch) {
+			return l + 3
+		}
+	case 'u':
+		if l+4 < at &&
+			isHexByte(atoms[l+1].ch) &&
+			isHexByte(atoms[l+2].ch) &&
+			isHexByte(atoms[l+3].ch) &&
+			isHexByte(atoms[l+4].ch) {
+			return l + 5
+		}
+	}
+	return l
+}
+
+func findEmailSpansInAtoms(atoms []decodedAtom) []byteSpan {
+	n := len(atoms)
+	if n == 0 {
+		return nil
+	}
+	// Only mark %XX triplets that decode to structural URL/SCIM/JSON delimiters
+	// (%22, %27, %3D, %26, etc.) as boundaries; non-ASCII UTF-8 (%C3%A9),
+	// literal %+hex (100%beef), and %20 stay part of the local-part span.
+	isDelim := make([]bool, n)
+	for i := 0; i < n; i++ {
+		if atoms[i].ch == '%' && i+2 < n {
+			hi, ok1 := hexVal(atoms[i+1].ch)
+			lo, ok2 := hexVal(atoms[i+2].ch)
+			if ok1 && ok2 && isPercentWrapperDelimiter((hi<<4)|lo) {
+				isDelim[i] = true
+				isDelim[i+1] = true
+				isDelim[i+2] = true
+				i += 2
+			}
+		}
+	}
+
+	var spans []byteSpan
+	for at := 0; at < n; at++ {
+		if atoms[at].ch != '@' {
+			continue
+		}
+		l := at
+		for l > 0 && !isDelim[l-1] && isEmailLocalAtom(atoms[l-1]) {
+			l--
+		}
+		if l == at {
+			continue
+		}
+		l = trimLeadingBackslashEscape(atoms, l, at)
+		if l >= at {
+			continue
+		}
+		r := at + 1
+		for r < n && !isDelim[r] && isEmailDomainByte(atoms[r].ch) {
+			r++
+		}
+		// Trim trailing sentence punctuation ('.' / '-').
+		for r > at+1 && (atoms[r-1].ch == '.' || atoms[r-1].ch == '-') {
+			r--
+		}
+		if !validEmailDomainAtoms(atoms[at+1 : r]) {
+			continue
+		}
+		spans = append(spans, byteSpan{
+			start: atoms[l].origStart,
+			end:   atoms[r-1].origEnd,
+		})
+	}
+	return spans
+}
+
+func validEmailDomainAtoms(domain []decodedAtom) bool {
+	if len(domain) < 4 {
+		return false
+	}
+	if domain[0].ch == '.' || domain[0].ch == '-' {
+		return false
+	}
+	lastDot := -1
+	for i, a := range domain {
+		if a.ch == '.' {
+			if i > 0 && domain[i-1].ch == '.' {
+				return false
+			}
+			lastDot = i
+		}
+	}
+	if lastDot <= 0 || len(domain)-lastDot-1 < 2 {
+		return false
+	}
+	for _, a := range domain[lastDot+1:] {
+		if !isASCIIAlpha(a.ch) {
+			return false
+		}
+	}
+	return true
+}
+
+// RedactEmails deterministically replaces every raw, single-, or multi-percent-encoded
+// e-mail address in s (including %40, %2540, %2e, UTF-8 %C3%A9, %20, and literal '%'
+// in local-parts) with <redacted-email> while preserving JSON backslash escapes and
+// surrounding URL-encoded wrapper delimiters.
+func RedactEmails(s string) string {
+	if s == "" {
+		return ""
+	}
+	atoms := make([]decodedAtom, len(s))
+	for i := 0; i < len(s); i++ {
+		atoms[i] = decodedAtom{ch: s[i], origStart: i, origEnd: i + 1}
+	}
+
+	var spans []byteSpan
+	spans = append(spans, findEmailSpansInAtoms(atoms)...)
+	for round := 0; round < maxPercentDecodeDepth; round++ {
+		next, changed := decodePercentPass(atoms)
+		if !changed {
+			break
+		}
+		atoms = next
+		spans = append(spans, findEmailSpansInAtoms(atoms)...)
+	}
+	if len(spans) == 0 {
+		return s
+	}
+
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+
+	merged := make([]byteSpan, 0, len(spans))
+	for _, sp := range spans {
+		if len(merged) == 0 || sp.start > merged[len(merged)-1].end {
+			merged = append(merged, sp)
+		} else if sp.end > merged[len(merged)-1].end {
+			merged[len(merged)-1].end = sp.end
+		}
+	}
+
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, sp := range merged {
+		b.WriteString(s[last:sp.start])
+		b.WriteString(redactedEmail)
+		last = sp.end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// isAuthRefusal reports whether status or message text indicates an
+// authentication or authorization refusal (401/403).
+func isAuthRefusal(status int, text string) bool {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return true
+	}
+	low := strings.ToLower(text)
+	for _, needle := range []string{
+		"401",
+		"403",
+		"unauthorized",
+		"unauthenticated",
+		"forbidden",
+		"invalid_credentials",
+		"auth refusal",
+		"access denied",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// RedactDiagnostic scrubs secrets and, whenever the status or message
+// represents an auth refusal, also scrubs raw and URL-encoded e-mail
+// addresses per AGENTS.md.
+func RedactDiagnostic(status int, text string) string {
+	clean := Redact(text)
+	if isAuthRefusal(status, clean) {
+		clean = RedactEmails(clean)
+	}
+	return clean
+}

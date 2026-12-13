@@ -797,9 +797,8 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 			}
 		}
 
-		// Authorization / Proxy-Authorization headers redact entire line BEFORE embedded JSON
-		// scanning so JSON inside a header never leaks trailing tokens, while mid-sentence
-		// prose containing "authorization:" is NOT wiped.
+		// Authorization / Proxy-Authorization values are redacted to end of line, so JSON
+		// inside a header never leaks trailing tokens and the next line is kept.
 		hdrIn := "GET /api/v1/bots HTTP/1.1\nAuthorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890ABCDEF/20261212/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=deadbeef999\nProxy-Authorization: Digest username=\"Mufasa\", realm=\"test\", response=\"digestsecret777\"\nAuthorization: CustomScheme {\"kid\":\"k1\"} trailing-header-secret\nX-Request-Id: req-keep-123\nnote: check authorization: role policy keeps trailing prose"
 		gotHdr := Redact(hdrIn)
 		for _, bad := range []string{"AWS4-HMAC-SHA256", "deadbeef999", "Mufasa", "digestsecret777", "CustomScheme", "trailing-header-secret"} {
@@ -810,8 +809,8 @@ func TestAC4_RedactionNoSecretOrEmailLeakOnAuthRefusal(t *testing.T) {
 		if !strings.Contains(gotHdr, "X-Request-Id: req-keep-123") {
 			t.Errorf("expected subsequent header X-Request-Id preserved, got %q", gotHdr)
 		}
-		if !strings.Contains(gotHdr, "policy keeps trailing prose") {
-			t.Errorf("expected mid-sentence prose after authorization: preserved, got %q", gotHdr)
+		if !strings.Contains(gotHdr, "note: check authorization: [REDACTED]") {
+			t.Errorf("expected text after a mid-sentence authorization: redacted to end of line, got %q", gotHdr)
 		}
 
 		// URL path ending in /secrets: before JSON must NOT swallow 401/403 status diagnostics.

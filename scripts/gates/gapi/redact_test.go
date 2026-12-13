@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -114,9 +115,9 @@ func TestRedactPrefixedAndInlineAuthorizationHeaders(t *testing.T) {
 			forbid: []string{"AWS4-HMAC-SHA256", "AKIA1234567890ABCDEF", "deadbeefcafe999"},
 		},
 		{
-			name:   "prefixed Digest Proxy-Authorization header preserves semicolon-separated trailing fields",
+			name:   "prefixed Digest Proxy-Authorization header redacts to end of line",
 			in:     `2026-12-13T05:00:00Z WARN Proxy-Authorization: Digest username="Mufasa", realm="test", response="digestsecret777"; status=401`,
-			want:   []string{`Proxy-Authorization: [REDACTED]; status=401`},
+			want:   []string{`2026-12-13T05:00:00Z WARN Proxy-Authorization: [REDACTED]`},
 			forbid: []string{"Digest", "Mufasa", "digestsecret777"},
 		},
 		{
@@ -126,27 +127,27 @@ func TestRedactPrefixedAndInlineAuthorizationHeaders(t *testing.T) {
 			forbid: []string{"ApiKey", "trailing_secret_after_param"},
 		},
 		{
-			name:   "inline bracketed Digest Proxy-Authorization preserves subsequent comma-separated header",
+			name:   "inline bracketed Digest Proxy-Authorization redacts to end of line",
 			in:     `headers=[Proxy-Authorization: Digest username="Mufasa", response="digest_in_list", X-Request-Id: req-keep-digest]`,
-			want:   []string{`headers=[Proxy-Authorization: [REDACTED], X-Request-Id: req-keep-digest]`},
+			want:   []string{`headers=[Proxy-Authorization: [REDACTED]`},
 			forbid: []string{"Digest", "Mufasa", "digest_in_list"},
 		},
 		{
-			name:   "inline semicolon-separated Authorization header",
+			name:   "inline semicolon-separated Authorization header redacts to end of line",
 			in:     `GET /api/v1/bots; Authorization: ApiKey my_inline_api_key_456; X-Request-Id: req-keep-1`,
-			want:   []string{`Authorization: [REDACTED];`, `X-Request-Id: req-keep-1`},
+			want:   []string{`GET /api/v1/bots; Authorization: [REDACTED]`},
 			forbid: []string{"ApiKey", "my_inline_api_key_456"},
 		},
 		{
-			name:   "inline bracketed header list with Proxy-Authorization",
+			name:   "inline bracketed header list with Proxy-Authorization redacts to end of line",
 			in:     `headers=[Proxy-Authorization: CustomScheme bracket_secret_val, X-Request-Id: req-keep-2]`,
-			want:   []string{`headers=[Proxy-Authorization: [REDACTED], X-Request-Id: req-keep-2]`},
+			want:   []string{`headers=[Proxy-Authorization: [REDACTED]`},
 			forbid: []string{"CustomScheme", "bracket_secret_val"},
 		},
 		{
-			name:   "inline quoted Authorization header string preserves quotes",
+			name:   "inline quoted Authorization header string redacts to end of line",
 			in:     `err="Authorization: Token quoted_header_secret_789" next=keep`,
-			want:   []string{`err="Authorization: [REDACTED]"`, `next=keep`},
+			want:   []string{`err="Authorization: [REDACTED]`},
 			forbid: []string{"Token", "quoted_header_secret_789"},
 		},
 		{
@@ -174,9 +175,9 @@ func TestRedactPrefixedAndInlineAuthorizationHeaders(t *testing.T) {
 			forbid: []string{"CustomScheme", "tok_part_1", "tok_part_2"},
 		},
 		{
-			name:   "inline comma-separated Authorization header in braces preserves closing brace",
+			name:   "inline comma-separated Authorization header in braces redacts to end of line",
 			in:     `{X-Request-Id: req-keep-4, Authorization: Token brace_secret_val}`,
-			want:   []string{`{X-Request-Id: req-keep-4, Authorization: [REDACTED]}`},
+			want:   []string{`{X-Request-Id: req-keep-4, Authorization: [REDACTED]`},
 			forbid: []string{"Token", "brace_secret_val"},
 		},
 		{
@@ -211,4 +212,109 @@ func TestRedactPrefixedAndInlineAuthorizationHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRedactBugbotR5Regressions(t *testing.T) {
+	cases := []struct {
+		name   string
+		in     string
+		want   []string
+		forbid []string
+	}{
+		{
+			name:   "R5-1 escaped quotes and backslash-n inside Authorization value",
+			in:     `msg="Authorization: Digest username=\\\"Mufasa\\\", response=\"r5_esc_secret\"\nX-Trailing: r5_after_escaped_newline" next=r5_tail`,
+			want:   []string{`msg="Authorization: [REDACTED]`},
+			forbid: []string{"Mufasa", "r5_esc_secret", "r5_after_escaped_newline", "r5_tail"},
+		},
+		{
+			name:   "R5-2 SigV4 SignedHeaders semicolons before Signature",
+			in:     `GET /x; Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261213/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=r5sigv4deadbeef`,
+			want:   []string{`GET /x; Authorization: [REDACTED]`},
+			forbid: []string{"AKIDEXAMPLE", "x-amz-date", "r5sigv4deadbeef"},
+		},
+		{
+			name:   "R5-3 unpaired quote before text literal holding escaped nested JSON secret",
+			in:     `unpaired " note="prefix {\"client_secret\":{\"raw\":\"r5_nested_esc\"}}" after=keep`,
+			want:   []string{`\"client_secret\":[REDACTED]`},
+			forbid: []string{"r5_nested_esc"},
+		},
+		{
+			name:   "R5-4 secret primitive array before quoted and escaped secrets",
+			in:     `tokens=[1,2] password="r5_pw_after_array" detail="tokens=[1,2] {\"credentials\":{\"raw\":\"r5_spanned_leak\"}}" after=keep`,
+			want:   []string{`tokens=[REDACTED] password="[REDACTED]"`, `\"credentials\":[REDACTED]`},
+			forbid: []string{"[1,2]", "r5_pw_after_array", "r5_spanned_leak"},
+		},
+		{
+			name:   "bare secret key directly after a quote",
+			in:     `err="token=r5_quoted_bare" note='password=r5_single_bare'`,
+			want:   []string{`err="token=[REDACTED]"`, `note='password=[REDACTED]'`},
+			forbid: []string{"r5_quoted_bare", "r5_single_bare"},
+		},
+		{
+			name:   "R5-5 apostrophes before Authorization and escaped JSON",
+			in:     "user's retry: detail=\"{\\\"api_key\\\":\\\"r5_apos_esc\\\"}\" don't stop\ndon't retry: Authorization: Custom {\"kid\":\"k1\"} r5_after_json",
+			want:   []string{`\"api_key\":\"[REDACTED]\"`, `don't stop`, `don't retry: Authorization: [REDACTED]`},
+			forbid: []string{"r5_apos_esc", "k1", "r5_after_json"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Redact(tc.in)
+			for _, bad := range tc.forbid {
+				if strings.Contains(got, bad) {
+					t.Errorf("Redact(%q) leaked %q in %q", tc.in, bad, got)
+				}
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("Redact(%q) = %q, want substring %q", tc.in, got, want)
+				}
+			}
+			if again := Redact(got); again != got {
+				t.Errorf("Redact is not idempotent: first=%q second=%q", got, again)
+			}
+		})
+	}
+}
+
+func TestRedactJSONInputStaysValidJSON(t *testing.T) {
+	in := `{"log":"Authorization: Digest response=\"r5_json_secret\"\nX-Request-Id: req-keep-r5","nested":"prefix {\"client_secret\":{\"raw\":\"r5_json_nested\"}} done","headers":{"Proxy-Authorization":"Basic r5_basic"},"items":[{"token":"r5_item"},"don't Authorization: r5_item_hdr","Bearer r5_bearer_tok"]}`
+	got := Redact(in)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("Redact(JSON) produced invalid JSON %q: %v", got, err)
+	}
+	for _, bad := range []string{"r5_json_secret", "r5_json_nested", "r5_basic", "r5_item", "r5_item_hdr", "r5_bearer_tok"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("Redact(JSON) leaked %q in %q", bad, got)
+		}
+	}
+	if parsed["log"] != "Authorization: [REDACTED]\nX-Request-Id: req-keep-r5" {
+		t.Errorf("expected header redacted to its decoded line end only, got %#v", parsed["log"])
+	}
+	if again := Redact(got); again != got {
+		t.Errorf("Redact is not idempotent: first=%q second=%q", got, again)
+	}
+}
+
+func FuzzRedactJSONValidAndIdempotent(f *testing.F) {
+	for _, seed := range []string{
+		`{"a":"Authorization: x\ny","token":"t"}`,
+		`msg="{\"api_key\":\"s\"}" k=v`,
+		`user's Authorization: x {"a":1}`,
+		`tokens=[1,2] "x {\"secret\":{\"r\":\"s\"}}"`,
+		`[{"cookie":"c"},"Bearer abc"]`,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		got := Redact(in)
+		if len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid([]byte(in)) && !json.Valid([]byte(got)) {
+			t.Fatalf("Redact(%q) turned valid JSON into %q", in, got)
+		}
+		if again := Redact(got); again != got {
+			t.Fatalf("Redact is not idempotent: %q -> %q -> %q", in, got, again)
+		}
+	})
 }
