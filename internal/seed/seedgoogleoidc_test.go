@@ -229,7 +229,9 @@ func TestSeedGoogleOIDCPresetSecretWiredAcrossManifestEnvAndCompose(t *testing.T
 	}
 	secretKey := parsed.Key
 
-	// 1. scripts/secrets/manifest.yaml declares the key with local generation and hugo-cloud-api consumer.
+	// 1. scripts/secrets/manifest.yaml declares the vendor-issued key as `provided`
+	// across cloud envs with hugo-cloud-api consumer so bootstrap.sh never fabricates
+	// a fake random hex string in staging/prod.
 	rawManifest, err := os.ReadFile(filepath.Join(root, "scripts", "secrets", "manifest.yaml"))
 	if err != nil {
 		t.Fatalf("read scripts/secrets/manifest.yaml: %v", err)
@@ -257,26 +259,23 @@ func TestSeedGoogleOIDCPresetSecretWiredAcrossManifestEnvAndCompose(t *testing.T
 		if entry.EnvVar != secretKey {
 			t.Errorf("manifest env_var = %q, want %q", entry.EnvVar, secretKey)
 		}
-		if entry.Generator != "random32" {
-			t.Errorf("manifest generator = %q, want random32", entry.Generator)
+		if entry.Generator != "provided" {
+			t.Errorf("manifest generator = %q, want provided", entry.Generator)
 		}
-		hasLocalEnv := false
+		envSet := make(map[string]bool, len(entry.Envs))
 		for _, e := range entry.Envs {
-			if e == "local" {
-				hasLocalEnv = true
+			envSet[e] = true
+		}
+		for _, reqCloud := range []string{"ci", "dev", "qa", "uat", "staging", "prod"} {
+			if !envSet[reqCloud] {
+				t.Errorf("manifest envs = %v, missing %q", entry.Envs, reqCloud)
 			}
 		}
-		if !hasLocalEnv {
-			t.Errorf("manifest envs = %v, want local included", entry.Envs)
+		if envSet["local"] {
+			t.Errorf("manifest envs = %v, vendor-provided cloud secret should not list local", entry.Envs)
 		}
-		hasLocalReq := false
-		for _, e := range entry.RequiredIn {
-			if e == "local" {
-				hasLocalReq = true
-			}
-		}
-		if !hasLocalReq {
-			t.Errorf("manifest required_in = %v, want local included", entry.RequiredIn)
+		if len(entry.RequiredIn) != 0 {
+			t.Errorf("manifest required_in = %v, want [] (optional vendor-supplied)", entry.RequiredIn)
 		}
 		hasCloudAPI := false
 		for _, c := range entry.Consumers {
@@ -292,14 +291,20 @@ func TestSeedGoogleOIDCPresetSecretWiredAcrossManifestEnvAndCompose(t *testing.T
 		t.Fatalf("scripts/secrets/manifest.yaml missing secret key %q referenced by 281-google-oidc-preset.yaml", secretKey)
 	}
 
-	// 2. config/local.env.example declares the key with __GENERATE_HEX32__ so make up populates it.
+	// 2. config/local.env.example declares a deterministic non-placeholder fake-IdP secret so make up works turnkey.
 	rawEnvExample, err := os.ReadFile(filepath.Join(root, "config", "local.env.example"))
 	if err != nil {
 		t.Fatalf("read config/local.env.example: %v", err)
 	}
-	wantEnvLine := secretKey + "=__GENERATE_HEX32__"
-	if !strings.Contains(string(rawEnvExample), wantEnvLine) {
-		t.Errorf("config/local.env.example missing %q", wantEnvLine)
+	var envVal string
+	for _, line := range strings.Split(string(rawEnvExample), "\n") {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(line), secretKey+"="); ok {
+			envVal = strings.TrimSpace(after)
+			break
+		}
+	}
+	if envVal == "" || strings.HasPrefix(envVal, "__GENERATE") {
+		t.Errorf("config/local.env.example %s = %q, want non-empty non-placeholder fake-IdP value", secretKey, envVal)
 	}
 
 	// 3. deploy/compose/services.d/cloud.yaml wires the key into hugo-cloud-api.environment.

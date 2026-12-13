@@ -81,7 +81,7 @@ test_AC1_make_up_idempotent_under_15s() {
   # Verify generated secret keys are distinct 64-char hex strings.
   local secrets_seen=""
   local key val
-  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET HUGO_GOOGLE_OIDC_CLIENT_SECRET; do
+  for key in KMS_KEY_DATA KMS_KEY_TOKENS SESSION_SIGNING_KEY BIFROST_ADMIN_KEY BILLING_WEBHOOK_SECRET MAIL_INBOUND_SECRET; do
     val="$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$ENV_FILE")"
     if ! printf '%s' "$val" | grep -Eq '^[0-9a-f]{64}$'; then
       fail "generated secret $key is not a 64-char hex string"

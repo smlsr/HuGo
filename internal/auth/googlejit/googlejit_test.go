@@ -801,8 +801,21 @@ func TestSeededGoogleProviderStartRedirects302WithLocalEnvSecret(t *testing.T) {
 		t.Fatalf("unexpected seeded google record: idp=%q client_id=%q secret_ref=%q", seededIDP, seededClientID, seededSecretRef)
 	}
 
-	// 2. Render config/local.env.example exactly like deploy/compose/core/preflight.sh ensure-env
-	// (replacing every __GENERATE_HEX32__ marker in the template before ParseEnv parses it).
+	// 2. Verify config/local.env.example directly defines a non-placeholder value for
+	// the seeded Google secret_ref, and render __GENERATE_HEX32__ placeholders for
+	// HUGO-minted local secrets (SESSION_SIGNING_KEY, etc.) like preflight.sh ensure-env.
+	parsedRef, err := ports.ParseSecretRef(seededSecretRef)
+	if err != nil {
+		t.Fatalf("ParseSecretRef(%q): %v", seededSecretRef, err)
+	}
+	directEnv, err := secretsenv.ParseEnvFile(filepath.Join(root, "config", "local.env.example"))
+	if err != nil {
+		t.Fatalf("ParseEnvFile(config/local.env.example): %v", err)
+	}
+	if strings.TrimSpace(directEnv[parsedRef.Key]) == "" {
+		t.Fatalf("config/local.env.example did not provide non-placeholder local secret for %q", parsedRef.Key)
+	}
+
 	rawEnvBytes, err := os.ReadFile(filepath.Join(root, "config", "local.env.example"))
 	if err != nil {
 		t.Fatalf("read config/local.env.example: %v", err)
@@ -819,12 +832,8 @@ func TestSeededGoogleProviderStartRedirects302WithLocalEnvSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseEnv(rendered config/local.env.example): %v", err)
 	}
-	parsedRef, err := ports.ParseSecretRef(seededSecretRef)
-	if err != nil {
-		t.Fatalf("ParseSecretRef(%q): %v", seededSecretRef, err)
-	}
 	if strings.TrimSpace(envMap[parsedRef.Key]) == "" || strings.Contains(envMap[parsedRef.Key], "__GENERATE") {
-		t.Fatalf("config/local.env.example did not provide generated secret for %q", parsedRef.Key)
+		t.Fatalf("rendered config/local.env.example missing secret for %q", parsedRef.Key)
 	}
 
 	buildStartServer := func(t *testing.T, secStore ports.Secrets) (*httptest.Server, string, string) {
