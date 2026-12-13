@@ -10,10 +10,14 @@ import (
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/policy/audit"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	storebots "github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
 	storeprodcap "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -153,6 +157,7 @@ func WireApp(a *app.App) {
 
 	auditor, refusalAuditor := resolveAuditors(a)
 	enf := resolveEnforcer(a)
+	botsRepo, devRepo, leaseRepo, compRepo, blobMeta, cmdRepo := resolveFleetRepos(a)
 
 	var localGatherer portprodcap.ResearchGatherer
 	if raw, ok := a.Repos.Lookup("research.gatherer"); ok && raw != nil {
@@ -167,17 +172,28 @@ func WireApp(a *app.App) {
 			devResolver = dr
 		}
 	}
+	if devResolver == nil && devRepo != nil {
+		devResolver = NewStoreDeviceResolver(botsRepo, devRepo, leaseRepo, compRepo, a.Clock)
+	}
+
+	cmds := a.Commands
+	if cmds == nil && cmdRepo != nil {
+		cmds = lease.NewCommandAdapter(cmdRepo)
+	}
 
 	h, err := NewHandler(Config{
 		Bundles:         bundles,
 		Sources:         sources,
 		Notes:           notes,
+		Bots:            botsRepo,
+		Devices:         devRepo,
 		Tx:              tx,
 		Blobs:           a.Blobs,
+		BlobMeta:        blobMeta,
 		Bus:             a.Bus,
 		Gatherer:        localGatherer,
 		Forwarder:       a.Forwarder,
-		Commands:        a.Commands,
+		Commands:        cmds,
 		DeviceResolver:  devResolver,
 		Enforcer:        enf,
 		RefusalAuditor:  refusalAuditor,
@@ -208,21 +224,29 @@ func WireApp(a *app.App) {
 	a.Repos.Register("research.handler", h)
 }
 
+// resolveProdcapRepos pairs research_bundles / gatherer_sources / gatherer_notes
+// with the exact ports.Tx whose private txCtxKey owns those repositories.
+// In hugo-cloud's startup order, mcpskills.WireCloud sets a.Tx before
+// prodcap.WireCloud runs, so a.Tx typically holds *mcpskills.Store rather than
+// *prodcap.Store. We therefore never pair a concrete *prodcap.ResearchBundleRepo
+// with an unrelated a.Tx; instead we resolve or build a paired *prodcap.Store
+// over core.DB() so writes run inside prodcap.Store.InTx with PostgreSQL RLS
+// app.account_id set and without SQLite single-connection pool deadlocks.
 func resolveProdcapRepos(a *app.App) (BundleRepo, SourceRepo, NoteRepo, ports.Tx) {
 	if a == nil || a.Repos == nil {
 		return nil, nil, nil, nil
 	}
+
+	if rawStore, ok := a.Repos.Lookup("prodcap.store"); ok && rawStore != nil {
+		if ps, ok := rawStore.(*storeprodcap.Store); ok && ps != nil {
+			return ps.ResearchBundles(), ps.GathererSources(), ps.GathererNotes(), ps
+		}
+	}
+
 	var (
-		bundles BundleRepo
 		sources SourceRepo
 		notes   NoteRepo
 	)
-
-	if raw, ok := a.Repos.Lookup(storeprodcap.RepoNameResearchBundles); ok && raw != nil {
-		if b, ok := raw.(BundleRepo); ok {
-			bundles = b
-		}
-	}
 	if raw, ok := a.Repos.Lookup(storeprodcap.RepoNameGathererSources); ok && raw != nil {
 		if s, ok := raw.(SourceRepo); ok {
 			sources = s
@@ -233,24 +257,188 @@ func resolveProdcapRepos(a *app.App) (BundleRepo, SourceRepo, NoteRepo, ports.Tx
 			notes = n
 		}
 	}
-	if bundles != nil {
-		return bundles, sources, notes, a.Tx
+
+	if rawBundles, ok := a.Repos.Lookup(storeprodcap.RepoNameResearchBundles); ok && rawBundles != nil {
+		if repo, isConcrete := rawBundles.(*storeprodcap.ResearchBundleRepo); isConcrete && repo != nil {
+			if ps, ok := a.Tx.(*storeprodcap.Store); ok && ps != nil && ps.ResearchBundles() == repo {
+				if sources == nil {
+					sources = ps.GathererSources()
+				}
+				if notes == nil {
+					notes = ps.GathererNotes()
+				}
+				return repo, sources, notes, ps
+			}
+			if ps := openProdcapFromCore(a); ps != nil {
+				return ps.ResearchBundles(), ps.GathererSources(), ps.GathererNotes(), ps
+			}
+			// Never pair concrete *prodcap.Store repos with a foreign a.Tx.
+			return repo, sources, notes, nil
+		}
+		if b, ok := rawBundles.(BundleRepo); ok && b != nil {
+			return b, sources, notes, a.Tx
+		}
 	}
 
-	// Fallback: open prodcap.Store directly from core.store (e.g. SQLite tests or when WireCloud skipped Postgres).
-	if rawCore, ok := a.Repos.Lookup("core.store"); ok && rawCore != nil {
-		if core, ok := rawCore.(*corestore.Store); ok && core != nil && core.DB() != nil {
-			dialect := storeprodcap.DialectPostgres
+	if ps := openProdcapFromCore(a); ps != nil {
+		return ps.ResearchBundles(), ps.GathererSources(), ps.GathererNotes(), ps
+	}
+
+	return nil, nil, nil, nil
+}
+
+func openProdcapFromCore(a *app.App) *storeprodcap.Store {
+	core := lookupCoreStore(a)
+	if core == nil || core.DB() == nil {
+		return nil
+	}
+	dialect := storeprodcap.DialectPostgres
+	if core.Dialect() == corestore.DialectSQLite {
+		dialect = storeprodcap.DialectSQLite
+	}
+	ps, err := storeprodcap.NewFromGORM(core.DB(), dialect, storeprodcap.WithClock(a.Clock), storeprodcap.WithLogger(a.Logger))
+	if err != nil {
+		return nil
+	}
+	if a.Repos != nil {
+		a.Repos.Register("prodcap.store", ps)
+	}
+	return ps
+}
+
+func lookupCoreStore(a *app.App) *corestore.Store {
+	if a == nil || a.Repos == nil {
+		return nil
+	}
+	rawCore, ok := a.Repos.Lookup("core.store")
+	if !ok || rawCore == nil {
+		return nil
+	}
+	core, ok := rawCore.(*corestore.Store)
+	if !ok {
+		return nil
+	}
+	return core
+}
+
+func resolveFleetRepos(a *app.App) (BotRepo, DeviceRepo, BotLeaseRepo, ComputerRepo, BlobMetaRepo, *devices.CommandRepo) {
+	if a == nil || a.Repos == nil {
+		return nil, nil, nil, nil, nil, nil
+	}
+
+	var (
+		botsRepo  BotRepo
+		devRepo   DeviceRepo
+		leaseRepo BotLeaseRepo
+		compRepo  ComputerRepo
+		blobMeta  BlobMetaRepo
+		cmdRepo   *devices.CommandRepo
+	)
+
+	// 1. Resolve devices.Store / DeviceRepo / BotLeaseRepo / BlobMetaRepo / CommandRepo.
+	var devStore *devices.Store
+	if raw, ok := a.Repos.Lookup("devices.store"); ok && raw != nil {
+		if ds, ok := raw.(*devices.Store); ok && ds != nil {
+			devStore = ds
+		}
+	}
+	if devStore == nil {
+		if core := lookupCoreStore(a); core != nil && core.DB() != nil {
+			devDialect := devices.DialectPostgres
 			if core.Dialect() == corestore.DialectSQLite {
-				dialect = storeprodcap.DialectSQLite
+				devDialect = devices.DialectSQLite
 			}
-			if st, err := storeprodcap.NewFromGORM(core.DB(), dialect, storeprodcap.WithClock(a.Clock), storeprodcap.WithLogger(a.Logger)); err == nil {
-				return st.ResearchBundles(), st.GathererSources(), st.GathererNotes(), st
+			if ds, err := devices.NewStore(core.DB(), devDialect, devices.WithLogger(a.Logger), devices.WithClock(a.Clock)); err == nil {
+				devStore = ds
+				a.Repos.Register("devices.store", ds)
+			}
+		}
+	}
+	if devStore != nil {
+		devRepo = devStore.Devices
+		leaseRepo = devStore.BotLeases
+		blobMeta = devStore.Blobs
+		cmdRepo = devStore.Commands
+	}
+	for _, key := range []string{"devices.devices", "devices"} {
+		if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
+			if dr, ok := raw.(DeviceRepo); ok {
+				devRepo = dr
+				break
+			}
+		}
+	}
+	for _, key := range []string{"devices.bot_leases", "bot_leases"} {
+		if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
+			if lr, ok := raw.(BotLeaseRepo); ok {
+				leaseRepo = lr
+				break
+			}
+		}
+	}
+	if raw, ok := a.Repos.Lookup("devices.blobs"); ok && raw != nil {
+		if bm, ok := raw.(BlobMetaRepo); ok {
+			blobMeta = bm
+		}
+	}
+
+	// 2. Resolve BotRepo.
+	for _, key := range []string{"bots.bots", "bots"} {
+		if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
+			if br, ok := raw.(BotRepo); ok {
+				botsRepo = br
+				break
+			}
+		}
+	}
+	if botsRepo == nil {
+		if raw, ok := a.Repos.Lookup("bots.store"); ok && raw != nil {
+			if bs, ok := raw.(*storebots.Store); ok && bs != nil {
+				botsRepo = bs.Bots()
+			}
+		}
+	}
+	if botsRepo == nil {
+		if core := lookupCoreStore(a); core != nil && core.DB() != nil {
+			botDialect := storebots.DialectPostgres
+			if core.Dialect() == corestore.DialectSQLite {
+				botDialect = storebots.DialectSQLite
+			}
+			if bs, err := storebots.New(core.DB(), botDialect, storebots.WithClock(a.Clock), storebots.WithLogger(a.Logger)); err == nil {
+				botsRepo = bs.Bots()
 			}
 		}
 	}
 
-	return nil, nil, nil, nil
+	// 3. Resolve ComputerRepo (optional; gracefully skipped if unavailable).
+	for _, key := range []string{"computers.computers", "computers"} {
+		if raw, ok := a.Repos.Lookup(key); ok && raw != nil {
+			if cr, ok := raw.(ComputerRepo); ok {
+				compRepo = cr
+				break
+			}
+		}
+	}
+	if compRepo == nil {
+		if raw, ok := a.Repos.Lookup("computers.store"); ok && raw != nil {
+			if cs, ok := raw.(*computers.Store); ok && cs != nil {
+				compRepo = cs.Computers()
+			}
+		}
+	}
+	if compRepo == nil {
+		if core := lookupCoreStore(a); core != nil && core.DB() != nil {
+			compDialect := computers.DialectPostgres
+			if core.Dialect() == corestore.DialectSQLite {
+				compDialect = computers.DialectSQLite
+			}
+			if cs, err := computers.NewStore(core.DB(), compDialect, computers.WithLogger(a.Logger)); err == nil {
+				compRepo = cs.Computers()
+			}
+		}
+	}
+
+	return botsRepo, devRepo, leaseRepo, compRepo, blobMeta, cmdRepo
 }
 
 func resolveEnforcer(a *app.App) Enforcer {

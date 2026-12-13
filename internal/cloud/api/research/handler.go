@@ -21,8 +21,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -32,6 +35,9 @@ import (
 	"github.com/hugo-ai/hugo/internal/policy/audit"
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	storebots "github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
+	"github.com/hugo-ai/hugo/internal/store/devices"
 	storeprodcap "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -53,6 +59,7 @@ const (
 	ulidLen               = 26
 	defaultDownloadTTL    = 5 * time.Minute
 	maxLedgerItemsPerRead = 500
+	maxTrackedBundleDevs  = 4096
 )
 
 var errForbidden = errors.New("forbidden")
@@ -77,6 +84,32 @@ type NoteRepo interface {
 	ListByBundle(ctx context.Context, bundleID string) ([]storeprodcap.GathererNote, error)
 }
 
+// BotRepo verifies tenant-scoped bot existence and placement.
+type BotRepo interface {
+	Get(ctx context.Context, id string) (storebots.Bot, error)
+}
+
+// DeviceRepo verifies tenant-scoped device existence, ownership, and revocation.
+type DeviceRepo interface {
+	Get(ctx context.Context, id string) (devices.Device, error)
+	List(ctx context.Context, opts ports.ListOpts) (ports.Page[devices.Device], error)
+}
+
+// BotLeaseRepo looks up the active writer lease for a bot within a tenant.
+type BotLeaseRepo interface {
+	Get(ctx context.Context, botID string) (devices.BotLease, error)
+}
+
+// ComputerRepo resolves a bot's bound companion/cloud computer to its device ID.
+type ComputerRepo interface {
+	Get(ctx context.Context, id string) (computers.Computer, error)
+}
+
+// BlobMetaRepo checks tenant-scoped blob metadata existence in Cloud storage.
+type BlobMetaRepo interface {
+	Exists(ctx context.Context, sha256 string) (bool, error)
+}
+
 // MutationAuditor appends immutable hash-chained audit rows before DB commit.
 // Satisfied by *audit.Recorder.
 type MutationAuditor interface {
@@ -87,6 +120,188 @@ type MutationAuditor interface {
 // start/cancel requests can be forwarded over the live tunnel or queued.
 type DeviceResolver interface {
 	ResolveDevice(ctx context.Context, accountID, botID string) (string, error)
+}
+
+// StoreDeviceResolver resolves an active, non-revoked companion or host device
+// for a bot using tenant-scoped bot_leases, bots + computers placement, and
+// active devices rows.
+type StoreDeviceResolver struct {
+	bots      BotRepo
+	devices   DeviceRepo
+	leases    BotLeaseRepo
+	computers ComputerRepo
+	clock     ports.Clock
+}
+
+// NewStoreDeviceResolver constructs a default DeviceResolver backed by
+// tenant-scoped cloud store repositories.
+func NewStoreDeviceResolver(
+	botsRepo BotRepo,
+	devRepo DeviceRepo,
+	leaseRepo BotLeaseRepo,
+	compRepo ComputerRepo,
+	clk ports.Clock,
+) *StoreDeviceResolver {
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &StoreDeviceResolver{
+		bots:      botsRepo,
+		devices:   devRepo,
+		leases:    leaseRepo,
+		computers: compRepo,
+		clock:     clk,
+	}
+}
+
+// ResolveDevice returns the active, non-revoked device ULID for (accountID, botID).
+// Precedence: active unexpired bot_lease -> bot.ComputerID -> computer.DeviceID
+// -> active non-revoked tenant device ranked by bot.Placement and recency.
+func (r *StoreDeviceResolver) ResolveDevice(ctx context.Context, accountID, botID string) (string, error) {
+	if r == nil || r.devices == nil {
+		return "", nil
+	}
+	acct := strings.TrimSpace(accountID)
+	botID = strings.TrimSpace(botID)
+	if acct == "" || botID == "" {
+		return "", nil
+	}
+	acctCtx := ports.WithAccount(ctx, acct)
+	now := r.clock.Now().UTC()
+
+	// 1. Active unexpired writer lease for this bot.
+	if r.leases != nil {
+		if leaseRow, err := r.leases.Get(acctCtx, botID); err == nil &&
+			strings.TrimSpace(leaseRow.DeviceID) != "" &&
+			(leaseRow.AccountID == "" || leaseRow.AccountID == acct) &&
+			!leaseRow.ExpiresAt.IsZero() && leaseRow.ExpiresAt.After(now) {
+			if devID, ok := r.activeDevice(acctCtx, acct, leaseRow.DeviceID); ok {
+				return devID, nil
+			}
+		}
+	}
+
+	// 2. Bot's bound Computer -> DeviceID.
+	var (
+		bot    storebots.Bot
+		hasBot bool
+	)
+	if r.bots != nil {
+		if b, err := r.bots.Get(acctCtx, botID); err == nil &&
+			(b.AccountID == "" || b.AccountID == acct) &&
+			b.DeletedAt == nil {
+			bot = b
+			hasBot = true
+		}
+	}
+	if hasBot && bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" && r.computers != nil {
+		if comp, err := r.computers.Get(acctCtx, strings.TrimSpace(*bot.ComputerID)); err == nil &&
+			(comp.AccountID == "" || comp.AccountID == acct) &&
+			comp.DeviceID != nil && strings.TrimSpace(*comp.DeviceID) != "" {
+			if devID, ok := r.activeDevice(acctCtx, acct, *comp.DeviceID); ok {
+				return devID, nil
+			}
+		}
+	}
+
+	// 3. Tenant's active non-revoked device matching bot placement & recency.
+	page, err := r.devices.List(acctCtx, ports.ListOpts{
+		Limit:  defaultPageLimit,
+		Filter: map[string]string{"revoked": "false"},
+	})
+	if errors.Is(err, ports.ErrInvalidInput) {
+		page, err = r.devices.List(acctCtx, ports.ListOpts{Limit: defaultPageLimit})
+	}
+	if err != nil || len(page.Items) == 0 {
+		return "", nil
+	}
+
+	candidates := make([]devices.Device, 0, len(page.Items))
+	for _, d := range page.Items {
+		if d.RevokedAt != nil {
+			continue
+		}
+		if d.AccountID != "" && d.AccountID != acct {
+			continue
+		}
+		if strings.TrimSpace(d.ID) == "" {
+			continue
+		}
+		candidates = append(candidates, d)
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+
+	placement := ""
+	if hasBot {
+		placement = strings.ToLower(strings.TrimSpace(bot.Placement))
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		ri := deviceKindRank(placement, candidates[i].Kind)
+		rj := deviceKindRank(placement, candidates[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		ti := candidates[i].LastSeenAt
+		tj := candidates[j].LastSeenAt
+		switch {
+		case ti != nil && tj != nil && !ti.Equal(*tj):
+			return ti.After(*tj)
+		case ti != nil && tj == nil:
+			return true
+		case ti == nil && tj != nil:
+			return false
+		}
+		return candidates[i].ID < candidates[j].ID
+	})
+	return candidates[0].ID, nil
+}
+
+func (r *StoreDeviceResolver) activeDevice(acctCtx context.Context, acct, rawDeviceID string) (string, bool) {
+	devID := strings.TrimSpace(rawDeviceID)
+	if devID == "" || r.devices == nil {
+		return "", false
+	}
+	dev, err := r.devices.Get(acctCtx, devID)
+	if err != nil {
+		return "", false
+	}
+	if dev.AccountID != "" && dev.AccountID != acct {
+		return "", false
+	}
+	if dev.RevokedAt != nil {
+		return "", false
+	}
+	return dev.ID, true
+}
+
+func deviceKindRank(placement, kind string) int {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	switch placement {
+	case "companion", "cloud", "computer":
+		switch k {
+		case devices.DeviceKindCompanion:
+			return 0
+		case devices.DeviceKindServer:
+			return 1
+		case devices.DeviceKindDesktop:
+			return 2
+		default:
+			return 3
+		}
+	default:
+		switch k {
+		case devices.DeviceKindDesktop:
+			return 0
+		case devices.DeviceKindServer:
+			return 1
+		case devices.DeviceKindCompanion:
+			return 2
+		default:
+			return 3
+		}
+	}
 }
 
 type downloadURLSigner interface {
@@ -101,10 +316,16 @@ type Config struct {
 	Sources SourceRepo
 	// Notes optionally loads gatherer_notes for bundle detail and export compilation.
 	Notes NoteRepo
+	// Bots verifies tenant-scoped bot existence and ownership on bundle creation.
+	Bots BotRepo
+	// Devices verifies tenant-scoped device ownership and non-revocation before forwarding or queuing.
+	Devices DeviceRepo
 	// Tx optionally wraps mutating database writes in a tenant-scoped transaction.
 	Tx ports.Tx
 	// Blobs optionally reads persisted compiled deliverables and signs Cloud export URLs.
 	Blobs ports.Blobs
+	// BlobMeta optionally verifies tenant-scoped blob metadata existence when Blobs is nil.
+	BlobMeta BlobMetaRepo
 	// DownloadSigner optionally overrides signed Cloud GET URL issuance.
 	DownloadSigner func(ctx context.Context, accountID, sha256 string, ttl time.Duration) (ports.SignedURL, error)
 	// DownloadTTL overrides defaultDownloadTTL (5m) when positive.
@@ -148,8 +369,11 @@ type Handler struct {
 	bundles        BundleRepo
 	sources        SourceRepo
 	notes          NoteRepo
+	bots           BotRepo
+	devices        DeviceRepo
 	tx             ports.Tx
 	blobs          ports.Blobs
+	blobMeta       BlobMetaRepo
 	downloadSigner func(ctx context.Context, accountID, sha256 string, ttl time.Duration) (ports.SignedURL, error)
 	downloadTTL    time.Duration
 	bus            ports.Bus
@@ -166,6 +390,11 @@ type Handler struct {
 	decomposer     gatherer.Decomposer
 	clock          ports.Clock
 	logger         *slog.Logger
+
+	bundleDeviceMu    sync.RWMutex
+	bundleDevices     map[string]map[string]string
+	bundleDeviceTotal int
+	eventSeq          atomic.Int64
 }
 
 // NewHandler constructs a cloud research API Handler.
@@ -201,8 +430,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 		bundles:        cfg.Bundles,
 		sources:        cfg.Sources,
 		notes:          cfg.Notes,
+		bots:           cfg.Bots,
+		devices:        cfg.Devices,
 		tx:             cfg.Tx,
 		blobs:          cfg.Blobs,
+		blobMeta:       cfg.BlobMeta,
 		downloadSigner: cfg.DownloadSigner,
 		downloadTTL:    downloadTTL,
 		bus:            cfg.Bus,
@@ -219,6 +451,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		decomposer:     decomp,
 		clock:          clk,
 		logger:         logger,
+		bundleDevices:  make(map[string]map[string]string),
 	}, nil
 }
 
@@ -296,10 +529,25 @@ func (h *Handler) ListResearchBundles(
 	}
 
 	acctCtx := ports.WithAccount(ctx, principal.AccountID)
-	page, err := h.bundles.List(acctCtx, ports.ListOpts{
-		Limit:  limit,
-		Cursor: cursor,
-		Filter: filter,
+	var (
+		page  ports.Page[storeprodcap.ResearchBundle]
+		items []gen.ResearchBundle
+	)
+	err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var listErr error
+		page, listErr = h.bundles.List(txCtx, ports.ListOpts{
+			Limit:  limit,
+			Cursor: cursor,
+			Filter: filter,
+		})
+		if listErr != nil {
+			return listErr
+		}
+		items = make([]gen.ResearchBundle, 0, len(page.Items))
+		for _, row := range page.Items {
+			items = append(items, h.toResearchBundle(txCtx, row))
+		}
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, ports.ErrInvalidInput) {
@@ -314,12 +562,6 @@ func (h *Handler) ListResearchBundles(
 				problemBody(ctx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to list research bundles"),
 			),
 		}, nil
-	}
-
-	items := make([]gen.ResearchBundle, 0, len(page.Items))
-	for _, row := range page.Items {
-		summary := h.toResearchBundle(acctCtx, row)
-		items = append(items, summary)
 	}
 
 	body := gen.ResearchBundleList{
@@ -410,6 +652,13 @@ func (h *Handler) CreateResearchBundle(
 	}
 
 	acctCtx := ports.WithAccount(ctx, principal.AccountID)
+
+	// Verify tenant ownership of bot_id and explicit device_id (and non-revocation)
+	// strictly before idempotency replay, policy evaluation, audit, DB commit, or dispatch.
+	if errResp := h.validateCreateTargets(acctCtx, principal.AccountID, normalized.BotID, normalized.DeviceID); errResp != nil {
+		return errResp, nil
+	}
+
 	payloadHash, err := hashCanonicalPayload(normalized)
 	if err != nil {
 		return gen.CreateResearchBundle500ApplicationProblemPlusJSONResponse{
@@ -432,13 +681,14 @@ func (h *Handler) CreateResearchBundle(
 		if res.conflict {
 			return gen.CreateResearchBundle409ApplicationProblemPlusJSONResponse{
 				ConflictApplicationProblemPlusJSONResponse: gen.ConflictApplicationProblemPlusJSONResponse(
-					problemBody(ctx, http.StatusConflict, httpx.CodeConflict, "Conflict", "idempotency_key_reuse: Idempotency-Key reused with different request payload"),
+					problemBody(ctx, http.StatusConflict, httpx.CodeIdempotencyKeyReuse, "Conflict", "idempotency_key_reuse: Idempotency-Key reused with different request payload"),
 				),
 			}, nil
 		}
 		if res.hit {
 			var replayed gen.ResearchBundleDetail
 			if uErr := json.Unmarshal(res.record.Body, &replayed); uErr == nil {
+				h.refreshSignedExportFields(acctCtx, principal.AccountID, &replayed)
 				loc := "/api/v1/research/bundles/" + replayed.Id
 				replayedFlag := "true"
 				version := buildinfo.FullVersion()
@@ -475,7 +725,10 @@ func (h *Handler) CreateResearchBundle(
 	deviceID := normalized.DeviceID
 	if deviceID == "" && h.deviceResolver != nil {
 		if resolved, rErr := h.deviceResolver.ResolveDevice(acctCtx, principal.AccountID, normalized.BotID); rErr == nil {
-			deviceID = strings.TrimSpace(resolved)
+			candidate := strings.TrimSpace(resolved)
+			if candidate != "" && h.isActiveTenantDevice(acctCtx, principal.AccountID, candidate) {
+				deviceID = candidate
+			}
 		}
 	}
 
@@ -539,14 +792,9 @@ func (h *Handler) CreateResearchBundle(
 			UpdatedAt:      now,
 		}
 
-		putFn := func(txCtx context.Context) error {
+		err = h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
 			return h.bundles.Put(txCtx, row)
-		}
-		if h.tx != nil {
-			err = h.tx.InTx(acctCtx, putFn)
-		} else {
-			err = putFn(acctCtx)
-		}
+		})
 		if err != nil {
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return gen.CreateResearchBundle422ApplicationProblemPlusJSONResponse{
@@ -562,13 +810,18 @@ func (h *Handler) CreateResearchBundle(
 			}, nil
 		}
 
+		if deviceID != "" {
+			h.rememberBundleDevice(principal.AccountID, row.ID, deviceID)
+		}
 		dispatchMode := h.dispatchStartToCompanion(acctCtx, deviceID, row, subQuestions)
-		h.publishBundleEvent(acctCtx, row, 0, 0)
+		h.publishBundleEvent(acctCtx, row, deviceID, 0, 0)
 		detail = h.buildDetailFromRow(acctCtx, row, nil, nil)
 		detail.DispatchMode = &dispatchMode
 	}
 
-	h.storeIdempotency(acctCtx, principal.AccountID, principal.Subject, http.MethodPost, canonicalCreatePath, idemKey, payloadHash, http.StatusCreated, detail)
+	if storeErr := h.storeIdempotency(acctCtx, principal.AccountID, principal.Subject, http.MethodPost, canonicalCreatePath, idemKey, payloadHash, http.StatusCreated, detail); storeErr != nil {
+		h.logWarn(ctx, principal.AccountID, detail.BotId, derefStr(detail.RunId), "idempotency_store_failed")
+	}
 
 	h.logInfo(ctx, principal.AccountID, detail.BotId, derefStr(detail.RunId), "create_bundle_ok")
 
@@ -624,7 +877,27 @@ func (h *Handler) GetResearchBundle(
 	}
 
 	acctCtx := ports.WithAccount(ctx, principal.AccountID)
-	row, err := h.bundles.Get(acctCtx, id)
+	var (
+		row     storeprodcap.ResearchBundle
+		sources []storeprodcap.GathererSource
+		notes   []storeprodcap.GathererNote
+	)
+	err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var getErr error
+		row, getErr = h.bundles.Get(txCtx, id)
+		if getErr != nil {
+			return getErr
+		}
+		if row.AccountID != "" && row.AccountID != principal.AccountID {
+			return ports.ErrNotFound
+		}
+		sources, getErr = h.listBundleSources(txCtx, id)
+		if getErr != nil {
+			return getErr
+		}
+		notes, getErr = h.listBundleNotes(txCtx, id)
+		return getErr
+	})
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return gen.GetResearchBundle404ApplicationProblemPlusJSONResponse{
@@ -636,30 +909,6 @@ func (h *Handler) GetResearchBundle(
 		return gen.GetResearchBundle500ApplicationProblemPlusJSONResponse{
 			InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
 				problemBody(ctx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to load research bundle"),
-			),
-		}, nil
-	}
-	if row.AccountID != "" && row.AccountID != principal.AccountID {
-		return gen.GetResearchBundle404ApplicationProblemPlusJSONResponse{
-			NotFoundApplicationProblemPlusJSONResponse: gen.NotFoundApplicationProblemPlusJSONResponse(
-				problemBody(ctx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "research bundle not found"),
-			),
-		}, nil
-	}
-
-	sources, err := h.listBundleSources(acctCtx, id)
-	if err != nil {
-		return gen.GetResearchBundle500ApplicationProblemPlusJSONResponse{
-			InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
-				problemBody(ctx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to load gatherer sources"),
-			),
-		}, nil
-	}
-	notes, err := h.listBundleNotes(acctCtx, id)
-	if err != nil {
-		return gen.GetResearchBundle500ApplicationProblemPlusJSONResponse{
-			InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
-				problemBody(ctx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to load gatherer notes"),
 			),
 		}, nil
 	}
@@ -729,7 +978,12 @@ func (h *Handler) CancelResearchBundle(
 	}
 
 	acctCtx := ports.WithAccount(ctx, principal.AccountID)
-	row, err := h.bundles.Get(acctCtx, id)
+	var row storeprodcap.ResearchBundle
+	err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var getErr error
+		row, getErr = h.bundles.Get(txCtx, id)
+		return getErr
+	})
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return gen.CancelResearchBundle404ApplicationProblemPlusJSONResponse{
@@ -766,7 +1020,7 @@ func (h *Handler) CancelResearchBundle(
 		if res.conflict {
 			return gen.CancelResearchBundle409ApplicationProblemPlusJSONResponse{
 				ConflictApplicationProblemPlusJSONResponse: gen.ConflictApplicationProblemPlusJSONResponse(
-					problemBody(ctx, http.StatusConflict, httpx.CodeConflict, "Conflict", "idempotency_key_reuse: Idempotency-Key reused with different request payload"),
+					problemBody(ctx, http.StatusConflict, httpx.CodeIdempotencyKeyReuse, "Conflict", "idempotency_key_reuse: Idempotency-Key reused with different request payload"),
 				),
 			}, nil
 		}
@@ -806,14 +1060,14 @@ func (h *Handler) CancelResearchBundle(
 	row.Status = string(portprodcap.ResearchStatusFailed)
 	row.UpdatedAt = now
 
-	putFn := func(txCtx context.Context) error {
-		return h.bundles.Put(txCtx, row)
-	}
-	if h.tx != nil {
-		err = h.tx.InTx(acctCtx, putFn)
-	} else {
-		err = putFn(acctCtx)
-	}
+	var summary gen.ResearchBundle
+	err = h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		if putErr := h.bundles.Put(txCtx, row); putErr != nil {
+			return putErr
+		}
+		summary = h.toResearchBundle(txCtx, row)
+		return nil
+	})
 	if err != nil {
 		return gen.CancelResearchBundle500ApplicationProblemPlusJSONResponse{
 			InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
@@ -825,11 +1079,13 @@ func (h *Handler) CancelResearchBundle(
 	if h.gatherer != nil {
 		_ = h.gatherer.Cancel(acctCtx, row.ID)
 	}
-	h.dispatchCancelToCompanion(acctCtx, row)
-	h.publishBundleEvent(acctCtx, row, 0, 0)
+	cancelDeviceID := h.dispatchCancelToCompanion(acctCtx, row)
+	h.forgetBundleDevice(row.AccountID, row.ID)
+	h.publishBundleEvent(acctCtx, row, cancelDeviceID, 0, 0)
 
-	summary := h.toResearchBundle(acctCtx, row)
-	h.storeIdempotency(acctCtx, principal.AccountID, principal.Subject, http.MethodDelete, canonicalPath, idemKey, payloadHash, http.StatusOK, summary)
+	if storeErr := h.storeIdempotency(acctCtx, principal.AccountID, principal.Subject, http.MethodDelete, canonicalPath, idemKey, payloadHash, http.StatusOK, summary); storeErr != nil {
+		h.logWarn(ctx, principal.AccountID, row.BotID, derefStr(row.RunID), "idempotency_store_failed")
+	}
 
 	h.logInfo(ctx, principal.AccountID, row.BotID, derefStr(row.RunID), "cancel_bundle_ok")
 
@@ -894,7 +1150,12 @@ func (h *Handler) ExportResearchArtifact(
 	}
 
 	acctCtx := ports.WithAccount(ctx, principal.AccountID)
-	row, err := h.bundles.Get(acctCtx, id)
+	var row storeprodcap.ResearchBundle
+	err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var getErr error
+		row, getErr = h.bundles.Get(txCtx, id)
+		return getErr
+	})
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return gen.ExportResearchArtifact404ApplicationProblemPlusJSONResponse{
@@ -921,11 +1182,12 @@ func (h *Handler) ExportResearchArtifact(
 	commit := buildinfo.ShortHash()
 	cacheControl := "no-store"
 
-	// Optional 302 redirect to short-lived pre-signed Cloud artifact download URL.
+	// Optional 302 redirect to short-lived pre-signed Cloud artifact download URL
+	// (only for cloud-tier bundles whose artifact blob is confirmed present).
 	if req.Params.Redirect != nil && *req.Params.Redirect &&
 		row.ArtifactBlobSHA != nil && strings.TrimSpace(*row.ArtifactBlobSHA) != "" &&
 		strings.EqualFold(row.ArtifactFormat, string(format)) {
-		if signed, ok := h.trySignArtifactURL(acctCtx, principal.AccountID, *row.ArtifactBlobSHA); ok {
+		if signed, ok := h.trySignArtifactURL(acctCtx, principal.AccountID, row.StorageTier, *row.ArtifactBlobSHA); ok {
 			return gen.ExportResearchArtifact302Response{
 				Headers: gen.ExportResearchArtifact302ResponseHeaders{
 					Location:     signed.URL,
@@ -986,6 +1248,13 @@ func (h *Handler) ExportResearchArtifact(
 }
 
 // --- Internal helpers ---
+
+func (h *Handler) inProdcapTx(acctCtx context.Context, fn func(txCtx context.Context) error) error {
+	if h.tx != nil {
+		return h.tx.InTx(acctCtx, fn)
+	}
+	return fn(acctCtx)
+}
 
 func (h *Handler) authorize(ctx context.Context, p enforcer.Principal, obj, act, operation string) error {
 	if h.enforcer == nil {
@@ -1138,13 +1407,174 @@ func (h *Handler) dispatchStartToCompanion(
 	return gen.Local
 }
 
-func (h *Handler) dispatchCancelToCompanion(acctCtx context.Context, row storeprodcap.ResearchBundle) {
-	if h.deviceResolver == nil {
+func (h *Handler) validateCreateTargets(
+	acctCtx context.Context,
+	accountID, botID, deviceID string,
+) gen.CreateResearchBundleResponseObject {
+	if h.bots != nil {
+		bot, err := h.bots.Get(acctCtx, botID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return gen.CreateResearchBundle404ApplicationProblemPlusJSONResponse{
+					NotFoundApplicationProblemPlusJSONResponse: gen.NotFoundApplicationProblemPlusJSONResponse(
+						problemBody(acctCtx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "bot not found"),
+					),
+				}
+			}
+			return gen.CreateResearchBundle500ApplicationProblemPlusJSONResponse{
+				InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to verify bot ownership"),
+				),
+			}
+		}
+		if (bot.AccountID != "" && bot.AccountID != accountID) || bot.DeletedAt != nil {
+			return gen.CreateResearchBundle404ApplicationProblemPlusJSONResponse{
+				NotFoundApplicationProblemPlusJSONResponse: gen.NotFoundApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "bot not found"),
+				),
+			}
+		}
+	}
+
+	if deviceID != "" {
+		if h.devices == nil {
+			return gen.CreateResearchBundle503ApplicationProblemPlusJSONResponse{
+				UnavailableApplicationProblemPlusJSONResponse: gen.UnavailableApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "Service unavailable", "device registry unavailable"),
+				),
+			}
+		}
+		dev, err := h.devices.Get(acctCtx, deviceID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return gen.CreateResearchBundle404ApplicationProblemPlusJSONResponse{
+					NotFoundApplicationProblemPlusJSONResponse: gen.NotFoundApplicationProblemPlusJSONResponse(
+						problemBody(acctCtx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "device not found"),
+					),
+				}
+			}
+			return gen.CreateResearchBundle500ApplicationProblemPlusJSONResponse{
+				InternalApplicationProblemPlusJSONResponse: gen.InternalApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusInternalServerError, httpx.CodeInternal, "Internal error", "failed to verify device ownership"),
+				),
+			}
+		}
+		if dev.AccountID != "" && dev.AccountID != accountID {
+			return gen.CreateResearchBundle404ApplicationProblemPlusJSONResponse{
+				NotFoundApplicationProblemPlusJSONResponse: gen.NotFoundApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusNotFound, httpx.CodeNotFound, "Not found", "device not found"),
+				),
+			}
+		}
+		if dev.RevokedAt != nil {
+			return gen.CreateResearchBundle409ApplicationProblemPlusJSONResponse{
+				ConflictApplicationProblemPlusJSONResponse: gen.ConflictApplicationProblemPlusJSONResponse(
+					problemBody(acctCtx, http.StatusConflict, httpx.CodeConflict, "Conflict", "target device has been revoked"),
+				),
+			}
+		}
+	}
+
+	return nil
+}
+
+func (h *Handler) isActiveTenantDevice(acctCtx context.Context, accountID, deviceID string) bool {
+	id := strings.TrimSpace(deviceID)
+	if id == "" {
+		return false
+	}
+	if h.devices == nil {
+		return true
+	}
+	dev, err := h.devices.Get(acctCtx, id)
+	if err != nil {
+		return false
+	}
+	if dev.AccountID != "" && dev.AccountID != accountID {
+		return false
+	}
+	return dev.RevokedAt == nil
+}
+
+func (h *Handler) rememberBundleDevice(accountID, bundleID, deviceID string) {
+	acct := strings.TrimSpace(accountID)
+	bid := strings.TrimSpace(bundleID)
+	did := strings.TrimSpace(deviceID)
+	if acct == "" || bid == "" || did == "" {
 		return
 	}
-	deviceID, err := h.deviceResolver.ResolveDevice(acctCtx, row.AccountID, row.BotID)
-	if err != nil || strings.TrimSpace(deviceID) == "" {
+	h.bundleDeviceMu.Lock()
+	defer h.bundleDeviceMu.Unlock()
+	if h.bundleDevices == nil {
+		h.bundleDevices = make(map[string]map[string]string)
+	}
+	if h.bundleDevices[acct] == nil {
+		h.bundleDevices[acct] = make(map[string]string)
+	}
+	if _, exists := h.bundleDevices[acct][bid]; !exists {
+		if h.bundleDeviceTotal >= maxTrackedBundleDevs {
+			for evictAcct, m := range h.bundleDevices {
+				for evictBid := range m {
+					delete(m, evictBid)
+					h.bundleDeviceTotal--
+					if len(m) == 0 {
+						delete(h.bundleDevices, evictAcct)
+					}
+					break
+				}
+				break
+			}
+		}
+		h.bundleDeviceTotal++
+	}
+	h.bundleDevices[acct][bid] = did
+}
+
+func (h *Handler) lookupBundleDevice(accountID, bundleID string) string {
+	acct := strings.TrimSpace(accountID)
+	bid := strings.TrimSpace(bundleID)
+	if acct == "" || bid == "" {
+		return ""
+	}
+	h.bundleDeviceMu.RLock()
+	defer h.bundleDeviceMu.RUnlock()
+	return h.bundleDevices[acct][bid]
+}
+
+func (h *Handler) forgetBundleDevice(accountID, bundleID string) {
+	acct := strings.TrimSpace(accountID)
+	bid := strings.TrimSpace(bundleID)
+	if acct == "" || bid == "" {
 		return
+	}
+	h.bundleDeviceMu.Lock()
+	defer h.bundleDeviceMu.Unlock()
+	if m := h.bundleDevices[acct]; m != nil {
+		if _, exists := m[bid]; exists {
+			delete(m, bid)
+			h.bundleDeviceTotal--
+			if len(m) == 0 {
+				delete(h.bundleDevices, acct)
+			}
+		}
+	}
+}
+
+func (h *Handler) dispatchCancelToCompanion(acctCtx context.Context, row storeprodcap.ResearchBundle) string {
+	deviceID := h.lookupBundleDevice(row.AccountID, row.ID)
+	if deviceID != "" && !h.isActiveTenantDevice(acctCtx, row.AccountID, deviceID) {
+		deviceID = ""
+	}
+	if deviceID == "" && h.deviceResolver != nil {
+		if resolved, err := h.deviceResolver.ResolveDevice(acctCtx, row.AccountID, row.BotID); err == nil {
+			candidate := strings.TrimSpace(resolved)
+			if candidate != "" && h.isActiveTenantDevice(acctCtx, row.AccountID, candidate) {
+				deviceID = candidate
+			}
+		}
+	}
+	if deviceID == "" {
+		return ""
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"bundle_id": row.ID,
@@ -1156,20 +1586,21 @@ func (h *Handler) dispatchCancelToCompanion(acctCtx context.Context, row storepr
 			rec := httptest.NewRecorder()
 			fwdErr := h.forwarder.Forward(rec, fwdReq, deviceID)
 			if fwdErr == nil && rec.Code >= 200 && rec.Code < 300 {
-				return
+				return deviceID
 			}
 			if errors.Is(fwdErr, ports.ErrBotOffline) && h.commands != nil {
 				_, _ = h.commands.Enqueue(acctCtx, deviceID, "research.bundle.cancel", payload)
-				return
+				return deviceID
 			}
 		}
 	}
 	if h.commands != nil {
 		_, _ = h.commands.Enqueue(acctCtx, deviceID, "research.bundle.cancel", payload)
 	}
+	return deviceID
 }
 
-func (h *Handler) publishBundleEvent(acctCtx context.Context, row storeprodcap.ResearchBundle, sourceCount, noteCount int) {
+func (h *Handler) publishBundleEvent(acctCtx context.Context, row storeprodcap.ResearchBundle, deviceID string, sourceCount, noteCount int) {
 	if h.bus == nil {
 		return
 	}
@@ -1188,7 +1619,21 @@ func (h *Handler) publishBundleEvent(acctCtx context.Context, row storeprodcap.R
 		StorageTier:         row.StorageTier,
 		Title:               row.Title,
 	}
-	raw, err := json.Marshal(ev)
+	evDeviceID := strings.TrimSpace(deviceID)
+	if evDeviceID == "" {
+		evDeviceID = ServiceName
+	}
+	raw, err := gen.EncodeEventEnvelope(gen.EventEnvelope{
+		Type:           string(gen.EventTypeResearchBundleUpdated),
+		AccountID:      row.AccountID,
+		DeviceID:       evDeviceID,
+		Seq:            h.eventSeq.Add(1),
+		Fence:          1,
+		At:             h.clock.Now().UTC(),
+		BotID:          row.BotID,
+		ConversationID: derefStr(row.ConversationID),
+		RunID:          derefStr(row.RunID),
+	}, ev)
 	if err != nil {
 		return
 	}
@@ -1202,6 +1647,7 @@ func (h *Handler) loadOrCompileArtifact(
 ) ([]byte, error) {
 	if h.blobs != nil && row.ArtifactBlobSHA != nil &&
 		strings.TrimSpace(*row.ArtifactBlobSHA) != "" &&
+		strings.EqualFold(row.StorageTier, string(portprodcap.StorageTierCloud)) &&
 		strings.EqualFold(row.ArtifactFormat, string(format)) {
 		rawSHA := normalizeBlobSHA(*row.ArtifactBlobSHA)
 		if rawSHA != "" {
@@ -1215,12 +1661,19 @@ func (h *Handler) loadOrCompileArtifact(
 		}
 	}
 
-	sources, err := h.listBundleSources(acctCtx, row.ID)
-	if err != nil {
-		return nil, err
-	}
-	notes, err := h.listBundleNotes(acctCtx, row.ID)
-	if err != nil {
+	var (
+		sources []storeprodcap.GathererSource
+		notes   []storeprodcap.GathererNote
+	)
+	if err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var listErr error
+		sources, listErr = h.listBundleSources(txCtx, row.ID)
+		if listErr != nil {
+			return listErr
+		}
+		notes, listErr = h.listBundleNotes(txCtx, row.ID)
+		return listErr
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1267,9 +1720,27 @@ func (h *Handler) loadOrCompileArtifact(
 	return compiled.Bytes, nil
 }
 
-func (h *Handler) trySignArtifactURL(acctCtx context.Context, accountID, artifactSHA string) (ports.SignedURL, bool) {
+func (h *Handler) blobPresentInCloud(acctCtx context.Context, rawSHA string) bool {
+	if h.blobs != nil {
+		exists, err := h.blobs.Exists(acctCtx, rawSHA)
+		return err == nil && exists
+	}
+	if h.blobMeta != nil {
+		exists, err := h.blobMeta.Exists(acctCtx, rawSHA)
+		return err == nil && exists
+	}
+	return false
+}
+
+func (h *Handler) trySignArtifactURL(acctCtx context.Context, accountID, storageTier, artifactSHA string) (ports.SignedURL, bool) {
+	if !strings.EqualFold(strings.TrimSpace(storageTier), string(portprodcap.StorageTierCloud)) {
+		return ports.SignedURL{}, false
+	}
 	rawSHA := normalizeBlobSHA(artifactSHA)
 	if rawSHA == "" {
+		return ports.SignedURL{}, false
+	}
+	if !h.blobPresentInCloud(acctCtx, rawSHA) {
 		return ports.SignedURL{}, false
 	}
 	if h.downloadSigner != nil {
@@ -1286,6 +1757,40 @@ func (h *Handler) trySignArtifactURL(acctCtx context.Context, accountID, artifac
 		}
 	}
 	return ports.SignedURL{}, false
+}
+
+// refreshSignedExportFields clears any cached signed export URL from a replayed
+// idempotency payload and freshly re-signs against current storage state so
+// retries within the 24h idempotency window never serve expired 5-minute URLs.
+func (h *Handler) refreshSignedExportFields(acctCtx context.Context, accountID string, detail *gen.ResearchBundleDetail) {
+	if detail == nil {
+		return
+	}
+	detail.ExportUrl = nil
+	detail.ExportExpiresAt = nil
+
+	storageTier := string(detail.StorageTier)
+	artifactSHA := derefStr(detail.ArtifactBlobSha)
+	if detail.Id != "" && h.bundles != nil {
+		var row storeprodcap.ResearchBundle
+		if err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+			var getErr error
+			row, getErr = h.bundles.Get(txCtx, detail.Id)
+			return getErr
+		}); err == nil && (row.AccountID == "" || row.AccountID == accountID) {
+			storageTier = row.StorageTier
+			artifactSHA = derefStr(row.ArtifactBlobSHA)
+		}
+	}
+	if strings.TrimSpace(artifactSHA) == "" {
+		return
+	}
+	if signed, ok := h.trySignArtifactURL(acctCtx, accountID, storageTier, artifactSHA); ok {
+		u := signed.URL
+		exp := signed.ExpiresAt.UTC()
+		detail.ExportUrl = &u
+		detail.ExportExpiresAt = &exp
+	}
 }
 
 func (h *Handler) listBundleSources(acctCtx context.Context, bundleID string) ([]storeprodcap.GathererSource, error) {
@@ -1395,7 +1900,7 @@ func (h *Handler) buildDetailFromRow(
 	}
 
 	if row.ArtifactBlobSHA != nil && strings.TrimSpace(*row.ArtifactBlobSHA) != "" {
-		if signed, ok := h.trySignArtifactURL(acctCtx, row.AccountID, *row.ArtifactBlobSHA); ok {
+		if signed, ok := h.trySignArtifactURL(acctCtx, row.AccountID, row.StorageTier, *row.ArtifactBlobSHA); ok {
 			u := signed.URL
 			exp := signed.ExpiresAt.UTC()
 			detail.ExportUrl = &u
@@ -1406,9 +1911,21 @@ func (h *Handler) buildDetailFromRow(
 }
 
 func (h *Handler) buildDetailFromGathererView(acctCtx context.Context, view portprodcap.ResearchBundleView) gen.ResearchBundleDetail {
-	if row, err := h.bundles.Get(acctCtx, view.ID); err == nil {
-		sources, _ := h.listBundleSources(acctCtx, view.ID)
-		notes, _ := h.listBundleNotes(acctCtx, view.ID)
+	var (
+		row     storeprodcap.ResearchBundle
+		sources []storeprodcap.GathererSource
+		notes   []storeprodcap.GathererNote
+	)
+	if err := h.inProdcapTx(acctCtx, func(txCtx context.Context) error {
+		var getErr error
+		row, getErr = h.bundles.Get(txCtx, view.ID)
+		if getErr != nil {
+			return getErr
+		}
+		sources, _ = h.listBundleSources(txCtx, view.ID)
+		notes, _ = h.listBundleNotes(txCtx, view.ID)
+		return nil
+	}); err == nil {
 		return h.buildDetailFromRow(acctCtx, row, sources, notes)
 	}
 	contradictions := make([]gen.ResearchContradiction, 0, len(view.Contradictions))
@@ -1723,6 +2240,21 @@ func (h *Handler) logInfo(ctx context.Context, accountID, botID, runID, outcome 
 		return
 	}
 	h.logger.LogAttrs(ctx, slog.LevelInfo, LogEvent,
+		slog.String("service", ServiceName),
+		slog.String("account_id", accountID),
+		slog.String("bot_id", botID),
+		slog.String("run_id", runID),
+		slog.String("outcome", outcome),
+		slog.String("version", buildinfo.FullVersion()),
+		slog.String("commit", buildinfo.ShortHash()),
+	)
+}
+
+func (h *Handler) logWarn(ctx context.Context, accountID, botID, runID, outcome string) {
+	if h.logger == nil {
+		return
+	}
+	h.logger.LogAttrs(ctx, slog.LevelWarn, LogEvent,
 		slog.String("service", ServiceName),
 		slog.String("account_id", accountID),
 		slog.String("bot_id", botID),

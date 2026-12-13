@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/policy/audit"
 	"github.com/hugo-ai/hugo/internal/research/gatherer"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
+	storebots "github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -47,6 +49,11 @@ const (
 	acmeBotID   = "01J0ATLS000000000000000001"
 	globexBotID = "01J0GBOT000000000000000002"
 
+	acmeDeviceID        = "01J0DEV0000000000000000001"
+	acmeSecondDeviceID  = "01J0DEV0000000000000000002"
+	acmeRevokedDeviceID = "01J0DEV0000000000000000003"
+	globexDeviceID      = "01J0GDEV000000000000000001"
+
 	acmeOwnerID    = "01J0USER000000000000000001"
 	acmeAdminID    = "01J0USER000000000000000002"
 	acmeMemberID   = "01J0USER000000000000000003"
@@ -61,6 +68,8 @@ const (
 type testFixture struct {
 	coreStore      *corestore.Store
 	prodStore      *storeprodcap.Store
+	botStore       *storebots.Store
+	devStore       *devices.Store
 	approvalStore  *approvals.Store
 	auditRecorder  *audit.Recorder
 	refusalAuditor *enforcer.MemoryAuditRecorder
@@ -132,13 +141,23 @@ func newTestFixture(t *testing.T, opts ...func(*research.Config)) *testFixture {
 		t.Fatalf("prodcap.NewFromGORM: %v", err)
 	}
 
+	botStore, err := storebots.New(core.DB(), storebots.DialectSQLite, storebots.WithClock(clk), storebots.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+
+	devStore, err := devices.NewStore(core.DB(), devices.DialectSQLite, devices.WithClock(clk), devices.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+
 	appStore, err := approvals.OpenGORM(core.DB(), approvals.WithClock(clk), approvals.WithLogger(logger))
 	if err != nil {
 		t.Fatalf("approvals.OpenGORM: %v", err)
 	}
 	auditRec := audit.New(appStore.AuditChain(), audit.WithClock(clk), audit.WithLogger(logger))
 
-	// Seed accounts and users.
+	// Seed accounts, users, bots, and devices across Acme and Globex.
 	for _, acct := range []corestore.Account{
 		{ID: acmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow},
 		{ID: globexAccountID, Name: "Globex Corp", Slug: "globex", PlanID: "pro", CreatedAt: fixedNow},
@@ -158,6 +177,60 @@ func newTestFixture(t *testing.T, opts ...func(*research.Config)) *testFixture {
 	} {
 		if err := core.Users().Put(ctx, u); err != nil {
 			t.Fatalf("seed user %s: %v", u.Email, err)
+		}
+	}
+
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	globexCtx := ports.WithAccount(ctx, globexAccountID)
+	if err := botStore.Bots().Put(acmeCtx, storebots.Bot{
+		ID: acmeBotID, AccountID: acmeAccountID, Name: "Atlas", Instructions: "Research bot",
+		Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed acme bot: %v", err)
+	}
+	if err := botStore.Bots().Put(globexCtx, storebots.Bot{
+		ID: globexBotID, AccountID: globexAccountID, Name: "Globex Bot", Instructions: "Research bot",
+		Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed globex bot: %v", err)
+	}
+
+	revokedAt := fixedNow.Add(-time.Hour)
+	for _, seedDev := range []struct {
+		acctCtx context.Context
+		dev     devices.Device
+	}{
+		{
+			acctCtx: acmeCtx,
+			dev: devices.Device{
+				ID: acmeDeviceID, AccountID: acmeAccountID, Name: "acme-companion-1",
+				Kind: devices.DeviceKindCompanion, PublicKey: []byte("acme-pub-1"), CreatedAt: fixedNow,
+			},
+		},
+		{
+			acctCtx: acmeCtx,
+			dev: devices.Device{
+				ID: acmeSecondDeviceID, AccountID: acmeAccountID, Name: "acme-desktop-2",
+				Kind: devices.DeviceKindDesktop, PublicKey: []byte("acme-pub-2"), CreatedAt: fixedNow,
+			},
+		},
+		{
+			acctCtx: acmeCtx,
+			dev: devices.Device{
+				ID: acmeRevokedDeviceID, AccountID: acmeAccountID, Name: "acme-revoked",
+				Kind: devices.DeviceKindCompanion, PublicKey: []byte("acme-pub-3"), RevokedAt: &revokedAt, CreatedAt: fixedNow,
+			},
+		},
+		{
+			acctCtx: globexCtx,
+			dev: devices.Device{
+				ID: globexDeviceID, AccountID: globexAccountID, Name: "globex-companion-1",
+				Kind: devices.DeviceKindCompanion, PublicKey: []byte("globex-pub-1"), CreatedAt: fixedNow,
+			},
+		},
+	} {
+		if err := devStore.Devices.Put(seedDev.acctCtx, seedDev.dev); err != nil {
+			t.Fatalf("seed device %s: %v", seedDev.dev.ID, err)
 		}
 	}
 
@@ -261,8 +334,11 @@ func newTestFixture(t *testing.T, opts ...func(*research.Config)) *testFixture {
 		Bundles:        prodStore.ResearchBundles(),
 		Sources:        prodStore.GathererSources(),
 		Notes:          prodStore.GathererNotes(),
+		Bots:           botStore.Bots(),
+		Devices:        devStore.Devices,
 		Tx:             prodStore,
 		Blobs:          blobs,
+		BlobMeta:       devStore.Blobs,
 		Bus:            bus,
 		Gatherer:       gSvc,
 		Enforcer:       enf,
@@ -315,6 +391,8 @@ func newTestFixture(t *testing.T, opts ...func(*research.Config)) *testFixture {
 	return &testFixture{
 		coreStore:      core,
 		prodStore:      prodStore,
+		botStore:       botStore,
+		devStore:       devStore,
 		approvalStore:  appStore,
 		auditRecorder:  auditRec,
 		refusalAuditor: refusalAud,
@@ -1085,5 +1163,844 @@ func TestWireAppIntegration(t *testing.T) {
 	a.Router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on unauthenticated GET /api/v1/research/bundles, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type spyForeignTx struct {
+	inner ports.Tx
+	calls atomic.Int64
+}
+
+func (s *spyForeignTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	s.calls.Add(1)
+	if s.inner != nil {
+		return s.inner.InTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+type failingIdemPutRepo struct {
+	ports.Repo[httpx.IdempotencyRecord]
+	putErr   error
+	putCalls atomic.Int64
+}
+
+func (f *failingIdemPutRepo) Put(ctx context.Context, v httpx.IdempotencyRecord) error {
+	f.putCalls.Add(1)
+	if f.putErr != nil {
+		return f.putErr
+	}
+	return f.Repo.Put(ctx, v)
+}
+
+// TestTargetOwnershipAndRevokedDeviceRejection verifies Finding 1:
+// cross-tenant or nonexistent bot_id/device_id are rejected with 404 and
+// revoked tenant devices are rejected with 409 strictly before policy, audit,
+// DB commit, or companion forward/queue dispatch.
+func TestTargetOwnershipAndRevokedDeviceRejection(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	nonexistentULID := "01J0ZZZZZZZZZZZZZZZZZZZZZZ"
+
+	fwd := &stubForwarder{}
+	cmds := &stubCommands{}
+	var mu sync.Mutex
+	var auditCalls []string
+
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+		cfg.Forwarder = fwd
+		cfg.Commands = cmds
+		cfg.Audit = orderTrackingAudit{mu: &mu, order: &auditCalls, inner: cfg.Audit}
+	})
+
+	cases := []struct {
+		name       string
+		body       map[string]any
+		wantStatus int
+	}{
+		{
+			name: "cross_tenant_bot_id_returns_404",
+			body: map[string]any{
+				"bot_id": globexBotID,
+				"title":  "Cross-tenant bot",
+				"query":  "Must not pass ownership check.",
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "nonexistent_bot_id_returns_404",
+			body: map[string]any{
+				"bot_id": nonexistentULID,
+				"title":  "Missing bot",
+				"query":  "Must return 404.",
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "cross_tenant_device_id_returns_404",
+			body: map[string]any{
+				"bot_id":    acmeBotID,
+				"device_id": globexDeviceID,
+				"title":     "Cross-tenant device hijack",
+				"query":     "Must never reach Forwarder.Forward.",
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "nonexistent_device_id_returns_404",
+			body: map[string]any{
+				"bot_id":    acmeBotID,
+				"device_id": nonexistentULID,
+				"title":     "Missing device",
+				"query":     "Must return 404.",
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "revoked_tenant_device_id_returns_409",
+			body: map[string]any{
+				"bot_id":    acmeBotID,
+				"device_id": acmeRevokedDeviceID,
+				"title":     "Revoked device target",
+				"query":     "Revoked device must be rejected.",
+			},
+			wantStatus: http.StatusConflict,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, tc.body)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s: expected %d, got %d: %s", tc.name, tc.wantStatus, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Verify ZERO audit rows, ZERO DB bundles, ZERO forwards, and ZERO commands were executed.
+	mu.Lock()
+	gotAudits := append([]string(nil), auditCalls...)
+	mu.Unlock()
+	if len(gotAudits) != 0 {
+		t.Fatalf("expected 0 audit calls for rejected targets, got %v", gotAudits)
+	}
+	if len(fwd.requests) != 0 {
+		t.Fatalf("expected 0 forwarded requests for rejected targets, got %v", fwd.requests)
+	}
+	if len(cmds.enqueued) != 0 {
+		t.Fatalf("expected 0 queued commands for rejected targets, got %+v", cmds.enqueued)
+	}
+	page, err := fx.prodStore.ResearchBundles().List(ports.WithAccount(context.Background(), acmeAccountID), ports.ListOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("list bundles: %v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("expected 0 committed bundles, got %d", len(page.Items))
+	}
+
+	// Explicit device_id when Devices repo is unwired must fail closed (503) without forwarding.
+	t.Run("explicit_device_id_fails_closed_when_device_repo_nil", func(t *testing.T) {
+		fwdNil := &stubForwarder{}
+		fxNil := newTestFixture(t, func(cfg *research.Config) {
+			cfg.Gatherer = nil
+			cfg.Devices = nil
+			cfg.Forwarder = fwdNil
+		})
+		rec := fxNil.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{
+			"bot_id":    acmeBotID,
+			"device_id": acmeDeviceID,
+			"title":     "Fail closed check",
+			"query":     "Should never forward unverified device_id.",
+		})
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 when Devices repo nil, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if len(fwdNil.requests) != 0 {
+			t.Fatalf("expected 0 forwards when Devices repo nil, got %v", fwdNil.requests)
+		}
+	})
+}
+
+// TestWireAppDefaultDeviceResolverAndCancelDispatch verifies Finding 2:
+// WireApp wires a default StoreDeviceResolver (backed by bot_leases / bots /
+// devices) and default Commands adapter so start & cancel dispatch over
+// Forwarder with Commands.Enqueue fallback even when no custom resolver is
+// registered in a.Repos, AND explicit device_id at creation is targeted on cancel.
+func TestWireAppDefaultDeviceResolverAndCancelDispatch(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fixedNow)
+
+	dbPath := filepath.Join(t.TempDir(), "wire_resolver_test.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	sqlDB, _ := core.DB().DB()
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := storeprodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcap.MigrateSQLite: %v", err)
+	}
+	if _, err := approvals.OpenGORM(core.DB()); err != nil {
+		t.Fatalf("approvals.OpenGORM: %v", err)
+	}
+
+	_ = core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow})
+	_ = core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", AuthType: "sso", Status: "active", CreatedAt: fixedNow})
+	if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+
+	botStore, err := storebots.New(core.DB(), storebots.DialectSQLite, storebots.WithClock(clk))
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+	devStore, err := devices.NewStore(core.DB(), devices.DialectSQLite, devices.WithClock(clk))
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	if err := botStore.Bots().Put(acmeCtx, storebots.Bot{
+		ID: acmeBotID, AccountID: acmeAccountID, Name: "Atlas", Instructions: "Research",
+		Models: storebots.JSON(`{}`), Placement: "companion", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	for _, d := range []devices.Device{
+		{ID: acmeDeviceID, AccountID: acmeAccountID, Name: "leased-companion", Kind: devices.DeviceKindCompanion, PublicKey: []byte("k1"), CreatedAt: fixedNow},
+		{ID: acmeSecondDeviceID, AccountID: acmeAccountID, Name: "explicit-desktop", Kind: devices.DeviceKindDesktop, PublicKey: []byte("k2"), CreatedAt: fixedNow},
+	} {
+		if err := devStore.Devices.Put(acmeCtx, d); err != nil {
+			t.Fatalf("seed device %s: %v", d.ID, err)
+		}
+	}
+	if err := devStore.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID:     acmeBotID,
+		AccountID: acmeAccountID,
+		DeviceID:  acmeDeviceID,
+		Fence:     1,
+		ExpiresAt: fixedNow.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("seed bot lease: %v", err)
+	}
+
+	// Wire app.App WITHOUT manually registering "research.device_resolver" or a.Commands!
+	fwd := &stubForwarder{offline: false}
+	t.Setenv("HUGO_ENV", "local")
+	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+	a, err := app.New(
+		ctx,
+		app.Config{
+			Role:        app.RoleAPI,
+			ServiceName: "hugo-cloud",
+			Env:         "local",
+			ListenAddr:  "127.0.0.1:0",
+			BaseURL:     "https://hugo.localtest.me",
+		},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Repos.Register("core.store", core)
+				a.Forwarder = fwd
+			},
+			enforcer.WireApp,
+			research.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	// Grant owner role on the wired enforcer.
+	rawEnf, ok := a.Repos.Lookup("authz.enforcer")
+	if !ok {
+		t.Fatal("expected authz.enforcer registered")
+	}
+	wiredEnf := rawEnf.(*enforcer.Enforcer)
+	if _, err := wiredEnf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("AddGroupingPolicy: %v", err)
+	}
+
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	sendReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+ownerAcme)
+		if body != nil {
+			req.Header.Set("Content-Type", httpx.ContentTypeJSON)
+		}
+		rec := httptest.NewRecorder()
+		a.Router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Create WITHOUT explicit device_id -> default StoreDeviceResolver resolves leased acmeDeviceID and forwards!
+	r1 := sendReq(http.MethodPost, "/api/v1/research/bundles", map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Default Resolver Forward",
+		"query":  "Should resolve leased companion automatically.",
+	})
+	if r1.Code != http.StatusCreated {
+		t.Fatalf("create without device_id expected 201, got %d: %s", r1.Code, r1.Body.String())
+	}
+	var b1 gen.ResearchBundleDetail
+	_ = json.Unmarshal(r1.Body.Bytes(), &b1)
+	if b1.DispatchMode == nil || *b1.DispatchMode != gen.Forwarded {
+		t.Fatalf("expected dispatch_mode=forwarded via default resolver, got %v", b1.DispatchMode)
+	}
+	if len(fwd.requests) != 1 || !strings.HasSuffix(fwd.requests[0], "@"+acmeDeviceID) {
+		t.Fatalf("expected forward to %s, got %v", acmeDeviceID, fwd.requests)
+	}
+
+	// 2. Create WITH explicit acmeSecondDeviceID, then cancel -> cancel MUST target acmeSecondDeviceID!
+	r2 := sendReq(http.MethodPost, "/api/v1/research/bundles", map[string]any{
+		"bot_id":    acmeBotID,
+		"device_id": acmeSecondDeviceID,
+		"title":     "Explicit Device Target",
+		"query":     "Should start and cancel on explicit desktop device.",
+	})
+	if r2.Code != http.StatusCreated {
+		t.Fatalf("create with explicit device_id expected 201, got %d: %s", r2.Code, r2.Body.String())
+	}
+	var b2 gen.ResearchBundleDetail
+	_ = json.Unmarshal(r2.Body.Bytes(), &b2)
+	if len(fwd.requests) != 2 || !strings.HasSuffix(fwd.requests[1], "@"+acmeSecondDeviceID) {
+		t.Fatalf("expected start forward to %s, got %v", acmeSecondDeviceID, fwd.requests)
+	}
+
+	// Cancel b2 -> must forward DELETE to acmeSecondDeviceID!
+	c2 := sendReq(http.MethodDelete, "/api/v1/research/bundles/"+b2.Id, nil)
+	if c2.Code != http.StatusOK {
+		t.Fatalf("cancel explicit-device bundle expected 200, got %d: %s", c2.Code, c2.Body.String())
+	}
+	if len(fwd.requests) != 3 || fwd.requests[2] != "DELETE /api/v1/research/bundles/"+b2.Id+"@"+acmeSecondDeviceID {
+		t.Fatalf("expected cancel forward to %s, got %v", acmeSecondDeviceID, fwd.requests)
+	}
+
+	// 3. Offline Forwarder -> falls back to default wired devices.CommandRepo (commands table)!
+	fwd.offline = true
+	r3 := sendReq(http.MethodPost, "/api/v1/research/bundles", map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Offline Default Queue",
+		"query":  "Should queue start and cancel into commands table.",
+	})
+	if r3.Code != http.StatusCreated {
+		t.Fatalf("offline create expected 201, got %d: %s", r3.Code, r3.Body.String())
+	}
+	var b3 gen.ResearchBundleDetail
+	_ = json.Unmarshal(r3.Body.Bytes(), &b3)
+	if b3.DispatchMode == nil || *b3.DispatchMode != gen.Queued {
+		t.Fatalf("expected dispatch_mode=queued via default devices.CommandRepo, got %v", b3.DispatchMode)
+	}
+
+	c3 := sendReq(http.MethodDelete, "/api/v1/research/bundles/"+b3.Id, nil)
+	if c3.Code != http.StatusOK {
+		t.Fatalf("offline cancel expected 200, got %d: %s", c3.Code, c3.Body.String())
+	}
+	pending, err := devStore.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
+	if err != nil {
+		t.Fatalf("ListPending commands: %v", err)
+	}
+	if len(pending) != 2 || pending[0].Type != "research.bundle.start" || pending[1].Type != "research.bundle.cancel" {
+		t.Fatalf("expected [research.bundle.start research.bundle.cancel] in commands table, got %+v", pending)
+	}
+}
+
+// TestSharedIdempotencyRepoContractAndErrorHandling verifies Finding 3:
+// storeIdempotency populates IdempotencyRecord.ID matching lookupIdempotency
+// so shared ports.Repo[httpx.IdempotencyRecord] implementations (keyed by
+// httpx.IdempotencyRecordID) replay and detect conflicts on BOTH create & cancel.
+func TestSharedIdempotencyRepoContractAndErrorHandling(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	adminAcme := mintToken(t, acmeAdminID, "admin@acme.test", acmeAccountID, "acme")
+
+	sharedRepo := fakes.NewMemoryRepo[httpx.IdempotencyRecord](
+		httpx.IdempotencyRecordID,
+		fakes.WithClone(httpx.CloneIdempotencyRecord),
+	)
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+		cfg.IdempotencyRepo = sharedRepo
+	})
+
+	// 1. CreateResearchBundle with shared MemoryRepo -> replay + 409 conflict + principal isolation.
+	payload := map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Shared Idempotency Bundle",
+		"query":  "Verify IdempotencyRecord.ID is populated for shared repos.",
+	}
+	r1 := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "shared-create-1"}, payload)
+	if r1.Code != http.StatusCreated {
+		t.Fatalf("first create expected 201, got %d: %s", r1.Code, r1.Body.String())
+	}
+	var b1 gen.ResearchBundleDetail
+	_ = json.Unmarshal(r1.Body.Bytes(), &b1)
+
+	// Confirm the stored record in sharedRepo has non-empty ID == Key.
+	page, err := sharedRepo.List(ports.WithAccount(context.Background(), acmeAccountID), ports.ListOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("sharedRepo.List: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID == "" || page.Items[0].ID != page.Items[0].Key {
+		t.Fatalf("expected 1 record with ID == Key, got %+v", page.Items)
+	}
+
+	r2 := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "shared-create-1"}, payload)
+	if r2.Code != http.StatusCreated || r2.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("create replay failed: status=%d replayed=%q", r2.Code, r2.Header().Get("Idempotency-Replayed"))
+	}
+	var b2 gen.ResearchBundleDetail
+	_ = json.Unmarshal(r2.Body.Bytes(), &b2)
+	if b2.Id != b1.Id {
+		t.Fatalf("create replay returned different bundle id: %s vs %s", b2.Id, b1.Id)
+	}
+
+	// Payload mismatch -> 409 Conflict.
+	rConflict := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "shared-create-1"}, map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Different Title",
+		"query":  "Must trigger 409.",
+	})
+	if rConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on payload mismatch, got %d", rConflict.Code)
+	}
+
+	// Different principal in same tenant reusing the same key -> isolated (new bundle).
+	rAdmin := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", adminAcme, map[string]string{"Idempotency-Key": "shared-create-1"}, payload)
+	if rAdmin.Code != http.StatusCreated || rAdmin.Header().Get("Idempotency-Replayed") == "true" {
+		t.Fatalf("expected isolated create for admin, got status=%d replayed=%q", rAdmin.Code, rAdmin.Header().Get("Idempotency-Replayed"))
+	}
+
+	// 2. CancelResearchBundle with shared MemoryRepo -> replay returns Idempotency-Replayed: true.
+	c1 := fx.doJSON(t, http.MethodDelete, "/api/v1/research/bundles/"+b1.Id, ownerAcme, map[string]string{"Idempotency-Key": "shared-cancel-1"}, nil)
+	if c1.Code != http.StatusOK {
+		t.Fatalf("first cancel expected 200, got %d: %s", c1.Code, c1.Body.String())
+	}
+	c2 := fx.doJSON(t, http.MethodDelete, "/api/v1/research/bundles/"+b1.Id, ownerAcme, map[string]string{"Idempotency-Key": "shared-cancel-1"}, nil)
+	if c2.Code != http.StatusOK || c2.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("cancel replay failed: status=%d replayed=%q", c2.Code, c2.Header().Get("Idempotency-Replayed"))
+	}
+
+	// 3. Failing Put on IdempotencyRepo is handled gracefully without panicking or failing committed create.
+	failRepo := &failingIdemPutRepo{Repo: sharedRepo, putErr: errors.New("idempotency store unavailable")}
+	fxFail := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+		cfg.IdempotencyRepo = failRepo
+	})
+	rFail := fxFail.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "put-fail-1"}, payload)
+	if rFail.Code != http.StatusCreated {
+		t.Fatalf("expected 201 even when post-commit idempotency Put fails, got %d", rFail.Code)
+	}
+	if failRepo.putCalls.Load() != 1 {
+		t.Fatalf("expected 1 Put attempt on IdempotencyRepo, got %d", failRepo.putCalls.Load())
+	}
+}
+
+// TestWireAppProdcapTxIsolationFromForeignTx verifies Finding 4:
+// When an earlier registration (such as mcpskills.WireCloud) already owns a.Tx
+// and prodcapstore.WireCloud registered concrete *prodcap.ResearchBundleRepo,
+// research.WireApp pairs prodcap repos with their own *prodcap.Store transaction
+// manager rather than executing inside the foreign a.Tx (preventing Postgres
+// RLS bypass and SQLite single-connection pool deadlocks).
+func TestWireAppProdcapTxIsolationFromForeignTx(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fixedNow)
+
+	dbPath := filepath.Join(t.TempDir(), "wire_tx_isolation.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	sqlDB, _ := core.DB().DB()
+	sqlDB.SetMaxOpenConns(1) // Enforce SQLite single-connection pool to catch any foreign-Tx deadlock immediately.
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := storeprodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcap.MigrateSQLite: %v", err)
+	}
+	if _, err := approvals.OpenGORM(core.DB()); err != nil {
+		t.Fatalf("approvals.OpenGORM: %v", err)
+	}
+
+	_ = core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow})
+	_ = core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", AuthType: "sso", Status: "active", CreatedAt: fixedNow})
+	if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	botStore, err := storebots.New(core.DB(), storebots.DialectSQLite, storebots.WithClock(clk))
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+	if err := botStore.Bots().Put(ports.WithAccount(ctx, acmeAccountID), storebots.Bot{
+		ID: acmeBotID, AccountID: acmeAccountID, Name: "Atlas", Instructions: "Research",
+		Models: storebots.JSON(`{}`), Placement: "host", ApprovalMode: "auto", MemoryOn: true, Version: 1, CreatedAt: fixedNow,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	// Simulate mcpskills.WireCloud owning a.Tx AND prodcapstore.WireCloud registering
+	// its repos onto a.Repos without overwriting a.Tx!
+	foreignTx := &spyForeignTx{inner: core}
+	separateProd, err := storeprodcap.NewFromGORM(core.DB(), storeprodcap.DialectSQLite, storeprodcap.WithClock(clk))
+	if err != nil {
+		t.Fatalf("prodcap.NewFromGORM: %v", err)
+	}
+
+	t.Setenv("HUGO_ENV", "local")
+	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+	a, err := app.New(
+		ctx,
+		app.Config{
+			Role:        app.RoleAPI,
+			ServiceName: "hugo-cloud",
+			Env:         "local",
+			ListenAddr:  "127.0.0.1:0",
+			BaseURL:     "https://hugo.localtest.me",
+		},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Tx = foreignTx
+				a.Repos.Register("core.store", core)
+				a.Repos.Register(storeprodcap.RepoNameResearchBundles, separateProd.ResearchBundles())
+				a.Repos.Register(storeprodcap.RepoNameGathererSources, separateProd.GathererSources())
+				a.Repos.Register(storeprodcap.RepoNameGathererNotes, separateProd.GathererNotes())
+			},
+			enforcer.WireApp,
+			research.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	// WireApp must have registered a paired *prodcap.Store as "prodcap.store".
+	rawPS, ok := a.Repos.Lookup("prodcap.store")
+	if !ok {
+		t.Fatal("expected WireApp to register paired *prodcap.Store as prodcap.store")
+	}
+	if _, ok := rawPS.(*storeprodcap.Store); !ok {
+		t.Fatalf("expected *prodcap.Store, got %T", rawPS)
+	}
+
+	rawEnf, _ := a.Repos.Lookup("authz.enforcer")
+	wiredEnf := rawEnf.(*enforcer.Enforcer)
+	if _, err := wiredEnf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("AddGroupingPolicy: %v", err)
+	}
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+
+	// Execute create + get + cancel against single-conn SQLite. If WireApp had paired
+	// prodcap repos with foreignTx, SQLite would deadlock and foreignTx.calls would be > 0.
+	rawBody, _ := json.Marshal(map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Tx Isolation Bundle",
+		"query":  "Must run inside prodcap.Store.InTx, never foreign a.Tx.",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/research/bundles", bytes.NewReader(rawBody))
+	req.Header.Set("Authorization", "Bearer "+ownerAcme)
+	req.Header.Set("Content-Type", httpx.ContentTypeJSON)
+	rec := httptest.NewRecorder()
+	a.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created gen.ResearchBundleDetail
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/research/bundles/"+created.Id, nil)
+	delReq.Header.Set("Authorization", "Bearer "+ownerAcme)
+	delRec := httptest.NewRecorder()
+	a.Router.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE expected 200, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	if foreignTx.calls.Load() != 0 {
+		t.Fatalf("foreign a.Tx must NEVER be invoked for prodcap writes, got %d calls", foreignTx.calls.Load())
+	}
+}
+
+// TestSignedExportURLRespectsStorageTierAndBlobExistence verifies Finding 5:
+// signed Cloud download URLs and 302 redirects are emitted ONLY when
+// storage_tier == "cloud" AND the artifact blob exists in Cloud storage.
+func TestSignedExportURLRespectsStorageTierAndBlobExistence(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+	})
+	acctCtx := ports.WithAccount(context.Background(), acmeAccountID)
+	now := fx.clock.Now().UTC()
+
+	// Upload one real artifact blob into Cloud MemoryBlobs.
+	info, err := fx.blobs.Put(acctCtx, bytes.NewReader([]byte("# Uploaded Cloud Deliverable\n")), "text/markdown")
+	if err != nil {
+		t.Fatalf("blobs.Put: %v", err)
+	}
+	uploadedSHA := "sha256:" + info.SHA256
+	missingSHA := "sha256:" + strings.Repeat("a", 64)
+
+	// 1. host-tier bundle (even with SHA matching a blob) -> NO export_url, redirect=true streams 200 compiled MD.
+	hostID := storeprodcap.NewULID()
+	if err := fx.prodStore.ResearchBundles().Put(acctCtx, storeprodcap.ResearchBundle{
+		ID:              hostID,
+		AccountID:       acmeAccountID,
+		BotID:           acmeBotID,
+		Title:           "Host Tier Bundle",
+		Query:           "Local host deliverable only.",
+		Status:          string(portprodcap.ResearchStatusDone),
+		SubQuestions:    storeprodcap.JSONText(`["Q1"]`),
+		Contradictions:  storeprodcap.JSONText(`[]`),
+		ArtifactBlobSHA: &uploadedSHA,
+		ArtifactFormat:  string(portprodcap.ArtifactFormatMD),
+		StorageTier:     string(portprodcap.StorageTierHost),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}); err != nil {
+		t.Fatalf("put host bundle: %v", err)
+	}
+
+	getHost := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+hostID, ownerAcme, nil, nil)
+	if getHost.Code != http.StatusOK {
+		t.Fatalf("GET host bundle expected 200, got %d", getHost.Code)
+	}
+	var hostDetail gen.ResearchBundleDetail
+	_ = json.Unmarshal(getHost.Body.Bytes(), &hostDetail)
+	if hostDetail.ExportUrl != nil || hostDetail.ExportExpiresAt != nil {
+		t.Fatalf("host-tier bundle must NOT emit export_url, got url=%v exp=%v", hostDetail.ExportUrl, hostDetail.ExportExpiresAt)
+	}
+	expHost := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+hostID+"/export?format=md&redirect=true", ownerAcme, nil, nil)
+	if expHost.Code != http.StatusOK {
+		t.Fatalf("host-tier redirect=true must fall through to 200 compiled deliverable, got %d", expHost.Code)
+	}
+	if !strings.Contains(expHost.Body.String(), "Host Tier Bundle") {
+		t.Fatalf("expected compiled host-tier markdown, got %q", expHost.Body.String())
+	}
+
+	// 2. cloud-tier bundle whose ArtifactBlobSHA was NOT uploaded to GCS -> NO export_url, redirect=true streams 200.
+	missingID := storeprodcap.NewULID()
+	if err := fx.prodStore.ResearchBundles().Put(acctCtx, storeprodcap.ResearchBundle{
+		ID:              missingID,
+		AccountID:       acmeAccountID,
+		BotID:           acmeBotID,
+		Title:           "Unuploaded Cloud Bundle",
+		Query:           "Artifact not yet synced to GCS.",
+		Status:          string(portprodcap.ResearchStatusDone),
+		SubQuestions:    storeprodcap.JSONText(`["Q1"]`),
+		Contradictions:  storeprodcap.JSONText(`[]`),
+		ArtifactBlobSHA: &missingSHA,
+		ArtifactFormat:  string(portprodcap.ArtifactFormatMD),
+		StorageTier:     string(portprodcap.StorageTierCloud),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}); err != nil {
+		t.Fatalf("put missing-blob bundle: %v", err)
+	}
+
+	getMissing := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+missingID, ownerAcme, nil, nil)
+	if getMissing.Code != http.StatusOK {
+		t.Fatalf("GET missing-blob bundle expected 200, got %d", getMissing.Code)
+	}
+	var missingDetail gen.ResearchBundleDetail
+	_ = json.Unmarshal(getMissing.Body.Bytes(), &missingDetail)
+	if missingDetail.ExportUrl != nil || missingDetail.ExportExpiresAt != nil {
+		t.Fatalf("unuploaded cloud bundle must NOT emit export_url, got url=%v", missingDetail.ExportUrl)
+	}
+	expMissing := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+missingID+"/export?format=md&redirect=true", ownerAcme, nil, nil)
+	if expMissing.Code != http.StatusOK {
+		t.Fatalf("unuploaded cloud redirect=true must fall through to 200 compiled deliverable, got %d", expMissing.Code)
+	}
+
+	// 3. cloud-tier bundle with uploaded blob -> emits export_url AND returns 302 on redirect=true.
+	readyID := storeprodcap.NewULID()
+	if err := fx.prodStore.ResearchBundles().Put(acctCtx, storeprodcap.ResearchBundle{
+		ID:              readyID,
+		AccountID:       acmeAccountID,
+		BotID:           acmeBotID,
+		Title:           "Uploaded Cloud Bundle",
+		Query:           "Artifact present in GCS.",
+		Status:          string(portprodcap.ResearchStatusDone),
+		SubQuestions:    storeprodcap.JSONText(`["Q1"]`),
+		Contradictions:  storeprodcap.JSONText(`[]`),
+		ArtifactBlobSHA: &uploadedSHA,
+		ArtifactFormat:  string(portprodcap.ArtifactFormatMD),
+		StorageTier:     string(portprodcap.StorageTierCloud),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}); err != nil {
+		t.Fatalf("put ready cloud bundle: %v", err)
+	}
+
+	getReady := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+readyID, ownerAcme, nil, nil)
+	if getReady.Code != http.StatusOK {
+		t.Fatalf("GET ready bundle expected 200, got %d", getReady.Code)
+	}
+	var readyDetail gen.ResearchBundleDetail
+	_ = json.Unmarshal(getReady.Body.Bytes(), &readyDetail)
+	if readyDetail.ExportUrl == nil || !strings.Contains(*readyDetail.ExportUrl, info.SHA256) {
+		t.Fatalf("expected signed export_url for uploaded cloud bundle, got %v", readyDetail.ExportUrl)
+	}
+	expReady := fx.doJSON(t, http.MethodGet, "/api/v1/research/bundles/"+readyID+"/export?format=md&redirect=true", ownerAcme, nil, nil)
+	if expReady.Code != http.StatusFound || !strings.Contains(expReady.Header().Get("Location"), info.SHA256) {
+		t.Fatalf("expected 302 redirect for uploaded cloud bundle, got status=%d location=%q", expReady.Code, expReady.Header().Get("Location"))
+	}
+}
+
+// TestIdempotencyReplayRefreshesExpiredSignedExportURL verifies Finding 6:
+// Replaying CreateResearchBundle within the 24h idempotency window after the
+// 5-minute signed URL TTL elapses re-signs export_url and export_expires_at
+// freshly instead of serving an expired signed URL from the cached payload.
+func TestIdempotencyReplayRefreshesExpiredSignedExportURL(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	fx := newTestFixture(t)
+
+	reqBody := map[string]any{
+		"bot_id":          acmeBotID,
+		"title":           "Idempotent Signed Export Bundle",
+		"query":           "Compare Q4 revenue figures.",
+		"artifact_format": "md",
+		"storage_tier":    "cloud",
+	}
+
+	t0 := fx.clock.Now().UTC()
+	r1 := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "resign-test-1"}, reqBody)
+	if r1.Code != http.StatusCreated {
+		t.Fatalf("initial create expected 201, got %d: %s", r1.Code, r1.Body.String())
+	}
+	var first gen.ResearchBundleDetail
+	_ = json.Unmarshal(r1.Body.Bytes(), &first)
+	if first.ExportUrl == nil || first.ExportExpiresAt == nil {
+		t.Fatalf("expected initial signed export_url and export_expires_at, got %+v", first)
+	}
+	if !first.ExportExpiresAt.Equal(t0.Add(5 * time.Minute)) {
+		t.Fatalf("expected initial export_expires_at=%v, got %v", t0.Add(5*time.Minute), *first.ExportExpiresAt)
+	}
+
+	// Advance clock by 1 hour (past 5-minute URL TTL, well inside 24h idempotency window).
+	fx.clock.Advance(time.Hour)
+	t1 := fx.clock.Now().UTC()
+
+	r2 := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, map[string]string{"Idempotency-Key": "resign-test-1"}, reqBody)
+	if r2.Code != http.StatusCreated || r2.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("replay expected 201 + Idempotency-Replayed=true, got %d (%q)", r2.Code, r2.Header().Get("Idempotency-Replayed"))
+	}
+	var replayed gen.ResearchBundleDetail
+	_ = json.Unmarshal(r2.Body.Bytes(), &replayed)
+	if replayed.Id != first.Id {
+		t.Fatalf("expected same bundle id %s, got %s", first.Id, replayed.Id)
+	}
+	if replayed.ExportUrl == nil || replayed.ExportExpiresAt == nil {
+		t.Fatalf("expected freshly signed export_url on replay, got %+v", replayed)
+	}
+	if !replayed.ExportExpiresAt.After(t1) || !replayed.ExportExpiresAt.Equal(t1.Add(5*time.Minute)) {
+		t.Fatalf("replay returned stale/expired export_expires_at=%v at now=%v (want %v)", *replayed.ExportExpiresAt, t1, t1.Add(5*time.Minute))
+	}
+}
+
+// TestBusEventsUseCanonicalEventEnvelope verifies Finding 7:
+// publishBundleEvent encodes research.bundle.updated events with
+// gen.EncodeEventEnvelope so downstream subscribers decode them cleanly via
+// gen.DecodeEventEnvelope.
+func TestBusEventsUseCanonicalEventEnvelope(t *testing.T) {
+	ownerAcme := mintToken(t, acmeOwnerID, "owner@acme.test", acmeAccountID, "acme")
+	fx := newTestFixture(t, func(cfg *research.Config) {
+		cfg.Gatherer = nil
+	})
+
+	sub, err := fx.bus.Subscribe(context.Background(), gatherer.EventSubjectResearchBundleUpdated)
+	if err != nil {
+		t.Fatalf("bus.Subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	// Create bundle (non-gatherer path publishes decomposing event).
+	rCreate := fx.doJSON(t, http.MethodPost, "/api/v1/research/bundles", ownerAcme, nil, map[string]any{
+		"bot_id": acmeBotID,
+		"title":  "Event Envelope Test",
+		"query":  "Verify canonical AsyncAPI event envelope.",
+	})
+	if rCreate.Code != http.StatusCreated {
+		t.Fatalf("create expected 201, got %d: %s", rCreate.Code, rCreate.Body.String())
+	}
+	var created gen.ResearchBundleDetail
+	_ = json.Unmarshal(rCreate.Body.Bytes(), &created)
+
+	// Cancel bundle (publishes failed event).
+	rCancel := fx.doJSON(t, http.MethodDelete, "/api/v1/research/bundles/"+created.Id, ownerAcme, nil, nil)
+	if rCancel.Code != http.StatusOK {
+		t.Fatalf("cancel expected 200, got %d: %s", rCancel.Code, rCancel.Body.String())
+	}
+
+	wantStatuses := []string{string(portprodcap.ResearchStatusDecomposing), string(portprodcap.ResearchStatusFailed)}
+	for i, wantStatus := range wantStatuses {
+		select {
+		case msg := <-sub.Messages():
+			env, decoded, err := gen.DecodeEventEnvelope(msg.Payload)
+			if err != nil {
+				t.Fatalf("event[%d] gen.DecodeEventEnvelope failed: %v (raw=%s)", i, err, string(msg.Payload))
+			}
+			if env.Type != string(gen.EventTypeResearchBundleUpdated) {
+				t.Fatalf("event[%d] env.Type = %q, want %q", i, env.Type, gen.EventTypeResearchBundleUpdated)
+			}
+			if env.AccountID != acmeAccountID {
+				t.Fatalf("event[%d] env.AccountID = %q, want %q", i, env.AccountID, acmeAccountID)
+			}
+			if env.BotID != acmeBotID {
+				t.Fatalf("event[%d] env.BotID = %q, want %q", i, env.BotID, acmeBotID)
+			}
+			if env.At.IsZero() {
+				t.Fatalf("event[%d] env.At must not be zero", i)
+			}
+			if env.Seq <= 0 {
+				t.Fatalf("event[%d] env.Seq must be > 0, got %d", i, env.Seq)
+			}
+			ev, ok := decoded.(*gen.ResearchBundleUpdatedEvent)
+			if !ok {
+				t.Fatalf("event[%d] decoded type = %T, want *gen.ResearchBundleUpdatedEvent", i, decoded)
+			}
+			if ev.BundleID != created.Id || ev.Status != wantStatus {
+				t.Fatalf("event[%d] payload = {bundle:%s status:%s}, want {bundle:%s status:%s}", i, ev.BundleID, ev.Status, created.Id, wantStatus)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for event[%d] (%s)", i, wantStatus)
+		}
 	}
 }

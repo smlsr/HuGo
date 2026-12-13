@@ -19,6 +19,7 @@ const (
 	defaultIdempotencyTTL        = 24 * time.Hour
 	defaultMaxIdempotencyEntries = 4096
 	maxIdempotencyKeyLen         = 128
+	idempotencyPersistTimeout    = 5 * time.Second
 )
 
 // principalIdempotencyKey returns the deterministic principal-, method-, path-,
@@ -96,22 +97,26 @@ func (h *Handler) storeIdempotency(
 	accountID, subject, method, canonicalPath, rawKey, payloadHash string,
 	statusCode int,
 	payload any,
-) {
+) error {
 	if rawKey == "" || h.idempotency == nil {
-		return
+		return nil
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return fmt.Errorf("marshal idempotency response: %w", err)
 	}
 	now := h.clock.Now().UTC()
 	ttl := h.idempotencyTTL
 	if ttl <= 0 {
 		ttl = defaultIdempotencyTTL
 	}
+	scopedKey := principalIdempotencyKey(subject, method, canonicalPath, rawKey)
 	rec := httpx.IdempotencyRecord{
-		Key:         principalIdempotencyKey(subject, method, canonicalPath, rawKey),
+		ID:          scopedKey,
 		AccountID:   accountID,
+		Key:         scopedKey,
+		Method:      strings.ToUpper(strings.TrimSpace(method)),
+		Path:        strings.TrimSpace(canonicalPath),
 		RequestHash: payloadHash,
 		StatusCode:  statusCode,
 		Headers: map[string][]string{
@@ -121,7 +126,12 @@ func (h *Handler) storeIdempotency(
 		CreatedAt: now,
 		ExpiresAt: now.Add(ttl),
 	}
-	_ = h.idempotency.Put(ctx, rec)
+	putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idempotencyPersistTimeout)
+	defer cancel()
+	if err := h.idempotency.Put(putCtx, rec); err != nil {
+		return fmt.Errorf("persist idempotency record: %w", err)
+	}
+	return nil
 }
 
 // memoryIdempotencyRepo is a bounded, tenant-scoped in-memory fallback
@@ -240,6 +250,10 @@ func (m *memoryIdempotencyRepo) Put(ctx context.Context, v httpx.IdempotencyReco
 	if err != nil {
 		return err
 	}
+	recID := strings.TrimSpace(httpx.IdempotencyRecordID(v))
+	if recID == "" {
+		return fmt.Errorf("%w: idempotency record id is required", ports.ErrInvalidInput)
+	}
 	now := m.clock.Now().UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -247,15 +261,19 @@ func (m *memoryIdempotencyRepo) Put(ctx context.Context, v httpx.IdempotencyReco
 	if m.records[acct] == nil {
 		m.records[acct] = make(map[string]httpx.IdempotencyRecord)
 	}
-	if _, existed := m.records[acct][v.Key]; !existed {
+	if _, existed := m.records[acct][recID]; !existed {
 		for m.total >= m.maxEntries {
 			m.evictOldestLocked()
 		}
 		m.total++
 	}
 	cloned := httpx.CloneIdempotencyRecord(v)
+	cloned.ID = recID
+	if strings.TrimSpace(cloned.Key) == "" {
+		cloned.Key = recID
+	}
 	cloned.AccountID = acct
-	m.records[acct][v.Key] = cloned
+	m.records[acct][recID] = cloned
 	return nil
 }
 
