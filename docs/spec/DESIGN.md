@@ -1769,6 +1769,8 @@ Before anything is enabled the person sees: publisher and verification badge, ve
 | Revocation | A revoked digest is refused at install and disabled on next sync, with a notice |
 | Monetization hook | `registry_versions.price` and entitlement checks exist in the schema from day one; paid plugins are a later phase |
 
+Implementation (`PLG-REGISTRY-API`): `internal/cloud/registry/{handlers,publishers}.go` (wired in `cmd/hugo-cloud/wire.go`) implements all eight `api/openapi/paths/registry.yaml` operations (`searchRegistry`, `getRegistryPlugin`, `listRegistryVersions`, `publishPlugin`, `getMyPublisher`, `claimPublisher`, `addPublisherKey`, `revokeRegistryVersion`) over `DB-MCP-SKILLS` repositories, `ports.Blobs`, `ports.Bus` (`plugin.revoked`), `PLG-BUNDLE`/`PLG-INSTALL` verification (`422 bad_signature`), DNS TXT `_hugo-publisher.<domain>` ownership checks, and Casbin `registry:read|write|admin` enforcement (`403 forbidden` / cross-tenant `404`).
+
 ### What ships as first-party plugins
 
 `hugo/social-web`, `hugo/google-web`, `hugo/github`, `hugo/slack`, `hugo/notion`, `hugo/linear`, `hugo/filesystem`, `hugo/postgres`. Building the built-ins as ordinary plugins proves the format and gives third parties working examples.

@@ -23,6 +23,30 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for RegistryListing.
+const (
+	Community  RegistryListing = "community"
+	Featured   RegistryListing = "featured"
+	FirstParty RegistryListing = "first_party"
+	Private    RegistryListing = "private"
+)
+
+// Valid indicates whether the value is a known member of the RegistryListing enum.
+func (e RegistryListing) Valid() bool {
+	switch e {
+	case Community:
+		return true
+	case Featured:
+		return true
+	case FirstParty:
+		return true
+	case Private:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StorageCategory.
 const (
 	Artifacts    StorageCategory = "artifacts"
@@ -442,6 +466,30 @@ type Problem struct {
 	Type    string  `json:"type"`
 }
 
+// PublisherKeyInfo Projection of table `publisher_keys` describing one Ed25519 signing key belonging to a publisher.
+type PublisherKeyInfo struct {
+	// Fingerprint Canonical lowercase `sha256:<hex>` fingerprint of the 32-byte Ed25519 public key.
+	Fingerprint string `json:"fingerprint"`
+
+	// Id Publisher key ULID.
+	Id string `json:"id"`
+
+	// PublicKey Standard base64-encoded 32-byte Ed25519 public key.
+	PublicKey string `json:"public_key"`
+
+	// PublicKeyPem PKIX PEM-encoded Ed25519 public key.
+	PublicKeyPem *string `json:"public_key_pem,omitempty"`
+
+	// PublisherId Owning publisher ULID.
+	PublisherId string `json:"publisher_id"`
+
+	// Revoked True when this signing key has been revoked and can no longer sign new releases.
+	Revoked bool `json:"revoked"`
+
+	// RevokedAt UTC timestamp when the key was revoked.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
 // PushToken Projection of table `push_tokens` (secret and tenant columns never returned).
 type PushToken struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -450,13 +498,127 @@ type PushToken struct {
 	UserId    *string    `json:"user_id,omitempty"`
 }
 
-// RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
+// RegistryListing Plugin registry listing visibility and review tier (`first_party`, `featured`, `community`, or tenant-private `private`).
+type RegistryListing string
+
+// RegistryPlugin Projection of `registry_plugins`, `registry_versions`, `publishers`, and `publisher_keys` (secret and tenant columns never returned).
 type RegistryPlugin struct {
+	// BlobSha Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive stored in object storage.
+	BlobSha *string `json:"blob_sha,omitempty"`
+
+	// CreatedAt UTC timestamp when the publisher namespace was claimed.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Description Short human-readable plugin description.
 	Description *string `json:"description,omitempty"`
-	Keywords    any     `json:"keywords,omitempty"`
-	Listing     *string `json:"listing,omitempty"`
-	Name        *string `json:"name,omitempty"`
+
+	// Digest Canonical `sha256:<hex>` digest of the plugin bundle contents.
+	Digest *string `json:"digest,omitempty"`
+
+	// DownloadExpiresAt UTC expiry timestamp of `download_url`.
+	DownloadExpiresAt *time.Time `json:"download_expires_at,omitempty"`
+
+	// DownloadUrl Optional short-lived pre-signed GET URL for downloading a non-revoked `.hugoplugin` archive.
+	DownloadUrl *string `json:"download_url,omitempty"`
+
+	// Key Projection of table `publisher_keys` describing one Ed25519 signing key belonging to a publisher.
+	Key *PublisherKeyInfo `json:"key,omitempty"`
+
+	// KeyId Publisher key ULID that verified a published signature or was modified.
+	KeyId *string `json:"key_id,omitempty"`
+
+	// Keys Ed25519 signing keys registered to this publisher.
+	Keys     *[]PublisherKeyInfo `json:"keys,omitempty"`
+	Keywords any                 `json:"keywords,omitempty"`
+
+	// LatestVersion Highest non-revoked SemVer version currently published for this plugin.
+	LatestVersion *string `json:"latest_version,omitempty"`
+
+	// Listing Listing visibility and review tier (`first_party`, `featured`, `community`, or `private`).
+	Listing *string `json:"listing,omitempty"`
+
+	// Name Canonical registry plugin name (`<namespace>/<plugin>`).
+	Name *string `json:"name,omitempty"`
+
+	// Namespace Unique lowercase publisher namespace (`acme`, `hugo`, etc.).
+	Namespace   *string `json:"namespace,omitempty"`
+	Permissions any     `json:"permissions,omitempty"`
+
+	// PriceMicros Monetization price hook in micro-USD (`0` for free plugins).
+	PriceMicros *int64 `json:"price_micros,omitempty"`
+
+	// PublishedAt UTC timestamp when the plugin version was published.
+	PublishedAt *time.Time `json:"published_at,omitempty"`
+
+	// PublisherId Owning publisher ULID.
 	PublisherId *string `json:"publisher_id,omitempty"`
+
+	// Reason Optional human-readable revocation reason recorded on revoke.
+	Reason *string `json:"reason,omitempty"`
+
+	// Revoked True when this plugin version has been revoked and must be refused on install/sync.
+	Revoked *bool `json:"revoked,omitempty"`
+
+	// RevokedAt UTC timestamp when the plugin version was revoked.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+
+	// Signature Standard base64-encoded 64-byte Ed25519 signature over the canonical bundle digest.
+	Signature *string `json:"signature,omitempty"`
+
+	// VerificationDomain Domain requested for DNS TXT verification when verification is pending.
+	VerificationDomain *string `json:"verification_domain,omitempty"`
+
+	// VerificationTxtHost DNS TXT hostname (`_hugo-publisher.<domain>`) where the verification token must be published.
+	VerificationTxtHost *string `json:"verification_txt_host,omitempty"`
+
+	// VerificationTxtValue Expected DNS TXT record value (`hugo-publisher-verify=<token>`) proving domain ownership.
+	VerificationTxtValue *string `json:"verification_txt_value,omitempty"`
+
+	// Verified True when the publisher has verified domain ownership via DNS TXT (`_hugo-publisher.<domain>`).
+	Verified *bool `json:"verified,omitempty"`
+
+	// VerifiedDomain Verified DNS domain conferring the publisher verified badge.
+	VerifiedDomain *string `json:"verified_domain,omitempty"`
+
+	// Version SemVer 2.0.0 version of the release returned by version, publish, or revoke operations.
+	Version *string `json:"version,omitempty"`
+
+	// Versions Published versions associated with this plugin.
+	Versions *[]RegistryVersionSummary `json:"versions,omitempty"`
+}
+
+// RegistryVersionSummary Summary projection of one `registry_versions` row attached to a plugin metadata response.
+type RegistryVersionSummary struct {
+	// BlobSha Lowercase 64-character hex SHA-256 of the packed `.hugoplugin` tar.zst archive in object storage.
+	BlobSha string `json:"blob_sha"`
+
+	// Digest Canonical `sha256:<hex>` bundle digest computed over sorted bundle files.
+	Digest string `json:"digest"`
+
+	// DownloadExpiresAt UTC expiry timestamp of `download_url`.
+	DownloadExpiresAt *time.Time `json:"download_expires_at,omitempty"`
+
+	// DownloadUrl Optional short-lived pre-signed GET URL for downloading a non-revoked bundle archive.
+	DownloadUrl *string `json:"download_url,omitempty"`
+	Permissions any     `json:"permissions,omitempty"`
+
+	// PriceMicros Optional monetization price in micro-USD (`0` for free plugins).
+	PriceMicros int64 `json:"price_micros"`
+
+	// PublishedAt UTC timestamp when this version was published.
+	PublishedAt time.Time `json:"published_at"`
+
+	// Revoked True when this version digest has been revoked.
+	Revoked bool `json:"revoked"`
+
+	// RevokedAt UTC timestamp when this version was revoked.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+
+	// Signature Standard base64-encoded 64-byte Ed25519 signature over the canonical digest.
+	Signature *string `json:"signature,omitempty"`
+
+	// Version SemVer 2.0.0 release version string.
+	Version string `json:"version"`
 }
 
 // Routine Projection of table `routines` (secret and tenant columns never returned).
@@ -1279,12 +1441,27 @@ type DeletePushTokenParams struct {
 type SearchRegistryParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Q Case-insensitive substring filter matched against plugin name, description, keywords, and publisher namespace.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Publisher Filter results to a single publisher namespace (for example `acme`) or publisher ULID.
+	Publisher *string `form:"publisher,omitempty" json:"publisher,omitempty"`
+
+	// Listing Filter results by listing visibility/review tier (`first_party`, `featured`, `community`, or `private`).
+	Listing *RegistryListing `form:"listing,omitempty" json:"listing,omitempty"`
+
+	// Keyword Filter results to plugins declaring a matching case-insensitive keyword.
+	Keyword *string `form:"keyword,omitempty" json:"keyword,omitempty"`
 }
 
 // ListRegistryVersionsParams defines parameters for ListRegistryVersions.
 type ListRegistryVersionsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// IncludeRevoked When `false`, excludes revoked versions from the listing (defaults to `true`).
+	IncludeRevoked *bool `form:"include_revoked,omitempty" json:"include_revoked,omitempty"`
 }
 
 // RevokeRegistryVersionJSONBody defines body for RevokeRegistryVersion for application/json ContentType.
@@ -3097,20 +3274,61 @@ type ClientInterface interface {
 
 	// SearchRegistry Search registry
 	//
+	// Searches published plugin registry listings with cursor-based pagination.
+	//
+	// - Returns public listings (`first_party`, `featured`, `community`) plus any
+	//   `private` listings owned by the caller's tenant account (never leaking
+	//   other tenants' private listings).
+	// - Supports case-insensitive substring matching via `q` across plugin name,
+	//   description, keywords, and publisher namespace, plus optional `publisher`,
+	//   `listing`, and `keyword` filters.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+	//
 	// Corresponds with GET /api/v1/registry/plugins (the `SearchRegistry` operationId).
 	SearchRegistry(ctx context.Context, params *SearchRegistryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetRegistryPlugin Get registry plugin
+	//
+	// Returns metadata, publisher verification badge, latest active release
+	// digest/blob reference, and version summaries for one registry plugin.
+	//
+	// - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+	//   example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+	// - Private listings belonging to another tenant always return `404
+	//   not_found` without leaking existence.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 	//
 	// Corresponds with GET /api/v1/registry/plugins/{name} (the `GetRegistryPlugin` operationId).
 	GetRegistryPlugin(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListRegistryVersions List registry versions
 	//
+	// Lists published versions for one registry plugin with cursor pagination,
+	// including canonical bundle digests, Ed25519 signatures, content-addressed
+	// blob digests, declared permissions, monetization price hook, and
+	// revocation timestamps.
+	//
+	// - Revoked versions omit `download_url` and set `revoked: true` with
+	//   `revoked_at`.
+	// - Pass `include_revoked=false` to omit revoked releases.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+	//
 	// Corresponds with GET /api/v1/registry/plugins/{name}/versions (the `ListRegistryVersions` operationId).
 	ListRegistryVersions(ctx context.Context, name string, params *ListRegistryVersionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeRegistryVersionWithBody Revoke registry version
+	//
+	// Marks one published plugin version digest as revoked so fresh installs
+	// are refused and existing installations disable the plugin on next sync.
+	//
+	// - Idempotent: revoking an already-revoked version returns `200 OK`
+	//   preserving the original `revoked_at` timestamp; safe to retry with
+	//   `Idempotency-Key`.
+	// - Addressing another tenant's plugin returns `404 not_found` without
+	//   leaking existence unless the caller is platform-authorized via Casbin
+	//   `(*, registry, admin)`.
+	// - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3119,12 +3337,47 @@ type ClientInterface interface {
 
 	// RevokeRegistryVersion Revoke registry version
 	//
+	// Marks one published plugin version digest as revoked so fresh installs
+	// are refused and existing installations disable the plugin on next sync.
+	//
+	// - Idempotent: revoking an already-revoked version returns `200 OK`
+	//   preserving the original `revoked_at` timestamp; safe to retry with
+	//   `Idempotency-Key`.
+	// - Addressing another tenant's plugin returns `404 not_found` without
+	//   leaking existence unless the caller is platform-authorized via Casbin
+	//   `(*, registry, admin)`.
+	// - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/registry/plugins/{name}/versions/{version}/revoke (the `RevokeRegistryVersion` operationId).
 	RevokeRegistryVersion(ctx context.Context, name string, version string, params *RevokeRegistryVersionParams, body RevokeRegistryVersionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PublishPluginWithBody Publish plugin
+	//
+	// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+	// signature against the caller publisher's active (non-revoked) signing
+	// keys, stores the archive blob by SHA-256 digest in object storage, and
+	// atomically records `registry_plugins` and `registry_versions`.
+	//
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
+	// - Signatures that fail verification, use a revoked key, or belong to a
+	//   different key return `422 Unprocessable Entity` with `code:
+	//   "bad_signature"` and persist neither blob nor database rows.
+	// - Re-publishing an already existing `(name, version)` returns `409
+	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3133,12 +3386,48 @@ type ClientInterface interface {
 
 	// PublishPlugin Publish plugin
 	//
+	// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+	// signature against the caller publisher's active (non-revoked) signing
+	// keys, stores the archive blob by SHA-256 digest in object storage, and
+	// atomically records `registry_plugins` and `registry_versions`.
+	//
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
+	// - Signatures that fail verification, use a revoked key, or belong to a
+	//   different key return `422 Unprocessable Entity` with `code:
+	//   "bad_signature"` and persist neither blob nor database rows.
+	// - Re-publishing an already existing `(name, version)` returns `409
+	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/registry/publish (the `PublishPlugin` operationId).
 	PublishPlugin(ctx context.Context, params *PublishPluginParams, body PublishPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ClaimPublisherWithBody Claim publisher
+	//
+	// Claims a unique lowercase publisher namespace for the caller's tenant
+	// account and optionally verifies DNS domain ownership via a TXT record at
+	// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+	//
+	// - Claiming a namespace already owned by another account returns `409
+	//   conflict`.
+	// - Re-calling for the account's own publisher with `domain` checks DNS TXT
+	//   and marks `verified: true` once the matching TXT record is observed
+	//   (returning `verification_txt_host` and `verification_txt_value` when
+	//   pending, or `422 validation_failed` if `verify_domain: true` fails).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3147,6 +3436,19 @@ type ClientInterface interface {
 
 	// ClaimPublisher Claim publisher
 	//
+	// Claims a unique lowercase publisher namespace for the caller's tenant
+	// account and optionally verifies DNS domain ownership via a TXT record at
+	// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+	//
+	// - Claiming a namespace already owned by another account returns `409
+	//   conflict`.
+	// - Re-calling for the account's own publisher with `domain` checks DNS TXT
+	//   and marks `verified: true` once the matching TXT record is observed
+	//   (returning `verification_txt_host` and `verification_txt_value` when
+	//   pending, or `422 validation_failed` if `verify_domain: true` fails).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/registry/publishers (the `ClaimPublisher` operationId).
@@ -3154,10 +3456,30 @@ type ClientInterface interface {
 
 	// GetMyPublisher Get my publisher
 	//
+	// Returns the authenticated caller account's claimed publisher profile,
+	// domain verification status, and registered Ed25519 signing keys.
+	//
+	// - Returns `404 not_found` when the caller's account has not yet claimed a
+	//   publisher namespace.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+	//
 	// Corresponds with GET /api/v1/registry/publishers/me (the `GetMyPublisher` operationId).
 	GetMyPublisher(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AddPublisherKeyWithBody Add publisher key
+	//
+	// Registers a new Ed25519 signing public key for `publisherId` or revokes
+	// an existing key belonging to `publisherId`.
+	//
+	// - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+	//   key) to add a signing key; duplicate active keys return `409 conflict`.
+	// - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+	//   an existing key so future publishes signed by it fail with `422
+	//   bad_signature`.
+	// - Addressing another tenant's `publisherId` returns `404 not_found`
+	//   without leaking existence (unless platform-authorized via Casbin).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3165,6 +3487,19 @@ type ClientInterface interface {
 	AddPublisherKeyWithBody(ctx context.Context, publisherId string, params *AddPublisherKeyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AddPublisherKey Add publisher key
+	//
+	// Registers a new Ed25519 signing public key for `publisherId` or revokes
+	// an existing key belonging to `publisherId`.
+	//
+	// - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+	//   key) to add a signing key; duplicate active keys return `409 conflict`.
+	// - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+	//   an existing key so future publishes signed by it fail with `422
+	//   bad_signature`.
+	// - Addressing another tenant's `publisherId` returns `404 not_found`
+	//   without leaking existence (unless platform-authorized via Casbin).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6599,6 +6934,16 @@ func (c *Client) DeletePushToken(ctx context.Context, tokenId string, params *De
 
 // SearchRegistry Search registry
 //
+// Searches published plugin registry listings with cursor-based pagination.
+//
+//   - Returns public listings (`first_party`, `featured`, `community`) plus any
+//     `private` listings owned by the caller's tenant account (never leaking
+//     other tenants' private listings).
+//   - Supports case-insensitive substring matching via `q` across plugin name,
+//     description, keywords, and publisher namespace, plus optional `publisher`,
+//     `listing`, and `keyword` filters.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+//
 // Corresponds with GET /api/v1/registry/plugins (the `SearchRegistry` operationId).
 func (c *Client) SearchRegistry(ctx context.Context, params *SearchRegistryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSearchRegistryRequest(c.Server, params)
@@ -6613,6 +6958,15 @@ func (c *Client) SearchRegistry(ctx context.Context, params *SearchRegistryParam
 }
 
 // GetRegistryPlugin Get registry plugin
+//
+// Returns metadata, publisher verification badge, latest active release
+// digest/blob reference, and version summaries for one registry plugin.
+//
+//   - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+//     example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+//   - Private listings belonging to another tenant always return `404
+//     not_found` without leaking existence.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 //
 // Corresponds with GET /api/v1/registry/plugins/{name} (the `GetRegistryPlugin` operationId).
 func (c *Client) GetRegistryPlugin(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6629,6 +6983,16 @@ func (c *Client) GetRegistryPlugin(ctx context.Context, name string, reqEditors 
 
 // ListRegistryVersions List registry versions
 //
+// Lists published versions for one registry plugin with cursor pagination,
+// including canonical bundle digests, Ed25519 signatures, content-addressed
+// blob digests, declared permissions, monetization price hook, and
+// revocation timestamps.
+//
+//   - Revoked versions omit `download_url` and set `revoked: true` with
+//     `revoked_at`.
+//   - Pass `include_revoked=false` to omit revoked releases.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+//
 // Corresponds with GET /api/v1/registry/plugins/{name}/versions (the `ListRegistryVersions` operationId).
 func (c *Client) ListRegistryVersions(ctx context.Context, name string, params *ListRegistryVersionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListRegistryVersionsRequest(c.Server, name, params)
@@ -6643,6 +7007,18 @@ func (c *Client) ListRegistryVersions(ctx context.Context, name string, params *
 }
 
 // RevokeRegistryVersionWithBody Revoke registry version
+//
+// Marks one published plugin version digest as revoked so fresh installs
+// are refused and existing installations disable the plugin on next sync.
+//
+//   - Idempotent: revoking an already-revoked version returns `200 OK`
+//     preserving the original `revoked_at` timestamp; safe to retry with
+//     `Idempotency-Key`.
+//   - Addressing another tenant's plugin returns `404 not_found` without
+//     leaking existence unless the caller is platform-authorized via Casbin
+//     `(*, registry, admin)`.
+//   - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6661,6 +7037,18 @@ func (c *Client) RevokeRegistryVersionWithBody(ctx context.Context, name string,
 
 // RevokeRegistryVersion Revoke registry version
 //
+// Marks one published plugin version digest as revoked so fresh installs
+// are refused and existing installations disable the plugin on next sync.
+//
+//   - Idempotent: revoking an already-revoked version returns `200 OK`
+//     preserving the original `revoked_at` timestamp; safe to retry with
+//     `Idempotency-Key`.
+//   - Addressing another tenant's plugin returns `404 not_found` without
+//     leaking existence unless the caller is platform-authorized via Casbin
+//     `(*, registry, admin)`.
+//   - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/registry/plugins/{name}/versions/{version}/revoke (the `RevokeRegistryVersion` operationId).
@@ -6677,6 +7065,29 @@ func (c *Client) RevokeRegistryVersion(ctx context.Context, name string, version
 }
 
 // PublishPluginWithBody Publish plugin
+//
+// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+// signature against the caller publisher's active (non-revoked) signing
+// keys, stores the archive blob by SHA-256 digest in object storage, and
+// atomically records `registry_plugins` and `registry_versions`.
+//
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
+//   - Signatures that fail verification, use a revoked key, or belong to a
+//     different key return `422 Unprocessable Entity` with `code:
+//     "bad_signature"` and persist neither blob nor database rows.
+//   - Re-publishing an already existing `(name, version)` returns `409
+//     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6695,6 +7106,29 @@ func (c *Client) PublishPluginWithBody(ctx context.Context, params *PublishPlugi
 
 // PublishPlugin Publish plugin
 //
+// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+// signature against the caller publisher's active (non-revoked) signing
+// keys, stores the archive blob by SHA-256 digest in object storage, and
+// atomically records `registry_plugins` and `registry_versions`.
+//
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
+//   - Signatures that fail verification, use a revoked key, or belong to a
+//     different key return `422 Unprocessable Entity` with `code:
+//     "bad_signature"` and persist neither blob nor database rows.
+//   - Re-publishing an already existing `(name, version)` returns `409
+//     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/registry/publish (the `PublishPlugin` operationId).
@@ -6711,6 +7145,19 @@ func (c *Client) PublishPlugin(ctx context.Context, params *PublishPluginParams,
 }
 
 // ClaimPublisherWithBody Claim publisher
+//
+// Claims a unique lowercase publisher namespace for the caller's tenant
+// account and optionally verifies DNS domain ownership via a TXT record at
+// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+//
+//   - Claiming a namespace already owned by another account returns `409
+//     conflict`.
+//   - Re-calling for the account's own publisher with `domain` checks DNS TXT
+//     and marks `verified: true` once the matching TXT record is observed
+//     (returning `verification_txt_host` and `verification_txt_value` when
+//     pending, or `422 validation_failed` if `verify_domain: true` fails).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6729,6 +7176,19 @@ func (c *Client) ClaimPublisherWithBody(ctx context.Context, params *ClaimPublis
 
 // ClaimPublisher Claim publisher
 //
+// Claims a unique lowercase publisher namespace for the caller's tenant
+// account and optionally verifies DNS domain ownership via a TXT record at
+// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+//
+//   - Claiming a namespace already owned by another account returns `409
+//     conflict`.
+//   - Re-calling for the account's own publisher with `domain` checks DNS TXT
+//     and marks `verified: true` once the matching TXT record is observed
+//     (returning `verification_txt_host` and `verification_txt_value` when
+//     pending, or `422 validation_failed` if `verify_domain: true` fails).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/registry/publishers (the `ClaimPublisher` operationId).
@@ -6746,6 +7206,13 @@ func (c *Client) ClaimPublisher(ctx context.Context, params *ClaimPublisherParam
 
 // GetMyPublisher Get my publisher
 //
+// Returns the authenticated caller account's claimed publisher profile,
+// domain verification status, and registered Ed25519 signing keys.
+//
+//   - Returns `404 not_found` when the caller's account has not yet claimed a
+//     publisher namespace.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+//
 // Corresponds with GET /api/v1/registry/publishers/me (the `GetMyPublisher` operationId).
 func (c *Client) GetMyPublisher(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMyPublisherRequest(c.Server)
@@ -6760,6 +7227,19 @@ func (c *Client) GetMyPublisher(ctx context.Context, reqEditors ...RequestEditor
 }
 
 // AddPublisherKeyWithBody Add publisher key
+//
+// Registers a new Ed25519 signing public key for `publisherId` or revokes
+// an existing key belonging to `publisherId`.
+//
+//   - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+//     key) to add a signing key; duplicate active keys return `409 conflict`.
+//   - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+//     an existing key so future publishes signed by it fail with `422
+//     bad_signature`.
+//   - Addressing another tenant's `publisherId` returns `404 not_found`
+//     without leaking existence (unless platform-authorized via Casbin).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6777,6 +7257,19 @@ func (c *Client) AddPublisherKeyWithBody(ctx context.Context, publisherId string
 }
 
 // AddPublisherKey Add publisher key
+//
+// Registers a new Ed25519 signing public key for `publisherId` or revokes
+// an existing key belonging to `publisherId`.
+//
+//   - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+//     key) to add a signing key; duplicate active keys return `409 conflict`.
+//   - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+//     an existing key so future publishes signed by it fail with `422
+//     bad_signature`.
+//   - Addressing another tenant's `publisherId` returns `404 not_found`
+//     without leaking existence (unless platform-authorized via Casbin).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -14321,6 +14814,54 @@ func NewSearchRegistryRequest(server string, params *SearchRegistryParams) (*htt
 
 		}
 
+		if params.Q != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "q", *params.Q, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Publisher != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "publisher", *params.Publisher, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Listing != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "listing", *params.Listing, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Keyword != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "keyword", *params.Keyword, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -14419,6 +14960,18 @@ func NewListRegistryVersionsRequest(server string, name string, params *ListRegi
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.IncludeRevoked != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_revoked", *params.IncludeRevoked, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -18043,12 +18596,31 @@ type ClientWithResponsesInterface interface {
 
 	// SearchRegistryWithResponse Search registry
 	//
+	// Searches published plugin registry listings with cursor-based pagination.
+	//
+	// - Returns public listings (`first_party`, `featured`, `community`) plus any
+	//   `private` listings owned by the caller's tenant account (never leaking
+	//   other tenants' private listings).
+	// - Supports case-insensitive substring matching via `q` across plugin name,
+	//   description, keywords, and publisher namespace, plus optional `publisher`,
+	//   `listing`, and `keyword` filters.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/registry/plugins (the `SearchRegistry` operationId).
 	SearchRegistryWithResponse(ctx context.Context, params *SearchRegistryParams, reqEditors ...RequestEditorFn) (*SearchRegistryResponse, error)
 
 	// GetRegistryPluginWithResponse Get registry plugin
+	//
+	// Returns metadata, publisher verification badge, latest active release
+	// digest/blob reference, and version summaries for one registry plugin.
+	//
+	// - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+	//   example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+	// - Private listings belonging to another tenant always return `404
+	//   not_found` without leaking existence.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -18057,12 +18629,34 @@ type ClientWithResponsesInterface interface {
 
 	// ListRegistryVersionsWithResponse List registry versions
 	//
+	// Lists published versions for one registry plugin with cursor pagination,
+	// including canonical bundle digests, Ed25519 signatures, content-addressed
+	// blob digests, declared permissions, monetization price hook, and
+	// revocation timestamps.
+	//
+	// - Revoked versions omit `download_url` and set `revoked: true` with
+	//   `revoked_at`.
+	// - Pass `include_revoked=false` to omit revoked releases.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/registry/plugins/{name}/versions (the `ListRegistryVersions` operationId).
 	ListRegistryVersionsWithResponse(ctx context.Context, name string, params *ListRegistryVersionsParams, reqEditors ...RequestEditorFn) (*ListRegistryVersionsResponse, error)
 
 	// RevokeRegistryVersionWithBodyWithResponse Revoke registry version
+	//
+	// Marks one published plugin version digest as revoked so fresh installs
+	// are refused and existing installations disable the plugin on next sync.
+	//
+	// - Idempotent: revoking an already-revoked version returns `200 OK`
+	//   preserving the original `revoked_at` timestamp; safe to retry with
+	//   `Idempotency-Key`.
+	// - Addressing another tenant's plugin returns `404 not_found` without
+	//   leaking existence unless the caller is platform-authorized via Casbin
+	//   `(*, registry, admin)`.
+	// - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18071,12 +18665,47 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeRegistryVersionWithResponse Revoke registry version
 	//
+	// Marks one published plugin version digest as revoked so fresh installs
+	// are refused and existing installations disable the plugin on next sync.
+	//
+	// - Idempotent: revoking an already-revoked version returns `200 OK`
+	//   preserving the original `revoked_at` timestamp; safe to retry with
+	//   `Idempotency-Key`.
+	// - Addressing another tenant's plugin returns `404 not_found` without
+	//   leaking existence unless the caller is platform-authorized via Casbin
+	//   `(*, registry, admin)`.
+	// - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/registry/plugins/{name}/versions/{version}/revoke (the `RevokeRegistryVersion` operationId).
 	RevokeRegistryVersionWithResponse(ctx context.Context, name string, version string, params *RevokeRegistryVersionParams, body RevokeRegistryVersionJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeRegistryVersionResponse, error)
 
 	// PublishPluginWithBodyWithResponse Publish plugin
+	//
+	// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+	// signature against the caller publisher's active (non-revoked) signing
+	// keys, stores the archive blob by SHA-256 digest in object storage, and
+	// atomically records `registry_plugins` and `registry_versions`.
+	//
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
+	// - Signatures that fail verification, use a revoked key, or belong to a
+	//   different key return `422 Unprocessable Entity` with `code:
+	//   "bad_signature"` and persist neither blob nor database rows.
+	// - Re-publishing an already existing `(name, version)` returns `409
+	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18085,12 +18714,48 @@ type ClientWithResponsesInterface interface {
 
 	// PublishPluginWithResponse Publish plugin
 	//
+	// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+	// signature against the caller publisher's active (non-revoked) signing
+	// keys, stores the archive blob by SHA-256 digest in object storage, and
+	// atomically records `registry_plugins` and `registry_versions`.
+	//
+	// - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+	//   limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+	//   pre-uploaded `blob_sha` from the caller account's blob store.
+	// - Signatures that fail verification, use a revoked key, or belong to a
+	//   different key return `422 Unprocessable Entity` with `code:
+	//   "bad_signature"` and persist neither blob nor database rows.
+	// - Re-publishing an already existing `(name, version)` returns `409
+	//   conflict` (safe retry with `Idempotency-Key` replays the original 200).
+	// - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+	//   a different plugin or has been revoked returns `409 digest_conflict`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+	//   to or modifying `first_party` or `featured` listings requires
+	//   platform-level `registry:admin`; promoting an existing `private` plugin
+	//   to a public listing requires tenant `registry:admin`.
+	// - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+	//   `listing` values `public` (`community`) and `unlisted` (`private`) are
+	//   accepted seamlessly.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/registry/publish (the `PublishPlugin` operationId).
 	PublishPluginWithResponse(ctx context.Context, params *PublishPluginParams, body PublishPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*PublishPluginResponse, error)
 
 	// ClaimPublisherWithBodyWithResponse Claim publisher
+	//
+	// Claims a unique lowercase publisher namespace for the caller's tenant
+	// account and optionally verifies DNS domain ownership via a TXT record at
+	// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+	//
+	// - Claiming a namespace already owned by another account returns `409
+	//   conflict`.
+	// - Re-calling for the account's own publisher with `domain` checks DNS TXT
+	//   and marks `verified: true` once the matching TXT record is observed
+	//   (returning `verification_txt_host` and `verification_txt_value` when
+	//   pending, or `422 validation_failed` if `verify_domain: true` fails).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -18099,12 +18764,32 @@ type ClientWithResponsesInterface interface {
 
 	// ClaimPublisherWithResponse Claim publisher
 	//
+	// Claims a unique lowercase publisher namespace for the caller's tenant
+	// account and optionally verifies DNS domain ownership via a TXT record at
+	// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+	//
+	// - Claiming a namespace already owned by another account returns `409
+	//   conflict`.
+	// - Re-calling for the account's own publisher with `domain` checks DNS TXT
+	//   and marks `verified: true` once the matching TXT record is observed
+	//   (returning `verification_txt_host` and `verification_txt_value` when
+	//   pending, or `422 validation_failed` if `verify_domain: true` fails).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/registry/publishers (the `ClaimPublisher` operationId).
 	ClaimPublisherWithResponse(ctx context.Context, params *ClaimPublisherParams, body ClaimPublisherJSONRequestBody, reqEditors ...RequestEditorFn) (*ClaimPublisherResponse, error)
 
 	// GetMyPublisherWithResponse Get my publisher
+	//
+	// Returns the authenticated caller account's claimed publisher profile,
+	// domain verification status, and registered Ed25519 signing keys.
+	//
+	// - Returns `404 not_found` when the caller's account has not yet claimed a
+	//   publisher namespace.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -18113,12 +18798,38 @@ type ClientWithResponsesInterface interface {
 
 	// AddPublisherKeyWithBodyWithResponse Add publisher key
 	//
+	// Registers a new Ed25519 signing public key for `publisherId` or revokes
+	// an existing key belonging to `publisherId`.
+	//
+	// - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+	//   key) to add a signing key; duplicate active keys return `409 conflict`.
+	// - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+	//   an existing key so future publishes signed by it fail with `422
+	//   bad_signature`.
+	// - Addressing another tenant's `publisherId` returns `404 not_found`
+	//   without leaking existence (unless platform-authorized via Casbin).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/registry/publishers/{publisherId}/keys (the `AddPublisherKey` operationId).
 	AddPublisherKeyWithBodyWithResponse(ctx context.Context, publisherId string, params *AddPublisherKeyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AddPublisherKeyResponse, error)
 
 	// AddPublisherKeyWithResponse Add publisher key
+	//
+	// Registers a new Ed25519 signing public key for `publisherId` or revokes
+	// an existing key belonging to `publisherId`.
+	//
+	// - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+	//   key) to add a signing key; duplicate active keys return `409 conflict`.
+	// - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+	//   an existing key so future publishes signed by it fail with `422
+	//   bad_signature`.
+	// - Addressing another tenant's `publisherId` returns `404 not_found`
+	//   without leaking existence (unless platform-authorized via Casbin).
+	// - Safe to retry with `Idempotency-Key`.
+	// - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -31895,6 +32606,8 @@ func (r DeletePushTokenResponse) ContentType() string {
 
 // SearchRegistryResponse200Headers the declared response headers of an HTTP 200 response for SearchRegistry
 type SearchRegistryResponse200Headers struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32013,6 +32726,7 @@ func (r SearchRegistryResponse) ContentType() string {
 
 // GetRegistryPluginResponse200Headers the declared response headers of an HTTP 200 response for GetRegistryPlugin
 type GetRegistryPluginResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32125,6 +32839,8 @@ func (r GetRegistryPluginResponse) ContentType() string {
 
 // ListRegistryVersionsResponse200Headers the declared response headers of an HTTP 200 response for ListRegistryVersions
 type ListRegistryVersionsResponse200Headers struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32243,6 +32959,8 @@ func (r ListRegistryVersionsResponse) ContentType() string {
 
 // RevokeRegistryVersionResponse200Headers the declared response headers of an HTTP 200 response for RevokeRegistryVersion
 type RevokeRegistryVersionResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32355,6 +33073,8 @@ func (r RevokeRegistryVersionResponse) ContentType() string {
 
 // PublishPluginResponse200Headers the declared response headers of an HTTP 200 response for PublishPlugin
 type PublishPluginResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32467,6 +33187,8 @@ func (r PublishPluginResponse) ContentType() string {
 
 // ClaimPublisherResponse200Headers the declared response headers of an HTTP 200 response for ClaimPublisher
 type ClaimPublisherResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32579,6 +33301,7 @@ func (r ClaimPublisherResponse) ContentType() string {
 
 // GetMyPublisherResponse200Headers the declared response headers of an HTTP 200 response for GetMyPublisher
 type GetMyPublisherResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -32691,6 +33414,8 @@ func (r GetMyPublisherResponse) ContentType() string {
 
 // AddPublisherKeyResponse200Headers the declared response headers of an HTTP 200 response for AddPublisherKey
 type AddPublisherKeyResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -39242,6 +39967,16 @@ func (c *ClientWithResponses) DeletePushTokenWithResponse(ctx context.Context, t
 
 // SearchRegistryWithResponse Search registry
 //
+// Searches published plugin registry listings with cursor-based pagination.
+//
+//   - Returns public listings (`first_party`, `featured`, `community`) plus any
+//     `private` listings owned by the caller's tenant account (never leaking
+//     other tenants' private listings).
+//   - Supports case-insensitive substring matching via `q` across plugin name,
+//     description, keywords, and publisher namespace, plus optional `publisher`,
+//     `listing`, and `keyword` filters.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/registry/plugins (the `SearchRegistry` operationId).
@@ -39254,6 +39989,15 @@ func (c *ClientWithResponses) SearchRegistryWithResponse(ctx context.Context, pa
 }
 
 // GetRegistryPluginWithResponse Get registry plugin
+//
+// Returns metadata, publisher verification badge, latest active release
+// digest/blob reference, and version summaries for one registry plugin.
+//
+//   - Accepts either a percent-encoded `<namespace>/<plugin>` name (for
+//     example `acme%2Facme-crm`) or an unambiguous bare plugin slug.
+//   - Private listings belonging to another tenant always return `404
+//     not_found` without leaking existence.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -39268,6 +40012,16 @@ func (c *ClientWithResponses) GetRegistryPluginWithResponse(ctx context.Context,
 
 // ListRegistryVersionsWithResponse List registry versions
 //
+// Lists published versions for one registry plugin with cursor pagination,
+// including canonical bundle digests, Ed25519 signatures, content-addressed
+// blob digests, declared permissions, monetization price hook, and
+// revocation timestamps.
+//
+//   - Revoked versions omit `download_url` and set `revoked: true` with
+//     `revoked_at`.
+//   - Pass `include_revoked=false` to omit revoked releases.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/registry/plugins/{name}/versions (the `ListRegistryVersions` operationId).
@@ -39280,6 +40034,18 @@ func (c *ClientWithResponses) ListRegistryVersionsWithResponse(ctx context.Conte
 }
 
 // RevokeRegistryVersionWithBodyWithResponse Revoke registry version
+//
+// Marks one published plugin version digest as revoked so fresh installs
+// are refused and existing installations disable the plugin on next sync.
+//
+//   - Idempotent: revoking an already-revoked version returns `200 OK`
+//     preserving the original `revoked_at` timestamp; safe to retry with
+//     `Idempotency-Key`.
+//   - Addressing another tenant's plugin returns `404 not_found` without
+//     leaking existence unless the caller is platform-authorized via Casbin
+//     `(*, registry, admin)`.
+//   - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39294,6 +40060,18 @@ func (c *ClientWithResponses) RevokeRegistryVersionWithBodyWithResponse(ctx cont
 
 // RevokeRegistryVersionWithResponse Revoke registry version
 //
+// Marks one published plugin version digest as revoked so fresh installs
+// are refused and existing installations disable the plugin on next sync.
+//
+//   - Idempotent: revoking an already-revoked version returns `200 OK`
+//     preserving the original `revoked_at` timestamp; safe to retry with
+//     `Idempotency-Key`.
+//   - Addressing another tenant's plugin returns `404 not_found` without
+//     leaking existence unless the caller is platform-authorized via Casbin
+//     `(*, registry, admin)`.
+//   - Publishes a `plugin.revoked` event on the cloud event bus when wired.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/registry/plugins/{name}/versions/{version}/revoke (the `RevokeRegistryVersion` operationId).
@@ -39306,6 +40084,29 @@ func (c *ClientWithResponses) RevokeRegistryVersionWithResponse(ctx context.Cont
 }
 
 // PublishPluginWithBodyWithResponse Publish plugin
+//
+// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+// signature against the caller publisher's active (non-revoked) signing
+// keys, stores the archive blob by SHA-256 digest in object storage, and
+// atomically records `registry_plugins` and `registry_versions`.
+//
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
+//   - Signatures that fail verification, use a revoked key, or belong to a
+//     different key return `422 Unprocessable Entity` with `code:
+//     "bad_signature"` and persist neither blob nor database rows.
+//   - Re-publishing an already existing `(name, version)` returns `409
+//     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39320,6 +40121,29 @@ func (c *ClientWithResponses) PublishPluginWithBodyWithResponse(ctx context.Cont
 
 // PublishPluginWithResponse Publish plugin
 //
+// Validates a `.hugoplugin` (`tar.zst`) bundle, verifies its Ed25519
+// signature against the caller publisher's active (non-revoked) signing
+// keys, stores the archive blob by SHA-256 digest in object storage, and
+// atomically records `registry_plugins` and `registry_versions`.
+//
+//   - Supply either inline base64 `bundle` / `bundle_base64` bytes (route body
+//     limit 32 MiB to accommodate 20 MiB `.hugoplugin` archives) or a
+//     pre-uploaded `blob_sha` from the caller account's blob store.
+//   - Signatures that fail verification, use a revoked key, or belong to a
+//     different key return `422 Unprocessable Entity` with `code:
+//     "bad_signature"` and persist neither blob nor database rows.
+//   - Re-publishing an already existing `(name, version)` returns `409
+//     conflict` (safe retry with `Idempotency-Key` replays the original 200).
+//   - Publishing a bundle whose canonical SHA-256 digest is already claimed by
+//     a different plugin or has been revoked returns `409 digest_conflict`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: write}`). Publishing
+//     to or modifying `first_party` or `featured` listings requires
+//     platform-level `registry:admin`; promoting an existing `private` plugin
+//     to a public listing requires tenant `registry:admin`.
+//   - CLI publish aliases `publisher` / `publisher_id`, `bundle_base64`, and
+//     `listing` values `public` (`community`) and `unlisted` (`private`) are
+//     accepted seamlessly.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/registry/publish (the `PublishPlugin` operationId).
@@ -39332,6 +40156,19 @@ func (c *ClientWithResponses) PublishPluginWithResponse(ctx context.Context, par
 }
 
 // ClaimPublisherWithBodyWithResponse Claim publisher
+//
+// Claims a unique lowercase publisher namespace for the caller's tenant
+// account and optionally verifies DNS domain ownership via a TXT record at
+// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+//
+//   - Claiming a namespace already owned by another account returns `409
+//     conflict`.
+//   - Re-calling for the account's own publisher with `domain` checks DNS TXT
+//     and marks `verified: true` once the matching TXT record is observed
+//     (returning `verification_txt_host` and `verification_txt_value` when
+//     pending, or `422 validation_failed` if `verify_domain: true` fails).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39346,6 +40183,19 @@ func (c *ClientWithResponses) ClaimPublisherWithBodyWithResponse(ctx context.Con
 
 // ClaimPublisherWithResponse Claim publisher
 //
+// Claims a unique lowercase publisher namespace for the caller's tenant
+// account and optionally verifies DNS domain ownership via a TXT record at
+// `_hugo-publisher.<domain>` carrying `hugo-publisher-verify=<token>`.
+//
+//   - Claiming a namespace already owned by another account returns `409
+//     conflict`.
+//   - Re-calling for the account's own publisher with `domain` checks DNS TXT
+//     and marks `verified: true` once the matching TXT record is observed
+//     (returning `verification_txt_host` and `verification_txt_value` when
+//     pending, or `422 validation_failed` if `verify_domain: true` fails).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/registry/publishers (the `ClaimPublisher` operationId).
@@ -39358,6 +40208,13 @@ func (c *ClientWithResponses) ClaimPublisherWithResponse(ctx context.Context, pa
 }
 
 // GetMyPublisherWithResponse Get my publisher
+//
+// Returns the authenticated caller account's claimed publisher profile,
+// domain verification status, and registered Ed25519 signing keys.
+//
+//   - Returns `404 not_found` when the caller's account has not yet claimed a
+//     publisher namespace.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: read}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -39372,6 +40229,19 @@ func (c *ClientWithResponses) GetMyPublisherWithResponse(ctx context.Context, re
 
 // AddPublisherKeyWithBodyWithResponse Add publisher key
 //
+// Registers a new Ed25519 signing public key for `publisherId` or revokes
+// an existing key belonging to `publisherId`.
+//
+//   - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+//     key) to add a signing key; duplicate active keys return `409 conflict`.
+//   - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+//     an existing key so future publishes signed by it fail with `422
+//     bad_signature`.
+//   - Addressing another tenant's `publisherId` returns `404 not_found`
+//     without leaking existence (unless platform-authorized via Casbin).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/registry/publishers/{publisherId}/keys (the `AddPublisherKey` operationId).
@@ -39384,6 +40254,19 @@ func (c *ClientWithResponses) AddPublisherKeyWithBodyWithResponse(ctx context.Co
 }
 
 // AddPublisherKeyWithResponse Add publisher key
+//
+// Registers a new Ed25519 signing public key for `publisherId` or revokes
+// an existing key belonging to `publisherId`.
+//
+//   - Supply `public_key` (PKIX PEM, base64, or 64-char hex Ed25519 public
+//     key) to add a signing key; duplicate active keys return `409 conflict`.
+//   - Supply `action: "revoke"` with `key_id` (or `revoke_key_id`) to revoke
+//     an existing key so future publishes signed by it fail with `422
+//     bad_signature`.
+//   - Addressing another tenant's `publisherId` returns `404 not_found`
+//     without leaking existence (unless platform-authorized via Casbin).
+//   - Safe to retry with `Idempotency-Key`.
+//   - Enforced by Casbin (`x-authz: {obj: registry, act: admin}`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -53216,6 +54099,20 @@ func ParseSearchRegistryResponse(rsp *http.Response) (*SearchRegistryResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers SearchRegistryResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53325,6 +54222,13 @@ func ParseGetRegistryPluginResponse(rsp *http.Response) (*GetRegistryPluginRespo
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetRegistryPluginResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53437,6 +54341,20 @@ func ParseListRegistryVersionsResponse(rsp *http.Response) (*ListRegistryVersion
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListRegistryVersionsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53546,6 +54464,20 @@ func ParseRevokeRegistryVersionResponse(rsp *http.Response) (*RevokeRegistryVers
 	switch {
 	case rsp.StatusCode == 200:
 		var headers RevokeRegistryVersionResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53655,6 +54587,20 @@ func ParsePublishPluginResponse(rsp *http.Response) (*PublishPluginResponse, err
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PublishPluginResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53764,6 +54710,20 @@ func ParseClaimPublisherResponse(rsp *http.Response) (*ClaimPublisherResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ClaimPublisherResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53873,6 +54833,13 @@ func ParseGetMyPublisherResponse(rsp *http.Response) (*GetMyPublisherResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetMyPublisherResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -53982,6 +54949,20 @@ func ParseAddPublisherKeyResponse(rsp *http.Response) (*AddPublisherKeyResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers AddPublisherKeyResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -64390,6 +65371,58 @@ func (siw *ServerInterfaceWrapper) SearchRegistry(w http.ResponseWriter, r *http
 		return
 	}
 
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "publisher" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "publisher", r.URL.Query(), &params.Publisher, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "publisher"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "publisher", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "listing" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "listing", r.URL.Query(), &params.Listing, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "listing"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "listing", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "keyword" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "keyword", r.URL.Query(), &params.Keyword, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "keyword"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "keyword", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SearchRegistry(w, r, params)
 	}))
@@ -64467,6 +65500,19 @@ func (siw *ServerInterfaceWrapper) ListRegistryVersions(w http.ResponseWriter, r
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "include_revoked" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_revoked", r.URL.Query(), &params.IncludeRevoked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_revoked"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_revoked", Err: err})
 		}
 		return
 	}
@@ -89836,6 +90882,8 @@ type SearchRegistryResponseObject interface {
 }
 
 type SearchRegistry200ResponseHeaders struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -89855,6 +90903,24 @@ func (response SearchRegistry200JSONResponse) VisitSearchRegistryResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90031,6 +91097,7 @@ type GetRegistryPluginResponseObject interface {
 }
 
 type GetRegistryPlugin200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -90047,6 +91114,15 @@ func (response GetRegistryPlugin200JSONResponse) VisitGetRegistryPluginResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90224,6 +91300,8 @@ type ListRegistryVersionsResponseObject interface {
 }
 
 type ListRegistryVersions200ResponseHeaders struct {
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -90243,6 +91321,24 @@ func (response ListRegistryVersions200JSONResponse) VisitListRegistryVersionsRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90422,6 +91518,8 @@ type RevokeRegistryVersionResponseObject interface {
 }
 
 type RevokeRegistryVersion200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -90438,6 +91536,24 @@ func (response RevokeRegistryVersion200JSONResponse) VisitRevokeRegistryVersionR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90615,6 +91731,8 @@ type PublishPluginResponseObject interface {
 }
 
 type PublishPlugin200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -90631,6 +91749,24 @@ func (response PublishPlugin200JSONResponse) VisitPublishPluginResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90808,6 +91944,8 @@ type ClaimPublisherResponseObject interface {
 }
 
 type ClaimPublisher200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -90824,6 +91962,24 @@ func (response ClaimPublisher200JSONResponse) VisitClaimPublisherResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -90999,6 +92155,7 @@ type GetMyPublisherResponseObject interface {
 }
 
 type GetMyPublisher200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -91015,6 +92172,15 @@ func (response GetMyPublisher200JSONResponse) VisitGetMyPublisherResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -91193,6 +92359,8 @@ type AddPublisherKeyResponseObject interface {
 }
 
 type AddPublisherKey200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -91209,6 +92377,24 @@ func (response AddPublisherKey200JSONResponse) VisitAddPublisherKeyResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -103614,268 +104800,354 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"IldlI8BBvl9FAZYDxnN9ya59/Pnt5/8fAAD//w==",
+	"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",
+	"/X8HAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

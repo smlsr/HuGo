@@ -10,6 +10,7 @@ import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/registry_listing.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 
@@ -20,11 +21,11 @@ class RegistryApi {
   const RegistryApi(this._dio);
 
   /// Add publisher key
-  /// 
+  /// Registers a new Ed25519 signing public key for &#x60;publisherId&#x60; or revokes an existing key belonging to &#x60;publisherId&#x60;.  - Supply &#x60;public_key&#x60; (PKIX PEM, base64, or 64-char hex Ed25519 public   key) to add a signing key; duplicate active keys return &#x60;409 conflict&#x60;. - Supply &#x60;action: \&quot;revoke\&quot;&#x60; with &#x60;key_id&#x60; (or &#x60;revoke_key_id&#x60;) to revoke   an existing key so future publishes signed by it fail with &#x60;422   bad_signature&#x60;. - Addressing another tenant&#39;s &#x60;publisherId&#x60; returns &#x60;404 not_found&#x60;   without leaking existence (unless platform-authorized via Casbin). - Safe to retry with &#x60;Idempotency-Key&#x60;. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: admin}&#x60;). 
   ///
   /// Parameters:
-  /// * [publisherId] 
-  /// * [requestBody] 
+  /// * [publisherId] - Publisher ULID whose signing keys are managed.
+  /// * [requestBody] - Publisher key add or revoke payload: for adding a key provide `public_key` (Ed25519 public key in PKIX PEM, base64, or 64-char hex); for revoking a key provide `action: \"revoke\"` with `key_id` (or `revoke_key_id`). 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -126,10 +127,10 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// Claim publisher
-  /// 
+  /// Claims a unique lowercase publisher namespace for the caller&#39;s tenant account and optionally verifies DNS domain ownership via a TXT record at &#x60;_hugo-publisher.&lt;domain&gt;&#x60; carrying &#x60;hugo-publisher-verify&#x3D;&lt;token&gt;&#x60;.  - Claiming a namespace already owned by another account returns &#x60;409   conflict&#x60;. - Re-calling for the account&#39;s own publisher with &#x60;domain&#x60; checks DNS TXT   and marks &#x60;verified: true&#x60; once the matching TXT record is observed   (returning &#x60;verification_txt_host&#x60; and &#x60;verification_txt_value&#x60; when   pending, or &#x60;422 validation_failed&#x60; if &#x60;verify_domain: true&#x60; fails). - Safe to retry with &#x60;Idempotency-Key&#x60;. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: admin}&#x60;). 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [requestBody] - Publisher claim / domain-verification payload: `namespace` (required on initial claim; 2–63 lowercase ASCII letters, digits, and hyphens), optional `domain` (DNS domain to verify via `_hugo-publisher.<domain>` TXT), and optional `verify_domain` (boolean; when `true`, fails with `422` if the expected DNS TXT record is not yet present). 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -230,7 +231,7 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// Get my publisher
-  /// 
+  /// Returns the authenticated caller account&#39;s claimed publisher profile, domain verification status, and registered Ed25519 signing keys.  - Returns &#x60;404 not_found&#x60; when the caller&#39;s account has not yet claimed a   publisher namespace. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -310,10 +311,10 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// Get registry plugin
-  /// 
+  /// Returns metadata, publisher verification badge, latest active release digest/blob reference, and version summaries for one registry plugin.  - Accepts either a percent-encoded &#x60;&lt;namespace&gt;/&lt;plugin&gt;&#x60; name (for   example &#x60;acme%2Facme-crm&#x60;) or an unambiguous bare plugin slug. - Private listings belonging to another tenant always return &#x60;404   not_found&#x60; without leaking existence. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: read}&#x60;). 
   ///
   /// Parameters:
-  /// * [name] 
+  /// * [name] - Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -392,12 +393,13 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// List registry versions
-  /// 
+  /// Lists published versions for one registry plugin with cursor pagination, including canonical bundle digests, Ed25519 signatures, content-addressed blob digests, declared permissions, monetization price hook, and revocation timestamps.  - Revoked versions omit &#x60;download_url&#x60; and set &#x60;revoked: true&#x60; with   &#x60;revoked_at&#x60;. - Pass &#x60;include_revoked&#x3D;false&#x60; to omit revoked releases. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: read}&#x60;). 
   ///
   /// Parameters:
-  /// * [name] 
+  /// * [name] - Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
   /// * [cursor] 
   /// * [limit] 
+  /// * [includeRevoked] - When `false`, excludes revoked versions from the listing (defaults to `true`).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -411,6 +413,7 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
     required String name,
     String? cursor,
     int? limit = 50,
+    bool? includeRevoked,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -444,6 +447,7 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (includeRevoked != null) r'include_revoked': includeRevoked,
     };
 
     final _response = await _dio.request<Object>(
@@ -484,10 +488,10 @@ _responseData = rawData == null ? null : deserialize<SearchRegistry200Response, 
   }
 
   /// Publish plugin
-  /// 
+  /// Validates a &#x60;.hugoplugin&#x60; (&#x60;tar.zst&#x60;) bundle, verifies its Ed25519 signature against the caller publisher&#39;s active (non-revoked) signing keys, stores the archive blob by SHA-256 digest in object storage, and atomically records &#x60;registry_plugins&#x60; and &#x60;registry_versions&#x60;.  - Supply either inline base64 &#x60;bundle&#x60; / &#x60;bundle_base64&#x60; bytes (route body   limit 32 MiB to accommodate 20 MiB &#x60;.hugoplugin&#x60; archives) or a   pre-uploaded &#x60;blob_sha&#x60; from the caller account&#39;s blob store. - Signatures that fail verification, use a revoked key, or belong to a   different key return &#x60;422 Unprocessable Entity&#x60; with &#x60;code:   \&quot;bad_signature\&quot;&#x60; and persist neither blob nor database rows. - Re-publishing an already existing &#x60;(name, version)&#x60; returns &#x60;409   conflict&#x60; (safe retry with &#x60;Idempotency-Key&#x60; replays the original 200). - Publishing a bundle whose canonical SHA-256 digest is already claimed by   a different plugin or has been revoked returns &#x60;409 digest_conflict&#x60;. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: write}&#x60;). Publishing   to or modifying &#x60;first_party&#x60; or &#x60;featured&#x60; listings requires   platform-level &#x60;registry:admin&#x60;; promoting an existing &#x60;private&#x60; plugin   to a public listing requires tenant &#x60;registry:admin&#x60;. - CLI publish aliases &#x60;publisher&#x60; / &#x60;publisher_id&#x60;, &#x60;bundle_base64&#x60;, and   &#x60;listing&#x60; values &#x60;public&#x60; (&#x60;community&#x60;) and &#x60;unlisted&#x60; (&#x60;private&#x60;) are   accepted seamlessly. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [requestBody] - Plugin publish payload: `signature` (required Ed25519 signature over the canonical bundle digest as base64, hex, or JSON `SignatureEnvelope`), plus either `bundle` (base64 `.hugoplugin` tar.zst archive) or `blob_sha` (64-char hex SHA-256 of an uploaded blob); optional `namespace`, `listing` (`community|private|first_party|featured`, default `community`), `price_micros` (>= 0), `description`, `keywords`. 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -588,12 +592,12 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// Revoke registry version
-  /// 
+  /// Marks one published plugin version digest as revoked so fresh installs are refused and existing installations disable the plugin on next sync.  - Idempotent: revoking an already-revoked version returns &#x60;200 OK&#x60;   preserving the original &#x60;revoked_at&#x60; timestamp; safe to retry with   &#x60;Idempotency-Key&#x60;. - Addressing another tenant&#39;s plugin returns &#x60;404 not_found&#x60; without   leaking existence unless the caller is platform-authorized via Casbin   &#x60;(*, registry, admin)&#x60;. - Publishes a &#x60;plugin.revoked&#x60; event on the cloud event bus when wired. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: admin}&#x60;). 
   ///
   /// Parameters:
-  /// * [name] 
-  /// * [version] 
-  /// * [requestBody] 
+  /// * [name] - Canonical plugin name (`<namespace>/<plugin>`, URL-encoded when containing `/`) or unambiguous plugin slug.
+  /// * [version] - SemVer 2.0.0 release version to revoke.
+  /// * [requestBody] - Optional JSON object carrying a human-readable revocation `reason` (max 500 characters); `{}` is valid.
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -696,11 +700,15 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   }
 
   /// Search registry
-  /// 
+  /// Searches published plugin registry listings with cursor-based pagination.  - Returns public listings (&#x60;first_party&#x60;, &#x60;featured&#x60;, &#x60;community&#x60;) plus any   &#x60;private&#x60; listings owned by the caller&#39;s tenant account (never leaking   other tenants&#39; private listings). - Supports case-insensitive substring matching via &#x60;q&#x60; across plugin name,   description, keywords, and publisher namespace, plus optional &#x60;publisher&#x60;,   &#x60;listing&#x60;, and &#x60;keyword&#x60; filters. - Enforced by Casbin (&#x60;x-authz: {obj: registry, act: read}&#x60;). 
   ///
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [q] - Case-insensitive substring filter matched against plugin name, description, keywords, and publisher namespace.
+  /// * [publisher] - Filter results to a single publisher namespace (for example `acme`) or publisher ULID.
+  /// * [listing] - Filter results by listing visibility/review tier (`first_party`, `featured`, `community`, or `private`).
+  /// * [keyword] - Filter results to plugins declaring a matching case-insensitive keyword.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -713,6 +721,10 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
   Future<Response<SearchRegistry200Response>> searchRegistry({ 
     String? cursor,
     int? limit = 50,
+    String? q,
+    String? publisher,
+    RegistryListing? listing,
+    String? keyword,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -746,6 +758,10 @@ _responseData = rawData == null ? null : deserialize<RegistryPlugin, RegistryPlu
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (q != null) r'q': q,
+      if (publisher != null) r'publisher': publisher,
+      if (listing != null) r'listing': listing,
+      if (keyword != null) r'keyword': keyword,
     };
 
     final _response = await _dio.request<Object>(
